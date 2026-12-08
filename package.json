@@ -1,0 +1,48 @@
+{
+  "name": "herdchestra",
+  "version": "1.0.0",
+  "description": "Herdchestra: flat Steward and lazy-prefix asynchronous work scopes for OMP",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "omp": {
+    "extensions": [
+      "./src/host/main.mjs",
+      "./src/ui/main.mjs"
+    ]
+  },
+  "pi": {
+    "extensions": [
+      "./src/host/main.mjs",
+      "./src/ui/main.mjs"
+    ]
+  },
+  "files": [
+    "src/",
+    "resources/",
+    "web/dist/",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES",
+    "README.md"
+  ],
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "scripts": {
+    "test": "bun test tests",
+    "test:unit": "bun test tests/unit",
+    "test:ui": "bun test tests/ui",
+    "test:arch": "bun test tests/architecture",
+    "lint": "eslint .",
+    "web:install": "cd web && bun run install:safe",
+    "web:build": "bun web/scripts/build.mjs",
+    "web:typecheck": "cd web && bunx tsc --noEmit"
+  },
+  "devDependencies": {
+    "eslint": "^10.15.0",
+    "fast-check": "^4.11.0"
+  }
+}

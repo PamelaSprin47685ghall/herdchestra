@@ -1,0 +1,471 @@
+import { describe, expect, test } from "bun:test";
+import { createBeat, JS_INTERRUPTED, JS_STEERED, TOOL_INTERRUPT_ABORT_REASON } from "../../src/core/domain/beat.mjs";
+import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
+import { createEngine } from "../../src/core/engine.mjs";
+import { StewardStation } from "../../src/core/station/steward-station.mjs";
+import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { jsTicket } from "../../src/core/tickets/js-ticket.mjs";
+import { spawnQaTicket } from "../../src/core/tickets/spawn-qa-ticket.mjs";
+
+function makeFakeHost(toolMap = {}, overrides = {}) {
+	return {
+		tools: {
+			listSpecs: () =>
+				Object.keys(toolMap).map((name) => ({
+					name,
+					description: `${name} tool`,
+					parameters: { type: "object" },
+				})),
+			execute: async (name, callId, args, signal, onUpdate, ctx) => {
+				const fn = toolMap[name];
+				if (!fn) throw new Error(`Missing tool ${name}`);
+				return await fn(args, { callId, signal, onUpdate, ctx });
+			},
+		},
+		session: {
+			isReadOnlySubagent: () => false,
+			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
+			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
+			...overrides.session,
+		},
+		prefix: {
+			capture: (_ctx, live, parkedIds) =>
+				createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])] }),
+			materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
+			...overrides.prefix,
+		},
+		report: { record: () => {} },
+		...overrides,
+	};
+}
+
+describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", () => {
+	test("starts in native mode, stays native on model self-goal, activates on todo or user goal", () => {
+		const station = new StewardStation({ host: makeFakeHost({ read: () => ({}), write: () => ({}) }) });
+		expect(station.stewardMode()).toBe("native");
+		expect(station.prepareReceipt({}, null, [])).toBeNull();
+
+		// Model self-created goal stays native.
+		const marker = station.beginNativeModelGoal();
+		station.onOfficialGoalUpdated({ id: "g1", status: "active" }, { enabled: true });
+		station.endNativeModelGoalAttempt(marker, true);
+		expect(station.stewardMode()).toBe("native");
+
+		// Explicit user /goal set overrides modelGoal and engages Steward.
+		station.noteUserGoalInput("/goal set finish refactoring");
+		expect(station.stewardMode()).toBe("dispatch");
+		expect(station.prepareReceipt({}, null, [])?.herdSkill).toBe(true);
+
+		// Completing the goal returns to native and emits a single boundary receipt.
+		station.onOfficialGoalUpdated({ id: "g1", status: "complete" }, { enabled: false });
+		expect(station.stewardMode()).toBe("native");
+		const boundary = station.prepareReceipt({}, null, [{ role: "user", herdSkill: true, capSig: "STEWARD|x" }]);
+		expect(boundary?.capSig).toBe("steward:native-boundary");
+	});
+
+	test("drains ready QA reports before opening new todo and enforces sync scope isolation", () => {
+		const launched = [];
+		const captured = [];
+		const station = new StewardStation({
+			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
+			onLaunchQa: (spec) => launched.push(spec),
+			onPrefixCaptured: (items) => captured.push(...items),
+		});
+
+		const asyncRes = station.beginTodo({ mode: "async", role: "qa", task: "Check invariants" }, {});
+		expect(asyncRes.kind).toBe("async");
+		expect(asyncRes.scopeId).toBe("qa-1");
+		expect(launched).toHaveLength(1);
+		expect(station.hasPendingPrefixCaptures()).toBe(true);
+
+		// Enter sync devops in the same turn.
+		const devRes = station.beginTodo({ mode: "sync", role: "devops", task: "Implement feature" }, {});
+		expect(devRes.kind).toBe("sync");
+		expect(station.stewardMode()).toBe("develop");
+
+		// Nested todo inside sync scope fails closed.
+		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Nested" }, {}).kind).toBe("error");
+
+		// Parent context hook captures the fork pointer for qa-1.
+		station.onContext([{ role: "user", content: "base" }], {});
+		expect(station.hasPendingPrefixCaptures()).toBe(false);
+		expect(captured).toHaveLength(1);
+		expect(captured[0].scopeId).toBe("qa-1");
+
+		// QA settles while DevOps is running: reports wait until break.
+		const settled = station.settleQaResult("qa-1", { report: "All assertions green", failed: false });
+		expect(settled.ok).toBe(true);
+		expect(settled.woke).toBe(false);
+		expect(station.drainReadyReports()).toBe("");
+
+		// Break exits DevOps and immediately delivers the waiting QA report.
+		const brk = station.commitBreak({ report: "DevOps done" });
+		expect(brk.ok).toBe(true);
+		expect(brk.result.content.some((b) => b.text.includes("All assertions green"))).toBe(true);
+		expect(station.stewardMode()).toBe("dispatch");
+	});
+
+	test("captures pending prefixes on same-turn todo(async) + goal(complete) park to prevent deadlock", () => {
+		const captured = [];
+		const wakes = [];
+		const station = new StewardStation({
+			host: makeFakeHost({ read: () => ({}) }),
+			onPrefixCaptured: (items) => captured.push(...items),
+			onWakeSteward: (info) => wakes.push(info),
+		});
+
+		station.onOfficialGoalUpdated({ id: "g2", status: "active" }, { enabled: true });
+		station.beginTodo({ mode: "async", role: "qa", task: "Audit" }, {});
+		expect(station.hasPendingPrefixCaptures()).toBe(true);
+
+		// Calling goal(complete) in the very same turn parks AND captures prefix immediately.
+		const gate = station.checkGoalToolCall("complete", {});
+		expect(gate).toEqual({ allowed: false, park: true });
+		expect(station.hasPendingPrefixCaptures()).toBe(false);
+		expect(captured).toHaveLength(1);
+
+		// When QA finishes, the parked Steward wakes exactly once.
+		const settled = station.settleQaResult("qa-1", { report: "Audit passed", failed: false });
+		expect(settled.woke).toBe(true);
+		expect(wakes).toHaveLength(1);
+	});
+
+	test("onSessionStop nudges inside sync scope, parks on running QA, nudges on active Goal, and exits when idle", () => {
+		const station = new StewardStation({ host: makeFakeHost({}) });
+		station.beginTodo({ mode: "sync", role: "steward", task: "Investigate" }, {});
+		expect(station.onSessionStop({}, { officialGoalActive: false })?.continue).toBe(true);
+
+		station.commitBreak({});
+		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
+		expect(station.stewardMode()).toBe("native");
+	});
+
+	test("onAgentEnd(awaitingAsyncWork: true) re-parks Steward between sequential QA wakes", () => {
+		const wakes = [];
+		const station = new StewardStation({
+			host: makeFakeHost({}),
+			onWakeSteward: (info) => wakes.push(info),
+		});
+		const q1 = station.beginTodo({ mode: "async", role: "qa", name: "alpha", task: "a" }, {});
+		const q2 = station.beginTodo({ mode: "async", role: "qa", name: "beta", task: "b" }, {});
+		station.onContext([], {});
+
+		// First turn ends while both QAs are active and omp defers session_stop.
+		station.onAgentEnd({}, { awaitingAsyncWork: true });
+		expect(station.flight.phase).toBe("parked");
+
+		// First QA finishes and wakes Steward; Steward drains its report.
+		expect(station.settleQaResult(q1.scopeId, { report: "alpha done" }).woke).toBe(true);
+		expect(wakes).toHaveLength(1);
+		expect(station.drainReadyReports()).toContain("alpha done");
+		expect(station.flight.phase).toBe("dispatch");
+
+		// Woken Steward turn ends while second QA is still running -> awaitingAsyncWork re-parks it!
+		station.onAgentEnd({}, { awaitingAsyncWork: true });
+		expect(station.flight.phase).toBe("parked");
+
+		// Second QA finishes and wakes Steward again!
+		expect(station.settleQaResult(q2.scopeId, { report: "beta done" }).woke).toBe(true);
+		expect(wakes).toHaveLength(2);
+		expect(station.drainReadyReports()).toContain("beta done");
+	});
+
+	test("onUserAbort resets flight and cancels all running QA scopes", () => {
+		const abortedBatches = [];
+		const station = new StewardStation({
+			host: makeFakeHost({}),
+			onAbortWorkers: (ids, reason) => abortedBatches.push({ ids, reason }),
+		});
+		station.beginTodo({ mode: "async", role: "qa", name: "a", task: "t1" }, {});
+		station.beginTodo({ mode: "async", role: "qa", name: "b", task: "t2" }, {});
+		const out = station.onUserAbort({}, { reason: "Interrupted by user" });
+		expect(out.abortedIds).toEqual(["qa-a", "qa-b"]);
+		expect(abortedBatches).toEqual([{ ids: ["qa-a", "qa-b"], reason: "Interrupted by user" }]);
+		expect(station.stewardMode()).toBe("native");
+	});
+});
+
+describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () => {
+	test("WorkerStation lazily prepends parent prefix, rejects todo/goal, and limits break nudges to 2", () => {
+		const pointer = createMemoryPointer({
+			messages: [{ role: "user", content: [{ type: "text", text: "parent history" }] }],
+		});
+		const worker = new WorkerStation({
+			scopeId: "qa-1",
+			prefixPointer: pointer,
+			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
+			materializePrefix: (p) => p.messages,
+		});
+
+		expect(worker.beginTodo().kind).toBe("error");
+		expect(worker.checkGoalToolCall().allowed).toBe(false);
+
+		const ctxResult = worker.onContext([{ role: "user", content: [{ type: "text", text: "qa own" }] }]);
+		expect(ctxResult.messages).toHaveLength(2);
+		expect(ctxResult.messages[0].content[0].text).toBe("parent history");
+		expect(ctxResult.messages[1].content[0].text).toBe("qa own");
+
+		expect(worker.consumeReturnNudge()).toBe(true);
+		expect(worker.consumeReturnNudge()).toBe(true);
+		expect(worker.consumeReturnNudge()).toBe(false);
+
+		const brk = worker.commitBreak({ report: "Tests authored" });
+		expect(brk.ok).toBe(true);
+		expect(brk.result.details.stopLoop).toBe(true);
+		expect(worker.commitBreak({ report: "Again" }).ok).toBe(false);
+	});
+
+	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
+		const prompts = [];
+		const delivered = [];
+		let disposed = false;
+		const pointer = createMemoryPointer({ messages: [] });
+		const workerStation = new WorkerStation({ scopeId: "qa-nudge", prefixPointer: pointer });
+
+		const outcome = await spawnQaTicket(
+			{
+				scopeId: "qa-nudge",
+				task: "Write tests",
+				birthReceipt: "You are QA",
+				prefixReady: Promise.resolve(pointer),
+			},
+			{
+				createSubSession: async () => ({
+					ok: true,
+					workerStation,
+					session: {
+						agent: { state: { stopReason: "stop" } },
+						prompt: async (text) => {
+							prompts.push(text);
+						},
+					},
+				}),
+				deliverReport: (id, res) => delivered.push({ id, res }),
+				disposeSubSession: async () => {
+					disposed = true;
+				},
+			},
+		);
+
+		expect(prompts).toHaveLength(3); // 1 birthReceipt + 2 break nudges
+		expect(outcome.failed).toBe(true);
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0].res.failed).toBe(true);
+		expect(disposed).toBe(true);
+	});
+
+	test("spawnQaTicket fails immediately without nudging when last assistant message carries a provider error", async () => {
+		const prompts = [];
+		const delivered = [];
+		let disposed = false;
+		const pointer = createMemoryPointer({ messages: [] });
+		const workerStation = new WorkerStation({ scopeId: "qa-err", prefixPointer: pointer });
+
+		const outcome = await spawnQaTicket(
+			{
+				scopeId: "qa-err",
+				task: "Write tests",
+				birthReceipt: "You are QA",
+				prefixReady: Promise.resolve(pointer),
+			},
+			{
+				createSubSession: async () => ({
+					ok: true,
+					workerStation,
+					session: {
+						agent: {
+							state: {
+								messages: [
+									{ role: "user", content: [{ type: "text", text: "You are QA" }] },
+									{
+										role: "assistant",
+										stopReason: "error",
+										errorMessage: "Provider 429 rate limited",
+										content: [],
+									},
+								],
+							},
+						},
+						prompt: async (text) => {
+							prompts.push(text);
+						},
+					},
+				}),
+				deliverReport: (id, res) => delivered.push({ id, res }),
+				disposeSubSession: async () => {
+					disposed = true;
+				},
+			},
+		);
+
+		expect(prompts).toHaveLength(1); // zero wasted BREAK_NUDGE retries
+		expect(outcome.failed).toBe(true);
+		expect(outcome.reason).toContain("Provider 429 rate limited");
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0].res.failed).toBe(true);
+		expect(delivered[0].res.reason).toContain("Provider 429 rate limited");
+		expect(disposed).toBe(true);
+	});
+
+	test("js tool runs scripts, rejects MIXED_RETURN_TOOL_CALLS, and distinguishes steer vs hard abort", async () => {
+		const host = makeFakeHost({
+			read: async ({ path }) => ({ content: [{ type: "text", text: `content:${path}` }] }),
+		});
+		const engine = createEngine({ host });
+		const ctx = { sessionManager: { id: "js-sm" }, agent: { id: "Main" } };
+		const todoTool = engine.tools.find((t) => t.name === "todo");
+		const jsTool = engine.tools.find((t) => t.name === "js");
+		await todoTool.execute("t-dev", { mode: "sync", role: "devops", task: "work" }, undefined, undefined, ctx);
+
+		const okRes = await jsTool.execute(
+			"js-1",
+			{ code: "const a = await api.read({ path: 'a.txt' }); return { got: a, tag: 'ok-tag' };" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(okRes.isError).toBeUndefined();
+		expect(okRes.content[0].text).toContain("ok-tag");
+		expect(okRes.content[0].text).toContain("content:a.txt");
+
+		// Mixing break with another in-flight tool call in one beat is rejected.
+		const hostSlow = makeFakeHost({
+			read: () => new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: "late" }] }), 30)),
+		});
+		const slowEngine = createEngine({ host: hostSlow });
+		const slowCtx = { sessionManager: { id: "js-slow" }, agent: { id: "Main" } };
+		await slowEngine.tools.find((t) => t.name === "todo").execute(
+			"t-slow",
+			{ mode: "sync", role: "devops", task: "work" },
+			undefined,
+			undefined,
+			slowCtx,
+		);
+		const mixed = await slowEngine.tools.find((t) => t.name === "js").execute(
+			"js-2",
+			{ code: "const p = api.read({ path: 'a.txt' }); await api.break({ report: 'mixed' }); await p;" },
+			undefined,
+			undefined,
+			slowCtx,
+		);
+		expect(mixed.isError).toBe(true);
+		expect(mixed.content[0].text).toContain("MIXED_RETURN_TOOL_CALLS");
+		expect(slowEngine.station(slowCtx).stewardMode()).toBe("develop");
+
+		// Soft steer vs hard user abort through real jsTool signal racing.
+		const steerAbort = new AbortController();
+		const hangHost = makeFakeHost({
+			read: (_args, { signal }) =>
+				new Promise((resolve, reject) => {
+					const timer = setTimeout(() => resolve({ content: [{ type: "text", text: "done" }] }), 25);
+					signal?.addEventListener("abort", () => {
+						clearTimeout(timer);
+						reject(new Error("aborted"));
+					});
+				}),
+		});
+		const hangEngine = createEngine({ host: hangHost });
+		const hangCtx = { sessionManager: { id: "hang-sm" }, agent: { id: "Main" } };
+		await hangEngine.tools.find((t) => t.name === "todo").execute(
+			"t-hang",
+			{ mode: "sync", role: "devops", task: "hang" },
+			undefined,
+			undefined,
+			hangCtx,
+		);
+		const steerRun = hangEngine.tools.find((t) => t.name === "js").execute(
+			"js-steer",
+			{ code: "await api.read({ path: 'slow.txt' }); await new Promise(() => {});" },
+			steerAbort.signal,
+			undefined,
+			hangCtx,
+		);
+		setTimeout(() => steerAbort.abort(TOOL_INTERRUPT_ABORT_REASON), 5);
+		const steerRes = await steerRun;
+		expect(steerRes.isError).toBe(true);
+		expect(steerRes.details.code).toBe(JS_STEERED);
+
+		const hardAbort = new AbortController();
+		const hardRun = hangEngine.tools.find((t) => t.name === "js").execute(
+			"js-hard",
+			{ code: "await api.read({ path: 'slow.txt' });" },
+			hardAbort.signal,
+			undefined,
+			hangCtx,
+		);
+		setTimeout(() => hardAbort.abort(new Error("user ctrl-c")), 5);
+		const hardRes = await hardRun;
+		expect(hardRes.isError).toBe(true);
+		expect(hardRes.details.code).toBe(JS_INTERRUPTED);
+
+		// Also verify createBeat low-level op tracking directly.
+		const beat = createBeat({});
+		const op = beat.beginOp("read");
+		expect(beat.hasInFlightOps()).toBe(true);
+		beat.endOp(op);
+		expect(beat.hasInFlightOps()).toBe(false);
+		beat.dispose();
+
+		// Also verify jsTicket direct call with explicit positional parameters.
+		const directRes = await jsTicket(engine.station(ctx), "js-3", { code: "1 + 2" }, ctx, null, {});
+		expect(directRes.content[0].text).toContain("3");
+	});
+
+	test("createEngine coordinates parent fork capture -> QA sub-session -> break -> parked Steward wake", async () => {
+		const steered = [];
+		const subPrompts = [];
+		let createdWorker = null;
+
+		const host = makeFakeHost({});
+		const engine = createEngine({
+			host,
+			tickets: {
+				canSteer: true,
+				steer: (text) => {
+					steered.push(text);
+					return true;
+				},
+				createQaSubSession: async ({ scopeId, workerStation }) => {
+					createdWorker = workerStation;
+					return {
+						ok: true,
+						session: {
+							agent: { state: { stopReason: "stop" } },
+							prompt: async (text) => {
+								subPrompts.push(text);
+								// Worker immediately calls break with a report.
+								const brk = engine.tools.find((t) => t.name === "break");
+								await brk.execute("call-brk", { report: `Done ${scopeId}` }, undefined, undefined, {
+									agent: { id: scopeId },
+								});
+							},
+						},
+					};
+				},
+				disposeSubSession: async () => {},
+			},
+		});
+
+		const ownerCtx = { sessionManager: { id: "root-sm" }, agent: { id: "Main" } };
+		const todoTool = engine.tools.find((t) => t.name === "todo");
+		const started = await todoTool.execute(
+			"c1",
+			{ mode: "async", role: "qa", name: "edge", task: "Check edges" },
+			undefined,
+			undefined,
+			ownerCtx,
+		);
+		expect(started.content[0].text).toContain("edge");
+
+		// Park outer Steward (simulating normal stop while QA is running).
+		const station = engine.station(ownerCtx);
+		station.onSessionStop(ownerCtx, { officialGoalActive: false });
+		// Wait for async QA coroutine + microtask wake.
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		expect(createdWorker).not.toBeNull();
+		expect(subPrompts).toHaveLength(1);
+		expect(steered).toHaveLength(1);
+		expect(steered[0]).toContain("Done qa-edge");
+	});
+});

@@ -1,0 +1,381 @@
+/**
+ * Wire contract for Herdchestra Web UI, matching `src/ui/domain/protocol.mjs`.
+ * Accepts both flattened `{ type, ...fields }` and enveloped `{ type, payload }`.
+ */
+
+import type { MessageLog } from "./message-log";
+
+export type MessageRole =
+	| "user"
+	| "assistant"
+	| "system"
+	| "tool"
+	| "toolResult"
+	| "custom"
+	| "branchSummary"
+	| "compactionSummary"
+	| "bashExecution"
+	| "pythonExecution"
+	| "developer"
+	| "fileMention";
+
+export type TextBlock = { type: "text"; text: string };
+export type ThinkingBlock = { type: "thinking"; text: string };
+export type ToolCallBlock = {
+	type: "toolCall";
+	id: string;
+	toolCallId?: string;
+	name: string;
+	args?: unknown;
+	argsText?: string;
+	result?: unknown;
+	resultText?: string;
+	details?: unknown;
+	isError?: boolean;
+	status?: ToolStatus;
+};
+export type ToolBlock = {
+	type: "tool";
+	toolCallId: string;
+	name: string;
+	status?: ToolStatus;
+	args?: unknown;
+	result?: unknown;
+	details?: unknown;
+};
+export type ImageBlock = { type: "image"; url?: string; alt?: string };
+export type MessageBlock =
+	| TextBlock
+	| ThinkingBlock
+	| ToolCallBlock
+	| ToolBlock
+	| ImageBlock;
+
+export type UiMessage = {
+	id: string;
+	role: MessageRole;
+	blocks?: MessageBlock[];
+	text?: string;
+	streaming?: boolean;
+	attribution?: string | null;
+	herdSkill?: boolean;
+	timestamp?: number;
+	toolCallId?: string;
+	toolName?: string;
+	isError?: boolean;
+	command?: string;
+	output?: string;
+	exitCode?: number;
+	code?: string;
+	customType?: string;
+	excludeFromContext?: boolean;
+	path?: string;
+	content?: string;
+	summary?: string;
+};
+
+export type ToolStatus = "running" | "completed" | "failed" | "error";
+
+export type SubagentStatus = "running" | "completed" | "aborted" | "failed";
+
+export type SubagentToolEntry = {
+	name: string;
+	status: "running" | "completed" | "failed";
+};
+
+export type SubagentRun = {
+	id: string;
+	agent: string;
+	description: string;
+	task: string;
+	status: SubagentStatus;
+	sessionFile?: string;
+	currentTool?: string;
+	recentTools?: SubagentToolEntry[];
+	toolCount: number;
+	tokens: number;
+	durationMs: number;
+	startedAt: number;
+	updatedAt: number;
+	detached?: boolean;
+};
+
+export type SubagentTranscriptResponse = {
+	ok: boolean;
+	file: string;
+	scopeId: string;
+	sessionId?: string;
+	cwd?: string | null;
+	parentSession?: string | null;
+	lazyPrefixInherited: boolean;
+	entryCount: number;
+	malformedLines?: number;
+	truncated: boolean;
+	messages: UiMessage[];
+};
+
+export type TodoStatus =
+	| "pending"
+	| "in_progress"
+	| "completed"
+	| "blocked"
+	| "waiting"
+	| "abandoned"
+	| "skipped";
+
+export type TodoItem = {
+	content?: string;
+	status?: TodoStatus | string;
+	description?: string;
+};
+
+export type TodoPhase = {
+	name?: string;
+	tasks: TodoItem[];
+};
+
+export type SessionSummary = {
+	id: string;
+	title?: string | null;
+	cwd?: string | null;
+	path?: string | null;
+	modified?: string | null;
+	messageCount?: number;
+	subagentCount?: number;
+};
+
+export type ArtifactItem = {
+	id: string;
+	name?: string;
+	path?: string;
+	kind?: string;
+	language?: string;
+	content?: string;
+	previous?: string;
+	diff?: DiffStat | string | null;
+	isError?: boolean;
+};
+
+export type DiffStat = {
+	added?: number;
+	removed?: number;
+	hunks?: unknown[];
+};
+
+export type ModelRef = {
+	provider: string;
+	id: string;
+	name?: string;
+	[key: string]: unknown;
+};
+
+export type DraftState = {
+	rev: number;
+	text: string;
+	cursor?: number | { line: number; col: number };
+	origin?: "tui" | "web";
+	images?: unknown[];
+	texts?: unknown[];
+	composer?: Record<string, unknown>;
+};
+
+export type CompletionItem = {
+	value: string;
+	label: string;
+	description?: string;
+	hint?: string;
+	disabled?: boolean;
+};
+
+export type CompletionState = {
+	open: boolean;
+	prefix: string;
+	items: CompletionItem[];
+	selectedIndex: number;
+	enterAccepts: boolean;
+};
+
+export type InteractionRequest = {
+	id: string;
+	kind: string;
+	payload?: unknown;
+};
+
+export type InteractionError = {
+	code?: string;
+	message?: string;
+	errors?: Record<string, string> | null;
+};
+
+export type OverlaySummary = {
+	id: string;
+	kind?: string;
+	title?: string;
+};
+
+export type SurfaceNode = {
+	id: string;
+	kind: string;
+	text?: string;
+	props?: Record<string, unknown>;
+	children: SurfaceNode[];
+};
+
+export type SurfaceDocument = {
+	root: SurfaceNode;
+	focus: string | null;
+	settled: string[];
+	sf: string | null;
+	seq: number;
+};
+
+export type TspNode = {
+	id: string;
+	kind: string;
+	text?: string;
+	props?: Record<string, unknown>;
+	parentId?: string | null;
+};
+
+export type WidgetEntry = {
+	key: string;
+	lines: string[];
+};
+
+export type UsageState = {
+	tokens?:
+		| number
+		| {
+				input?: number;
+				output?: number;
+				cacheRead?: number;
+				cacheWrite?: number;
+				total?: number;
+		  };
+	contextWindow?: number;
+	percent?: number;
+	cost?: number | { total?: number };
+	context?: {
+		tokens?: number;
+		token_count?: number;
+		contextWindow?: number;
+		max_context_tokens?: number;
+		percent?: number;
+	} | null;
+	total?: number;
+	[key: string]: unknown;
+};
+
+export type SessionModeState = {
+	plan?: { status?: string; planFilePath?: string };
+	vibe?: { status?: string };
+	goal?: { status?: string; objective?: string; tokenBudget?: number };
+	loop?: { status?: string; [key: string]: unknown };
+	[key: string]: unknown;
+};
+
+export type MetaState = {
+	model?: ModelRef | null;
+	thinkingLevel?: string | null;
+	thinkingLevels?: string[];
+	modes?: SessionModeState | Record<string, unknown> | null;
+	busy?: boolean;
+	title?: string | null;
+	setStatus?: string | null;
+	setWorkingMessage?: string | null;
+	fence?: Record<string, unknown> | null;
+	[key: string]: unknown;
+};
+
+export type Notification = {
+	id: string;
+	level?: string;
+	message: string;
+};
+
+export type CommandEntry = {
+	command: string;
+	status: "pending" | "ok" | "error";
+	sessionId?: string;
+	code?: string;
+	message?: string;
+	value?: unknown;
+};
+
+export type LiveHistory = {
+	hasMore: boolean;
+	oldestId: string | null;
+};
+
+export type LiveSessionState = {
+	messages: MessageLog;
+	session: SessionSummary | null;
+	history?: LiveHistory;
+};
+
+export type WebState = {
+	transcriptSeq: number;
+	streamRev: number;
+	streamDirtyFrom: number;
+	commands: Record<string, CommandEntry>;
+	session: SessionSummary | null;
+	liveSession: LiveSessionState;
+	messages: MessageLog;
+	streaming: boolean;
+	todos: TodoItem[];
+	todoPhases: TodoPhase[];
+	queue: { steering: string[]; followUp: string[] };
+	models: ModelRef[];
+	model: ModelRef | null;
+	thinkingLevel: string | null;
+	thinkingLevels: string[];
+	modes: SessionModeState | Record<string, unknown>;
+	meta: MetaState;
+	usage: UsageState | null;
+	draft: DraftState;
+	completion: CompletionState;
+	openInteractions: InteractionRequest[];
+	resolvedInteractions: Record<string, string>;
+	interactionErrors: Record<string, InteractionError>;
+	surfaceDoc: Record<string, TspNode>;
+	surface: SurfaceDocument;
+	overlays: OverlaySummary[];
+	hasLiveOverlay: boolean;
+	notifications: Notification[];
+	fenceStatus: string | null;
+	sessions: SessionSummary[];
+	artifacts: ArtifactItem[];
+	subagents: SubagentRun[];
+	toolExecutions: Record<string, ToolExecution>;
+	widgets: Record<string, string[] | null>;
+};
+
+export type ToolExecution = {
+	id: string;
+	name: string;
+	status: ToolStatus;
+	toolCallId?: string;
+	toolName?: string;
+	args?: unknown;
+	argsText?: string;
+	partialResult?: unknown;
+	result?: unknown;
+	details?: unknown;
+	isError?: boolean;
+	messageId?: string;
+};
+
+export type ServerFrame = {
+	type: string;
+	kind?: string;
+	seq?: number;
+	ts?: number;
+	payload?: unknown;
+	[key: string]: unknown;
+};
+
+export type DisplayGroup = {
+	kind: "user" | "processing" | "assistant" | "terminal" | "boundary" | "other";
+	id: string;
+	messages: UiMessage[];
+};

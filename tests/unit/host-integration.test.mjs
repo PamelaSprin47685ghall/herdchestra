@@ -1,0 +1,562 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { activate } from "../../src/host/main.mjs";
+
+const tempDirs = [];
+
+function makeTempDir() {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdchestra-e2e-"));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
+	}
+});
+
+/** Minimal disk-backed fake SessionManager matching omp's real surface. */
+class FakeSessionManager {
+	constructor(cwd, sessionFile = null) {
+		this.cwd = cwd;
+		this.sessionFile = sessionFile;
+		this.sessionId = `sess-${Math.random().toString(36).slice(2, 8)}`;
+		this.entries = [];
+		this.leafId = null;
+		this.seq = 0;
+		if (sessionFile) {
+			fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+			fs.writeFileSync(
+				sessionFile,
+				`${JSON.stringify({ type: "session", version: 3, id: this.sessionId, cwd })}\n`,
+				"utf8",
+			);
+		}
+	}
+
+	static async open(file, _a, _b, opts = {}) {
+		return new FakeSessionManager(opts.initialCwd ?? process.cwd(), file);
+	}
+
+	static inMemory(cwd) {
+		return new FakeSessionManager(cwd, null);
+	}
+
+	getCwd() {
+		return this.cwd;
+	}
+	getSessionFile() {
+		return this.sessionFile;
+	}
+	getSessionId() {
+		return this.sessionId;
+	}
+	getSessionName() {
+		return "demo 01: refactor";
+	}
+	getLeafId() {
+		return this.leafId;
+	}
+	getHeader() {
+		return { id: this.sessionId, cwd: this.cwd };
+	}
+	getBranch() {
+		return this.entries.slice();
+	}
+	flushSync() {}
+	appendMessage(message) {
+		this.seq += 1;
+		const id = `e-${this.seq}`;
+		const entry = { type: "message", id, parentId: this.leafId, message };
+		this.entries.push(entry);
+		this.leafId = id;
+		if (this.sessionFile) {
+			fs.appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`, "utf8");
+		}
+		return id;
+	}
+	appendCustomEntry(customType, data) {
+		this.seq += 1;
+		const id = `c-${this.seq}`;
+		const entry = { type: "custom", id, parentId: this.leafId, customType, data };
+		this.entries.push(entry);
+		this.leafId = id;
+		if (this.sessionFile) {
+			fs.appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`, "utf8");
+		}
+		return id;
+	}
+	close() {}
+}
+
+function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
+	const hooks = new Map();
+	const tools = new Map();
+	const commands = new Map();
+	const emittedEvents = [];
+	const steered = [];
+	const widgetWrites = [];
+	const notices = [];
+	const spawnedSubSessions = [];
+
+	class FakeAgentSession {
+		constructor({ agentId = "Main", sessionManager, toolList, isSub = false }) {
+			this.sessionManager = sessionManager;
+			this.sessionId = sessionManager.getSessionId();
+			this.cwd = cwd;
+			this.model = { api: "openai-completions", provider: "fake", id: "fake-model", baseUrl: "http://127.0.0.1" };
+			this.modelRegistry = { authStorage: {} };
+			this.settings = { setOverride: () => {}, get: () => ["interactive"] };
+			this.costGate = {};
+			this.systemPrompt = ["System base"];
+			this.preparedExtensions = [{ id: "herdchestra" }];
+			this.isStreaming = false;
+			this.disposed = false;
+			this.beforeModelCallHooks = [];
+			this.subscribers = new Set();
+			this.asyncJobManager = {
+				jobs: [],
+				register: (type, label, run, opts) => {
+					const rec = { type, label, opts, done: false };
+					this.asyncJobManager.jobs.push(rec);
+					Promise.resolve(run({ jobId: opts?.id ?? label })).finally(() => {
+						rec.done = true;
+					});
+					return opts?.id ?? label;
+				},
+				acknowledgeDeliveries: () => {},
+			};
+			this.agent = {
+				id: agentId,
+				kind: isSub ? "sub" : "main",
+				depth: isSub ? 1 : 0,
+				state: {
+					messages: [],
+					tools: toolList,
+					systemPrompt: this.systemPrompt,
+					stopReason: "stop",
+				},
+				isAborting: false,
+				addBeforeModelCallHook: (fn) => {
+					this.beforeModelCallHooks.push(fn);
+					return () => {
+						const idx = this.beforeModelCallHooks.indexOf(fn);
+						if (idx >= 0) this.beforeModelCallHooks.splice(idx, 1);
+					};
+				},
+				abort: () => {
+					this.agent.isAborting = true;
+				},
+				clearAllQueues: () => {},
+			};
+			this.goalRuntime = {
+				state: null,
+				getState: () => this.goalRuntime.state,
+				createGoal: async ({ objective }) => {
+					this.goalRuntime.state = { enabled: true, goal: { id: "g-1", objective, status: "active" } };
+				},
+				completeGoalFromTool: async () => {
+					this.goalRuntime.state = {
+						enabled: false,
+						goal: { ...(this.goalRuntime.state?.goal ?? {}), status: "complete" },
+					};
+					return { goal: this.goalRuntime.state.goal };
+				},
+				pauseGoal: async () => {
+					this.goalRuntime.state.goal.status = "paused";
+				},
+				resumeGoal: async () => {
+					this.goalRuntime.state.goal.status = "active";
+				},
+				dropGoal: async () => {
+					this.goalRuntime.state = null;
+				},
+			};
+			this.extensionRunner = {
+				createContext: () => ({
+					session: this,
+					sessionManager: this.sessionManager,
+					agent: { id: agentId, kind: isSub ? "sub" : "main", depth: isSub ? 1 : 0 },
+					model: this.model,
+					hasUI: !isSub,
+					ui: {
+						setWidget: (name, lines) => widgetWrites.push({ name, lines }),
+						notify: (msg, level) => notices.push({ msg, level }),
+					},
+				}),
+			};
+		}
+
+		getAgentId() {
+			return this.agent.id;
+		}
+		getEnabledToolNames() {
+			return this.agent.state.tools.map((t) => t.name);
+		}
+		getActiveToolNames() {
+			return this.getEnabledToolNames();
+		}
+		getMountedToolCommandNames() {
+			return [];
+		}
+		subscribe(fn) {
+			this.subscribers.add(fn);
+			return () => this.subscribers.delete(fn);
+		}
+		async prompt(text) {
+			if (this.agent.kind === "sub" && typeof onQaPrompt === "function") {
+				await onQaPrompt(this, text);
+			} else {
+				steered.push(text);
+			}
+		}
+		sendUserMessage(text) {
+			steered.push(text);
+		}
+		abort() {
+			this.agent.isAborting = true;
+		}
+		async dispose() {
+			this.disposed = true;
+		}
+	}
+
+	const writeSpy = [];
+	const makeBaseTools = () => [
+		{
+			name: "read",
+			description: "Read file",
+			parameters: { type: "object" },
+			execute: async (_id, args) => ({ content: [{ type: "text", text: `read:${args?.path}` }] }),
+		},
+		{
+			name: "write",
+			description: "Write file",
+			parameters: { type: "object" },
+			execute: async (_id, args) => {
+				writeSpy.push(args);
+				return { content: [{ type: "text", text: `wrote:${args?.path}` }] };
+			},
+		},
+		{
+			name: "goal",
+			description: "Native goal tool",
+			parameters: { type: "object" },
+			execute: async (_id, args) => ({ content: [{ type: "text", text: `native-goal:${args?.op}` }] }),
+		},
+	];
+
+	const rootManager = new FakeSessionManager(cwd, sessionFile);
+	const rootTools = makeBaseTools();
+	const rootSession = new FakeAgentSession({
+		agentId: "Main",
+		sessionManager: rootManager,
+		toolList: rootTools,
+		isSub: false,
+	});
+
+	const pi = {
+		events: {
+			emit: (channel, payload) => emittedEvents.push({ channel, payload }),
+		},
+		pi: {
+			AgentSession: FakeAgentSession,
+			SessionManager: FakeSessionManager,
+			TASK_SUBAGENT_LIFECYCLE_CHANNEL: "task:subagent:lifecycle",
+			TASK_SUBAGENT_PROGRESS_CHANNEL: "task:subagent:progress",
+			createAgentSession: async (config) => {
+				const childTools = [...makeBaseTools(), ...tools.values()];
+				const sub = new FakeAgentSession({
+					agentId: config.agentId,
+					sessionManager: config.sessionManager,
+					toolList: childTools,
+					isSub: true,
+				});
+				spawnedSubSessions.push({ session: sub, config });
+				return { session: sub, setToolUIContext: () => {} };
+			},
+		},
+		on: (event, handler) => {
+			if (!hooks.has(event)) hooks.set(event, []);
+			hooks.get(event).push(handler);
+		},
+		registerTool: (tool) => {
+			tools.set(tool.name, tool);
+			rootTools.push(tool);
+		},
+		registerCommand: (name, def) => commands.set(name, def),
+		sendUserMessage: (text) => steered.push(text),
+	};
+
+	const fire = async (eventName, eventPayload, ctx) => {
+		let last;
+		for (const handler of hooks.get(eventName) ?? []) {
+			const res = await handler(eventPayload, ctx);
+			if (res !== undefined) last = res;
+		}
+		return last;
+	};
+
+	const runModelCall = async (session, ctx, extraPending = []) => {
+		const modelCtx = { messages: [...session.agent.state.messages, ...extraPending] };
+		for (const hook of session.beforeModelCallHooks) {
+			await hook(undefined, modelCtx);
+		}
+		const transformed = await fire("context", { messages: modelCtx.messages }, ctx);
+		return transformed?.messages ?? modelCtx.messages;
+	};
+
+	return {
+		pi,
+		rootSession,
+		rootCtx: rootSession.extensionRunner.createContext(),
+		tools,
+		commands,
+		fire,
+		runModelCall,
+		writeSpy,
+		steered,
+		emittedEvents,
+		widgetWrites,
+		notices,
+		spawnedSubSessions,
+	};
+}
+
+describe("activate(pi) end-to-end host integration", () => {
+	test("native mode is completely transparent and model self-goal keeps native mode", async () => {
+		const dir = makeTempDir();
+		const host = createFakeHost({ cwd: dir });
+		const engine = activate(host.pi);
+
+		await host.fire("session_start", {}, host.rootCtx);
+		const station = engine.station(host.rootCtx);
+		expect(station.stewardMode()).toBe("native");
+
+		// Direct write succeeds in native mode without Steward interference.
+		const writeTool = host.rootSession.agent.state.tools.find((t) => t.name === "write");
+		const res = await writeTool.execute("w1", { path: "a.txt" }, undefined, undefined, host.rootCtx);
+		expect(res.isError).toBeUndefined();
+		expect(host.writeSpy).toHaveLength(1);
+
+		// Model self-created goal stays native.
+		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
+		await goalTool.execute("g1", { op: "create", objective: "self goal" }, undefined, undefined, host.rootCtx);
+		await host.fire("goal_updated", { goal: { id: "g-self", status: "active" }, state: { enabled: true } }, host.rootCtx);
+		expect(station.stewardMode()).toBe("native");
+	});
+
+	test("full waterfall: disk-backed lazy prefix isolation, zero copied parent history in child JSONL, DevOps green, QA break wake, telemetry, and status Σ", async () => {
+		const dir = makeTempDir();
+		const parentFile = path.join(dir, "sessions", "main.jsonl");
+		let childWireMessages = null;
+
+		const host = createFakeHost({
+			cwd: dir,
+			sessionFile: parentFile,
+			onQaPrompt: async (subSession, birthText) => {
+				const subCtx = subSession.extensionRunner.createContext();
+				const userMsg = { role: "user", content: [{ type: "text", text: birthText }], timestamp: Date.now() };
+				// Run QA's beforeModelCall + context hooks just like omp's agent-loop!
+				childWireMessages = await host.runModelCall(subSession, subCtx, [userMsg]);
+				subSession.sessionManager.appendMessage(userMsg);
+				subSession.agent.state.messages.push(userMsg);
+
+				// Record QA assistant usage so tree status Σ aggregates it.
+				await host.fire(
+					"message_end",
+					{
+						message: {
+							role: "assistant",
+							stopReason: "stop",
+							usage: { input: 500, cacheRead: 400, output: 100, cost: 0.05 },
+						},
+					},
+					subCtx,
+				);
+
+				// QA completes by calling break with its report.
+				const breakTool = host.tools.get("break");
+				await breakTool.execute("qa-brk", { report: "QA verified edge cases!" }, undefined, undefined, subCtx);
+			},
+		});
+
+		const engine = activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+
+		// Seed parent conversation on disk.
+		const parentSeed = { role: "user", content: [{ type: "text", text: "PARENT-UNIQUE-SECRET-HISTORY" }], timestamp: 1 };
+		host.rootSession.sessionManager.appendMessage(parentSeed);
+		host.rootSession.agent.state.messages.push(parentSeed);
+
+		// Engage Steward via user /goal update.
+		await host.fire("goal_updated", { goal: { id: "g-user", status: "active" }, state: { enabled: true } }, host.rootCtx);
+		expect(engine.station(host.rootCtx).stewardMode()).toBe("dispatch");
+
+		// Outer Steward denies write and warns on read.
+		const writeTool = host.rootSession.agent.state.tools.find((t) => t.name === "write");
+		const denied = await writeTool.execute("w-bad", { path: "x.txt" }, undefined, undefined, host.rootCtx);
+		expect(denied.isError).toBe(true);
+
+		const readTool = host.rootSession.agent.state.tools.find((t) => t.name === "read");
+		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
+		expect(warnedRead.content.some((b) => b.text.includes("outside a scope"))).toBe(true);
+
+		// Fan out async QA + enter sync DevOps in the same turn.
+		const todoTool = host.tools.get("todo");
+		const qaStart = await todoTool.execute(
+			"t1",
+			{ mode: "async", role: "qa", name: "adversarial", task: "Write failing tests" },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(qaStart.content[0].text).toContain("adversarial");
+
+		const devStart = await todoTool.execute(
+			"t2",
+			{ mode: "sync", role: "devops", task: "Implement GREEN" },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(devStart.content[0].text).toContain("Entered sync DevOps");
+
+		// Parent prepares next LLM call (DevOps first turn): this captures the
+		// DiskPrefixPointer BEFORE committing the parent's DEVOPS receipt!
+		const parentDevopsMessages = await host.runModelCall(host.rootSession, host.rootCtx);
+		expect(parentDevopsMessages.some((m) => m.content?.[0]?.text?.includes("mode: DEVOPS"))).toBe(true);
+
+		// DevOps can write directly.
+		const devWrite = await writeTool.execute("w-ok", { path: "impl.mjs" }, undefined, undefined, host.rootCtx);
+		expect(devWrite.isError).toBeUndefined();
+
+		// Record root assistant usage as well.
+		await host.fire(
+			"message_end",
+			{
+				message: {
+					role: "assistant",
+					stopReason: "stop",
+					usage: { input: 1000, cacheRead: 200, output: 50, cost: 0.1 },
+				},
+			},
+			host.rootCtx,
+		);
+
+		// Wait for async QA coroutine to finish and dispose cleanly.
+		await new Promise((resolve) => setTimeout(resolve, 40));
+
+		// Verify independent child JSONL file exists and contains ZERO copied parent history!
+		expect(host.spawnedSubSessions).toHaveLength(1);
+		const sub = host.spawnedSubSessions[0].session;
+		const subFile = sub.sessionManager.getSessionFile();
+		expect(subFile).toBe(path.join(dir, "sessions", "main", "qa-adversarial.jsonl"));
+		expect(fs.existsSync(subFile)).toBe(true);
+		const subJsonlContent = fs.readFileSync(subFile, "utf8");
+		expect(subJsonlContent).not.toContain("PARENT-UNIQUE-SECRET-HISTORY");
+		expect(subJsonlContent).not.toContain("mode: DEVOPS");
+		expect(sub.disposed).toBe(true);
+
+		// Verify QA's wire messages lazily prepended parent history WITHOUT the parent's DEVOPS receipt!
+		expect(childWireMessages).not.toBeNull();
+		const childWireTexts = childWireMessages.map((m) => m.content?.[0]?.text ?? "");
+		expect(childWireTexts[0]).toBe("PARENT-UNIQUE-SECRET-HISTORY");
+		expect(childWireTexts.some((t) => t.includes("mode: DEVOPS"))).toBe(false);
+		expect(childWireTexts.some((t) => t.includes("mode: QA"))).toBe(true);
+		expect(childWireTexts.some((t) => t.includes("You are QA"))).toBe(true);
+		expect(childWireTexts.some((t) => t.includes("qa-adversarial"))).toBe(true);
+
+		// Verify omp TASK_SUBAGENT_LIFECYCLE_CHANNEL started + completed events fired.
+		const lifecycles = host.emittedEvents.filter((e) => e.channel === "task:subagent:lifecycle");
+		expect(lifecycles.map((e) => e.payload.status)).toEqual(["started", "completed"]);
+		expect(lifecycles[0].payload.detached).toBe(true);
+
+		// Verify owner.asyncJobManager tracked and completed the companion QA job.
+		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(1);
+		expect(host.rootSession.asyncJobManager.jobs[0].done).toBe(true);
+
+		// Verify status widget aggregated BOTH root (0.100) + QA (0.050) = 0.150!
+		const lastWidget = host.widgetWrites.at(-1)?.lines?.[0] ?? "";
+		expect(lastWidget).toContain("Σ:");
+		expect(lastWidget).toContain("𝟬.𝟭𝟱𝟬");
+
+		// DevOps calls break and receives the waiting QA report immediately!
+		const breakTool = host.tools.get("break");
+		const brk = await breakTool.execute("b1", { report: "GREEN written" }, undefined, undefined, host.rootCtx);
+		expect(brk.content.some((b) => b.text.includes("QA verified edge cases!"))).toBe(true);
+
+		// Commands `/herd chinese off` and `/herd-diag` work cleanly.
+		const herdRes = host.commands.get("herd").handler("chinese off", host.rootCtx);
+		expect(herdRes.ok).toBe(true);
+		expect(engine.station(host.rootCtx).features.chinese).toBe("off");
+
+		const diagRes = host.commands.get("herd-diag").handler("", host.rootCtx);
+		expect(typeof diagRes).toBe("string");
+	});
+
+	test("same-turn todo(async) + goal(complete) park captures prefix and wakes Steward without deadlock", async () => {
+		const dir = makeTempDir();
+		const host = createFakeHost({
+			cwd: dir,
+			onQaPrompt: async (subSession) => {
+				const subCtx = subSession.extensionRunner.createContext();
+				const breakTool = host.tools.get("break");
+				await breakTool.execute("b-fast", { report: "Fast QA report" }, undefined, undefined, subCtx);
+			},
+		});
+
+		activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+		await host.fire("goal_updated", { goal: { id: "g-park", status: "active" }, state: { enabled: true } }, host.rootCtx);
+
+		const todoTool = host.tools.get("todo");
+		await todoTool.execute("t-park", { mode: "async", role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
+
+		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
+		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
+		const parkRes = await goalTool.execute("g-close", { op: "complete" }, undefined, undefined, host.rootCtx);
+		expect(parkRes.details?.stewardPark).toBe(true);
+		expect(parkRes.details?.stopLoop).toBe(true);
+
+		// Wait for QA completion + microtask wake steer.
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(host.steered).toHaveLength(1);
+		expect(host.steered[0]).toContain("Fast QA report");
+	});
+
+	test("USER_ABORT cancels running QA workers cleanly", async () => {
+		const dir = makeTempDir();
+		let abortedInChild = false;
+		const host = createFakeHost({
+			cwd: dir,
+			onQaPrompt: async (subSession) => {
+				await new Promise((resolve) => {
+					const origAbort = subSession.abort.bind(subSession);
+					subSession.abort = () => {
+						abortedInChild = true;
+						origAbort();
+						resolve();
+					};
+				});
+			},
+		});
+
+		const engine = activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+		const todoTool = host.tools.get("todo");
+		await todoTool.execute("t-ab", { mode: "async", role: "qa", task: "Long task" }, undefined, undefined, host.rootCtx);
+		await host.runModelCall(host.rootSession, host.rootCtx);
+		await new Promise((resolve) => setTimeout(resolve, 15));
+
+		// Trigger native USER_ABORT via AgentSession.prototype.abort.
+		host.rootSession.abort({ reason: "Interrupted by user" });
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		expect(abortedInChild).toBe(true);
+		expect(engine.station(host.rootCtx).stewardMode()).toBe("native");
+	});
+});

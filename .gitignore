@@ -1,0 +1,10 @@
+node_modules/
+web/node_modules
+web/dist/
+web/.deer-flow-src
+*.log
+.DS_Store
+.omp/
+coverage/
+.env
+.env.*

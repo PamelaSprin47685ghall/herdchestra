@@ -1,0 +1,500 @@
+import { memo, useEffect, useRef, useState } from "react";
+import {
+	ArrowUpIcon,
+	CircleStopIcon,
+	CornerDownRightIcon,
+	Loader2Icon,
+	PaperclipIcon,
+	SendIcon,
+	SparklesIcon,
+} from "lucide-react";
+import {
+	PromptInput,
+	PromptInputBody,
+	PromptInputFooter,
+	PromptInputProvider,
+	PromptInputTextarea,
+	PromptInputTools,
+	usePromptInputController,
+} from "@herd/deer-flow-ui/ai-elements/prompt-input";
+import { Button } from "@herd/deer-flow-ui/ui/button";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "@herd/deer-flow-ui/ui/tooltip";
+import { ModelControlsBar } from "./composer/model-controls";
+import { CompletionMenu, QueueChips } from "./composer/overlays";
+import type { CompletionState, DraftState, ModelRef, WebState } from "../protocol/types";
+import type { InstanceCapabilities } from "../lib/instance-capabilities";
+import { resolveComposerSubmit } from "../lib/composer-action";
+
+export type SubmitMode = "default" | "steer" | "followUp";
+
+const MAX_ATTACHMENTS = 10;
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+
+type ComposerProps = {
+	draft: DraftState;
+	models: ModelRef[];
+	modelKey: string;
+	thinkingLevel: string | null;
+	thinkingLevels: string[];
+	modes: WebState["modes"];
+	streaming: boolean;
+	working: string | null;
+	disabled: boolean;
+	capabilities: InstanceCapabilities | null;
+	queue: { steering: string[]; followUp: string[] };
+	completion: CompletionState;
+	onKeys: (data: string) => void;
+	onDraft: (text: string) => void;
+	onSubmit: (
+		text: string,
+		mode?: SubmitMode,
+		attachments?: { name: string; mimeType: string; data: string }[],
+	) => Promise<void>;
+	onAbort: () => void;
+	onModel: (provider: string, modelId: string) => void;
+	onThinking: (level: string) => void;
+	onMode: (mode: "plan" | "vibe", action: "enter" | "exit") => void;
+};
+
+function ComposerForm({
+	draft,
+	models,
+	modelKey,
+	thinkingLevel,
+	thinkingLevels,
+	modes,
+	streaming,
+	working,
+	capabilities,
+	queue,
+	blocked,
+	completion,
+	onKeys,
+	onDraft,
+	onSubmit,
+	onAbort,
+	onModel,
+	onThinking,
+	onMode,
+}: Omit<ComposerProps, "disabled"> & { blocked: boolean }) {
+	const controller = usePromptInputController();
+	const [composing, setComposing] = useState(false);
+	const [attachments, setAttachments] = useState<File[]>([]);
+	const [attachmentError, setAttachmentError] = useState("");
+	const [dragging, setDragging] = useState(false);
+	const [busyDelivery, setBusyDelivery] = useState<"steer" | "followUp">("steer");
+	const syncedRev = useRef<number | null>(null);
+	const userEdited = useRef(false);
+	const onDraftRef = useRef(onDraft);
+	onDraftRef.current = onDraft;
+	const text = controller.textInput.value;
+	const completionRef = useRef(completion);
+	completionRef.current = completion;
+	const onKeysRef = useRef(onKeys);
+	onKeysRef.current = onKeys;
+
+	useEffect(() => {
+		const el = document.querySelector<HTMLTextAreaElement>('[data-omp-completion="1"]');
+		if (!el) return;
+		const handler = (event: KeyboardEvent) => {
+			const current = completionRef.current;
+			if (!current.open || current.items.length === 0 || event.isComposing) return;
+			const arrows: Record<string, string> = {
+				ArrowUp: "\u001b[A",
+				ArrowDown: "\u001b[B",
+			};
+			let key: string | null = arrows[event.key] ?? null;
+			if (key === null && event.key === "Tab") key = "\t";
+			if (key === null && event.key === "Escape") key = "\u001b";
+			if (key === null && event.key === "Enter" && !event.shiftKey) key = "\r";
+			if (key === null) return;
+			event.preventDefault();
+			event.stopPropagation();
+			onKeysRef.current(key);
+		};
+		el.addEventListener("keydown", handler);
+		return () => el.removeEventListener("keydown", handler);
+	});
+
+	useEffect(() => {
+		if (draft.rev === syncedRev.current) return;
+		syncedRev.current = draft.rev;
+		if (draft.origin === "web") return;
+		if (draft.text === "" && controller.textInput.value.startsWith("/")) return;
+		if (controller.textInput.value !== draft.text) {
+			userEdited.current = false;
+			controller.textInput.setInput(draft.text);
+		}
+	}, [controller, draft.rev, draft.origin, draft.text]);
+
+	useEffect(() => {
+		if (!userEdited.current) return;
+		const closingSlash = completionRef.current.open && text === "";
+		if (composing || (!closingSlash && text === draft.text)) return;
+		const timer = setTimeout(() => {
+			userEdited.current = false;
+			onDraftRef.current(text);
+		}, 80);
+		return () => clearTimeout(timer);
+	}, [composing, text, draft.text]);
+
+	const busy = Boolean(streaming || working);
+	const noAttachments = capabilities?.canAttachments === false;
+
+	const appendFiles = (incoming: File[]) => {
+		if (noAttachments || blocked || incoming.length === 0) return;
+		setAttachments((current) => {
+			const merged = [...current, ...incoming];
+			if (
+				merged.length > MAX_ATTACHMENTS ||
+				merged.some((file) => file.size > MAX_FILE_BYTES) ||
+				merged.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_BYTES
+			) {
+				setAttachmentError("附件超过数量或大小限制（单文件 ≤ 5MB，总计 ≤ 10MB）");
+				return current;
+			}
+			setAttachmentError("");
+			return merged;
+		});
+	};
+
+	const sendWithAttachments = async (value: string, mode: SubmitMode) => {
+		const clean = value.trim();
+		if (!clean && !attachments.length) {
+			if (busy) onAbort();
+			return;
+		}
+		if (capabilities?.canSlashCommands === false && /^[\s]*[/!$]/.test(value)) {
+			setAttachmentError("此实例不支持斜杠命令或终端命令。");
+			return;
+		}
+		if (noAttachments && attachments.length) {
+			setAttachmentError("此实例不支持附件，请先移除附件。");
+			return;
+		}
+		const submittedFiles = attachments;
+		try {
+			const encoded = await Promise.all(
+				submittedFiles.map(async (file) => {
+					const { promise, resolve, reject } = Promise.withResolvers<string>();
+					const reader = new FileReader();
+					reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+					reader.onerror = () => reject(new Error("读取附件失败"));
+					reader.readAsDataURL(file);
+					return { name: file.name, mimeType: file.type || "text/plain", data: await promise };
+				}),
+			);
+			const effectiveMode = mode === "default" && busy ? busyDelivery : mode;
+			await onSubmit(clean, effectiveMode, encoded);
+			setAttachments((current) => current.filter((file) => !submittedFiles.includes(file)));
+			setAttachmentError("");
+			if (effectiveMode !== "default" && controller.textInput.value === value) {
+				controller.textInput.clear();
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "提交失败";
+			setAttachmentError(
+				message.includes("submission_unconfirmed")
+					? "已交给输入框，结果未知；请检查会话后再重试，避免重复发送。附件已保留。"
+					: message,
+			);
+			throw error;
+		}
+	};
+
+	const levels =
+		thinkingLevel && !thinkingLevels.includes(thinkingLevel)
+			? [thinkingLevel, ...thinkingLevels]
+			: thinkingLevels;
+
+	return (
+		<div
+			className="mx-auto w-full max-w-[var(--chat-max-w)] px-4 pb-3"
+			onDragOver={(event) => {
+				if (noAttachments || blocked) return;
+				if (event.dataTransfer?.types?.includes("Files")) {
+					event.preventDefault();
+					setDragging(true);
+				}
+			}}
+			onDragLeave={() => setDragging(false)}
+			onDrop={(event) => {
+				setDragging(false);
+				if (noAttachments || blocked) return;
+				const files = Array.from(event.dataTransfer?.files ?? []);
+				if (files.length > 0) {
+					event.preventDefault();
+					appendFiles(files);
+				}
+			}}
+		>
+			{working && (
+				<div className="text-muted-foreground mb-1.5 flex items-center gap-2 text-xs">
+					<Loader2Icon className="text-brand size-3 animate-spin" />
+					<span className="truncate">{working}</span>
+				</div>
+			)}
+			<QueueChips queue={queue} />
+			<CompletionMenu completion={completion} text={text} onKeys={onKeys} />
+			<PromptInput
+				onSubmit={({ text: submitted }) => sendWithAttachments(submitted, "default")}
+				onCompositionStart={() => setComposing(true)}
+				onCompositionEnd={() => setComposing(false)}
+				className={`[&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:bg-card [&_[data-slot=input-group]]:shadow-sm ${
+					dragging ? "[&_[data-slot=input-group]]:border-brand [&_[data-slot=input-group]]:ring-brand/30 [&_[data-slot=input-group]]:ring-2" : ""
+				}`}
+			>
+				{(attachments.length > 0 || attachmentError || dragging) && (
+					<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2 text-xs">
+						{dragging && (
+							<span className="text-brand font-medium">松开即可添加文件附件</span>
+						)}
+						{attachments.map((file, index) => (
+							<span
+								key={`${file.name}-${index}`}
+								className="border-border bg-muted/50 inline-flex max-w-[14rem] items-center gap-1 rounded-md border px-2 py-0.5 text-xs"
+								title={file.name}
+							>
+								<span className="truncate">{file.name}</span>
+								<button
+									type="button"
+									className="text-muted-foreground hover:text-foreground shrink-0"
+									aria-label={`移除 ${file.name}`}
+									onClick={() =>
+										setAttachments((current) => current.filter((_, i) => i !== index))
+									}
+								>
+									×
+								</button>
+							</span>
+						))}
+						{attachmentError && (
+							<span role="alert" className="text-destructive">
+								{attachmentError}
+							</span>
+						)}
+					</div>
+				)}
+				<PromptInputBody>
+					<PromptInputTextarea
+						data-omp-completion="1"
+						placeholder={
+							busy
+								? "运行中：输入引导内容（可切换 Steer / Follow-up），或直接回车停止…"
+								: "写给 Herdchestra…  Enter 发送，Shift+Enter 换行，支持粘贴截图与拖放文件"
+						}
+						onChange={() => {
+							userEdited.current = true;
+						}}
+						onPaste={(event) => {
+							if (noAttachments || blocked) return;
+							const items = Array.from(event.clipboardData?.items ?? []);
+							const pastedImages = items
+								.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+								.map((item) => item.getAsFile())
+								.filter((file): file is File => file !== null);
+							if (pastedImages.length > 0) {
+								event.preventDefault();
+								appendFiles(pastedImages);
+							}
+						}}
+						className="min-h-16 px-4 pt-3 text-sm"
+						disabled={blocked}
+						onKeyDown={(event) => {
+							if (
+								event.key === "Enter" &&
+								!event.shiftKey &&
+								!event.nativeEvent.isComposing &&
+								busy &&
+								!text.trim() &&
+								attachments.length === 0
+							) {
+								event.preventDefault();
+								onAbort();
+							}
+						}}
+					/>
+				</PromptInputBody>
+				<PromptInputFooter className="flex-nowrap gap-1.5 px-2 pb-2">
+					<PromptInputTools className="min-w-0 flex-1 flex-wrap gap-y-1 sm:flex-nowrap sm:gap-y-0">
+						<label
+							className={`hover:bg-accent/60 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs sm:px-2 ${blocked || noAttachments ? "pointer-events-none opacity-50" : ""}`}
+							aria-label="添加附件"
+							title={noAttachments ? "此实例不支持附件" : "添加附件（支持粘贴图片与拖拽）"}
+						>
+							<PaperclipIcon className="size-3.5" />
+							<span className="hidden sm:inline">附件</span>
+							<input
+								type="file"
+								className="hidden"
+								disabled={blocked || noAttachments}
+								multiple
+								accept="image/png,image/jpeg,image/gif,image/webp,text/*,application/json,application/ld+json,application/xml,application/yaml,application/x-yaml,application/javascript"
+								onChange={(event) => {
+									const files = Array.from(event.target.files ?? []);
+									appendFiles(files);
+									event.target.value = "";
+								}}
+							/>
+						</label>
+						<ModelControlsBar
+							modelKey={modelKey}
+							models={models}
+							thinkingLevel={thinkingLevel}
+							thinkingLevels={levels}
+							modes={modes}
+							disabled={blocked}
+							onModel={onModel}
+							onThinking={onThinking}
+							onMode={onMode}
+						/>
+					</PromptInputTools>
+					<PromptInputTools className="ml-auto flex-none items-center gap-1 [order:4]">
+						{busy && Boolean(text.trim() || attachments.length) && (
+							<button
+								type="button"
+								onClick={() =>
+									setBusyDelivery((mode) => (mode === "steer" ? "followUp" : "steer"))
+								}
+								title={
+									busyDelivery === "steer"
+										? "当前为 Steer（立即引导），点击切为 Follow-up（排队）"
+										: "当前为 Follow-up（排队跟进），点击切为 Steer（立即引导）"
+								}
+								className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors"
+							>
+								<CornerDownRightIcon className="size-3" />
+								{busyDelivery === "steer" ? "Steer" : "Queue"}
+							</button>
+						)}
+						{(() => {
+							const hasContent = Boolean(text.trim() || attachments.length);
+							const action = resolveComposerSubmit({
+								working: Boolean(streaming || working),
+								hasContent,
+							});
+							if (action === "stop") {
+								return (
+									<Tooltip>
+										<TooltipTrigger asChild>
+											<Button
+												type="button"
+												size="icon"
+												className="size-8 rounded-full"
+												aria-label="停止生成"
+												title="停止生成"
+												onClick={onAbort}
+											>
+												<CircleStopIcon className="size-4" />
+											</Button>
+										</TooltipTrigger>
+										<TooltipContent>停止生成（Enter）</TooltipContent>
+									</Tooltip>
+								);
+							}
+							const tip =
+								action === "steer"
+									? busyDelivery === "followUp"
+										? "排队跟进（Follow-up）"
+										: "发送并引导当前运行（Steer）"
+									: "发送（Enter）";
+							return (
+								<Tooltip>
+									<TooltipTrigger asChild>
+										<Button
+											type="submit"
+											size="icon"
+											className="size-8 rounded-full"
+											disabled={blocked || action === "disabled"}
+											aria-label={action === "steer" ? "追加指令" : "发送"}
+											title={tip}
+										>
+											{action === "steer" ? (
+												<ArrowUpIcon className="size-4" />
+											) : (
+												<SendIcon className="size-4" />
+											)}
+										</Button>
+									</TooltipTrigger>
+									<TooltipContent>{tip}</TooltipContent>
+								</Tooltip>
+							);
+						})()}
+					</PromptInputTools>
+				</PromptInputFooter>
+			</PromptInput>
+			{(() => {
+				const hints = [
+					noAttachments ? "此实例不支持附件" : null,
+					capabilities?.canSlashCommands === false
+						? "此实例不支持斜杠命令、! 与 $ 终端命令"
+						: null,
+				].filter(Boolean);
+				if (!hints.length) return null;
+				return (
+					<p className="text-muted-foreground mt-1 px-1 text-[10px]">
+						<SparklesIcon className="mr-1 inline size-3" />
+						{hints.join("；")}
+					</p>
+				);
+			})()}
+		</div>
+	);
+}
+
+function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
+	return (
+		a.draft.rev === b.draft.rev &&
+		a.draft.text === b.draft.text &&
+		a.draft.origin === b.draft.origin &&
+		a.modelKey === b.modelKey &&
+		a.models === b.models &&
+		a.thinkingLevel === b.thinkingLevel &&
+		a.thinkingLevels === b.thinkingLevels &&
+		a.modes === b.modes &&
+		a.streaming === b.streaming &&
+		a.working === b.working &&
+		a.disabled === b.disabled &&
+		a.capabilities === b.capabilities &&
+		a.queue === b.queue &&
+		a.completion === b.completion &&
+		a.onKeys === b.onKeys &&
+		a.onDraft === b.onDraft &&
+		a.onSubmit === b.onSubmit &&
+		a.onAbort === b.onAbort &&
+		a.onModel === b.onModel &&
+		a.onThinking === b.onThinking &&
+		a.onMode === b.onMode
+	);
+}
+
+export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
+	const blocked = props.disabled || props.capabilities?.canCompose === false;
+	return (
+		<div className="shrink-0 border-t pt-2">
+			{blocked ? (
+				<div
+					className="text-muted-foreground flex items-center gap-2 border-b px-4 py-2 text-xs"
+					role="status"
+				>
+					{props.disabled ? (
+						<>
+							<Loader2Icon className="size-3.5 animate-spin" />
+							正在启动或连接会话…
+						</>
+					) : (
+						"此实例不支持发送消息。"
+					)}
+				</div>
+			) : null}
+			<PromptInputProvider initialInput={props.draft.text}>
+				<ComposerForm {...props} blocked={blocked} />
+			</PromptInputProvider>
+		</div>
+	);
+}, composerPropsEqual);
