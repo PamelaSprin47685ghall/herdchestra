@@ -94,7 +94,24 @@ describe("shared/tool-view isomorphic primitives", () => {
 			kind: "workflow",
 			action: "break",
 			report: "全部测试绿色通过",
+			title: "break",
 			summary: "全部测试绿色通过",
+		});
+
+		expect(
+			describeWorkflowCall(
+				"break",
+				{ report: "侦察完毕", next: { role: "devops", task: "实现核心逻辑" } },
+				"Switched directly",
+			),
+		).toMatchObject({
+			kind: "workflow",
+			action: "break",
+			report: "侦察完毕",
+			role: "devops",
+			task: "实现核心逻辑",
+			title: "break → DEVOPS",
+			summary: "侦察完毕",
 		});
 
 		expect(

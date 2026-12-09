@@ -24,26 +24,37 @@ export const stewardControlSpecs = Object.freeze({
 	}),
 	break: Object.freeze({
 		description:
-			"Exit the current scope. For async workers (steward, qa, or devops), include a concise report (findings/files touched, commands run, RED/pass status, unfinished work). From sync investigation, break once the design, contracts, and disjoint file map stand ready so outer Steward can dispatch the next wave.",
+			"Exit the current scope. For async workers (steward, qa, or devops), include a concise report (findings/files touched, commands run, RED/pass status, unfinished work); workers cannot use `next`. From a synchronous scope, omit `next` to return to outer Steward (needed before dispatching async work, calling relax, or finishing), or pass `next: { role, task }` to atomically switch straight into the next synchronous scope without an extra outer turn. If asynchronous worker reports are already ready when `next` is supplied, `next` is ignored without error and you return to outer Steward with those reports injected so you can reopen immediately or adapt.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
 			properties: Object.freeze({
 				report: Object.freeze({ type: "string" }),
+				next: Object.freeze({
+					type: "object",
+					additionalProperties: false,
+					required: ["role", "task"],
+					description:
+						"Optional next synchronous scope to enter atomically from a synchronous scope (ignored without error when ready async reports are waiting, returning to outer Steward with those reports instead). Async workers ignore `next`.",
+					properties: Object.freeze({
+						role: Object.freeze({ type: "string", enum: ["steward", "qa", "devops"] }),
+						task: Object.freeze({ type: "string", minLength: 1 }),
+					}),
+				}),
 			}),
 		}),
 	}),
 	relax: Object.freeze({
 		description: [
 			"Non-destructively compress future context presentation (including independent async sub-sessions inheriting this session) without mutating stored history.",
-			"List every currently visible tool call in order as a numbered list with its tool name and retention level from none | action | full:",
-			"1. bash, none",
-			"2. read, action",
-			"3. edit, full",
-			"- none: hide both the tool call and its result from future context.",
-			"- action: keep the tool call action, replace its result with \"Received.\".",
-			"- full: keep both call and result intact.",
-			"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated relax calls merge monotonically under the tightest restriction (none < action < full). Consider calling relax outside a scope—after break and before todo.",
+			"List every currently visible tool call in order, one entry per line (must be single-line), split at the first delimiter into `<tool>` and `NONE`, `FULL`, or any replacement text:",
+			"1. bash, NONE",
+			"2. read, exports verifyToken(jwt) and throws AuthError",
+			"3. edit, FULL",
+			"- NONE (exact uppercase): hide both the tool call and its result from future context.",
+			"- FULL (exact uppercase): keep both call and result verbatim.",
+			"- any other non-empty single-line string: keep the tool call and replace its result with `REPLACED BY RELAX -- <text>`.",
+			"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated relax calls merge monotonically under the restriction lattice (NONE < replacement text < FULL; a newer replacement text refines an earlier one without ever restoring dropped raw output). Consider calling relax outside a scope—after break and before todo.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
@@ -54,7 +65,7 @@ export const stewardControlSpecs = Object.freeze({
 					type: "string",
 					minLength: 1,
 					description:
-						"Numbered list of visible tool calls: `<index>. <tool>, <none|action|full>` per line (e.g. `1. bash, none\\n2. read, action`).",
+						"Single-line-per-entry numbered list of visible tool calls split at the first delimiter: `<index>. <tool>, <NONE|FULL|replacement text>` (e.g. `1. bash, NONE\\n2. read, exports verifyToken()`).",
 				}),
 			}),
 		}),
@@ -100,8 +111,14 @@ export async function executeControlTicket(
 		}
 		if (name === "break") {
 			const verdict = station.commitBreak(args);
-			if (verdict.ok && station.role?.() === "steward" && typeof onExitSyncScope === "function") {
-				await onExitSyncScope(verdict, ctx);
+			if (verdict.ok && station.role?.() === "steward") {
+				if (verdict.transitioned === true) {
+					if (typeof onEnterSyncScope === "function") {
+						await onEnterSyncScope(verdict, ctx);
+					}
+				} else if (typeof onExitSyncScope === "function") {
+					await onExitSyncScope(verdict, ctx);
+				}
 			}
 			if (verdict.ok && station.role?.() === "worker" && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report, ctx);

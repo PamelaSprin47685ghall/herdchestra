@@ -955,6 +955,7 @@ export async function createQaSubSession({
 						});
 					}
 				} else if (event?.type === "message_end") {
+					workerStation?.onMessageEnd?.(event);
 					requests += 1;
 					totalTokens += accumulateUsageTokens(event?.message?.usage);
 					const turnCost = event?.message?.usage?.cost?.total;

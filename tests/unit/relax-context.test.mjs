@@ -3,13 +3,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	RELAX_ACTION_TEXT,
+	RELAX_FULL,
+	RELAX_NONE,
+	RELAX_REPLACE_PREFIX,
 	alignRelaxEntries,
 	applyRelax,
 	extractVisibleToolCalls,
+	formatRelaxReplacement,
 	mergeRelaxRules,
+	normalizeRelaxRule,
 	parseRelaxList,
-	tightestRelaxLevel,
+	tightestRelaxRule,
 } from "../../src/core/domain/relax.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
 import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
@@ -94,36 +98,68 @@ function makeConversation() {
 	];
 }
 
-describe("relax domain: forgiving parsing, edit-distance alignment, monotonic lattice, and non-destructive projection", () => {
-	test("parseRelaxList handles canonical lowercase format and diverse LLM formatting quirks", () => {
+describe("relax domain: first-delimiter single-line parsing, NONE/FULL uppercase keywords, alignment, lattice, and projection", () => {
+	test("parseRelaxList splits at the first delimiter, treats ONLY uppercase NONE/FULL as keywords, and keeps arbitrary single-line text verbatim", () => {
 		const ol = [
 			"```",
 			"// retention plan",
-			"1. bash, none",
-			"2) `read`: Action (long file no longer needed)",
+			"1. bash, NONE",
+			"2) `read`: a.mjs:10-20, exports parse() -> throws ParseError | ok",
 			"[3] ast-grep -> FULL",
-			"- server:tool: action",
-			"#4. mcp_ide-tools_read，none",
-			"5. edit() full",
-			"some unrelated commentary line without level",
+			"- server:tool: 3 hits in src/a.ts:10, all safe",
+			"#4. mcp_ide-tools_read，核心逻辑在 40-80 行，无副作用",
+			"5. edit() FULL",
+			"6. grep, none",
+			"7. read, full",
+			"8. bash, NONE found in src/",
+			"9. bash, FULL suite passed (42/42)",
+			"10. read — exports Foo, Bar",
+			"11. bash, action",
+			"12. bash, ",
+			"some unrelated commentary line without delimiter",
+			"Read the remaining files, carefully.",
 			"```",
 		].join("\n");
 
 		const parsed = parseRelaxList(ol);
 		expect(parsed.ok).toBe(true);
-		expect(parsed.entries.map((e) => ({ ordinal: e.ordinal, tool: e.tool, level: e.level }))).toEqual([
-			{ ordinal: 1, tool: "bash", level: "none" },
-			{ ordinal: 2, tool: "read", level: "action" },
-			{ ordinal: 3, tool: "ast-grep", level: "full" },
-			{ ordinal: null, tool: "server:tool", level: "action" },
-			{ ordinal: 4, tool: "mcp_ide-tools_read", level: "none" },
-			{ ordinal: 5, tool: "edit", level: "full" },
+		expect(parsed.entries.map((e) => ({ ordinal: e.ordinal, tool: e.tool, rule: e.rule }))).toEqual([
+			{ ordinal: 1, tool: "bash", rule: RELAX_NONE },
+			{ ordinal: 2, tool: "read", rule: "a.mjs:10-20, exports parse() -> throws ParseError | ok" },
+			{ ordinal: 3, tool: "ast-grep", rule: RELAX_FULL },
+			{ ordinal: null, tool: "server:tool", rule: "3 hits in src/a.ts:10, all safe" },
+			{ ordinal: 4, tool: "mcp_ide-tools_read", rule: "核心逻辑在 40-80 行，无副作用" },
+			{ ordinal: 5, tool: "edit", rule: RELAX_FULL },
+			// Lowercase none/full/action and multi-word strings starting with NONE/FULL are plain replacement strings!
+			{ ordinal: 6, tool: "grep", rule: "none" },
+			{ ordinal: 7, tool: "read", rule: "full" },
+			{ ordinal: 8, tool: "bash", rule: "NONE found in src/" },
+			{ ordinal: 9, tool: "bash", rule: "FULL suite passed (42/42)" },
+			{ ordinal: 10, tool: "read", rule: "exports Foo, Bar" },
+			{ ordinal: 11, tool: "bash", rule: "action" },
 		]);
-		expect(parsed.ignoredLines).toEqual(["some unrelated commentary line without level"]);
+		expect(parsed.ignoredLines).toEqual([
+			"12. bash,",
+			"some unrelated commentary line without delimiter",
+			"Read the remaining files, carefully.",
+		]);
 
+		// Empty, fence-only, delimiter-with-empty-value, and multiline direct rules fail cleanly.
 		expect(parseRelaxList("").ok).toBe(false);
 		expect(parseRelaxList("   \n```\n```\n").ok).toBe(false);
-		expect(parseRelaxList("1. bash, bogus").ok).toBe(false);
+		expect(parseRelaxList("1. bash,   ").ok).toBe(false);
+		expect(parseRelaxList("1. bash").ok).toBe(false);
+		expect(normalizeRelaxRule("line 1\nline 2")).toBeNull();
+		expect(normalizeRelaxRule("line 1\rline 2")).toBeNull();
+
+		// Multiline continuation text in `ol` never leaks into the previous entry's single-line replacement.
+		const multi = parseRelaxList("1. read, first line only\ncontinuation text\n2. bash, NONE");
+		expect(multi.ok).toBe(true);
+		expect(multi.entries.map((e) => ({ tool: e.tool, rule: e.rule }))).toEqual([
+			{ tool: "read", rule: "first line only" },
+			{ tool: "bash", rule: RELAX_NONE },
+		]);
+		expect(multi.ignoredLines).toEqual(["continuation text"]);
 	});
 
 	test("alignRelaxEntries aligns by minimum edit distance with ordinal tie-breaking and zero wrong-tool corruption", () => {
@@ -135,65 +171,86 @@ describe("relax domain: forgiving parsing, edit-distance alignment, monotonic la
 		];
 
 		// Case 1: exact match
-		const exact = alignRelaxEntries(real, parseRelaxList("1. bash, none\n2. read, action\n3. read, full\n4. edit, action").entries);
+		const exact = alignRelaxEntries(
+			real,
+			parseRelaxList("1. bash, NONE\n2. read, exports Foo\n3. read, FULL\n4. edit, updated a.mjs").entries,
+		);
 		expect(exact.editDistance).toBe(0);
 		expect(exact.matched).toBe(4);
-		expect(exact.incomingRules).toEqual({ c1: "none", c2: "action", c4: "action" });
+		expect(exact.counts).toEqual({ none: 1, replace: 2, full: 1 });
+		expect(exact.incomingRules).toEqual({ c1: "NONE", c2: "exports Foo", c4: "updated a.mjs" });
 
-		// Case 2: LLM omits middle call (c2) and keeps ordinal 3 on second read -> aligns to c3, c2 safely stays full
-		const omitted = alignRelaxEntries(real, parseRelaxList("1. bash, none\n3. read, action\n4. edit, full").entries);
+		// Case 2: LLM omits middle call (c2) and keeps ordinal 3 on second read -> aligns to c3, c2 safely stays FULL
+		const omitted = alignRelaxEntries(
+			real,
+			parseRelaxList("1. bash, NONE\n3. read, exports Bar\n4. edit, FULL").entries,
+		);
 		expect(omitted.editDistance).toBe(1);
 		expect(omitted.matched).toBe(3);
 		expect(omitted.unmatchedReal).toBe(1);
-		expect(omitted.incomingRules).toEqual({ c1: "none", c3: "action" });
+		expect(omitted.incomingRules).toEqual({ c1: "NONE", c3: "exports Bar" });
 
 		// Case 3: LLM hallucinates an extra call (`2. grep`) & misnames `edit` as `write` ->
-		// ordinal 3 (`3. read, action`) aligns precisely to index 2 (c3) and never corrupts c4 (edit).
-		const noisy = alignRelaxEntries(real, parseRelaxList("1. bash, none\n2. grep, none\n3. read, action\n4. write, none").entries);
-		expect(noisy.incomingRules).toEqual({ c1: "none", c3: "action" });
+		// ordinal 3 (`3. read, summary`) aligns precisely to index 2 (c3) and never corrupts c4 (edit).
+		const noisy = alignRelaxEntries(
+			real,
+			parseRelaxList("1. bash, NONE\n2. grep, NONE\n3. read, summary for b.mjs\n4. write, NONE").entries,
+		);
+		expect(noisy.incomingRules).toEqual({ c1: "NONE", c3: "summary for b.mjs" });
 		expect(noisy.incomingRules.c4).toBeUndefined();
 		expect(noisy.droppedEntries).toBe(2);
 
-		// Case 4: repeated identical tool calls disambiguated by explicit ordinal (`2. read, none` hits second read)
+		// Case 4: repeated identical tool calls disambiguated by explicit ordinal (`2. read, NONE` hits second read)
 		const repeated = [
 			{ id: "r1", name: "read" },
 			{ id: "r2", name: "read" },
 			{ id: "r3", name: "read" },
 		];
-		const secondOnly = alignRelaxEntries(repeated, parseRelaxList("2. read, none").entries);
+		const secondOnly = alignRelaxEntries(repeated, parseRelaxList("2. read, NONE").entries);
 		expect(secondOnly.editDistance).toBe(2);
-		expect(secondOnly.incomingRules).toEqual({ r2: "none" });
+		expect(secondOnly.incomingRules).toEqual({ r2: "NONE" });
 	});
 
-	test("tightestRelaxLevel and mergeRelaxRules obey monotonic lattice none < action < full", () => {
+	test("tightestRelaxRule and mergeRelaxRules obey monotonic lattice NONE < replacement < FULL with summary refinement", () => {
 		const matrix = [
-			["none", "none", "none"],
-			["none", "action", "none"],
-			["none", "full", "none"],
-			["action", "none", "none"],
-			["action", "action", "action"],
-			["action", "full", "action"],
-			["full", "none", "none"],
-			["full", "action", "action"],
-			["full", "full", "full"],
+			["NONE", "NONE", "NONE"],
+			["NONE", "summary B", "NONE"],
+			["NONE", "FULL", "NONE"],
+			["summary A", "NONE", "NONE"],
+			["summary A", "summary B", "summary B"],
+			["summary A", "FULL", "summary A"],
+			["FULL", "NONE", "NONE"],
+			["FULL", "summary B", "summary B"],
+			["FULL", "FULL", "FULL"],
+			// Lowercase "none"/"full" are replacement strings (rank 1), NOT keywords!
+			["FULL", "none", "none"],
+			["none", "FULL", "none"],
+			["none", "NONE", "NONE"],
 		];
 		for (const [a, b, expected] of matrix) {
-			expect(tightestRelaxLevel(a, b)).toBe(expected);
+			expect(tightestRelaxRule(a, b)).toBe(expected);
 		}
 
-		// Multi-relax history: cannot loosen c1 from none -> action/full, or c2 from action -> full,
-		// while c2 can still tighten from action -> none.
-		const r1 = mergeRelaxRules({}, { c1: "none", c2: "action", c3: "full" });
-		expect(r1).toEqual({ c1: "none", c2: "action" });
-		const r2 = mergeRelaxRules(r1, { c1: "action", c2: "full", c3: "action" });
-		expect(r2).toEqual({ c1: "none", c2: "action", c3: "action" });
-		const r3 = mergeRelaxRules(r2, { c2: "none" });
-		expect(r3).toEqual({ c1: "none", c2: "none", c3: "action" });
+		// Multi-relax history: cannot loosen c1 from NONE -> replace/FULL, or c2 from replace -> FULL,
+		// while c2 can refine its summary text or tighten to NONE.
+		const r1 = mergeRelaxRules({}, { c1: "NONE", c2: "v1 summary", c3: "FULL" });
+		expect(r1).toEqual({ c1: "NONE", c2: "v1 summary" });
+		const r2 = mergeRelaxRules(r1, { c1: "try unhide", c2: "FULL", c3: "c3 note" });
+		expect(r2).toEqual({ c1: "NONE", c2: "v1 summary", c3: "c3 note" });
+		const r3 = mergeRelaxRules(r2, { c2: "v2 tighter summary" });
+		expect(r3).toEqual({ c1: "NONE", c2: "v2 tighter summary", c3: "c3 note" });
+		const r4 = mergeRelaxRules(r3, { c2: "NONE" });
+		expect(r4).toEqual({ c1: "NONE", c2: "NONE", c3: "c3 note" });
 	});
 
-	test("applyRelax is strictly non-destructive, idempotent, drops empty assistants, and replaces action results with Received.", () => {
+	test("applyRelax is strictly non-destructive, idempotent, drops empty assistants, and formats replacements with REPLACED BY RELAX -- prefix", () => {
 		const original = deepFreeze(makeConversation());
-		const rules = { c1: "none", c2: "action", c3: "none", c4: "none" };
+		const rules = {
+			c1: "NONE",
+			c2: "a.mjs defines parse() and validate()",
+			c3: "NONE",
+			c4: "NONE",
+		};
 
 		const view = applyRelax(original, rules);
 
@@ -202,7 +259,7 @@ describe("relax domain: forgiving parsing, edit-distance alignment, monotonic la
 		// 2. c1 (sole toolCall + thinking only, no visible text) -> both assistant turn and toolResult removed completely.
 		expect(view.some((m) => m.role === "toolResult" && m.toolCallId === "c1")).toBe(false);
 		expect(view.some((m) => m.timestamp === 2)).toBe(false);
-		// 3. c2 kept as action (toolCall + thoughtSignature preserved; toolResult replaced with "Received." and details stripped);
+		// 3. c2 kept with custom replacement prefixed by `REPLACED BY RELAX -- `;
 		//    c3 removed from same parallel assistant turn without disturbing c2.
 		const multiAssistant = view.find((m) => m.timestamp === 4);
 		expect(multiAssistant.content.filter((p) => p.type === "toolCall").map((p) => p.id)).toEqual(["c2"]);
@@ -215,19 +272,21 @@ describe("relax domain: forgiving parsing, edit-distance alignment, monotonic la
 			toolName: "read",
 			isError: false,
 			timestamp: 5,
-			content: [{ type: "text", text: RELAX_ACTION_TEXT }],
+			content: [{ type: "text", text: `${RELAX_REPLACE_PREFIX}a.mjs defines parse() and validate()` }],
 		});
+		expect(c2Result.content[0].text).toBe(formatRelaxReplacement("a.mjs defines parse() and validate()"));
 		expect(view.some((m) => m.role === "toolResult" && m.toolCallId === "c3")).toBe(false);
 		// 4. c4 had non-empty assistant text + sole toolCall -> text preserved, toolCall removed, stopReason normalized to "stop".
 		const textAssistant = view.find((m) => m.timestamp === 7);
 		expect(textAssistant.content).toEqual([{ type: "text", text: "Applying fix." }]);
 		expect(textAssistant.stopReason).toBe("stop");
 		expect(view.some((m) => m.role === "toolResult" && m.toolCallId === "c4")).toBe(false);
-		// 5. Idempotence
-		expect(applyRelax(view, rules)).toEqual(view);
+		// 5. Idempotence & reference identity on re-application
+		const again = applyRelax(view, rules);
+		expect(again).toBe(view);
 	});
 
-	test("extractVisibleToolCalls hides already-none calls so subsequent relax aligns cleanly against current visible view", () => {
+	test("extractVisibleToolCalls hides already-NONE calls so subsequent relax aligns cleanly against current visible view", () => {
 		const msgs = [
 			{
 				role: "assistant",
@@ -239,12 +298,12 @@ describe("relax domain: forgiving parsing, edit-distance alignment, monotonic la
 			},
 		];
 		// g1 was hidden by an earlier relax; rx1 is the current in-flight relax call.
-		const visible = extractVisibleToolCalls(msgs, { g1: "none" }, new Set(["rx1"]));
+		const visible = extractVisibleToolCalls(msgs, { g1: "NONE" }, new Set(["rx1"]));
 		expect(visible).toEqual([{ id: "g2", name: "grep" }]);
 
-		// Model writes `1. grep, action` referring to the only visible grep -> hits g2, not hidden g1.
-		const aligned = alignRelaxEntries(visible, parseRelaxList("1. grep, action").entries);
-		expect(aligned.incomingRules).toEqual({ g2: "action" });
+		// Model writes `1. grep, 2 matches in engine.mjs` referring to the only visible grep -> hits g2, not hidden g1.
+		const aligned = alignRelaxEntries(visible, parseRelaxList("1. grep, 2 matches in engine.mjs").entries);
+		expect(aligned.incomingRules).toEqual({ g2: "2 matches in engine.mjs" });
 	});
 });
 
@@ -252,6 +311,9 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 	test("relax tool schema, capability visibility (NATIVE & STEWARD only), and Web workflow card", () => {
 		expect(stewardControlSpecs.relax.parameters.required).toEqual(["ol"]);
 		expect(stewardControlSpecs.relax.parameters.additionalProperties).toBe(false);
+		expect(stewardControlSpecs.relax.description).toContain("NONE");
+		expect(stewardControlSpecs.relax.description).toContain("FULL");
+		expect(stewardControlSpecs.relax.description).toContain(RELAX_REPLACE_PREFIX);
 
 		const hostTools = ["read", "write", "bash", "goal"];
 		expect(projectCapabilities({ stewardMode: "native", hostToolNames: hostTools }).tools).toContain("relax");
@@ -260,11 +322,11 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			expect(projectCapabilities({ stewardMode: inScopeMode, hostToolNames: hostTools }).tools).not.toContain("relax");
 		}
 
-		const card = describeWorkflowCall("relax", { ol: "1. bash, none\n2. read, action" }, "Relaxed 2/2");
+		const card = describeWorkflowCall("relax", { ol: "1. bash, NONE\n2. read, exports Foo" }, "Relaxed 2/2");
 		expect(card).toEqual({
 			kind: "workflow",
 			action: "relax",
-			ol: "1. bash, none\n2. read, action",
+			ol: "1. bash, NONE\n2. read, exports Foo",
 			title: "relax · 2 项",
 			summary: "Relaxed 2/2",
 			result: "Relaxed 2/2",
@@ -329,36 +391,43 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 
 			// 1. Call relax in NATIVE mode: stays native (does not force opt-in) and applies rules to onContext.
 			const first = station.commitRelax(
-				{ ol: "1. bash, action\n2. read, none\n3. read, action\n4. edit, full" },
+				{ ol: "1. bash, listed 12 files\n2. read, NONE\n3. read, b.mjs exports helper()\n4. edit, FULL" },
 				ctx,
 				{ callId: "rx-1" },
 			);
 			expect(first.ok).toBe(true);
 			expect(station.stewardMode()).toBe("native");
-			expect(station.relaxRulesSnapshot()).toEqual({ c1: "action", c2: "none", c3: "action" });
+			expect(station.relaxRulesSnapshot()).toEqual({
+				c1: "listed 12 files",
+				c2: "NONE",
+				c3: "b.mjs exports helper()",
+			});
 
-			// Second relax tries to loosen c2 to full and tightens c1 from action -> none;
-			// visible calls now exclude c2 (already none), so 1=bash(c1), 2=read(c3), 3=edit(c4).
+			// Second relax tries to loosen c3 to FULL and tightens c1 -> NONE, replaces c4 with custom summary;
+			// visible calls exclude c2 (already NONE), so 1=bash(c1), 2=read(c3), 3=edit(c4).
 			const second = station.commitRelax(
-				{ ol: "1. bash, none\n2. read, full\n3. edit, action" },
+				{ ol: "1. bash, NONE\n2. read, FULL\n3. edit, patched a.mjs line 42" },
 				ctx,
 				{ callId: "rx-2" },
 			);
 			expect(second.ok).toBe(true);
-			// Tightest lattice preserved: c1 tightened action->none, c2 stayed none, c3 stayed action, c4 tightened full->action!
 			expect(station.relaxRulesSnapshot()).toEqual({
-				c1: "none",
-				c2: "none",
-				c3: "action",
-				c4: "action",
+				c1: "NONE",
+				c2: "NONE",
+				c3: "b.mjs exports helper()",
+				c4: "patched a.mjs line 42",
 			});
 
 			// Main session onContext reflects tightest rules without touching disk JSONL.
 			const mainView = station.onContext(messages, ctx).messages;
 			expect(readFileSync(sessionFile, "utf8")).toBe(rawDiskBefore);
 			expect(mainView.some((m) => m.role === "toolResult" && (m.toolCallId === "c1" || m.toolCallId === "c2"))).toBe(false);
-			expect(mainView.find((m) => m.role === "toolResult" && m.toolCallId === "c3")?.content[0]?.text).toBe(RELAX_ACTION_TEXT);
-			expect(mainView.find((m) => m.role === "toolResult" && m.toolCallId === "c4")?.content[0]?.text).toBe(RELAX_ACTION_TEXT);
+			expect(mainView.find((m) => m.role === "toolResult" && m.toolCallId === "c3")?.content[0]?.text).toBe(
+				"REPLACED BY RELAX -- b.mjs exports helper()",
+			);
+			expect(mainView.find((m) => m.role === "toolResult" && m.toolCallId === "c4")?.content[0]?.text).toBe(
+				"REPLACED BY RELAX -- patched a.mjs line 42",
+			);
 
 			// 2. Dispatch an independent async worker after relax -> disk prefix pointer inherits relaxRules!
 			const asyncStart = station.beginTodo({ mode: "async", role: "qa", name: "check", task: "verify" }, ctx);
@@ -368,10 +437,10 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			const pointer = capturedPointers[0].pointer;
 			expect(pointer.kind).toBe("disk");
 			expect(pointer.relaxRules).toEqual({
-				c1: "none",
-				c2: "none",
-				c3: "action",
-				c4: "action",
+				c1: "NONE",
+				c2: "NONE",
+				c3: "b.mjs exports helper()",
+				c4: "patched a.mjs line 42",
 			});
 
 			const worker = new WorkerStation({
@@ -386,31 +455,35 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			expect(childView.at(-1)).toBe(childOwn[0]);
 			// Inherited prefix strictly honors parent's relax rules!
 			expect(childView.some((m) => m.role === "toolResult" && (m.toolCallId === "c1" || m.toolCallId === "c2"))).toBe(false);
-			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c3")?.content[0]?.text).toBe(RELAX_ACTION_TEXT);
-			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c4")?.content[0]?.text).toBe(RELAX_ACTION_TEXT);
+			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c3")?.content[0]?.text).toBe(
+				"REPLACED BY RELAX -- b.mjs exports helper()",
+			);
+			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c4")?.content[0]?.text).toBe(
+				"REPLACED BY RELAX -- patched a.mjs line 42",
+			);
 			// Worker cannot call relax
 			expect(worker.commitRelax().ok).toBe(false);
 
 			// 3. Reloading from persisted snapshot restores relax rules faithfully
 			const restored = new StewardStation({ host, restoredState: persistedSnapshot });
 			expect(restored.relaxRulesSnapshot()).toEqual({
-				c1: "none",
-				c2: "none",
-				c3: "action",
-				c4: "action",
+				c1: "NONE",
+				c2: "NONE",
+				c3: "b.mjs exports helper()",
+				c4: "patched a.mjs line 42",
 			});
 
 			// 4. In-scope sync devops rejects relax; after break (out of scope) relax succeeds again
 			const entered = station.beginTodo({ mode: "sync", role: "devops", task: "edit" }, ctx);
 			expect(entered.kind).toBe("sync");
-			expect(station.commitRelax({ ol: "1. read, none" }, ctx).ok).toBe(false);
+			expect(station.commitRelax({ ol: "1. read, NONE" }, ctx).ok).toBe(false);
 			expect(station.commitBreak({ report: "done" }).ok).toBe(true);
-			expect(station.commitRelax({ ol: "1. read, none\n2. edit, none" }, ctx).ok).toBe(true);
+			expect(station.commitRelax({ ol: "1. read, NONE\n2. edit, NONE" }, ctx).ok).toBe(true);
 			expect(station.relaxRulesSnapshot()).toEqual({
-				c1: "none",
-				c2: "none",
-				c3: "none",
-				c4: "none",
+				c1: "NONE",
+				c2: "NONE",
+				c3: "NONE",
+				c4: "NONE",
 			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -453,25 +526,28 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 
 		const res = await relaxTool.execute(
 			"call-rx",
-			{ ol: "1. bash, none\n2. read, action\n3. read, full\n4. edit, full" },
+			{ ol: "1. bash, NONE\n2. read, a.mjs defines Foo, Bar\n3. read, FULL\n4. edit, FULL" },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(res.isError).toBeUndefined();
 		expect(res.details.result.matched).toBe(4);
-		expect(res.details.result.active).toEqual({ none: 1, action: 1 });
+		expect(res.details.result.counts).toEqual({ none: 1, replace: 1, full: 2 });
+		expect(res.details.result.active).toEqual({ none: 1, replace: 1 });
 
 		const projected = engine.station(ctx).onContext(messages, ctx).messages;
 		expect(projected.some((m) => m.role === "toolResult" && m.toolCallId === "c1")).toBe(false);
-		expect(projected.find((m) => m.role === "toolResult" && m.toolCallId === "c2")?.content[0]?.text).toBe(RELAX_ACTION_TEXT);
+		expect(projected.find((m) => m.role === "toolResult" && m.toolCallId === "c2")?.content[0]?.text).toBe(
+			"REPLACED BY RELAX -- a.mjs defines Foo, Bar",
+		);
 
 		// Enter sync scope -> relax rejected; break -> relax allowed again
 		await todoTool.execute("t1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
-		const blocked = await relaxTool.execute("call-rx-2", { ol: "1. read, none" }, undefined, undefined, ctx);
+		const blocked = await relaxTool.execute("call-rx-2", { ol: "1. read, NONE" }, undefined, undefined, ctx);
 		expect(blocked.isError).toBe(true);
 		await breakTool.execute("b1", { report: "done" }, undefined, undefined, ctx);
-		const allowed = await relaxTool.execute("call-rx-3", { ol: "1. read, none" }, undefined, undefined, ctx);
+		const allowed = await relaxTool.execute("call-rx-3", { ol: "1. read, NONE" }, undefined, undefined, ctx);
 		expect(allowed.isError).toBeUndefined();
 
 		// Handoff starts a fresh session without inheriting stale call-id rules.

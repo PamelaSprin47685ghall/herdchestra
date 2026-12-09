@@ -24,6 +24,7 @@ import {
 	isSyncPhase,
 	resetFlight,
 	resumeDispatch,
+	transitionSyncScope,
 } from "../../src/core/domain/flight.mjs";
 import {
 	formatReports,
@@ -186,10 +187,24 @@ describe("flight state machine & stop decisions", () => {
 		expect(inv.state.phase).toBe("investigate");
 		expect(isSyncPhase(inv.state.phase)).toBe(true);
 
-		// Cannot nest sync scope.
+		// Cannot nest sync scope via enterSyncScope, but can atomically transition via transitionSyncScope.
 		expect(enterSyncScope(inv.state, "devops").ok).toBe(false);
+		expect(transitionSyncScope(initial, "devops").ok).toBe(false);
+		expect(transitionSyncScope(inv.state, "bogus").ok).toBe(false);
 
-		const back = exitSyncScope(inv.state);
+		const dev = transitionSyncScope(inv.state, "devops");
+		expect(dev.ok).toBe(true);
+		expect(dev.state.phase).toBe("develop");
+
+		const devNext = transitionSyncScope(dev.state, "devops");
+		expect(devNext.ok).toBe(true);
+		expect(devNext.state.phase).toBe("develop");
+
+		const ver = transitionSyncScope(devNext.state, "qa");
+		expect(ver.ok).toBe(true);
+		expect(ver.state.phase).toBe("verify");
+
+		const back = exitSyncScope(ver.state);
 		expect(back.ok).toBe(true);
 		expect(back.state.phase).toBe("dispatch");
 

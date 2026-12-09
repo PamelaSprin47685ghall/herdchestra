@@ -26,6 +26,11 @@ import {
 } from "../domain/prefix-pointer.mjs";
 import { applyRelax } from "../domain/relax.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
+import {
+	extractAssistantProse,
+	extractWorkerProseList,
+	stripInheritedWorkerPrefix,
+} from "../domain/worker-report.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
@@ -68,6 +73,7 @@ export class WorkerStation {
 		scopeId,
 		workerRole = "qa",
 		prefixPointer = null,
+		birthReceipt = "",
 		parentCapKeys = [],
 		host = {},
 		chinese = "on",
@@ -79,6 +85,7 @@ export class WorkerStation {
 		this._scopeId = scopeId;
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
+		this.birthReceipt = typeof birthReceipt === "string" ? birthReceipt : "";
 		this.host = host;
 		this.chinese = chinese === "off" ? "off" : "on";
 		this.materializePrefix = materializePrefix;
@@ -89,6 +96,7 @@ export class WorkerStation {
 		this.returnNudges = 0;
 		this.delivered = false;
 		this._deliveredReport = null;
+		this._ownAssistantRecords = [];
 		this.aborted = false;
 	}
 
@@ -230,16 +238,29 @@ export class WorkerStation {
 		const report = typeof rawReport === "string" && rawReport.trim() !== ""
 			? rawReport.trim()
 			: "Work completed without a separate report.";
+		const nextIgnored = typeof args === "object" && args !== null && args.next !== undefined && args.next !== null;
 		this.delivered = true;
 		this._deliveredReport = report;
 		this.terminatedTurn = true;
 		return {
 			ok: true,
 			report,
-			result: textResult(`${label} report delivered for ${this._scopeId}.`, {
-				stopLoop: true,
-				result: { delivered: true, scope: this._scopeId, role: this._workerRole, report },
-			}),
+			...(nextIgnored ? { nextIgnored: true } : {}),
+			result: textResult(
+				nextIgnored
+					? `${label} report delivered for ${this._scopeId} (ignored next: async workers cannot switch scopes).`
+					: `${label} report delivered for ${this._scopeId}.`,
+				{
+					stopLoop: true,
+					result: {
+						delivered: true,
+						scope: this._scopeId,
+						role: this._workerRole,
+						report,
+						...(nextIgnored ? { nextIgnored: true } : {}),
+					},
+				},
+			),
 		};
 	}
 
@@ -351,8 +372,52 @@ export class WorkerStation {
 		};
 	}
 
+	recordOwnAssistantMessage(message) {
+		if (!message || message.role !== "assistant") return;
+		const prose = extractAssistantProse(message);
+		if (prose === "") return;
+		const last = this._ownAssistantRecords.at(-1);
+		if (last) {
+			const sameRef = last.message === message;
+			const sameResponseId =
+				typeof message.responseId === "string" &&
+				message.responseId !== "" &&
+				last.responseId === message.responseId;
+			const sameTurnSnapshot =
+				Number.isFinite(message.timestamp) &&
+				last.timestamp === message.timestamp &&
+				last.prose === prose;
+			if (sameRef || sameResponseId || sameTurnSnapshot) return;
+		}
+		this._ownAssistantRecords.push({
+			message,
+			timestamp: Number.isFinite(message.timestamp) ? message.timestamp : null,
+			responseId:
+				typeof message.responseId === "string" && message.responseId !== ""
+					? message.responseId
+					: null,
+			prose,
+		});
+	}
+
+	collectOwnProse(sessionMessages = null, materializePrefixFn = null) {
+		if (Array.isArray(sessionMessages) && sessionMessages.length > 0) {
+			const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
+			const ownMessages = stripInheritedWorkerPrefix(sessionMessages, {
+				parentPrefix,
+				birthReceipt: this.birthReceipt,
+				scopeId: this._scopeId,
+			});
+			if (ownMessages.some((message) => message?.role === "assistant")) {
+				return extractWorkerProseList(ownMessages);
+			}
+		}
+		return Object.freeze(this._ownAssistantRecords.map((record) => record.prose));
+	}
+
 	onAssistantMessage(message) {
 		settleModeGuide(this.projectionState, message);
+		this.recordOwnAssistantMessage(message);
 		return undefined;
 	}
 

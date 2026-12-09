@@ -37,6 +37,23 @@ export function enterSyncScope(state, role) {
 	};
 }
 
+export function transitionSyncScope(state, role) {
+	const current = state ?? createFlightState();
+	if (!isSyncPhase(current.phase)) {
+		return { ok: false, state: current };
+	}
+	const nextPhase = typeof role === "string" && Object.hasOwn(ROLE_SPECS, role)
+		? ROLE_SPECS[role].syncPhase
+		: null;
+	if (!nextPhase) {
+		return { ok: false, state: current };
+	}
+	return {
+		ok: true,
+		state: Object.freeze({ phase: nextPhase, wakePending: false }),
+	};
+}
+
 export function exitSyncScope(state) {
 	const current = state ?? createFlightState();
 	if (!isSyncPhase(current.phase)) {

@@ -131,12 +131,18 @@ class FakeOwnerSession {
 }
 
 describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () => {
-	test("todo tool schema exposes zero LLM model or thinking controls", () => {
+	test("todo and break tool schemas expose zero LLM model or thinking controls", () => {
 		const props = stewardControlSpecs.todo.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
 		expect(stewardControlSpecs.todo.parameters.additionalProperties).toBe(false);
 		expect(Object.keys(props).sort()).toEqual(["mode", "name", "role", "task"]);
+
+		const breakProps = stewardControlSpecs.break.parameters.properties;
+		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
+		expect(Object.keys(breakProps).sort()).toEqual(["next", "report"]);
+		expect(breakProps.next.additionalProperties).toBe(false);
+		expect(Object.keys(breakProps.next.properties).sort()).toEqual(["role", "task"]);
 	});
 
 	test("parseModelSpec handles inherit, smol, provider/model, thinking suffix, and rejects malformed specs", () => {
@@ -468,6 +474,81 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		await controller.enter({ ownerSession, role: "steward", modelSpec: "smol:low" });
 		expect(ownerSession.model).toBe(mini);
 		await controller.enter({ ownerSession, role: "steward", modelSpec: "inherit" });
+		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.thinkingLevel).toBe("high");
+
+		// 7. Chained atomic break({ report, next }) switches models role-to-role while preserving
+		//    the original Steward baseline (opus/high), and restores main model when ready reports
+		//    cause `next` to fall back to outer dispatch without error!
+		expect(herdCmd.handler("model steward smol:low", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model devops smol:minimal", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model qa inherit", ctx).ok).toBe(true);
+
+		// Enter sync steward (mini/low) -> atomic break.next to devops (mini/minimal) -> atomic break.next to qa (inherit -> opus/high)
+		await todoTool.execute("n1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
+		expect(ownerSession.model).toBe(mini);
+		expect(ownerSession.thinkingLevel).toBe("low");
+
+		const jumpDev = await breakTool.execute(
+			"n2",
+			{ report: "recon done", next: { role: "devops", task: "implement" } },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(jumpDev.isError).toBeUndefined();
+		expect(jumpDev.details.result.transitioned).toBe(true);
+		expect(ownerSession.model).toBe(mini);
+		expect(ownerSession.thinkingLevel).toBe("minimal");
+		expect(engine.station(ctx).stewardMode()).toBe("develop");
+
+		const jumpQa = await breakTool.execute(
+			"n3",
+			{ report: "impl done", next: { role: "qa", task: "verify" } },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(jumpQa.isError).toBeUndefined();
+		expect(jumpQa.details.result.transitioned).toBe(true);
+		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.thinkingLevel).toBe("high");
+		expect(engine.station(ctx).stewardMode()).toBe("verify");
+
+		// Switch back to steward (mini/low), inject a ready async report, then call break({ next: devops }):
+		// must skip `next` without error, exit to outer dispatch, inject report, AND restore opus/high!
+		const jumpSteward = await breakTool.execute(
+			"n4",
+			{ report: "qa done", next: { role: "steward", task: "recheck" } },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(jumpSteward.isError).toBeUndefined();
+		expect(ownerSession.model).toBe(mini);
+		expect(ownerSession.thinkingLevel).toBe("low");
+
+		// Exit briefly to register a running async worker, re-enter sync steward, then settle it.
+		await breakTool.execute("n5", { report: "pause" }, undefined, undefined, ctx);
+		expect(ownerSession.model).toBe(opus);
+		const asyncReg = await todoTool.execute("n6", { mode: "async", role: "qa", name: "bg", task: "bg check" }, undefined, undefined, ctx);
+		const bgScope = asyncReg.details.result.scope;
+		await todoTool.execute("n7", { mode: "sync", role: "steward", task: "recon 2" }, undefined, undefined, ctx);
+		expect(ownerSession.model).toBe(mini);
+		expect(ownerSession.thinkingLevel).toBe("low");
+		engine.station(ctx).settleQaResult(bgScope, { report: "BG_REPORT_READY", failed: false });
+
+		const skipped = await breakTool.execute(
+			"n8",
+			{ report: "recon 2 done", next: { role: "devops", task: "should skip" } },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(skipped.isError).toBeUndefined();
+		expect(skipped.details.result.nextSkipped).toBe(true);
+		expect(skipped.content.some((b) => b.text.includes("BG_REPORT_READY"))).toBe(true);
+		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 	});

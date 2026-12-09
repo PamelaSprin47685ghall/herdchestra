@@ -148,12 +148,20 @@ export function describeWorkflowCall(name, args, output) {
 
 	if (name === "break") {
 		const report = typeof spec.report === "string" ? spec.report.trim() : "";
+		const nextSpec = spec.next && typeof spec.next === "object" && !Array.isArray(spec.next) ? spec.next : null;
+		const nextRole =
+			nextSpec && (nextSpec.role === "steward" || nextSpec.role === "qa" || nextSpec.role === "devops")
+				? nextSpec.role
+				: "";
+		const nextTask = nextSpec ? cleanString(nextSpec.task) : "";
 		return {
 			kind: "workflow",
 			action: "break",
 			report,
-			title: "break",
-			summary: firstLine(report) || firstLine(textOutput) || "退出当前作用域",
+			...(nextRole ? { role: nextRole } : {}),
+			...(nextTask ? { task: nextTask } : {}),
+			title: nextRole ? `break → ${nextRole.toUpperCase()}` : "break",
+			summary: firstLine(report) || firstLine(nextTask) || firstLine(textOutput) || "退出当前作用域",
 			result: textOutput,
 		};
 	}

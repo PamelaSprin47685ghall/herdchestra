@@ -35,6 +35,7 @@ import {
 	resetFlight,
 	resumeDispatch,
 	syncRoleForPhase,
+	transitionSyncScope,
 } from "../domain/flight.mjs";
 import {
 	formatReports,
@@ -43,6 +44,7 @@ import {
 	workerBirthReceipt,
 } from "../domain/guidance.mjs";
 import {
+	RELAX_NONE,
 	alignRelaxEntries,
 	applyRelax,
 	extractVisibleToolCalls,
@@ -430,7 +432,78 @@ export class StewardStation {
 				),
 			};
 		}
+
+		// Phase 1 (Compute): validate optional `next` before mutating station state.
+		const hasNext = args?.next !== undefined && args?.next !== null;
+		let nextRole = null;
+		let nextTask = "";
+		if (hasNext) {
+			if (typeof args.next !== "object" || Array.isArray(args.next)) {
+				return {
+					ok: false,
+					result: errorResult(
+						"INVALID_NEXT",
+						"break.next must be an object with role (steward, qa, or devops) and a non-empty task.",
+					),
+				};
+			}
+			nextRole = args.next.role;
+			nextTask = typeof args.next.task === "string" ? args.next.task.trim() : "";
+			if (!isValidRole(nextRole) || nextTask === "") {
+				return {
+					ok: false,
+					result: errorResult(
+						"INVALID_NEXT",
+						"break.next requires role steward, qa, or devops and a non-empty task.",
+					),
+				};
+			}
+		}
+
 		const previousRole = syncRoleForPhase(this.flight.phase);
+		const report = typeof args?.report === "string" ? args.report.trim() : "";
+		const { readyCount } = workCounts(this.ledger);
+
+		// Atomic sibling transition when `next` is supplied and no async reports wait.
+		if (hasNext && readyCount === 0) {
+			const transitioned = transitionSyncScope(this.flight, nextRole);
+			if (!transitioned.ok) {
+				return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
+			}
+			const rawModel = this.modelSpecForRole(nextRole);
+			const parsedModel = parseModelSpec(rawModel);
+			const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
+
+			// Phase 2 (Commit): switch phase atomically without leaving an outer gap.
+			this.flight = transitioned.state;
+			this.optedIn = true;
+			resetModeGuide(this.projectionState);
+			this.persist();
+
+			return {
+				ok: true,
+				previousRole,
+				transitioned: true,
+				role: nextRole,
+				modelSpec: normalizedModel,
+				result: textResult(
+					`Switched directly from sync ${previousRole} to sync ${nextRole} in this same session.\n${SYNC_ENTER_TEXT[nextRole]}`,
+					{
+						result: {
+							mode: "sync",
+							role: nextRole,
+							previousRole,
+							transitioned: true,
+							sameSession: true,
+							model: normalizedModel,
+							task: nextTask,
+							...(report ? { report } : {}),
+						},
+					},
+				),
+			};
+		}
+
 		const exited = exitSyncScope(this.flight);
 		if (!exited.ok) {
 			return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
@@ -438,9 +511,42 @@ export class StewardStation {
 		this.flight = exited.state;
 		resetModeGuide(this.projectionState);
 
-		const report = typeof args?.report === "string" ? args.report.trim() : "";
 		const drained = this.drainReadyReports();
 		this.persist();
+
+		// When `next` was requested while ready async reports waited in `readyQueue`,
+		// refuse the direct jump WITHOUT error: ignore `next`, exit to outer Steward,
+		// and inject the settled reports so the LLM can either reopen immediately or adapt.
+		if (hasNext) {
+			const content = [
+				{
+					type: "text",
+					text: `Scope exited in this same session. Skipped next (${nextRole}) because ready async reports arrived—you are now in outer Steward. Review the reports below, then open the next todo immediately or adapt.`,
+				},
+			];
+			if (drained) content.push({ type: "text", text: drained });
+
+			return {
+				ok: true,
+				previousRole,
+				transitioned: false,
+				nextSkipped: true,
+				result: {
+					content,
+					details: {
+						result: {
+							mode: "dispatch",
+							nextSkipped: true,
+							nextSkippedReason: "READY_REPORTS_PENDING",
+							requestedNext: { role: nextRole, task: nextTask },
+							next: "Review ready reports, then open the next todo or adapt.",
+							...(report ? { report } : {}),
+							...(drained ? { reports: drained } : {}),
+						},
+					},
+				},
+			};
+		}
 
 		const content = [
 			{
@@ -453,6 +559,7 @@ export class StewardStation {
 		return {
 			ok: true,
 			previousRole,
+			transitioned: false,
 			result: {
 				content,
 				details: {
@@ -497,19 +604,19 @@ export class StewardStation {
 		this.persist();
 
 		let activeNone = 0;
-		let activeAction = 0;
-		for (const level of Object.values(this.relaxRules)) {
-			if (level === "none") activeNone += 1;
-			else if (level === "action") activeAction += 1;
+		let activeReplace = 0;
+		for (const rule of Object.values(this.relaxRules)) {
+			if (rule === RELAX_NONE) activeNone += 1;
+			else activeReplace += 1;
 		}
 
 		const summary = [
 			`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} visible tool calls (edit distance ${aligned.editDistance}).`,
-			`Applied from this call: none=${aligned.counts.none}, action=${aligned.counts.action}, full=${aligned.counts.full}` +
+			`Applied from this call: NONE=${aligned.counts.none}, replace=${aligned.counts.replace}, FULL=${aligned.counts.full}` +
 				(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
 				(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +
 				".",
-			`Active restrictions across future context & async sub-sessions: none=${activeNone}, action=${activeAction}.`,
+			`Active restrictions across future context & async sub-sessions: NONE=${activeNone}, replace=${activeReplace}.`,
 		].join("\n");
 
 		return {
@@ -523,7 +630,7 @@ export class StewardStation {
 					editDistance: aligned.editDistance,
 					droppedEntries: aligned.droppedEntries,
 					counts: aligned.counts,
-					active: { none: activeNone, action: activeAction },
+					active: { none: activeNone, replace: activeReplace },
 				},
 			}),
 		};

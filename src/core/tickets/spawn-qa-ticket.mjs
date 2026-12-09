@@ -7,6 +7,28 @@
 // 4. Delivers the settled report back via the injected callback and disposes cleanly.
 
 import { roleSpec } from "../domain/roles.mjs";
+import { composeWorkerReport, extractWorkerProseList } from "../domain/worker-report.mjs";
+
+function readWorkerSessionMessages(session) {
+	const live = session?.agent?.state?.messages;
+	if (Array.isArray(live) && live.some((message) => message?.role === "assistant")) {
+		return live;
+	}
+	try {
+		const branch = session?.sessionManager?.getBranch?.();
+		if (Array.isArray(branch)) {
+			const fromBranch = branch
+				.filter((entry) => entry?.type === "message" && entry.message)
+				.map((entry) => entry.message);
+			if (fromBranch.some((message) => message?.role === "assistant")) {
+				return fromBranch;
+			}
+		}
+	} catch {
+		// Ignore sessionManager read failures during settlement.
+	}
+	return Array.isArray(live) ? live : [];
+}
 
 function breakNudgeFor(role) {
 	return `Use break to exit ${roleSpec(role).label}. Report the result and any unfinished work.`;
@@ -192,19 +214,29 @@ export async function spawnQaTicket(
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted before delivery" };
 		}
 
-		const report = isDelivered()
+		const sessionMessages = readWorkerSessionMessages(session);
+		const prose = typeof workerStation?.collectOwnProse === "function"
+			? workerStation.collectOwnProse(sessionMessages)
+			: extractWorkerProseList(sessionMessages, { birthReceipt, scopeId });
+		const rawReport = isDelivered()
 			? (workerStation?.deliveredReport?.() ?? ports.deliveredReport?.(session) ?? "")
 			: "";
+		const report = composeWorkerReport({ prose, report: rawReport });
 		settle({ report, failed, reason });
-		return { ok: true, scopeId, failed, reason, report };
+		return { ok: true, scopeId, failed, reason, report, prose };
 	} catch (error) {
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted" };
 		}
 		const reason = String(error?.message ?? error);
 		ports.report?.(workerRole, error, { scopeId, phase: "run" });
-		settle({ report: "", failed: true, reason });
-		return { ok: false, scopeId, failed: true, reason };
+		const sessionMessages = session ? readWorkerSessionMessages(session) : [];
+		const prose = typeof workerStation?.collectOwnProse === "function"
+			? workerStation.collectOwnProse(sessionMessages)
+			: extractWorkerProseList(sessionMessages, { birthReceipt, scopeId });
+		const report = composeWorkerReport({ prose, report: "" });
+		settle({ report, failed: true, reason });
+		return { ok: false, scopeId, failed: true, reason, report, prose };
 	} finally {
 		detachAbort?.();
 		if (session) {

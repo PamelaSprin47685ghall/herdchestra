@@ -122,7 +122,7 @@ Ten asynchronous slots are a suggestion, not a cap. Treat the receipt's idle-slo
 
 ### Context relaxation (`relax`)
 
-When outside a scope (after `break` and before the next `todo`), if earlier verbose tool outputs are no longer needed verbatim, consider calling `relax(ol)` with a numbered list of currently visible tool calls (`1. bash, none`, `2. read, action`, `3. edit, full`). `none` hides the call and result; `action` keeps the call and replaces its result with `"Received."`; `full` keeps everything. `relax` never mutates stored history, merges monotonically under the tightest restriction (`none < action < full`), and applies to all future turns and newly forked async sub-sessions.
+When outside a scope (after `break` and before the next `todo`), if earlier verbose tool outputs are no longer needed verbatim, consider calling `relax(ol)` with a single-line-per-entry numbered list of currently visible tool calls split at the first delimiter (`1. bash, NONE`, `2. read, exports verifyToken()`, `3. edit, FULL`). Exact uppercase `NONE` hides the call and result; exact uppercase `FULL` keeps everything verbatim; any other non-empty single-line string keeps the call and replaces its result with `REPLACED BY RELAX -- <text>`. `relax` never mutates stored history, merges monotonically under the restriction lattice (`NONE < replacement text < FULL`), and applies to all future turns and newly forked async sub-sessions.
 
 ### Verification economy
 

@@ -163,6 +163,7 @@ export function createEngine({
 					scopeId,
 					workerRole,
 					prefixPointer,
+					birthReceipt,
 					parentCapKeys,
 					host,
 					chinese: station.features?.chinese ?? "on",

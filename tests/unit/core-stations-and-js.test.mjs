@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createBeat, JS_INTERRUPTED, JS_STEERED, TOOL_INTERRUPT_ABORT_REASON } from "../../src/core/domain/beat.mjs";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
+import {
+	composeWorkerReport,
+	extractAssistantProse,
+	extractWorkerProseList,
+	stripInheritedWorkerPrefix,
+} from "../../src/core/domain/worker-report.mjs";
 import { createEngine } from "../../src/core/engine.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
@@ -101,8 +107,96 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		// Break exits DevOps and immediately delivers the waiting QA report.
 		const brk = station.commitBreak({ report: "DevOps done" });
 		expect(brk.ok).toBe(true);
+		expect(brk.transitioned).toBe(false);
 		expect(brk.result.content.some((b) => b.text.includes("All assertions green"))).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
+	});
+
+	test("break({ report, next }) switches sync scopes atomically when readyQueue is empty, ignores next without error when async reports are ready, and validates malformed next atomically", () => {
+		const station = new StewardStation({
+			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
+		});
+
+		// Enter sync steward while an async QA worker is still running (readyQueue empty).
+		const qa = station.beginTodo({ mode: "async", role: "qa", name: "audit", task: "Check invariants" }, {});
+		expect(qa.kind).toBe("async");
+		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Recon" }, {}).kind).toBe("sync");
+		expect(station.stewardMode()).toBe("investigate");
+
+		// Malformed `next` fails cleanly WITHOUT exiting the active sync scope.
+		for (const badNext of [
+			"devops",
+			[],
+			{ role: "bogus", task: "x" },
+			{ role: "devops", task: "   " },
+			{ role: "devops" },
+		]) {
+			const bad = station.commitBreak({ report: "half", next: badNext });
+			expect(bad.ok).toBe(false);
+			expect(bad.result.isError).toBe(true);
+			expect(bad.result.details.code).toBe("INVALID_NEXT");
+			expect(station.stewardMode()).toBe("investigate");
+		}
+
+		// Atomic switch: sync steward -> sync devops (async QA still running, readyQueue empty).
+		const toDev = station.commitBreak({
+			report: "Anchors locked",
+			next: { role: "devops", task: "Implement slice 1" },
+		});
+		expect(toDev.ok).toBe(true);
+		expect(toDev.result.isError).toBeUndefined();
+		expect(toDev.transitioned).toBe(true);
+		expect(toDev.previousRole).toBe("steward");
+		expect(toDev.role).toBe("devops");
+		expect(toDev.result.details.result).toMatchObject({
+			mode: "sync",
+			role: "devops",
+			previousRole: "steward",
+			transitioned: true,
+			sameSession: true,
+			task: "Implement slice 1",
+			report: "Anchors locked",
+		});
+		expect(station.stewardMode()).toBe("develop");
+
+		// Same-role atomic switch: sync devops slice 1 -> sync devops slice 2.
+		const toDev2 = station.commitBreak({
+			report: "Slice 1 done",
+			next: { role: "devops", task: "Implement slice 2" },
+		});
+		expect(toDev2.ok).toBe(true);
+		expect(toDev2.transitioned).toBe(true);
+		expect(toDev2.role).toBe("devops");
+		expect(station.stewardMode()).toBe("develop");
+
+		// Now async QA finishes while sync devops is active -> enters readyQueue.
+		expect(station.settleQaResult(qa.scopeId, { report: "Found edge bug in parser", failed: false }).ok).toBe(true);
+
+		// Calling break({ report, next }) while readyQueue is non-empty MUST NOT error:
+		// ignores `next`, exits to outer Steward (`dispatch`), and injects ready reports!
+		const fallback = station.commitBreak({
+			report: "Slice 2 done",
+			next: { role: "qa", task: "Run verification" },
+		});
+		expect(fallback.ok).toBe(true);
+		expect(fallback.result.isError).toBeUndefined();
+		expect(fallback.transitioned).toBe(false);
+		expect(fallback.nextSkipped).toBe(true);
+		expect(station.stewardMode()).toBe("dispatch");
+		expect(fallback.result.content.some((b) => b.text.includes("Found edge bug in parser"))).toBe(true);
+		expect(fallback.result.details.result).toMatchObject({
+			mode: "dispatch",
+			nextSkipped: true,
+			nextSkippedReason: "READY_REPORTS_PENDING",
+			requestedNext: { role: "qa", task: "Run verification" },
+			report: "Slice 2 done",
+		});
+		expect(fallback.result.details.result.reports).toContain("Found edge bug in parser");
+
+		// LLM can immediately open the next scope right afterward if it chooses to!
+		const reopened = station.beginTodo({ mode: "sync", role: "qa", task: "Run verification" }, {});
+		expect(reopened.kind).toBe("sync");
+		expect(station.stewardMode()).toBe("verify");
 	});
 
 	test("captures pending prefixes on same-turn todo(async) + goal(complete) park to prevent deadlock", () => {
@@ -209,9 +303,11 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ report: "Tests authored" });
+		const brk = worker.commitBreak({ report: "Tests authored", next: { role: "devops", task: "ignored" } });
 		expect(brk.ok).toBe(true);
+		expect(brk.nextIgnored).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
+		expect(brk.result.details.result.nextIgnored).toBe(true);
 		expect(worker.commitBreak({ report: "Again" }).ok).toBe(false);
 	});
 
@@ -305,6 +401,213 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(delivered[0].res.failed).toBe(true);
 		expect(delivered[0].res.reason).toContain("Provider 429 rate limited");
 		expect(disposed).toBe(true);
+	});
+
+	test("worker-report + spawnQaTicket include all worker-authored prose alongside break report while strictly excluding inherited parent prose", async () => {
+		const parentPrefix = [
+			{ role: "user", content: [{ type: "text", text: "Parent prompt" }], timestamp: 1 },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "parent thinking" },
+					{ type: "text", text: "PARENT-PROSE-MUST-NEVER-LEAK" },
+				],
+				stopReason: "stop",
+				timestamp: 2,
+			},
+		];
+		const birthReceipt = "You are now in the scope qa-prose,\nYou are QA...";
+
+		// Pure domain checks: thinking/toolCalls/error turns excluded, parent prefix stripped by both prefix match and birth anchor (even with prepended system-reminder).
+		expect(
+			extractAssistantProse({
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "hidden thought" },
+					{ type: "text", text: "First finding." },
+					{ type: "toolCall", id: "tc1", name: "read", arguments: {} },
+					{ type: "text", text: "Second finding." },
+				],
+				stopReason: "toolUse",
+			}),
+		).toBe("First finding.\n\nSecond finding.");
+		expect(
+			extractAssistantProse({
+				role: "assistant",
+				content: [{ type: "text", text: "error garbage" }],
+				stopReason: "error",
+			}),
+		).toBe("");
+
+		const mixedWithReminder = [
+			{ role: "assistant", content: [{ type: "text", text: "UNMATCHED-PARENT-PROSE" }], timestamp: 9 },
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "<system-reminder>Today: 2026-12-09</system-reminder>" },
+					{ type: "text", text: birthReceipt },
+				],
+				timestamp: 10,
+			},
+			{ role: "assistant", content: [{ type: "text", text: "Worker turn 1 prose" }], timestamp: 11 },
+			{ role: "assistant", content: [{ type: "text", text: "Worker turn 2 prose" }], timestamp: 12 },
+		];
+		expect(stripInheritedWorkerPrefix(mixedWithReminder, { parentPrefix, birthReceipt, scopeId: "qa-prose" })).toHaveLength(2);
+		expect(extractWorkerProseList(mixedWithReminder, { parentPrefix, birthReceipt, scopeId: "qa-prose" })).toEqual([
+			"Worker turn 1 prose",
+			"Worker turn 2 prose",
+		]);
+
+		// Composition cases: empty prose, identical single prose deduplicated, report+prose, prose-only on failure.
+		expect(composeWorkerReport({ prose: [], report: "Only report" })).toBe("Only report");
+		expect(composeWorkerReport({ prose: ["Exact same"], report: "Exact same" })).toBe("Exact same");
+		expect(composeWorkerReport({ prose: ["Turn 1", "Turn 2"], report: "Final summary" })).toBe(
+			"Report:\nFinal summary\n\nProse:\nTurn 1\n\nTurn 2",
+		);
+		expect(composeWorkerReport({ prose: ["Partial finding"], report: "" })).toBe("Prose:\nPartial finding");
+
+		// WorkerStation deduplicates when both assistant_message and message_end fire for the same turn.
+		const pointer = createMemoryPointer({ messages: parentPrefix });
+		const ws = new WorkerStation({
+			scopeId: "qa-prose",
+			prefixPointer: pointer,
+			birthReceipt,
+			materializePrefix: (p) => p.messages,
+		});
+		const turn1Msg = {
+			role: "assistant",
+			responseId: "resp-1",
+			timestamp: 100,
+			content: [{ type: "text", text: "Deduped turn 1" }],
+			stopReason: "toolUse",
+		};
+		ws.onAssistantMessage(turn1Msg);
+		ws.onMessageEnd({ message: { ...turn1Msg } });
+		ws.onAssistantMessage({
+			role: "assistant",
+			responseId: "resp-2",
+			timestamp: 101,
+			content: [{ type: "text", text: "Turn 2" }],
+			stopReason: "stop",
+		});
+		expect(ws.collectOwnProse()).toEqual(["Deduped turn 1", "Turn 2"]);
+
+		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + break({ report }).
+		const delivered = [];
+		const workerStation = new WorkerStation({
+			scopeId: "qa-prose",
+			prefixPointer: pointer,
+			birthReceipt,
+			materializePrefix: (p) => p.messages,
+		});
+		const outcome = await spawnQaTicket(
+			{
+				scopeId: "qa-prose",
+				task: "Audit parser",
+				birthReceipt,
+				prefixReady: Promise.resolve(pointer),
+			},
+			{
+				createSubSession: async () => {
+					const session = {
+						agent: {
+							state: {
+								stopReason: "stop",
+								messages: [...parentPrefix],
+							},
+						},
+						prompt: async (text) => {
+							session.agent.state.messages.push(
+								{ role: "user", content: [{ type: "text", text }], timestamp: 20 },
+								{
+									role: "assistant",
+									content: [
+										{ type: "thinking", thinking: "worker internal reasoning" },
+										{ type: "text", text: "Inspected src/parser.mjs: found EOF bug." },
+										{ type: "toolCall", id: "w1", name: "read", arguments: { path: "src/parser.mjs" } },
+									],
+									stopReason: "toolUse",
+									timestamp: 21,
+								},
+								{ role: "toolResult", toolCallId: "w1", content: [{ type: "text", text: "file body" }], timestamp: 22 },
+								{
+									role: "assistant",
+									content: [
+										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
+										{ type: "toolCall", id: "w2", name: "break", arguments: { report: "RED test in tests/parser.test.mjs" } },
+									],
+									stopReason: "toolUse",
+									timestamp: 23,
+								},
+							);
+							workerStation.commitBreak({ report: "RED test in tests/parser.test.mjs" });
+						},
+					};
+					return { ok: true, workerStation, session };
+				},
+				deliverReport: (id, res) => delivered.push({ id, res }),
+				disposeSubSession: async () => {},
+			},
+		);
+
+		expect(outcome.failed).toBe(false);
+		expect(outcome.prose).toEqual([
+			"Inspected src/parser.mjs: found EOF bug.",
+			"Wrote adversarial RED test reproducing EOF panic.",
+		]);
+		expect(delivered).toHaveLength(1);
+		const parentReceived = delivered[0].res.report;
+		expect(parentReceived).toBe(
+			"Report:\nRED test in tests/parser.test.mjs\n\nProse:\nInspected src/parser.mjs: found EOF bug.\n\nWrote adversarial RED test reproducing EOF panic.",
+		);
+		expect(parentReceived).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
+		expect(parentReceived).not.toContain("worker internal reasoning");
+
+		// Worker that stops without calling break still delivers its own prose to the parent!
+		const failedDelivered = [];
+		const failedWorker = new WorkerStation({
+			scopeId: "qa-partial",
+			prefixPointer: pointer,
+			birthReceipt: "You are now in the scope qa-partial,\nYou are QA...",
+			materializePrefix: (p) => p.messages,
+		});
+		const failedOutcome = await spawnQaTicket(
+			{
+				scopeId: "qa-partial",
+				task: "Partial",
+				birthReceipt: "You are now in the scope qa-partial,\nYou are QA...",
+				prefixReady: Promise.resolve(pointer),
+			},
+			{
+				createSubSession: async () => {
+					const session = {
+						agent: {
+							state: {
+								stopReason: "stop",
+								messages: [...parentPrefix],
+							},
+						},
+						prompt: async (text) => {
+							session.agent.state.messages.push({ role: "user", content: [{ type: "text", text }], timestamp: 30 });
+							if (text.startsWith("You are now in the scope")) {
+								session.agent.state.messages.push({
+									role: "assistant",
+									content: [{ type: "text", text: "Partial diagnosis before stalling." }],
+									stopReason: "stop",
+									timestamp: 31,
+								});
+							}
+						},
+					};
+					return { ok: true, workerStation: failedWorker, session };
+				},
+				deliverReport: (id, res) => failedDelivered.push({ id, res }),
+				disposeSubSession: async () => {},
+			},
+		);
+		expect(failedOutcome.failed).toBe(true);
+		expect(failedDelivered[0].res.report).toBe("Prose:\nPartial diagnosis before stalling.");
+		expect(failedDelivered[0].res.report).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
 	});
 
 	test("js tool runs scripts, rejects MIXED_RETURN_TOOL_CALLS, and distinguishes steer vs hard abort", async () => {

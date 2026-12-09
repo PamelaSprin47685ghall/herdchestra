@@ -1,36 +1,30 @@
 // Pure synchronous context-relaxation domain module (zero I/O, zero mutation).
 //
-// Lets the model declare per-tool-call retention levels (`none` | `action` | `full`)
-// via a forgiving numbered list `ol`. Entries are aligned against the real visible
-// tool-call sequence using minimum edit distance (with ordinal proximity tie-breaking)
-// and merged monotonically under the tightest-restriction lattice:
-//   none (0) < action (1) < full (2).
+// Lets the model declare per-tool-call retention rules via a single-line-per-entry
+// numbered list `ol`. Each entry splits at its first delimiter into `<tool>` and
+// `<value>`:
+//   - `NONE` (exact uppercase): hide both the tool call and its tool result
+//   - `FULL` (exact uppercase): keep both the tool call and its tool result verbatim
+//   - any other non-empty single-line string: keep the tool call and replace its
+//     tool result text with `REPLACED BY RELAX -- <value>`
+//
+// Entries align against the real visible tool-call sequence via minimum edit
+// distance (with ordinal proximity tie-breaking) and merge monotonically under
+// the restriction lattice:
+//   NONE (0) < replacement string (1) < FULL (2)
+// where a newer replacement string refines an earlier replacement string without
+// ever restoring dropped raw output, and `NONE` never un-hides.
 
 import { withoutParkedGoal } from "./transcript.mjs";
 
-export const RELAX_ACTION_TEXT = "Received.";
-
-export const RELAX_LEVEL_RANK = Object.freeze({
-	none: 0,
-	action: 1,
-	full: 2,
-});
-
-export const RELAX_LEVELS = Object.freeze(Object.keys(RELAX_LEVEL_RANK));
-
-const RELAX_RANK_TO_LEVEL = Object.freeze(["none", "action", "full"]);
-
-// Separators tried in order when splitting `<tool> <sep> <level> [optional note]`.
-const LINE_SPLITTERS = Object.freeze([
-	/\s*(?:=>|->|→)\s*/,
-	/\s*[,，|]\s*/,
-	/\s*[:：]\s*/,
-	/\s+[—–-]\s+/,
-]);
+export const RELAX_NONE = "NONE";
+export const RELAX_FULL = "FULL";
+export const RELAX_REPLACE_PREFIX = "REPLACED BY RELAX -- ";
 
 const LEADING_INDEX_RE = /^\s*(?:(?:#|\[)?(\d+)\s*[.):、\]]\s*|[-*•]\s+)/;
 const CODE_FENCE_RE = /^```/;
 const COMMENT_LINE_RE = /^(?:\/\/|#\s)/;
+const FIRST_SEPARATOR_RE = /\s*(?:=>|->|→|[,，|]|：|:(?=\s))\s*|\s+[—–-]\s+/;
 
 function cleanToolName(raw) {
 	if (typeof raw !== "string") return "";
@@ -43,29 +37,55 @@ function cleanToolName(raw) {
 		.toLowerCase();
 }
 
-export function normalizeRelaxLevel(raw) {
-	if (typeof raw !== "string") return null;
-	const token = raw
-		.trim()
-		.replace(/^[`"'([{<]+|[`"'.,;!?)\]}>]+$/g, "")
-		.toLowerCase();
-	return Object.hasOwn(RELAX_LEVEL_RANK, token) ? token : null;
+export function formatRelaxReplacement(text) {
+	return `${RELAX_REPLACE_PREFIX}${text}`;
 }
 
-export function tightestRelaxLevel(left, right) {
-	const a = normalizeRelaxLevel(left) ?? "full";
-	const b = normalizeRelaxLevel(right) ?? "full";
-	return RELAX_RANK_TO_LEVEL[Math.min(RELAX_LEVEL_RANK[a], RELAX_LEVEL_RANK[b])];
+/**
+ * Normalize one single-line relax rule:
+ * - `"NONE"` (exact uppercase) -> `"NONE"`
+ * - `"FULL"` (exact uppercase) -> `"FULL"`
+ * - any other non-empty single-line string -> trimmed verbatim replacement text
+ * - empty, multiline, or non-string -> `null`
+ */
+export function normalizeRelaxRule(raw) {
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim();
+	if (trimmed === "" || /[\r\n]/.test(trimmed)) return null;
+	return trimmed;
+}
+
+export function relaxRuleRank(rule) {
+	const normalized = normalizeRelaxRule(rule);
+	if (normalized === RELAX_NONE) return 0;
+	if (normalized === null || normalized === RELAX_FULL) return 2;
+	return 1;
+}
+
+/**
+ * Combine an existing rule and an incoming rule under the monotonic restriction
+ * lattice `NONE (0) < replacement string (1) < FULL (2)`.
+ * When both are replacement strings (rank 1), the newer incoming string refines
+ * the earlier summary without ever restoring dropped raw output.
+ */
+export function tightestRelaxRule(existing, incoming) {
+	const left = normalizeRelaxRule(existing) ?? RELAX_FULL;
+	const right = normalizeRelaxRule(incoming) ?? RELAX_FULL;
+	const leftRank = relaxRuleRank(left);
+	const rightRank = relaxRuleRank(right);
+	if (leftRank < rightRank) return left;
+	if (rightRank < leftRank) return right;
+	return right;
 }
 
 export function normalizeRelaxRules(raw) {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return Object.freeze({});
 	const out = {};
-	for (const [callId, rawLevel] of Object.entries(raw)) {
+	for (const [callId, rawRule] of Object.entries(raw)) {
 		if (typeof callId !== "string" || callId === "") continue;
-		const level = normalizeRelaxLevel(rawLevel);
-		if (level === "none" || level === "action") {
-			out[callId] = level;
+		const rule = normalizeRelaxRule(rawRule);
+		if (rule !== null && rule !== RELAX_FULL) {
+			out[callId] = rule;
 		}
 	}
 	return Object.freeze(out);
@@ -75,54 +95,50 @@ export function mergeRelaxRules(existing, incoming) {
 	const base = normalizeRelaxRules(existing);
 	const delta = normalizeRelaxRules(incoming);
 	const merged = { ...base };
-	for (const [callId, nextLevel] of Object.entries(delta)) {
-		const tightest = tightestRelaxLevel(merged[callId], nextLevel);
-		if (tightest === "none" || tightest === "action") {
+	for (const [callId, nextRule] of Object.entries(delta)) {
+		const tightest = tightestRelaxRule(merged[callId], nextRule);
+		if (tightest !== RELAX_FULL) {
 			merged[callId] = tightest;
 		}
 	}
 	return Object.freeze(merged);
 }
 
+function makeParsedEntry(rawTool, rawValue) {
+	const tool = cleanToolName(rawTool);
+	const rule = normalizeRelaxRule(rawValue);
+	if (!tool || rule === null) return null;
+	return { tool, rawTool: rawTool.trim(), rule };
+}
+
 function parseEntryBody(body) {
-	// 1. Try explicit delimiters first: `<tool>, <level> [optional trailing note]`.
-	for (const sep of LINE_SPLITTERS) {
-		const match = sep.exec(body);
-		if (!match) continue;
-		const left = body.slice(0, match.index);
-		const right = body.slice(match.index + match[0].length).trim();
-		if (!right) continue;
-		const firstWord = right.split(/[\s,，;；(\[]/, 1)[0] ?? "";
-		const level = normalizeRelaxLevel(firstWord);
-		const tool = cleanToolName(left);
-		if (tool && level) return { tool, rawTool: left.trim(), level };
-	}
-
-	// 1b. Handle colon-containing tool names such as `server:tool: action`.
-	const lastColon = Math.max(body.lastIndexOf(":"), body.lastIndexOf("："));
-	if (lastColon > 0) {
-		const left = body.slice(0, lastColon);
-		const right = body.slice(lastColon + 1).trim();
-		const firstWord = right.split(/[\s,，;；(\[]/, 1)[0] ?? "";
-		const level = normalizeRelaxLevel(firstWord);
-		const tool = cleanToolName(left);
-		if (tool && level) return { tool, rawTool: left.trim(), level };
-	}
-
-	// 2. Fallback to whitespace-separated tokens: `<tool> <level> [optional note]`.
-	const tokens = body.split(/\s+/).filter(Boolean);
-	if (tokens.length >= 2) {
-		// Prefer the second token if it is a valid level (e.g. `bash none (noisy)`),
-		// otherwise check the final token (e.g. `bash none`).
-		const secondLevel = normalizeRelaxLevel(tokens[1]);
-		if (secondLevel) {
-			const tool = cleanToolName(tokens[0]);
-			if (tool) return { tool, rawTool: tokens[0], level: secondLevel };
+	// 1. Split at the first delimiter; everything after it (single line) is verbatim.
+	const sepMatch = FIRST_SEPARATOR_RE.exec(body);
+	if (sepMatch) {
+		const rawLeft = body.slice(0, sepMatch.index).trim();
+		const rawRight = body.slice(sepMatch.index + sepMatch[0].length).trim();
+		if (rawLeft !== "" && !/\s/.test(rawLeft) && rawRight !== "") {
+			return makeParsedEntry(rawLeft, rawRight);
 		}
-		const lastLevel = normalizeRelaxLevel(tokens[tokens.length - 1]);
-		if (lastLevel && tokens.length === 2) {
-			const tool = cleanToolName(tokens[0]);
-			if (tool) return { tool, rawTool: tokens[0], level: lastLevel };
+		return null;
+	}
+
+	// 2. Whitespace-free token with ASCII colon(s), e.g. `read:NONE` or `server:tool:ok`.
+	if (!/\s/.test(body)) {
+		const lastColon = body.lastIndexOf(":");
+		if (lastColon > 0) {
+			return makeParsedEntry(body.slice(0, lastColon), body.slice(lastColon + 1));
+		}
+		return null;
+	}
+
+	// 3. Space-separated explicit keyword (`5. edit() FULL`, `bash NONE`).
+	const wsMatch = /\s+/.exec(body);
+	if (wsMatch) {
+		const rawLeft = body.slice(0, wsMatch.index).trim();
+		const rawRight = body.slice(wsMatch.index + wsMatch[0].length).trim();
+		if (rawRight === RELAX_NONE || rawRight === RELAX_FULL) {
+			return makeParsedEntry(rawLeft, rawRight);
 		}
 	}
 
@@ -130,11 +146,11 @@ function parseEntryBody(body) {
 }
 
 /**
- * Forgivingly parse an LLM-provided numbered tool retention list (`ol`).
+ * Parse a single-line-per-entry numbered tool retention list (`ol`).
  * Expected canonical form:
- *   1. bash, none
- *   2. read, action
- *   3. edit, full
+ *   1. bash, NONE
+ *   2. read, exports verifyToken(jwt) and throws AuthError
+ *   3. edit, FULL
  */
 export function parseRelaxList(ol) {
 	if (typeof ol !== "string" || ol.trim() === "") {
@@ -142,7 +158,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"Provide a non-empty numbered list in `ol`, e.g.:\n1. bash, none\n2. read, action\n3. edit, full",
+				"Provide a non-empty single-line-per-entry numbered list in `ol`, e.g.:\n1. bash, NONE\n2. read, exports verifyToken()\n3. edit, FULL",
 		};
 	}
 
@@ -177,7 +193,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"No valid `<index>. <tool>, <none|action|full>` entries found in `ol`. Example:\n1. bash, none\n2. read, action",
+				"No valid single-line `<index>. <tool>, <NONE|FULL|replacement text>` entries found in `ol`. Example:\n1. bash, NONE\n2. read, summary of file",
 		};
 	}
 
@@ -191,7 +207,7 @@ export function parseRelaxList(ol) {
 /**
  * Extract the ordered list of real tool calls currently visible to the model
  * (excluding parked Goal calls, current in-flight call IDs, and calls already
- * hidden with `none` by earlier `relax` invocations).
+ * hidden with `NONE` by earlier `relax` invocations).
  */
 export function extractVisibleToolCalls(messages, existingRules = {}, excludeCallIds = []) {
 	const rules = normalizeRelaxRules(existingRules);
@@ -212,7 +228,7 @@ export function extractVisibleToolCalls(messages, existingRules = {}, excludeCal
 			const id = typeof part.id === "string" ? part.id : "";
 			const name = cleanToolName(part.name);
 			if (!id || !name || seen.has(id) || excluded.has(id)) continue;
-			if (rules[id] === "none") continue;
+			if (rules[id] === RELAX_NONE) continue;
 			seen.add(id);
 			calls.push(Object.freeze({ id, name }));
 		}
@@ -226,7 +242,7 @@ const OP_SKIP_INPUT = 2;
 const OP_MATCH = 3;
 
 /**
- * Align parsed `(tool, level)` entries onto real visible `(id, name)` tool calls
+ * Align parsed `(tool, rule)` entries onto real visible `(id, name)` tool calls
  * by minimum edit distance (indel cost = 1, exact tool-name match cost = 0, no
  * mismatched-tool substitution so a misnamed entry never corrupts another tool).
  * Ties of equal edit distance are broken by ordinal/index proximity so repeated
@@ -245,7 +261,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 			unmatchedReal: m,
 			droppedEntries: n,
 			editDistance: m + n,
-			counts: Object.freeze({ none: 0, action: 0, full: 0 }),
+			counts: Object.freeze({ none: 0, replace: 0, full: 0 }),
 		};
 	}
 
@@ -271,7 +287,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 		const prevRow = (i - 1) * cols;
 		for (let j = 1; j <= n; j += 1) {
 			const input = inputs[j - 1];
-			// Candidate 1: skip real call (keep full safely).
+			// Candidate 1: skip real call (keep FULL safely).
 			let bestEdit = edit[prevRow + j] + 1;
 			let bestTie = tie[prevRow + j];
 			let bestOp = OP_SKIP_REAL;
@@ -305,7 +321,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 
 	// Backtrack optimal alignment.
 	const incoming = {};
-	const counts = { none: 0, action: 0, full: 0 };
+	const counts = { none: 0, replace: 0, full: 0 };
 	let matched = 0;
 	let i = m;
 	let j = n;
@@ -313,11 +329,13 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 		const step = op[i * cols + j];
 		if (step === OP_MATCH) {
 			const call = reals[i - 1];
-			const level = inputs[j - 1].level;
+			const rule = normalizeRelaxRule(inputs[j - 1].rule) ?? RELAX_FULL;
 			matched += 1;
-			counts[level] += 1;
-			if (level === "none" || level === "action") {
-				incoming[call.id] = tightestRelaxLevel(incoming[call.id], level);
+			if (rule === RELAX_NONE) counts.none += 1;
+			else if (rule === RELAX_FULL) counts.full += 1;
+			else counts.replace += 1;
+			if (rule !== RELAX_FULL) {
+				incoming[call.id] = tightestRelaxRule(incoming[call.id], rule);
 			}
 			i -= 1;
 			j -= 1;
@@ -346,22 +364,23 @@ function hasVisibleAssistantContent(blocks) {
 	return false;
 }
 
-function isAlreadyActionResult(message) {
+function isAlreadyReplacedResult(message, formattedText) {
 	return (
 		message?.details === undefined &&
 		Array.isArray(message?.content) &&
 		message.content.length === 1 &&
 		message.content[0]?.type === "text" &&
-		message.content[0]?.text === RELAX_ACTION_TEXT
+		message.content[0]?.text === formattedText
 	);
 }
 
 /**
  * Non-destructively transform a message list according to `relaxRules`:
- * - `none`: remove both the toolCall block and its toolResult message (and drop
+ * - `NONE`: remove both the toolCall block and its toolResult message (and drop
  *   any assistant message left with no visible text or remaining tool calls).
- * - `action`: keep the toolCall, replace the toolResult content with "Received.".
- * - `full` / absent: preserve original object reference untouched (KV cache friendly).
+ * - any other non-empty single-line string: keep the toolCall and replace the
+ *   toolResult content with `REPLACED BY RELAX -- <string>` (stripping `details`).
+ * - `FULL` / absent: preserve original object reference untouched (KV cache friendly).
  */
 export function applyRelax(messages, relaxRules) {
 	const list = Array.isArray(messages) ? messages : [];
@@ -375,20 +394,21 @@ export function applyRelax(messages, relaxRules) {
 	for (const message of list) {
 		if (message?.role === "toolResult") {
 			const id = typeof message.toolCallId === "string" ? message.toolCallId : "";
-			const level = id ? rules[id] : undefined;
-			if (level === "none") {
+			const rule = id ? rules[id] : undefined;
+			if (rule === RELAX_NONE) {
 				changed = true;
 				continue;
 			}
-			if (level === "action") {
-				if (isAlreadyActionResult(message)) {
+			if (typeof rule === "string") {
+				const formatted = formatRelaxReplacement(rule);
+				if (isAlreadyReplacedResult(message, formatted)) {
 					out.push(message);
 				} else {
 					changed = true;
 					const { details: _omitted, ...rest } = message;
 					out.push({
 						...rest,
-						content: [{ type: "text", text: RELAX_ACTION_TEXT }],
+						content: [{ type: "text", text: formatted }],
 					});
 				}
 				continue;
@@ -399,7 +419,7 @@ export function applyRelax(messages, relaxRules) {
 
 		if (message?.role === "assistant" && Array.isArray(message.content)) {
 			const blocks = message.content.filter(
-				(part) => !(part?.type === "toolCall" && typeof part.id === "string" && rules[part.id] === "none"),
+				(part) => !(part?.type === "toolCall" && typeof part.id === "string" && rules[part.id] === RELAX_NONE),
 			);
 			if (blocks.length === message.content.length) {
 				out.push(message);

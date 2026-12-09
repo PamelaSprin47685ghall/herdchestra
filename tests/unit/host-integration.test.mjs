@@ -365,18 +365,37 @@ describe("activate(pi) end-to-end host integration", () => {
 				subSession.sessionManager.appendMessage(userMsg);
 				subSession.agent.state.messages.push(userMsg);
 
-				// Record QA assistant usage so tree status Σ aggregates it.
+				// Child produces multi-turn prose + thinking before calling break.
+				const childAssistant1 = {
+					role: "assistant",
+					stopReason: "toolUse",
+					timestamp: 201,
+					content: [
+						{ type: "thinking", thinking: "CHILD-THINKING-HIDDEN" },
+						{ type: "text", text: "CHILD-PROSE-TURN-1: checked boundary invariants." },
+					],
+				};
+				const childAssistant2 = {
+					role: "assistant",
+					stopReason: "stop",
+					timestamp: 202,
+					content: [{ type: "text", text: "CHILD-PROSE-TURN-2: all edge cases verified." }],
+					usage: { input: 500, cacheRead: 400, output: 100, cost: 0.05 },
+				};
+				subSession.sessionManager.appendMessage(childAssistant1);
+				subSession.agent.state.messages.push(childAssistant1);
+
+				// Record QA assistant usage before persisting turn 2 (matching omp's real
+				// message_end -> appendMessage order so status Σ does not double-count).
 				await host.fire(
 					"message_end",
 					{
-						message: {
-							role: "assistant",
-							stopReason: "stop",
-							usage: { input: 500, cacheRead: 400, output: 100, cost: 0.05 },
-						},
+						message: childAssistant2,
 					},
 					subCtx,
 				);
+				subSession.sessionManager.appendMessage(childAssistant2);
+				subSession.agent.state.messages.push(childAssistant2);
 
 				// QA completes by calling break with its report.
 				const breakTool = host.tools.get("break");
@@ -387,10 +406,18 @@ describe("activate(pi) end-to-end host integration", () => {
 		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
 
-		// Seed parent conversation on disk.
+		// Seed parent conversation on disk (including parent assistant prose that must NEVER appear in QA's report!).
 		const parentSeed = { role: "user", content: [{ type: "text", text: "PARENT-UNIQUE-SECRET-HISTORY" }], timestamp: 1 };
+		const parentAssistant = {
+			role: "assistant",
+			stopReason: "stop",
+			timestamp: 2,
+			content: [{ type: "text", text: "PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK" }],
+		};
 		host.rootSession.sessionManager.appendMessage(parentSeed);
 		host.rootSession.agent.state.messages.push(parentSeed);
+		host.rootSession.sessionManager.appendMessage(parentAssistant);
+		host.rootSession.agent.state.messages.push(parentAssistant);
 
 		// Engage Steward via user /goal update.
 		await host.fire("goal_updated", { goal: { id: "g-user", status: "active" }, state: { enabled: true } }, host.rootCtx);
@@ -484,10 +511,15 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(lastWidget).toContain("Σ:");
 		expect(lastWidget).toContain("𝟬.𝟭𝟱𝟬");
 
-		// DevOps calls break and receives the waiting QA report immediately!
+		// DevOps calls break and receives the waiting QA report + ALL child prose (and ZERO inherited parent prose or thinking)!
 		const breakTool = host.tools.get("break");
 		const brk = await breakTool.execute("b1", { report: "GREEN written" }, undefined, undefined, host.rootCtx);
-		expect(brk.content.some((b) => b.text.includes("QA verified edge cases!"))).toBe(true);
+		const brkText = brk.content.map((b) => b.text).join("\n");
+		expect(brkText).toContain("QA verified edge cases!");
+		expect(brkText).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
+		expect(brkText).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
+		expect(brkText).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
+		expect(brkText).not.toContain("CHILD-THINKING-HIDDEN");
 
 		// Commands `/herd chinese off` and `/herd-diag` work cleanly.
 		const herdRes = host.commands.get("herd").handler("chinese off", host.rootCtx);
