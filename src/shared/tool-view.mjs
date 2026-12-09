@@ -158,6 +158,19 @@ export function describeWorkflowCall(name, args, output) {
 		};
 	}
 
+	if (name === "relax") {
+		const ol = typeof spec.ol === "string" ? spec.ol.trim() : "";
+		const lineCount = ol ? ol.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
+		return {
+			kind: "workflow",
+			action: "relax",
+			ol,
+			title: lineCount > 0 ? `relax · ${lineCount} 项` : "relax",
+			summary: firstLine(textOutput) || firstLine(ol) || "非破坏性压缩上下文视图",
+			result: textOutput,
+		};
+	}
+
 	if (name === "goal") {
 		const op = cleanString(spec.op) || "get";
 		const objective = cleanString(spec.objective) || undefined;

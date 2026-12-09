@@ -5,6 +5,7 @@
 // byteOffset + leafId) or a MemoryPrefixPointer fallback (--no-session). On
 // every child LLM request the context hook prepends the materialized prefix.
 
+import { applyRelax, normalizeRelaxRules } from "./relax.mjs";
 import { withoutParkedGoal } from "./transcript.mjs";
 
 function normalizeIds(ids) {
@@ -27,6 +28,7 @@ export function createDiskPointer({
 	leafId = null,
 	excludeToolCallIds = [],
 	trailingMessages = [],
+	relaxRules = {},
 } = {}) {
 	if (typeof sessionFile !== "string" || sessionFile.trim() === "") {
 		throw new TypeError("Disk prefix pointer requires a non-empty sessionFile.");
@@ -45,10 +47,11 @@ export function createDiskPointer({
 		leafId,
 		excludeToolCallIds: normalizeIds(excludeToolCallIds),
 		trailingMessages: trailing,
+		relaxRules: normalizeRelaxRules(relaxRules),
 	});
 }
 
-export function createMemoryPointer({ messages = [], excludeToolCallIds = [] } = {}) {
+export function createMemoryPointer({ messages = [], excludeToolCallIds = [], relaxRules = {} } = {}) {
 	if (!Array.isArray(messages)) {
 		throw new TypeError("Memory prefix pointer requires a messages array.");
 	}
@@ -56,6 +59,7 @@ export function createMemoryPointer({ messages = [], excludeToolCallIds = [] } =
 		kind: "memory",
 		messages: Object.freeze(messages.slice()),
 		excludeToolCallIds: normalizeIds(excludeToolCallIds),
+		relaxRules: normalizeRelaxRules(relaxRules),
 	});
 }
 
@@ -79,9 +83,14 @@ export function isValidPrefixPointer(pointer) {
 	return false;
 }
 
-export function composeChildContextMessages(prefixMessages, childMessages, excludeToolCallIds = []) {
+export function composeChildContextMessages(
+	prefixMessages,
+	childMessages,
+	excludeToolCallIds = [],
+	relaxRules = {},
+) {
 	const basePrefix = Array.isArray(prefixMessages) ? prefixMessages : [];
 	const ownMessages = Array.isArray(childMessages) ? childMessages : [];
-	const filteredPrefix = withoutParkedGoal(basePrefix, excludeToolCallIds);
+	const filteredPrefix = applyRelax(withoutParkedGoal(basePrefix, excludeToolCallIds), relaxRules);
 	return [...filteredPrefix, ...ownMessages];
 }

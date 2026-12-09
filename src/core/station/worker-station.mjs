@@ -24,6 +24,7 @@ import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import {
 	composeChildContextMessages,
 } from "../domain/prefix-pointer.mjs";
+import { applyRelax } from "../domain/relax.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
@@ -242,6 +243,16 @@ export class WorkerStation {
 		};
 	}
 
+	commitRelax() {
+		return {
+			ok: false,
+			result: errorResult(
+				"DISPATCH_OUTSIDE_ONLY",
+				`Only the outer Steward may call relax. ${this.roleLabel()} workers must finish and return via break.`,
+			),
+		};
+	}
+
 	checkGoalToolCall() {
 		return { allowed: false, reason: `Goal belongs to Steward; ${this.roleLabel()} must report with break.` };
 	}
@@ -306,7 +317,8 @@ export class WorkerStation {
 					: this.host?.prefix?.materialize;
 		if (!this.prefixPointer || typeof resolver !== "function") return [];
 		const raw = resolver(this.prefixPointer);
-		return withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
+		const cleaned = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
+		return applyRelax(cleaned, this.prefixPointer?.relaxRules);
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
@@ -319,6 +331,7 @@ export class WorkerStation {
 			parentPrefix,
 			ownMessages,
 			this.prefixPointer?.excludeToolCallIds ?? [],
+			this.prefixPointer?.relaxRules,
 		);
 	}
 
@@ -333,6 +346,7 @@ export class WorkerStation {
 				parentPrefix,
 				current,
 				this.prefixPointer?.excludeToolCallIds ?? [],
+				this.prefixPointer?.relaxRules,
 			),
 		};
 	}

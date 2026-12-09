@@ -9,6 +9,7 @@ import {
 	agentIdOf,
 	isReadOnlySubagent,
 	managerOf,
+	messagesOf,
 	sessionKeyOf,
 	sessionOf,
 	settingsFor,
@@ -144,8 +145,31 @@ export function wireExtension(pi, env = process.env) {
 		buildSessionContext: pi?.pi?.buildSessionContext ?? null,
 	});
 
-	const capturePointer = (ctx, liveMessages, parkedGoalIds) =>
-		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds);
+	const capturePointer = (ctx, liveMessages, parkedGoalIds, relaxRules) =>
+		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds, relaxRules);
+
+	const readSessionMessages = (ctx) => {
+		const live = messagesOf(ctx);
+		if (Array.isArray(live)) return live;
+		const manager = managerOf(ctx);
+		try {
+			const built = manager?.buildSessionContext?.();
+			if (Array.isArray(built?.messages)) return built.messages;
+		} catch {
+			// Fall through to branch scan.
+		}
+		try {
+			const branch = manager?.getBranch?.();
+			if (Array.isArray(branch)) {
+				return branch
+					.filter((entry) => entry?.type === "message" && entry.message)
+					.map((entry) => entry.message);
+			}
+		} catch {
+			// Ignore manager errors.
+		}
+		return [];
+	};
 
 	const host = {
 		sharedWorkers: () => getProcessRegistry().sharedWorkers(),
@@ -153,6 +177,7 @@ export function wireExtension(pi, env = process.env) {
 			agentIdOf,
 			sessionKeyOf,
 			isReadOnlySubagent,
+			messagesOf: readSessionMessages,
 			settingsOf: settingsFor,
 			readPersistedState,
 			persistState,

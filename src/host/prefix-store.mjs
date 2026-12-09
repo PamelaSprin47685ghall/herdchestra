@@ -11,6 +11,7 @@ import {
 	createMemoryPointer,
 	isValidPrefixPointer,
 } from "../core/domain/prefix-pointer.mjs";
+import { applyRelax } from "../core/domain/relax.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
 import { record } from "./diagnostics.mjs";
 
@@ -52,7 +53,12 @@ function computeTrailingMessages(diskMessages, liveMessages) {
  * covers every message persisted up to this boundary. Falls back to an
  * in-memory pointer when running with --no-session or an ephemeral manager.
  */
-export function capturePrefixPointer(sessionManager, liveMessages = null, parkedGoalIds = null) {
+export function capturePrefixPointer(
+	sessionManager,
+	liveMessages = null,
+	parkedGoalIds = null,
+	relaxRules = null,
+) {
 	const excludeToolCallIds = parkedGoalIds ? [...parkedGoalIds] : [];
 	try {
 		sessionManager?.flushSync?.();
@@ -100,6 +106,7 @@ export function capturePrefixPointer(sessionManager, liveMessages = null, parked
 					leafId,
 					excludeToolCallIds,
 					trailingMessages,
+					relaxRules,
 				});
 			}
 		} catch (error) {
@@ -131,6 +138,7 @@ export function capturePrefixPointer(sessionManager, liveMessages = null, parked
 	return createMemoryPointer({
 		messages: fallbackMessages ?? [],
 		excludeToolCallIds,
+		relaxRules,
 	});
 }
 
@@ -348,7 +356,9 @@ export function createPrefixMaterializer({ parseSessionContent = null, buildSess
 			}
 		}
 
-		const cleaned = Object.freeze(withoutParkedGoal(baseMessages, pointer.excludeToolCallIds));
+		const cleaned = Object.freeze(
+			applyRelax(withoutParkedGoal(baseMessages, pointer.excludeToolCallIds), pointer.relaxRules),
+		);
 		cache.set(pointer, cleaned);
 		return cleaned;
 	}

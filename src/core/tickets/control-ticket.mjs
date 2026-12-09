@@ -33,6 +33,32 @@ export const stewardControlSpecs = Object.freeze({
 			}),
 		}),
 	}),
+	relax: Object.freeze({
+		description: [
+			"Non-destructively compress future context presentation (including independent async sub-sessions inheriting this session) without mutating stored history.",
+			"List every currently visible tool call in order as a numbered list with its tool name and retention level from none | action | full:",
+			"1. bash, none",
+			"2. read, action",
+			"3. edit, full",
+			"- none: hide both the tool call and its result from future context.",
+			"- action: keep the tool call action, replace its result with \"Received.\".",
+			"- full: keep both call and result intact.",
+			"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated relax calls merge monotonically under the tightest restriction (none < action < full). Consider calling relax outside a scope—after break and before todo.",
+		].join("\n"),
+		parameters: Object.freeze({
+			type: "object",
+			additionalProperties: false,
+			required: ["ol"],
+			properties: Object.freeze({
+				ol: Object.freeze({
+					type: "string",
+					minLength: 1,
+					description:
+						"Numbered list of visible tool calls: `<index>. <tool>, <none|action|full>` per line (e.g. `1. bash, none\\n2. read, action`).",
+				}),
+			}),
+		}),
+	}),
 });
 
 export function isStewardControl(name) {
@@ -80,6 +106,13 @@ export async function executeControlTicket(
 			if (verdict.ok && station.role?.() === "worker" && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report, ctx);
 			}
+			return verdict.result;
+		}
+		if (name === "relax") {
+			if (typeof station.commitRelax !== "function") {
+				return errorResult("UNSUPPORTED", "relax is not supported by this station.");
+			}
+			const verdict = station.commitRelax(args, ctx, { callId });
 			return verdict.result;
 		}
 		return errorResult("UNKNOWN_CONTROL", "Unknown Steward control.");

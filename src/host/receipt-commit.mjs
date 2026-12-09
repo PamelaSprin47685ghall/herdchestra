@@ -200,7 +200,9 @@ function runPreparation(registration, signal, context) {
 		station.hasPendingPrefixCaptures() &&
 		typeof capturePointer === "function"
 	) {
-		station.capturePendingPrefixes(() => capturePointer(ctx, split.prefix, station.parkedGoalIds));
+		station.capturePendingPrefixes(() =>
+			capturePointer(ctx, split.prefix, station.parkedGoalIds, station.relaxRulesSnapshot?.()),
+		);
 	}
 
 	const previous = split.prefix.at(-1) ?? null;

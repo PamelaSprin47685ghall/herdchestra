@@ -13,7 +13,7 @@ import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const JS_TOOL_NAME = "js";
-const CONTROL_TOOL_NAMES = new Set(["todo", "break"]);
+const CONTROL_TOOL_NAMES = new Set(["todo", "break", "relax"]);
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
@@ -198,10 +198,10 @@ function wrapDirectTool(tool, getEngine) {
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			if (name === "todo" && isSyncPhase(phase)) {
+			if ((name === "todo" || name === "relax") && isSyncPhase(phase)) {
 				return errorToolResult(
 					"TOOL_UNAVAILABLE",
-					"A synchronous scope is already open. Use break first, then dispatch the next todo as Steward.",
+					`A synchronous scope is already open. Use break first; ${name} is available outside a scope.`,
 					{ tool: name, mode: projection?.mode ?? null },
 				);
 			}

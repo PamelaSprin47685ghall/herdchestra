@@ -8,7 +8,7 @@ import { PHASE_TO_ROLE, roleSpec } from "./roles.mjs";
 export const SUGGESTED_ASYNC_SLOTS = 10;
 
 export const EXCLUDED_HOST_TOOLS = Object.freeze(
-	new Set(["ask", "todo", "js", "goal", "task", "break"]),
+	new Set(["ask", "todo", "js", "goal", "task", "break", "relax"]),
 );
 
 export const READ_ONLY_STEWARD_TOOLS = Object.freeze(
@@ -106,6 +106,7 @@ export function projectCapabilities({
 		tools = [
 			...new Set([
 				"todo",
+				"relax",
 				...hostNames.filter((name) => name !== "js" && name !== "break"),
 			]),
 		].sort();
@@ -122,7 +123,7 @@ export function projectCapabilities({
 			role = spec.role;
 		}
 		const readOnlyMode = mode === "STEWARD" || mode === "INVESTIGATE";
-		const set = new Set(mode === "STEWARD" ? ["todo", "ask", "goal"] : ["break"]);
+		const set = new Set(mode === "STEWARD" ? ["todo", "relax", "ask", "goal"] : ["break"]);
 		for (const name of hostNames) {
 			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
 			if (readOnlyMode && !READ_ONLY_STEWARD_TOOLS.has(name)) {

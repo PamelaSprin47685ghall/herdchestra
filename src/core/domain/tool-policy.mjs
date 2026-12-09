@@ -12,7 +12,7 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 	new Set(["read", "bash", "grep", "glob", "find", "ast_grep"]),
 );
 
-const WORKER_DENIED_TOOLS = Object.freeze(new Set(["todo", "goal", "task"]));
+const WORKER_DENIED_TOOLS = Object.freeze(new Set(["todo", "goal", "task", "relax"]));
 
 export const OUTSIDE_SCOPE_NUDGE =
 	"You are outside a scope: a directory or file peek here is not reconnaissance. Prefer the Golden Workflow—open a read-only sync Steward todo first to lock the design, contracts, and disjoint file map, break, then dispatch async QA / DevOps or sync DevOps / QA scopes pragmatically according to the task graph.";

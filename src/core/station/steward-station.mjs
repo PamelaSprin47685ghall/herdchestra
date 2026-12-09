@@ -42,6 +42,14 @@ import {
 	stewardReceiptGuide,
 	workerBirthReceipt,
 } from "../domain/guidance.mjs";
+import {
+	alignRelaxEntries,
+	applyRelax,
+	extractVisibleToolCalls,
+	mergeRelaxRules,
+	normalizeRelaxRules,
+	parseRelaxList,
+} from "../domain/relax.mjs";
 import { isValidRole, roleSpec } from "../domain/roles.mjs";
 import {
 	abortAllRunning,
@@ -130,6 +138,7 @@ export class StewardStation {
 		this.ledger = restoredState?.ledger
 			? restoreScopeLedger(restoredState.ledger)
 			: createScopeLedger();
+		this.relaxRules = normalizeRelaxRules(restoredState?.relax);
 		this.projectionState = createProjectionState();
 		this.toolWindow = createToolWindowState();
 		this.turnProjection = null;
@@ -170,6 +179,21 @@ export class StewardStation {
 		const feature = modelFeatureForRole(role);
 		if (!feature) return "inherit";
 		return this.features[feature] ?? "inherit";
+	}
+
+	relaxRulesSnapshot() {
+		return Object.freeze({ ...this.relaxRules });
+	}
+
+	resolveSessionMessages(ctx) {
+		try {
+			const fromHost = this.host?.session?.messagesOf?.(ctx);
+			if (Array.isArray(fromHost)) return fromHost;
+		} catch {
+			// Fall through to direct ctx inspection.
+		}
+		if (Array.isArray(ctx?.messages)) return ctx.messages;
+		return [];
 	}
 
 	isReadOnlySubagent(ctx) {
@@ -443,22 +467,90 @@ export class StewardStation {
 		};
 	}
 
+	commitRelax(args, ctx, { callId = null } = {}) {
+		const phase = this.stewardMode();
+		if (isSyncPhase(phase)) {
+			return {
+				ok: false,
+				result: errorResult(
+					"DISPATCH_OUTSIDE_ONLY",
+					"relax is available outside a scope (after break and before todo). Break out of this scope first.",
+				),
+			};
+		}
+
+		const parsed = parseRelaxList(args?.ol);
+		if (!parsed.ok) {
+			return {
+				ok: false,
+				result: errorResult(parsed.code, parsed.message),
+			};
+		}
+
+		const excludeIds = new Set(this.parkedGoalIds);
+		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
+		const rawMessages = this.resolveSessionMessages(ctx);
+		const visibleCalls = extractVisibleToolCalls(rawMessages, this.relaxRules, excludeIds);
+		const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
+
+		this.relaxRules = mergeRelaxRules(this.relaxRules, aligned.incomingRules);
+		this.persist();
+
+		let activeNone = 0;
+		let activeAction = 0;
+		for (const level of Object.values(this.relaxRules)) {
+			if (level === "none") activeNone += 1;
+			else if (level === "action") activeAction += 1;
+		}
+
+		const summary = [
+			`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} visible tool calls (edit distance ${aligned.editDistance}).`,
+			`Applied from this call: none=${aligned.counts.none}, action=${aligned.counts.action}, full=${aligned.counts.full}` +
+				(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
+				(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +
+				".",
+			`Active restrictions across future context & async sub-sessions: none=${activeNone}, action=${activeAction}.`,
+		].join("\n");
+
+		return {
+			ok: true,
+			aligned,
+			relaxRules: this.relaxRules,
+			result: textResult(summary, {
+				result: {
+					matched: aligned.matched,
+					visibleCalls: visibleCalls.length,
+					editDistance: aligned.editDistance,
+					droppedEntries: aligned.droppedEntries,
+					counts: aligned.counts,
+					active: { none: activeNone, action: activeAction },
+				},
+			}),
+		};
+	}
+
 	// -- Lazy prefix capture & QA settlement --------------------------------
 
 	capturePendingPrefixes(capturePointerFn) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);
 		if (pendingIds.length === 0) return [];
 		if (typeof capturePointerFn !== "function") return [];
-		const pointer = capturePointerFn({
+		const relaxSnapshot = this.relaxRulesSnapshot();
+		const rawPointer = capturePointerFn({
 			scopeIds: pendingIds,
 			parkedGoalIds: this.parkedGoalIds,
+			relaxRules: relaxSnapshot,
 		});
-		if (!pointer) return [];
+		if (!rawPointer) return [];
+		const pointer = Object.freeze({
+			...rawPointer,
+			relaxRules: mergeRelaxRules(rawPointer.relaxRules, relaxSnapshot),
+		});
 		const attached = attachPrefixPointer(this.ledger, pendingIds, pointer);
 		this.ledger = attached.ledger;
 		if (attached.attachedIds.length === 0) return [];
 		const captures = attached.attachedIds.map((scopeId) => ({ scopeId, pointer }));
-		// Tail position: release awaiting async QA tickets.
+		// Tail position: release awaiting async worker tickets.
 		this.onPrefixCaptured?.(captures);
 		return captures;
 	}
@@ -647,17 +739,18 @@ export class StewardStation {
 		const cleaned = withoutParkedGoal(original, this.parkedGoalIds);
 		// Primary fork-point capture: once async todo tool(s) finished and the parent
 		// prepares its next LLM request, capture the exact disk pointer (or memory fallback)
-		// before any new parent-only receipt enters the tail.
+		// BEFORE applying relax to `cleaned` so trailing message matching stays aligned
+		// with disk, while stamping `relaxRules` onto the pointer for child inheritance.
 		const captureFn =
 			typeof options?.capturePointer === "function"
 				? options.capturePointer
 				: typeof this.host?.prefix?.capture === "function"
-					? () => this.host.prefix.capture(ctx, cleaned, this.parkedGoalIds)
+					? () => this.host.prefix.capture(ctx, cleaned, this.parkedGoalIds, this.relaxRulesSnapshot())
 					: null;
 		if (captureFn && this.hasPendingPrefixCaptures()) {
 			this.capturePendingPrefixes(captureFn);
 		}
-		return { messages: cleaned };
+		return { messages: applyRelax(cleaned, this.relaxRules) };
 	}
 
 	onAssistantMessage(message, ctx) {
@@ -675,7 +768,9 @@ export class StewardStation {
 		if (!this.hasPendingPrefixCaptures()) return [];
 		const capture = this.host?.prefix?.capture;
 		if (typeof capture !== "function") return [];
-		return this.capturePendingPrefixes(() => capture(ctx, null, this.parkedGoalIds));
+		return this.capturePendingPrefixes(() =>
+			capture(ctx, null, this.parkedGoalIds, this.relaxRulesSnapshot()),
+		);
 	}
 
 	onAgentEnd(ctx, event = null) {
@@ -752,11 +847,14 @@ export class StewardStation {
 		return { abortedIds };
 	}
 
-	onSessionSwitch(_event, _ctx) {
+	onSessionSwitch(event, _ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		resetModeGuide(this.projectionState, { resetConstitution: true });
 		resetToolWindowState(this.toolWindow);
+		if (event?.reason === "handoff" || event?.handoff === true) {
+			this.relaxRules = normalizeRelaxRules(null);
+		}
 		this.syncOfficialGoalState(null, false);
 		this.onCancelWake?.(this);
 		return undefined;
@@ -794,6 +892,7 @@ export class StewardStation {
 			version: 1,
 			features: { ...this.features },
 			ledger: serializeScopeLedger(this.ledger),
+			relax: { ...this.relaxRules },
 		};
 	}
 
