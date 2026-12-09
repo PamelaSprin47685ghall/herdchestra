@@ -1,6 +1,7 @@
-// Independent omp sub-session factory for asynchronous QA scopes.
+// Independent omp sub-session factory for asynchronous worker scopes (qa / devops)
+// and synchronous scope model controller for /herd model qa|devops.
 //
-// Each QA worker gets its own SessionManager backed by a dedicated child JSONL
+// Each async worker gets its own SessionManager backed by a dedicated child JSONL
 // file (<parentSessionDir>/<scopeId>.jsonl) or SessionManager.inMemory(cwd)
 // under --no-session. Zero parent history is copied into the child JSONL;
 // WorkerStation.onContext lazily prepends the parent's DiskPrefixPointer slice.
@@ -9,7 +10,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { parseQaModelSpec } from "../core/domain/features.mjs";
+import { parseModelSpec } from "../core/domain/features.mjs";
+import { isValidRole, normalizeRole, roleSpec } from "../core/domain/roles.mjs";
 import { safeRead } from "./adapter.mjs";
 import { rememberSession } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
@@ -128,22 +130,29 @@ function readSmolHint(ownerSession, env = process.env) {
 }
 
 /**
- * Resolve a QA worker's model & thinking level from `qaModel` / `qaThinking`,
- * reusing omp's `ctx.models` / `ownerSession.modelRegistry` / `--smol` role.
+ * Resolve a role's model & thinking level from user-configured spec
+ * (`inherit`, `smol[:thinking]`, or `[provider/]model[:thinking]`), reusing
+ * omp's `ctx.models` / `ownerSession.modelRegistry` / `--smol` role.
  * Unresolvable specs fall back safely to `ownerSession.model`.
  */
-export function resolveQaModelSelection({
+export function resolveWorkerModelSelection({
 	ownerSession,
 	ownerCtx = null,
-	qaModel = "inherit",
+	ownerModel: ownerModelOverride = null,
+	workerModel = null,
+	qaModel = null,
+	workerThinking = null,
 	qaThinking = null,
+	role = "qa",
 	env = process.env,
 } = {}) {
-	const ownerModel = safeRead(ownerSession, "model") ?? null;
-	const parsed = parseQaModelSpec(typeof qaModel === "string" ? qaModel : "inherit");
+	const ownerModel = ownerModelOverride ?? safeRead(ownerSession, "model") ?? null;
+	const rawSpec = workerModel ?? qaModel ?? "inherit";
+	const rawThinking = workerThinking ?? qaThinking ?? null;
+	const parsed = parseModelSpec(typeof rawSpec === "string" ? rawSpec : "inherit");
 	const requestedThinking =
-		isNonEmptyString(qaThinking)
-			? qaThinking.trim().toLowerCase()
+		isNonEmptyString(rawThinking)
+			? rawThinking.trim().toLowerCase()
 			: parsed.ok
 				? parsed.thinking
 				: null;
@@ -174,7 +183,7 @@ export function resolveQaModelSelection({
 			if (isModelObject(hint)) {
 				resolved = hint;
 			} else if (isNonEmptyString(hint)) {
-				const hintParsed = parseQaModelSpec(hint);
+				const hintParsed = parseModelSpec(hint);
 				if (hintParsed.ok && hintParsed.kind === "explicit") {
 					resolved = lookupExplicitModel({
 						ownerSession,
@@ -195,7 +204,7 @@ export function resolveQaModelSelection({
 	}
 
 	if (!isModelObject(resolved)) {
-		record("qa", `QA model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
+		record(normalizeRole(role), `Model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
 		return {
 			model: ownerModel,
 			thinkingLevel: requestedThinking,
@@ -212,6 +221,150 @@ export function resolveQaModelSelection({
 		fallback: false,
 		spec: parsed.normalized,
 	};
+}
+
+export const resolveQaModelSelection = resolveWorkerModelSelection;
+
+function readSessionThinking(pi, ownerSession, ownerCtx) {
+	try {
+		const fromPi = pi?.getThinkingLevel?.();
+		if (isNonEmptyString(fromPi)) return fromPi.trim();
+	} catch {
+		// Fall through to session/context fields.
+	}
+	const fromSession =
+		callZero(ownerSession, "configuredThinkingLevel") ??
+		safeRead(ownerSession, "thinkingLevel") ??
+		safeRead(safeRead(ownerSession, "agent"), "thinkingLevel") ??
+		safeRead(ownerCtx, "thinkingLevel");
+	return isNonEmptyString(fromSession) ? fromSession.trim() : null;
+}
+
+/**
+ * Switch the live session model/thinking when entering a synchronous qa/devops
+ * scope configured with `/herd model <role> <spec>`, and restore the Steward's
+ * original model/thinking cleanly upon `break` or abort.
+ */
+export function createSyncModelController(pi) {
+	const savedBySession = new WeakMap();
+
+	async function exit({ ownerSession } = {}) {
+		if (!ownerSession || !savedBySession.has(ownerSession)) {
+			return { restored: false };
+		}
+		const saved = savedBySession.get(ownerSession);
+		savedBySession.delete(ownerSession);
+
+		let restored = false;
+		const currentModel = safeRead(ownerSession, "model") ?? null;
+		if (
+			isModelObject(saved.model) &&
+			!sameModelIdentity(currentModel, saved.model) &&
+			typeof pi?.setModel === "function"
+		) {
+			try {
+				const ok = await pi.setModel(saved.model);
+				if (ok !== false) restored = true;
+			} catch (error) {
+				record("model", error, { phase: "sync-restore-model" });
+			}
+		}
+
+		const currentThinking = readSessionThinking(pi, ownerSession, null);
+		if (
+			isNonEmptyString(saved.thinkingLevel) &&
+			saved.thinkingLevel !== currentThinking &&
+			typeof pi?.setThinkingLevel === "function"
+		) {
+			try {
+				pi.setThinkingLevel(saved.thinkingLevel);
+				restored = true;
+			} catch (error) {
+				record("model", error, { phase: "sync-restore-thinking" });
+			}
+		}
+		return { restored };
+	}
+
+	async function enter({ ownerSession, ownerCtx = null, role, modelSpec = "inherit", env = process.env } = {}) {
+		if (!ownerSession || !isValidRole(role)) {
+			return { switched: false };
+		}
+		const baseline = savedBySession.get(ownerSession) ?? {
+			model: safeRead(ownerSession, "model") ?? null,
+			thinkingLevel: readSessionThinking(pi, ownerSession, ownerCtx),
+		};
+
+		const parsed = parseModelSpec(typeof modelSpec === "string" ? modelSpec : "inherit");
+		if (!parsed.ok) return { switched: false };
+
+		// Returning to pure `inherit` while inside a switched sync scope restores baseline.
+		if (parsed.kind === "inherit" && !parsed.thinking) {
+			if (savedBySession.has(ownerSession)) {
+				await exit({ ownerSession });
+			}
+			return { switched: false };
+		}
+
+		const selection = resolveWorkerModelSelection({
+			ownerSession,
+			ownerCtx,
+			ownerModel: baseline.model ?? safeRead(ownerSession, "model"),
+			workerModel: parsed.normalized,
+			role,
+			env,
+		});
+
+		const currentModel = safeRead(ownerSession, "model") ?? null;
+		const currentThinking = readSessionThinking(pi, ownerSession, ownerCtx);
+		const targetModel = isModelObject(selection.model) ? selection.model : baseline.model;
+		const targetThinking = selection.thinkingLevel ?? baseline.thinkingLevel;
+
+		const needModelSwitch =
+			isModelObject(targetModel) &&
+			!sameModelIdentity(currentModel, targetModel) &&
+			typeof pi?.setModel === "function";
+		const needThinkingSwitch =
+			isNonEmptyString(targetThinking) &&
+			targetThinking !== currentThinking &&
+			typeof pi?.setThinkingLevel === "function";
+
+		if (!needModelSwitch && !needThinkingSwitch) {
+			return { switched: false };
+		}
+
+		const hadSaved = savedBySession.has(ownerSession);
+		if (!hadSaved) savedBySession.set(ownerSession, baseline);
+
+		let switched = false;
+		if (needModelSwitch) {
+			try {
+				const ok = await pi.setModel(targetModel);
+				if (ok !== false) switched = true;
+				else record("model", `Host rejected sync ${role} model "${modelLabelOf(targetModel)}".`);
+			} catch (error) {
+				record("model", error, { phase: "sync-enter-model", role });
+			}
+		}
+		if (needThinkingSwitch) {
+			try {
+				pi.setThinkingLevel(targetThinking);
+				switched = true;
+			} catch (error) {
+				record("model", error, { phase: "sync-enter-thinking", role });
+			}
+		}
+		if (!switched && !hadSaved) {
+			savedBySession.delete(ownerSession);
+		}
+		return { switched, model: targetModel, thinkingLevel: targetThinking };
+	}
+
+	function clear(ownerSession) {
+		if (ownerSession) savedBySession.delete(ownerSession);
+	}
+
+	return { enter, exit, clear };
 }
 
 export function clearSessionQueues(session, agent = session?.agent) {
@@ -378,6 +531,7 @@ export function deriveSubSessionConfig({
 	ownerSession,
 	childSessionManager,
 	scopeId,
+	workerRole = "qa",
 	model = null,
 	thinkingLevel = null,
 	cwd = null,
@@ -393,9 +547,10 @@ export function deriveSubSessionConfig({
 		return { ok: false, reason: "Child SessionManager is unavailable." };
 	}
 	if (!isNonEmptyString(scopeId)) {
-		return { ok: false, reason: "QA scopeId is required." };
+		return { ok: false, reason: "Worker scopeId is required." };
 	}
 
+	const normalizedRole = normalizeRole(workerRole);
 	const ownerModel = safeRead(ownerSession, "model");
 	const resolvedModel = model ?? ownerModel;
 	if (!resolvedModel) return { ok: false, reason: "Owner model is unavailable." };
@@ -446,10 +601,10 @@ export function deriveSubSessionConfig({
 	const basePromptCacheKey = cacheRoute.legacyHeader && cacheRoute.key
 		? undefined
 		: cacheRoute.key ?? sessionId;
-	// Isolate promptCacheKey when QA routes to a different model so upstream
-	// cache affinity never collides with the parent's flagship model route.
+	// Isolate promptCacheKey when an async worker routes to a different model so
+	// upstream cache affinity never collides with the parent's flagship route.
 	const promptCacheKey = heterogeneousModel
-		? `${basePromptCacheKey ?? sessionId}:qa:${resolvedModel.provider ?? "default"}:${resolvedModel.id}`
+		? `${basePromptCacheKey ?? sessionId}:${normalizedRole}:${resolvedModel.provider ?? "default"}:${resolvedModel.id}`
 		: basePromptCacheKey;
 
 	const configuredThinking =
@@ -524,16 +679,19 @@ export function deriveSubSessionConfig({
 }
 
 /**
- * Create and wire one independent omp QA sub-session.
+ * Create and wire one independent omp async worker sub-session (qa or devops).
  */
 export async function createQaSubSession({
 	pi,
 	ownerSession,
 	ownerCtx,
 	scopeId,
+	role = "qa",
 	task,
 	workerStation,
 	abortSignal = null,
+	workerModel = null,
+	workerThinking = null,
 	qaModel = "inherit",
 	qaThinking = null,
 	createAgentSessionOverride = null,
@@ -541,6 +699,10 @@ export async function createQaSubSession({
 	if (!ownerSession || typeof ownerSession !== "object") {
 		return { ok: false, reason: "Owner AgentSession is unavailable." };
 	}
+
+	const spec = roleSpec(isValidRole(role) ? role : workerStation?.workerRole?.() ?? "qa");
+	const workerRole = spec.role;
+	const roleLabel = spec.label;
 
 	const sdk = await resolveHostSdk(pi);
 	const factory = createAgentSessionOverride ?? sdk?.createAgentSession;
@@ -569,8 +731,8 @@ export async function createQaSubSession({
 			return { ok: false, reason: "Host SessionManager constructor is unavailable." };
 		}
 	} catch (error) {
-		record("qa", error, { scopeId, phase: "session-manager" });
-		return { ok: false, reason: `Failed to initialize QA SessionManager: ${String(error?.message ?? error)}` };
+		record(workerRole, error, { scopeId, phase: "session-manager" });
+		return { ok: false, reason: `Failed to initialize ${roleLabel} SessionManager: ${String(error?.message ?? error)}` };
 	}
 
 	let agentRegistry = null;
@@ -588,17 +750,19 @@ export async function createQaSubSession({
 		(bus, idx, arr) => bus && arr.indexOf(bus) === idx,
 	);
 
-	const selection = resolveQaModelSelection({
+	const selection = resolveWorkerModelSelection({
 		ownerSession,
 		ownerCtx,
-		qaModel,
-		qaThinking,
+		workerModel: workerModel ?? qaModel,
+		workerThinking: workerThinking ?? qaThinking,
+		role: workerRole,
 	});
 
 	const derived = deriveSubSessionConfig({
 		ownerSession,
 		childSessionManager,
 		scopeId,
+		workerRole,
 		model: selection.model,
 		thinkingLevel: selection.thinkingLevel,
 		cwd,
@@ -634,7 +798,7 @@ export async function createQaSubSession({
 	try {
 		created = await factory(derived.config);
 	} catch (error) {
-		record("qa", error, { scopeId, phase: "createAgentSession" });
+		record(workerRole, error, { scopeId, phase: "createAgentSession" });
 		try {
 			await childSessionManager?.close?.();
 		} catch {
@@ -652,34 +816,34 @@ export async function createQaSubSession({
 	if (qaPrefix) pinQaToolPrefix(session, qaPrefix);
 	stopAfterBreak(session.agent, session);
 
-	// Bind receipt commit explicitly so the very first prompt gets a QA receipt
+	// Bind receipt commit explicitly so the very first prompt gets a worker receipt
 	// even if the sub-session has not fired session_start yet.
 	const baseCtx = session.extensionRunner?.createContext?.() ?? {
 		sessionManager: childSessionManager,
 		session,
-		agent: { id: scopeId, kind: "sub", depth: 1 },
+		agent: { id: scopeId, kind: "sub", depth: 1, role: workerRole },
 	};
 	const childCtx = {
 		...baseCtx,
 		session,
 		sessionManager: childSessionManager,
-		agent: { ...(baseCtx.agent ?? {}), id: scopeId, kind: "sub", depth: 1 },
+		agent: { ...(baseCtx.agent ?? {}), id: scopeId, kind: "sub", depth: 1, role: workerRole },
 	};
 	installReceiptCommit(session, { station: workerStation, ctx: childCtx });
 
-	// Route tool approvals to the owner UI with a clear QA scope label.
+	// Route tool approvals to the owner UI with a clear scope label.
 	const ownerUI = ownerCtx?.ui ?? ownerUIContexts.get(ownerSession) ?? null;
 	if (ownerUI && typeof created.setToolUIContext === "function") {
 		try {
 			const headless = baseCtx?.ui;
 			created.setToolUIContext(labelledUIContext(ownerUI, scopeId, headless), true);
 		} catch (error) {
-			record("qa", error, { scopeId, phase: "tool-ui" });
+			record(workerRole, error, { scopeId, phase: "tool-ui" });
 		}
 	}
 
 	// Register a foreground companion job in owner.asyncJobManager so omp's
-	// native runtime / TUI job monitor tracks this QA worker without emitting a
+	// native runtime / TUI job monitor tracks this worker without emitting a
 	// duplicate completion delivery (StewardStation handles report delivery).
 	let releaseJob = () => {};
 	const asyncJobs = safeRead(ownerSession, "asyncJobManager");
@@ -692,7 +856,7 @@ export async function createQaSubSession({
 			const ownerAgentId = derived.config.parentAgentId;
 			const jobId = asyncJobs.register(
 				"task",
-				`QA ${scopeId}`,
+				`${roleLabel} ${scopeId}`,
 				async () => {
 					await jobDone;
 					return "";
@@ -716,12 +880,12 @@ export async function createQaSubSession({
 				resolveJob?.();
 			};
 		} catch (error) {
-			record("qa", error, { scopeId, phase: "async-job-register" });
+			record(workerRole, error, { scopeId, phase: "async-job-register" });
 		}
 	}
 
 	// Emit native omp TASK_SUBAGENT_* lifecycle and progress events so Agent Hub
-	// and SubagentHud observe QA sub-sessions out of the box.
+	// and SubagentHud observe worker sub-sessions out of the box.
 	const index = nextSubagentIndex;
 	nextSubagentIndex += 1;
 	const startedAt = Date.now();
@@ -743,7 +907,7 @@ export async function createQaSubSession({
 
 	emitOnBuses(telemetryBuses, lifecycleChannel, {
 		id: scopeId,
-		agent: "qa",
+		agent: workerRole,
 		agentSource: "bundled",
 		description: taskDescription,
 		status: "started",
@@ -802,7 +966,7 @@ export async function createQaSubSession({
 				}
 				emitOnBuses(telemetryBuses, progressChannel, {
 					index,
-					agent: "qa",
+					agent: workerRole,
 					agentSource: "bundled",
 					task: taskText,
 					sessionFile: subSessionFile ?? undefined,
@@ -811,7 +975,7 @@ export async function createQaSubSession({
 					progress: {
 						index,
 						id: scopeId,
-						agent: "qa",
+						agent: workerRole,
 						agentSource: "bundled",
 						status: "running",
 						task: taskText,
@@ -851,7 +1015,7 @@ export async function createQaSubSession({
 				: "failed";
 		emitOnBuses(telemetryBuses, lifecycleChannel, {
 			id: scopeId,
-			agent: "qa",
+			agent: workerRole,
 			agentSource: "bundled",
 			description: typeof task === "string" ? task.slice(0, 120) : scopeId,
 			status,
@@ -864,7 +1028,7 @@ export async function createQaSubSession({
 	};
 
 	Object.defineProperty(session, SUB_SESSION_META, {
-		value: { scopeId, subSessionFile, finalizeTelemetry },
+		value: { scopeId, role: workerRole, subSessionFile, finalizeTelemetry },
 		configurable: true,
 	});
 
@@ -876,6 +1040,8 @@ export async function createQaSubSession({
 		config: derived.config,
 	};
 }
+
+export const createWorkerSubSession = createQaSubSession;
 
 export function abortSubSession(session) {
 	if (!session || typeof session !== "object") return;

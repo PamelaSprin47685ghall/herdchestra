@@ -1,5 +1,7 @@
-// Flat, path-free scope identifiers for asynchronous QA sub-sessions.
+// Flat, path-free scope identifiers for asynchronous worker sub-sessions.
 // Pure total functions: any input yields a safe, unique, lowercase identifier.
+
+import { roleSpec } from "./roles.mjs";
 
 const MAX_SLUG_LENGTH = 40;
 
@@ -24,15 +26,16 @@ function toIdSet(existingIds) {
 	return new Set();
 }
 
-export function allocateScopeId(existingIds, rawName, nextSeq = 1) {
+export function allocateScopeId(existingIds, rawName, nextSeq = 1, role = "qa") {
 	const taken = toIdSet(existingIds);
 	const seq = Number.isInteger(nextSeq) && nextSeq > 0 ? nextSeq : 1;
+	const prefix = roleSpec(role).scopePrefix;
 	const slug = normalizeScopeName(rawName);
 	const base = slug === null
-		? `qa-${seq}`
-		: slug.startsWith("qa-")
+		? `${prefix}-${seq}`
+		: slug.startsWith(`${prefix}-`)
 			? slug
-			: `qa-${slug}`;
+			: `${prefix}-${slug}`;
 
 	if (!taken.has(base)) return base;
 

@@ -135,6 +135,32 @@ function PrefixObservationRow({ entry }: { entry: PrefixObservation }) {
 	);
 }
 
+const LEDGER_ROLE_STYLE: Record<
+	ModelLedgerBucket["role"],
+	{ label: string; badge: string; bar: string }
+> = {
+	root: {
+		label: "主会话",
+		badge: "border-primary/35 bg-primary/10 text-primary",
+		bar: "bg-primary",
+	},
+	steward: {
+		label: "Steward",
+		badge: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
+		bar: "bg-amber-500",
+	},
+	qa: {
+		label: "QA",
+		badge: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+		bar: "bg-sky-500",
+	},
+	devops: {
+		label: "DevOps",
+		badge: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+		bar: "bg-emerald-500",
+	},
+};
+
 function LedgerBucketRow({
 	bucket,
 	totalCost,
@@ -143,19 +169,12 @@ function LedgerBucketRow({
 	totalCost: number;
 }) {
 	const share = totalCost > 0 ? Math.min(100, Math.round((bucket.cost / totalCost) * 100)) : 0;
-	const isQa = bucket.role === "qa";
+	const style = LEDGER_ROLE_STYLE[bucket.role] ?? LEDGER_ROLE_STYLE.root;
 	return (
 		<div className="bg-card/70 space-y-1.5 rounded-lg border px-2.5 py-2 text-xs">
 			<div className="flex items-center gap-1.5">
-				<Badge
-					variant="outline"
-					className={`h-4 px-1.5 font-mono text-[10px] ${
-						isQa
-							? "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300"
-							: "border-primary/35 bg-primary/10 text-primary"
-					}`}
-				>
-					{isQa ? "QA" : "主会话"}
+				<Badge variant="outline" className={`h-4 px-1.5 font-mono text-[10px] ${style.badge}`}>
+					{style.label}
 				</Badge>
 				<span className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium">
 					{bucket.provider}/{bucket.modelId}
@@ -166,7 +185,7 @@ function LedgerBucketRow({
 			</div>
 			<div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
 				<div
-					className={`h-full rounded-full ${isQa ? "bg-sky-500" : "bg-primary"}`}
+					className={`h-full rounded-full ${style.bar}`}
 					style={{ width: `${Math.max(share, bucket.cost > 0 ? 4 : 0)}%` }}
 				/>
 			</div>

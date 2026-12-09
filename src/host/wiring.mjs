@@ -3,6 +3,7 @@
 // Zero domain logic lives here: every hook, command, tool, and abort signal is
 // forwarded straight to the pure core engine or host port adapters.
 
+import { isSyncPhase } from "../core/domain/flight.mjs";
 import { createEngine } from "../core/engine.mjs";
 import {
 	agentIdOf,
@@ -29,7 +30,8 @@ import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
 	abortSubSession,
-	createQaSubSession,
+	createSyncModelController,
+	createWorkerSubSession,
 	disposeSubSession,
 	registerOwnerUI,
 	stopAfterBreak,
@@ -163,6 +165,22 @@ export function wireExtension(pi, env = process.env) {
 		report: { record },
 	};
 
+	const syncModels = createSyncModelController(pi);
+
+	const createSubSessionTicket = (spec) =>
+		createWorkerSubSession({
+			pi,
+			ownerSession: dispatchSession(spec.ownerCtx),
+			ownerCtx: spec.ownerCtx,
+			scopeId: spec.scopeId,
+			role: spec.role,
+			task: spec.task,
+			workerStation: spec.workerStation,
+			abortSignal: spec.abortSignal,
+			workerModel: spec.workerModel ?? spec.qaModel,
+			workerThinking: spec.workerThinking ?? spec.qaThinking,
+		});
+
 	const tickets = {
 		canSteer: true,
 		steer: (text, ctx) => sendSteerMessage(pi, ctx, text),
@@ -171,18 +189,21 @@ export function wireExtension(pi, env = process.env) {
 			typeof pi?.sendUserMessage === "function"
 				? detach("tickets", () => pi.sendUserMessage(text, { attribution: "user" }))
 				: undefined,
-		createQaSubSession: (spec) =>
-			createQaSubSession({
-				pi,
-				ownerSession: dispatchSession(spec.ownerCtx),
-				ownerCtx: spec.ownerCtx,
-				scopeId: spec.scopeId,
-				task: spec.task,
-				workerStation: spec.workerStation,
-				abortSignal: spec.abortSignal,
-				qaModel: spec.qaModel,
-				qaThinking: spec.qaThinking,
+		createWorkerSubSession: createSubSessionTicket,
+		createQaSubSession: createSubSessionTicket,
+		enterSyncScope: (verdict, ctx) =>
+			syncModels.enter({
+				ownerSession: dispatchSession(ctx),
+				ownerCtx: ctx,
+				role: verdict?.role,
+				modelSpec: verdict?.modelSpec,
+				env,
 			}),
+		exitSyncScope: (_verdict, ctx) =>
+			syncModels.exit({
+				ownerSession: dispatchSession(ctx),
+			}),
+		clearSyncScope: (ctx) => syncModels.clear(dispatchSession(ctx)),
 		abortSubSession,
 		disposeSubSession,
 	};
@@ -273,7 +294,7 @@ export function wireExtension(pi, env = process.env) {
 				}
 			}
 		}
-		if (mode === "dispatch" || mode === "native" || mode === "investigate" || mode === "develop") {
+		if (mode === "dispatch" || mode === "native" || isSyncPhase(mode)) {
 			observeStewardToolPrefix(session, effectivePayload, ctx?.model);
 		}
 		return rewritten;
@@ -362,11 +383,28 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	pi.registerCommand?.("herd", {
-		description: "Feature switches: /herd [chinese|qa-model [value [text...]]]",
+		description: "Feature switches: /herd [chinese [on|off] | model [steward|qa|devops [value [text...]]]]",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
 			if (typeof station.onHerdCommand !== "function") return undefined;
-			return notify(ctx, station.onHerdCommand(args));
+			const result = station.onHerdCommand(args);
+			if (
+				result?.ok === true &&
+				result.kind === "set" &&
+				result.role &&
+				result.activeSyncRole === result.role
+			) {
+				detach("model", () =>
+					syncModels.enter({
+						ownerSession: dispatchSession(ctx),
+						ownerCtx: ctx,
+						role: result.role,
+						modelSpec: result.state,
+						env,
+					}),
+				);
+			}
+			return notify(ctx, result);
 		},
 	});
 

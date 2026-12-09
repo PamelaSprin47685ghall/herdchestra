@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { renderYamlView } from "../yaml-view.mjs";
+import { PHASE_TO_ROLE, roleSpec } from "./roles.mjs";
 
 export const SUGGESTED_ASYNC_SLOTS = 10;
 
@@ -85,6 +86,7 @@ function cleanHostNames(hostToolNames) {
 export function projectCapabilities({
 	stewardMode = "native",
 	stewardRunning = 0,
+	workerRole = "qa",
 	readOnly = false,
 	scopeId = "main",
 	unreceived = 0,
@@ -108,18 +110,22 @@ export function projectCapabilities({
 			]),
 		].sort();
 	} else {
-		const modeMap = {
-			dispatch: "STEWARD",
-			investigate: "INVESTIGATE",
-			develop: "DEVOPS",
-			worker: "QA",
-		};
-		mode = modeMap[stewardMode] ?? "STEWARD";
-		role = mode === "QA" ? "qa" : mode === "DEVOPS" ? "devops" : "steward";
+		const isOuterDispatch = stewardMode === "dispatch" || (!Object.hasOwn(PHASE_TO_ROLE, stewardMode) && stewardMode !== "worker");
+		if (isOuterDispatch) {
+			mode = "STEWARD";
+			role = "steward";
+		} else {
+			const spec = stewardMode === "worker"
+				? roleSpec(workerRole)
+				: roleSpec(PHASE_TO_ROLE[stewardMode]);
+			mode = spec.mode;
+			role = spec.role;
+		}
+		const readOnlyMode = mode === "STEWARD" || mode === "INVESTIGATE";
 		const set = new Set(mode === "STEWARD" ? ["todo", "ask", "goal"] : ["break"]);
 		for (const name of hostNames) {
 			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
-			if ((mode === "STEWARD" || mode === "INVESTIGATE") && !READ_ONLY_STEWARD_TOOLS.has(name)) {
+			if (readOnlyMode && !READ_ONLY_STEWARD_TOOLS.has(name)) {
 				continue;
 			}
 			set.add(name);

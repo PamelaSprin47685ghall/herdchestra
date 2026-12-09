@@ -2,6 +2,7 @@
 // lazy prefix handoff barriers, short-window wake coalescing, and fire-and-forget
 // ticket boundaries without importing any host module.
 
+import { normalizeRole } from "./domain/roles.mjs";
 import { preloadPrompts } from "./prompts.mjs";
 import { StewardStation } from "./station/steward-station.mjs";
 import { WorkerStation } from "./station/worker-station.mjs";
@@ -142,7 +143,16 @@ export function createEngine({
 	};
 
 	const launchQa = (station, launchSpec, ownerCtx) => {
-		const { scopeId, task, birthReceipt, parentCapKeys, qaModel, qaThinking } = launchSpec;
+		const {
+			scopeId,
+			role = "qa",
+			task,
+			birthReceipt,
+			parentCapKeys,
+			workerModel = launchSpec.qaModel ?? "inherit",
+			workerThinking = launchSpec.qaThinking ?? null,
+		} = launchSpec;
+		const workerRole = normalizeRole(role);
 		const deferred = createDeferred();
 		const abortController = new AbortController();
 		shared.flights.set(scopeId, { deferred, abortController, ownerStation: station });
@@ -151,6 +161,7 @@ export function createEngine({
 			createSubSession: async ({ prefixPointer, abortSignal }) => {
 				const workerStation = new WorkerStation({
 					scopeId,
+					workerRole,
 					prefixPointer,
 					parentCapKeys,
 					host,
@@ -158,11 +169,13 @@ export function createEngine({
 					materializePrefix: host?.prefix?.materialize ?? null,
 				});
 				shared.workers.set(scopeId, workerStation);
-				if (typeof tickets?.createQaSubSession !== "function") {
+				const factory = tickets?.createWorkerSubSession ?? tickets?.createQaSubSession;
+				if (typeof factory !== "function") {
 					return { ok: false, reason: "createQaSubSession ticket unavailable" };
 				}
-				const created = await tickets.createQaSubSession({
+				const created = await factory({
 					scopeId,
+					role: workerRole,
 					task,
 					birthReceipt,
 					parentCapKeys,
@@ -170,8 +183,10 @@ export function createEngine({
 					workerStation,
 					ownerCtx,
 					abortSignal,
-					qaModel,
-					qaThinking,
+					workerModel,
+					workerThinking,
+					qaModel: workerModel,
+					qaThinking: workerThinking,
 				});
 				if (!created || created.ok !== true) {
 					shared.workers.delete(scopeId);
@@ -194,10 +209,11 @@ export function createEngine({
 			report: host?.report?.record ?? null,
 		};
 
-		return detachTicket("qa", () =>
+		return detachTicket(workerRole, () =>
 			spawnQaTicket(
 				{
 					scopeId,
+					role: workerRole,
 					task,
 					birthReceipt,
 					parentCapKeys,
@@ -287,6 +303,7 @@ export function createEngine({
 			existing.onUserAbort(ctx, { reason: "session reset" });
 			stewards.delete(key);
 		}
+		tickets?.clearSyncScope?.(ctx);
 	};
 
 	const userAbort = (ctx, evidence = null) => {
@@ -294,9 +311,13 @@ export function createEngine({
 		if (!current) return null;
 		if (current.role() === "worker") {
 			const flight = shared.flights.get(current.scopeId());
-			return flight?.ownerStation?.onUserAbort(ctx, evidence) ?? null;
+			const result = flight?.ownerStation?.onUserAbort(ctx, evidence) ?? null;
+			detachTicket("model", () => tickets?.exitSyncScope?.({ reason: "abort" }, ctx));
+			return result;
 		}
-		return current.onUserAbort(ctx, evidence);
+		const result = current.onUserAbort(ctx, evidence);
+		detachTicket("model", () => tickets?.exitSyncScope?.({ reason: "abort" }, ctx));
+		return result;
 	};
 
 	const isReadOnlySubagent = (ctx) => {
@@ -329,7 +350,11 @@ export function createEngine({
 		return true;
 	};
 
-	const tools = createTools({ stationFor });
+	const tools = createTools({
+		stationFor,
+		onEnterSyncScope: (verdict, ctx) => tickets?.enterSyncScope?.(verdict, ctx),
+		onExitSyncScope: (verdict, ctx) => tickets?.exitSyncScope?.(verdict, ctx),
+	});
 
 	return Object.freeze({
 		station: stationFor,

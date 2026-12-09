@@ -65,7 +65,8 @@ export function SubagentStrip({
 				{visible.map((run) => {
 					const active =
 						run.id === selectedId ||
-						(typeof selectedId === "string" && run.id === `qa-${selectedId}`);
+						(typeof selectedId === "string" &&
+							["qa-", "devops-", "steward-"].some((prefix) => run.id === `${prefix}${selectedId}`));
 					const tokenLabel = formatTokens(run.tokens);
 					const latestTool =
 						run.currentTool ??

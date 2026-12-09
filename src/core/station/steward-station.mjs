@@ -20,9 +20,10 @@ import {
 import {
 	defaultFeatures,
 	mergeFeatures,
+	modelFeatureForRole,
 	parseFeatureEnv,
 	parseHerdCommand,
-	parseQaModelSpec,
+	parseModelSpec,
 } from "../domain/features.mjs";
 import {
 	claimWake,
@@ -33,13 +34,15 @@ import {
 	isSyncPhase,
 	resetFlight,
 	resumeDispatch,
+	syncRoleForPhase,
 } from "../domain/flight.mjs";
 import {
 	formatReports,
-	qaBirthReceipt,
 	stewardCompactGuide,
 	stewardReceiptGuide,
+	workerBirthReceipt,
 } from "../domain/guidance.mjs";
+import { isValidRole, roleSpec } from "../domain/roles.mjs";
 import {
 	abortAllRunning,
 	attachPrefixPointer,
@@ -65,6 +68,14 @@ import {
 } from "../domain/transcript.mjs";
 
 const MAX_PARKED_GOAL_IDS = 256;
+
+const SYNC_ENTER_TEXT = Object.freeze({
+	steward:
+		"Entered sync Steward investigation in this same session so the verbatim files you read stay in the shared transcript prefix for upcoming edits and downstream branches (use async Steward instead if you only want concise conclusions). Read target edit regions with explicit line ranges (path:start-end) or :raw—bare read on code files returns folded declarations only. Async reports wait until break.",
+	devops:
+		"Entered sync DevOps in this same session: every earlier read, grep, and tool result from Steward investigation above is STILL live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async reports wait until break.",
+	qa: "Entered sync QA in this same session: every earlier read, grep, and tool result above is STILL live in your context. Do NOT re-read unchanged files on turn 1; write or run adversarial behavioral verification tests in your assigned test files, then call break with concrete evidence. Async reports wait until break.",
+});
 
 function isOfficialGoalActive(status, enabled) {
 	if (status === "active") return true;
@@ -153,6 +164,12 @@ export class StewardStation {
 	stewardMode() {
 		if (!this.stewardEngaged()) return "native";
 		return this.flight.phase === "parked" ? "dispatch" : this.flight.phase;
+	}
+
+	modelSpecForRole(role) {
+		const feature = modelFeatureForRole(role);
+		if (!feature) return "inherit";
+		return this.features[feature] ?? "inherit";
 	}
 
 	isReadOnlySubagent(ctx) {
@@ -285,13 +302,18 @@ export class StewardStation {
 			};
 		}
 
+		if (!isValidRole(role)) {
+			return {
+				kind: "error",
+				result: errorResult("INVALID_TODO", "Todo requires role steward, qa, or devops."),
+			};
+		}
+
+		const rawModel = this.modelSpecForRole(role);
+		const parsedModel = parseModelSpec(rawModel);
+		const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
+
 		if (mode === "sync") {
-			if (role !== "steward" && role !== "devops") {
-				return {
-					kind: "error",
-					result: errorResult("INVALID_TODO", "Sync todo requires role steward or devops."),
-				};
-			}
 			// Resume from parked if needed before entering sync scope.
 			const resumed = resumeDispatch(this.flight);
 			const entered = enterSyncScope(resumed.state, role);
@@ -305,42 +327,23 @@ export class StewardStation {
 			this.optedIn = true;
 			resetModeGuide(this.projectionState);
 			this.persist();
-			const text =
-				role === "devops"
-					? "Entered sync DevOps in this same session: every earlier read, grep, and tool result from Steward investigation above is STILL live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async QA reports wait until break."
-					: "Entered sync Steward investigation in this same session (shared transcript prefix). Read target edit regions with explicit line ranges (path:start-end) or :raw—bare read on code files returns folded declarations only and leaves DevOps without exact edit anchors. Async reports wait until break.";
 			return {
 				kind: "sync",
 				role,
-				result: textResult(text, {
-					result: { mode: "sync", role, sameSession: true },
+				modelSpec: normalizedModel,
+				result: textResult(SYNC_ENTER_TEXT[role], {
+					result: {
+						mode: "sync",
+						role,
+						sameSession: true,
+						model: normalizedModel,
+					},
 				}),
 			};
 		}
 
-		// Async mode: QA only, path-free scope id allocation.
-		if (role !== "qa") {
-			return {
-				kind: "error",
-				result: errorResult("INVALID_TODO", "Async todo requires role qa."),
-			};
-		}
-
-		const rawQaModel =
-			typeof args?.model === "string" && args.model.trim() !== ""
-				? args.model.trim()
-				: this.features.qaModel ?? "inherit";
-		const parsedQaModel = parseQaModelSpec(rawQaModel);
-		if (!parsedQaModel.ok) {
-			return {
-				kind: "error",
-				result: errorResult(parsedQaModel.code, parsedQaModel.message),
-			};
-		}
-		const qaThinking =
-			typeof args?.thinking === "string" && args.thinking.trim() !== ""
-				? args.thinking.trim().toLowerCase()
-				: parsedQaModel.thinking ?? null;
+		// Async mode: orthogonal Steward / QA / DevOps worker, path-free scope id allocation.
+		const workerThinking = parsedModel.ok ? parsedModel.thinking : null;
 
 		const requestedName =
 			typeof args?.name === "string" && args.name.trim() !== ""
@@ -351,15 +354,15 @@ export class StewardStation {
 						? args.path
 						: null;
 
-		const registered = registerScope(this.ledger, { task, name: requestedName });
+		const registered = registerScope(this.ledger, { task, name: requestedName, role });
 		if (!registered.ok) {
 			return {
 				kind: "error",
-				result: errorResult("INVALID_TODO", "Failed to register asynchronous QA scope."),
+				result: errorResult("INVALID_TODO", "Failed to register asynchronous worker scope."),
 			};
 		}
 
-		// Commit state atomically before tail-dispatching the async QA ticket.
+		// Commit state atomically before tail-dispatching the async worker ticket.
 		const resumed = resumeDispatch(this.flight);
 		this.flight = resumed.state;
 		this.ledger = registered.ledger;
@@ -367,27 +370,28 @@ export class StewardStation {
 		this.persist();
 
 		const scopeId = registered.scopeId;
-		const birthReceipt = qaBirthReceipt(scopeId, task);
+		const birthReceipt = workerBirthReceipt(scopeId, task, role);
 		const parentCapKeys = this.projectionState.lastCapKeys.length > 0
 			? [...this.projectionState.lastCapKeys]
 			: [...this.peekProjection(ctx).tools];
 		const launchSpec = Object.freeze({
 			scopeId,
+			role,
 			task,
 			label: registered.record.label,
 			birthReceipt,
 			parentCapKeys,
-			qaModel: parsedQaModel.normalized,
-			qaThinking,
+			workerModel: normalizedModel,
+			workerThinking,
 		});
 
-		const result = textResult(`QA started asynchronously: ${scopeId}`, {
-			result: { started: true, scope: scopeId, qaModel: parsedQaModel.normalized },
+		const result = textResult(`${roleSpec(role).label} started asynchronously: ${scopeId}`, {
+			result: { started: true, scope: scopeId, role, model: normalizedModel },
 		});
 
 		// Tail position: notify launch capability if directly wired.
 		const ticket = typeof this.onLaunchQa === "function" ? this.onLaunchQa(launchSpec, ctx) : null;
-		return { kind: "async", scopeId, launchSpec, ticket, result };
+		return { kind: "async", scopeId, role, launchSpec, ticket, result };
 	}
 
 	commitBreak(args) {
@@ -402,6 +406,7 @@ export class StewardStation {
 				),
 			};
 		}
+		const previousRole = syncRoleForPhase(this.flight.phase);
 		const exited = exitSyncScope(this.flight);
 		if (!exited.ok) {
 			return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
@@ -423,6 +428,7 @@ export class StewardStation {
 
 		return {
 			ok: true,
+			previousRole,
 			result: {
 				content,
 				details: {
@@ -774,7 +780,11 @@ export class StewardStation {
 				this.tickets.prompt(parsed.text);
 			}
 		}
-		return { ok: true, ...parsed };
+		return {
+			ok: true,
+			...parsed,
+			activeSyncRole: syncRoleForPhase(this.flight.phase),
+		};
 	}
 
 	// -- Persistence --------------------------------------------------------

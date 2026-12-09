@@ -5,6 +5,7 @@
 // `api.<name>()` call inside `js` shares the exact same admission policy,
 // Goal wrapping, write serialization, and outer-Steward read warning.
 
+import { isSyncPhase } from "../core/domain/flight.mjs";
 import { stewardToolPolicy, withStewardWarning } from "../core/domain/tool-policy.mjs";
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
@@ -197,7 +198,7 @@ function wrapDirectTool(tool, getEngine) {
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			if (name === "todo" && (phase === "investigate" || phase === "develop")) {
+			if (name === "todo" && isSyncPhase(phase)) {
 				return errorToolResult(
 					"TOOL_UNAVAILABLE",
 					"A synchronous scope is already open. Use break first, then dispatch the next todo as Steward.",
@@ -207,7 +208,7 @@ function wrapDirectTool(tool, getEngine) {
 			return await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
 		}
 
-		const policy = stewardToolPolicy(name, args, phase);
+		const policy = stewardToolPolicy(name, args, phase, projection?.mode ?? null);
 		if (!isAdmitted(name, projection, policy)) {
 			return errorToolResult(
 				"TOOL_UNAVAILABLE",
@@ -359,7 +360,7 @@ export function createToolGateway(getEngine = () => null) {
 		let policy = null;
 		if (station && station.stewardMode?.() !== "native") {
 			const projection = projectionForAdmission(station, ctx);
-			policy = stewardToolPolicy(name, args, phaseOf(station, projection));
+			policy = stewardToolPolicy(name, args, phaseOf(station, projection), projection?.mode ?? null);
 			if (!isAdmitted(name, projection, policy)) {
 				throw new Error(`Tool "${name}" is not admitted in this turn.`);
 			}

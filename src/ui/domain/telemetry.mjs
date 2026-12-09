@@ -27,9 +27,11 @@ function normalizeFirstDifference(raw) {
 	};
 }
 
+const LEDGER_ROLES = Object.freeze({ root: true, steward: true, qa: true, devops: true });
+
 function normalizeLedgerRow(raw) {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-	const role = raw.role === "qa" ? "qa" : "root";
+	const role = typeof raw.role === "string" && Object.hasOwn(LEDGER_ROLES, raw.role) ? raw.role : "root";
 	const provider = asNullableString(raw.provider) ?? "unknown";
 	const modelId = asNullableString(raw.modelId) ?? "unknown";
 	const key = asNullableString(raw.key) ?? `${role}:${provider}/${modelId}`;
@@ -143,7 +145,9 @@ export function applyLedgerTelemetry(current, raw) {
 		: [];
 
 	buckets.sort((left, right) => {
-		if (left.role !== right.role) return left.role === "root" ? -1 : 1;
+		const leftRoot = left.role === "root";
+		const rightRoot = right.role === "root";
+		if (leftRoot !== rightRoot) return leftRoot ? -1 : 1;
 		if (right.cost !== left.cost) return right.cost - left.cost;
 		return left.key.localeCompare(right.key);
 	});

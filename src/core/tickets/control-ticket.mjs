@@ -6,7 +6,7 @@ import { errorResult } from "../results.mjs";
 export const stewardControlSpecs = Object.freeze({
 	todo: Object.freeze({
 		description:
-			"Run an ordered Herdchestra workflow stage (pipeline stages, not a task-type menu): 1) sync steward for thorough pre-branch reconnaissance until the full design, shared contracts, and disjoint files are ready to write; 2) async qa (report only) to author TDD RED tests alongside 3) sync devops executing GREEN; 4) sync devops to integrate once QA reports arrive.",
+			"Dispatch a Herdchestra workflow scope. Recommended Golden Workflow: 1) sync steward when upcoming edits need full verbatim reference text in the shared prefix; 2) async qa for adversarial TDD RED tests alongside sync devops for GREEN; 3) sync devops to integrate once reports arrive. All six combinations of role in {steward, qa, devops} × mode in {sync, async} are legal—use async steward when you only need concise conclusions without keeping exploration transcripts in main context, async devops for disjoint parallel implementation slices, or sync qa for focused in-session verification.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
@@ -17,24 +17,14 @@ export const stewardControlSpecs = Object.freeze({
 				task: Object.freeze({ type: "string", minLength: 1 }),
 				name: Object.freeze({
 					type: "string",
-					description: "Optional short label for an asynchronous QA scope (for example: parser-tests).",
-				}),
-				model: Object.freeze({
-					type: "string",
-					description:
-						"Optional QA worker model override for async QA: inherit, smol[:thinking], or [provider/]model[:thinking].",
-				}),
-				thinking: Object.freeze({
-					type: "string",
-					enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
-					description: "Optional thinking level override for async QA.",
+					description: "Optional short label for an asynchronous worker scope (for example: auth-recon, parser-tests, or router-impl).",
 				}),
 			}),
 		}),
 	}),
 	break: Object.freeze({
 		description:
-			"Exit the current scope. For QA, include a concise report (test paths, command, RED/pass status). From sync investigation, break only once the full design, contracts, and disjoint file map stand complete and ready to write—never push unfinished investigation into DevOps—then dispatch async QA TDD RED todo(s) before opening sync DevOps GREEN.",
+			"Exit the current scope. For async workers (steward, qa, or devops), include a concise report (findings/files touched, commands run, RED/pass status, unfinished work). From sync investigation, break once the design, contracts, and disjoint file map stand ready so outer Steward can dispatch the next wave.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
@@ -57,7 +47,15 @@ export async function executeControlTicket(
 	station,
 	name,
 	args,
-	{ callId = null, ctx = null, signal = null, onLaunchQa = null, onDeliverQa = null } = {},
+	{
+		callId = null,
+		ctx = null,
+		signal = null,
+		onLaunchQa = null,
+		onDeliverQa = null,
+		onEnterSyncScope = null,
+		onExitSyncScope = null,
+	} = {},
 ) {
 	try {
 		if (!station || typeof station !== "object") {
@@ -65,6 +63,9 @@ export async function executeControlTicket(
 		}
 		if (name === "todo") {
 			const verdict = station.beginTodo(args, ctx);
+			if (verdict.kind === "sync" && typeof onEnterSyncScope === "function") {
+				await onEnterSyncScope(verdict, ctx);
+			}
 			if (verdict.kind === "async" && !verdict.ticket && typeof onLaunchQa === "function") {
 				const launched = await onLaunchQa(verdict.launchSpec, ctx, { callId, signal });
 				if (launched?.isError) return launched;
@@ -73,6 +74,9 @@ export async function executeControlTicket(
 		}
 		if (name === "break") {
 			const verdict = station.commitBreak(args);
+			if (verdict.ok && station.role?.() === "steward" && typeof onExitSyncScope === "function") {
+				await onExitSyncScope(verdict, ctx);
+			}
 			if (verdict.ok && station.role?.() === "worker" && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report, ctx);
 			}

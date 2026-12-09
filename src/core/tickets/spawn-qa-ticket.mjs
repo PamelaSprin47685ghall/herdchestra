@@ -6,9 +6,13 @@
 // 3. Drives the QA birth prompt and up to 2 break nudges if QA stops early.
 // 4. Delivers the settled report back via the injected callback and disposes cleanly.
 
-const BREAK_NUDGE = "Use break to exit QA. Report the result and any unfinished work.";
+import { roleSpec } from "../domain/roles.mjs";
 
-function turnFailureOf(session) {
+function breakNudgeFor(role) {
+	return `Use break to exit ${roleSpec(role).label}. Report the result and any unfinished work.`;
+}
+
+function turnFailureOf(session, label = "QA") {
 	const state = session?.agent?.state;
 	const explicitStop = typeof state?.stopReason === "string"
 		? state.stopReason
@@ -31,11 +35,11 @@ function turnFailureOf(session) {
 
 	if (errorMessage) {
 		return stopReason
-			? `QA stopped with reason "${stopReason}": ${errorMessage}`
-			: `QA failed: ${errorMessage}`;
+			? `${label} stopped with reason "${stopReason}": ${errorMessage}`
+			: `${label} failed: ${errorMessage}`;
 	}
 	if (stopReason !== null && stopReason !== "stop" && stopReason !== "end" && stopReason !== "toolUse") {
-		return `QA stopped with reason "${stopReason}"`;
+		return `${label} stopped with reason "${stopReason}"`;
 	}
 	return null;
 }
@@ -62,6 +66,7 @@ function sendPrompt(session, text) {
 export async function spawnQaTicket(
 	{
 		scopeId,
+		role = "qa",
 		task,
 		birthReceipt,
 		parentCapKeys = [],
@@ -70,6 +75,9 @@ export async function spawnQaTicket(
 	},
 	ports = {},
 ) {
+	const spec = roleSpec(role);
+	const workerRole = spec.role;
+	const roleLabel = spec.label;
 	let session = null;
 	let workerStation = null;
 	let deliveredToParent = false;
@@ -81,7 +89,7 @@ export async function spawnQaTicket(
 		try {
 			ports.deliverReport?.(scopeId, outcome);
 		} catch (error) {
-			ports.report?.("qa", error, { scopeId, phase: "deliver" });
+			ports.report?.(workerRole, error, { scopeId, phase: "deliver" });
 		}
 	};
 
@@ -116,6 +124,7 @@ export async function spawnQaTicket(
 
 		const created = await ports.createSubSession({
 			scopeId,
+			role: workerRole,
 			task,
 			birthReceipt,
 			parentCapKeys,
@@ -125,7 +134,7 @@ export async function spawnQaTicket(
 
 		if (!created || created.ok !== true || !created.session) {
 			const reason = String(
-				created?.error?.message ?? created?.detail ?? created?.reason ?? "failed to create QA sub-session",
+				created?.error?.message ?? created?.detail ?? created?.reason ?? `failed to create ${roleLabel} sub-session`,
 			);
 			settle({ report: "", failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
@@ -140,7 +149,7 @@ export async function spawnQaTicket(
 				try {
 					ports.abortSubSession?.(session);
 				} catch (error) {
-					ports.report?.("qa", error, { scopeId, phase: "abort" });
+					ports.report?.(workerRole, error, { scopeId, phase: "abort" });
 				}
 			};
 			if (abortSignal.aborted) {
@@ -162,7 +171,7 @@ export async function spawnQaTicket(
 			if (abortSignal?.aborted || workerStation?.isAborted?.()) {
 				return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted during execution" };
 			}
-			const failureReason = turnFailureOf(session);
+			const failureReason = turnFailureOf(session, roleLabel);
 			if (failureReason !== null) {
 				failed = true;
 				reason = failureReason;
@@ -173,10 +182,10 @@ export async function spawnQaTicket(
 				: false;
 			if (!canNudge) {
 				failed = true;
-				reason = "QA stopped without calling break; no report was published.";
+				reason = `${roleLabel} stopped without calling break; no report was published.`;
 				break;
 			}
-			await sendPrompt(session, BREAK_NUDGE);
+			await sendPrompt(session, breakNudgeFor(workerRole));
 		}
 
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {
@@ -193,7 +202,7 @@ export async function spawnQaTicket(
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted" };
 		}
 		const reason = String(error?.message ?? error);
-		ports.report?.("qa", error, { scopeId, phase: "run" });
+		ports.report?.(workerRole, error, { scopeId, phase: "run" });
 		settle({ report: "", failed: true, reason });
 		return { ok: false, scopeId, failed: true, reason };
 	} finally {
@@ -202,7 +211,7 @@ export async function spawnQaTicket(
 			try {
 				await ports.disposeSubSession?.(session);
 			} catch (error) {
-				ports.report?.("qa", error, { scopeId, phase: "dispose" });
+				ports.report?.(workerRole, error, { scopeId, phase: "dispose" });
 			}
 		}
 	}

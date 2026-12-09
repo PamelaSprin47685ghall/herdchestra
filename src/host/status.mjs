@@ -6,6 +6,7 @@
 // and the Web Workbench ledger always reflect the whole session tree's spend.
 
 import os from "node:os";
+import { inferRoleFromScopeId, isValidRole } from "../core/domain/roles.mjs";
 import { record } from "./diagnostics.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import {
@@ -39,6 +40,13 @@ function isSubagentContext(ctx) {
 	if (typeof agent.parentId === "string" && agent.parentId !== "") return true;
 	if (agent.kind === "sub" || agent.kind === "subagent") return true;
 	return typeof agent.depth === "number" && agent.depth > 0;
+}
+
+function roleOfContext(ctx) {
+	if (!isSubagentContext(ctx)) return "root";
+	const agent = ctx?.agent;
+	if (isValidRole(agent?.role)) return agent.role;
+	return inferRoleFromScopeId(agent?.id, "qa");
 }
 
 function anyPositive(snapshot) {
@@ -167,7 +175,9 @@ export function createStatusRuntime(options = {}) {
 			});
 		}
 		buckets.sort((left, right) => {
-			if (left.role !== right.role) return left.role === "root" ? -1 : 1;
+			const leftRoot = left.role === "root";
+			const rightRoot = right.role === "root";
+			if (leftRoot !== rightRoot) return leftRoot ? -1 : 1;
 			if (right.cost !== left.cost) return right.cost - left.cost;
 			return left.key.localeCompare(right.key);
 		});
@@ -198,7 +208,7 @@ export function createStatusRuntime(options = {}) {
 	function readBranchUsage(manager, recordEntry, ctx) {
 		try {
 			const branch = manager?.getBranchView?.() ?? manager?.getBranch?.() ?? [];
-			const role = isSubagentContext(ctx) ? "qa" : "root";
+			const role = roleOfContext(ctx);
 			for (const entry of Array.isArray(branch) ? branch : []) {
 				const usage = entryUsage(entry);
 				if (!usage) continue;
@@ -340,7 +350,7 @@ export function createStatusRuntime(options = {}) {
 			accumulateUsage(session.totals, snapshot);
 			session.last = snapshot;
 			shared.activeUsageKey = key;
-			const role = isSubagentContext(ctx) ? "qa" : "root";
+			const role = roleOfContext(ctx);
 			const { provider, modelId } = modelInfoOf(message, ctx);
 			recordModelBucket(role, provider, modelId, snapshot);
 			emitLedger();

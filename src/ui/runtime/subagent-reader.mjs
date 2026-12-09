@@ -415,12 +415,20 @@ export async function discoverSessionSubagents(
 		}
 
 		const stem = basename(realCandidate).replace(/\.jsonl$/i, "");
+		const ROLE_PATTERNS = [
+			{ role: "devops", prefix: "devops-", banner: /^You are DevOps\b/m },
+			{ role: "steward", prefix: "steward-", banner: /^You are Steward\b/m },
+			{ role: "qa", prefix: "qa-", banner: /^You are QA\b/m },
+		];
+		const inferredRole =
+			ROLE_PATTERNS.find((entry) => stem.startsWith(entry.prefix) || entry.banner.test(task))?.role ??
+			"qa";
 		const startedAt = parseTimestamp(header.timestamp, read.mtimeMs);
 		const completedAt = Math.max(startedAt, lastTimestamp || read.mtimeMs);
 		discovered.push({
 			id: header.id || stem,
-			agent: "qa",
-			role: "qa",
+			agent: inferredRole,
+			role: inferredRole,
 			description: (task || stem).slice(0, 120),
 			task: task || stem,
 			summary,

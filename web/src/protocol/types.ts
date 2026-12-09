@@ -349,7 +349,7 @@ export type ModelLedgerTotal = {
 
 export type ModelLedgerBucket = ModelLedgerTotal & {
 	key: string;
-	role: "root" | "qa";
+	role: "root" | "steward" | "qa" | "devops";
 	provider: string;
 	modelId: string;
 };

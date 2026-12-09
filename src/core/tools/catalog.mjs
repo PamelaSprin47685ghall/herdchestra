@@ -42,7 +42,13 @@ export const JS_TOOL_DESCRIPTION = [
 	`Filter large read outputs in JS and return only the compact summary you need. Default timeout_ms is ${JS_DEFAULT_TIMEOUT_MS}ms (max ${JS_MAX_TIMEOUT_MS}ms); interactive ask/wait time does not count against it.`,
 ].join("\n");
 
-export function createTools({ stationFor, onLaunchQa = null, onDeliverQa = null } = {}) {
+export function createTools({
+	stationFor,
+	onLaunchQa = null,
+	onDeliverQa = null,
+	onEnterSyncScope = null,
+	onExitSyncScope = null,
+} = {}) {
 	const resolveStation = typeof stationFor === "function" ? stationFor : () => null;
 
 	const jsTool = {
@@ -67,6 +73,8 @@ export function createTools({ stationFor, onLaunchQa = null, onDeliverQa = null 
 							signal: innerSignal ?? signal ?? null,
 							onLaunchQa,
 							onDeliverQa,
+							onEnterSyncScope,
+							onExitSyncScope,
 						});
 					}
 					const execute = station?.host?.tools?.execute;
@@ -112,6 +120,8 @@ export function createTools({ stationFor, onLaunchQa = null, onDeliverQa = null 
 				signal: signal ?? null,
 				onLaunchQa,
 				onDeliverQa,
+				onEnterSyncScope,
+				onExitSyncScope,
 			}),
 	});
 

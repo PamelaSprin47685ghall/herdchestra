@@ -385,9 +385,19 @@ function normalizePrefixObservation(raw: unknown): PrefixObservation | null {
 	};
 }
 
+const LEDGER_BUCKET_ROLES: Record<ModelLedgerBucket["role"], true> = {
+	root: true,
+	steward: true,
+	qa: true,
+	devops: true,
+};
+
 function normalizeLedgerBucket(raw: unknown): ModelLedgerBucket | null {
 	if (!isRecord(raw)) return null;
-	const role = raw.role === "qa" ? "qa" : "root";
+	const rawRole = typeof raw.role === "string" ? raw.role : "";
+	const role: ModelLedgerBucket["role"] = Object.hasOwn(LEDGER_BUCKET_ROLES, rawRole)
+		? (rawRole as ModelLedgerBucket["role"])
+		: "root";
 	const provider = nullableText(raw.provider) ?? "unknown";
 	const modelId = nullableText(raw.modelId) ?? "unknown";
 	return {

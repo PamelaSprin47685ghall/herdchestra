@@ -1,6 +1,7 @@
 // Flat asynchronous scope ledger: immutable transitions, FIFO completion queue,
 // single-direction lifecycle, lossless full QA reports, and lossless persistence round-trip.
 
+import { normalizeRole } from "./roles.mjs";
 import { allocateScopeId } from "./scope-id.mjs";
 
 const INTERRUPTED_REASON = "interrupted by session reload";
@@ -28,18 +29,19 @@ export function createScopeLedger() {
 	return buildLedger({ seq: 0, readySeq: 0, order: [], scopes: {}, readyQueue: [] });
 }
 
-export function registerScope(ledger, { task, name = null, now = Date.now() } = {}) {
+export function registerScope(ledger, { task, name = null, role = "qa", now = Date.now() } = {}) {
 	const base = ledger ?? createScopeLedger();
 	const trimmedTask = typeof task === "string" ? task.trim() : "";
 	if (trimmedTask === "") {
 		return { ok: false, code: "INVALID_TASK", ledger: base };
 	}
+	const workerRole = normalizeRole(role);
 	const seq = base.seq + 1;
-	const scopeId = allocateScopeId(base.scopes, name, seq);
+	const scopeId = allocateScopeId(base.scopes, name, seq, workerRole);
 	const label = typeof name === "string" && name.trim() !== "" ? name.trim() : null;
 	const record = freezeRecord({
 		scopeId,
-		role: "qa",
+		role: workerRole,
 		task: trimmedTask,
 		label,
 		status: "running",
@@ -300,7 +302,7 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 
 		scopes[id] = freezeRecord({
 			scopeId: id,
-			role: "qa",
+			role: normalizeRole(entry.role),
 			task: typeof entry.task === "string" ? entry.task : "",
 			label: typeof entry.label === "string" && entry.label !== "" ? entry.label : null,
 			status: isInterrupted ? "ready" : entry.status,

@@ -284,20 +284,32 @@ describe("prefix-pointer & transcript filtering", () => {
 
 describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	test("parses feature env and /herd commands cleanly", () => {
-		expect(defaultFeatures()).toEqual({ chinese: "on", qaModel: "inherit" });
+		expect(defaultFeatures()).toEqual({
+			chinese: "on",
+			stewardModel: "inherit",
+			qaModel: "inherit",
+			devopsModel: "inherit",
+		});
 		expect(parseFeatureEnv({ HERD_CHINESE: "OFF" })).toEqual({
 			ok: true,
 			explicit: { chinese: "off" },
-			values: { chinese: "off", qaModel: "inherit" },
+			values: {
+				chinese: "off",
+				stewardModel: "inherit",
+				qaModel: "inherit",
+				devopsModel: "inherit",
+			},
 		});
 		expect(parseFeatureEnv({ HERD_CHINESE: "maybe" }).ok).toBe(false);
 		expect(mergeFeatures(defaultFeatures(), { chinese: "off" })).toEqual({
 			chinese: "off",
+			stewardModel: "inherit",
 			qaModel: "inherit",
+			devopsModel: "inherit",
 		});
 
-		expect(parseHerdCommand("", { chinese: "on", qaModel: "inherit" }).kind).toBe("list");
-		expect(parseHerdCommand("chinese off", { chinese: "on", qaModel: "inherit" })).toEqual({
+		expect(parseHerdCommand("", defaultFeatures()).kind).toBe("list");
+		expect(parseHerdCommand("chinese off", defaultFeatures())).toEqual({
 			kind: "set",
 			feature: "chinese",
 			previous: "on",
@@ -305,8 +317,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			text: "",
 			message: "chinese=off",
 		});
-		expect(parseHerdCommand("chinese on 请用中文", { chinese: "off", qaModel: "inherit" }).text).toBe("请用中文");
-		expect(parseHerdCommand("unknown on", { chinese: "on", qaModel: "inherit" }).kind).toBe("refuse");
+		expect(parseHerdCommand("chinese on 请用中文", { ...defaultFeatures(), chinese: "off" }).text).toBe("请用中文");
+		expect(parseHerdCommand("unknown on", defaultFeatures()).kind).toBe("refuse");
 	});
 
 	test("enforces Steward direct-write denials and outer read warnings", () => {
@@ -358,7 +370,9 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(shouldEmitModeGuide(state, "STEWARD")).toBe(true);
 
 		expect(stewardReceiptGuide("DEVOPS")).toContain("EXACT SAME session");
-		expect(stewardCompactGuide("QA")).toContain("QA (inherited prefix)");
+		expect(stewardReceiptGuide("DEVOPS", { async: true })).toContain("asynchronous DevOps");
+		expect(stewardCompactGuide("QA", { async: true })).toContain("QA (inherited prefix, async)");
+		expect(stewardCompactGuide("QA")).toContain("QA (same session)");
 		expect(qaBirthReceipt("qa-1", "test edge cases")).toContain("You are QA");
 		expect(formatReports([{ scopeId: "qa-1", failed: false, report: "all green" }])).toContain("all green");
 	});

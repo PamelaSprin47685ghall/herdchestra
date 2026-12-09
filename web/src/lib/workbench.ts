@@ -112,6 +112,8 @@ export function deriveWorkbenchBadges({
 	};
 }
 
+const WORKER_SCOPE_PREFIXES = ["qa-", "devops-", "steward-"] as const;
+
 export function findSubagentRun(
 	subagents: readonly SubagentRun[],
 	selectedId: string | null | undefined,
@@ -121,12 +123,13 @@ export function findSubagentRun(
 		const target = selectedId.trim();
 		const exact = subagents.find((item) => item.id === target);
 		if (exact) return exact;
-		const withQa = subagents.find((item) => item.id === `qa-${target}`);
-		if (withQa) return withQa;
-		if (target.startsWith("qa-")) {
-			const stripped = target.slice(3);
-			const withoutQa = subagents.find((item) => item.id === stripped);
-			if (withoutQa) return withoutQa;
+		for (const prefix of WORKER_SCOPE_PREFIXES) {
+			const withPrefix = subagents.find((item) => item.id === `${prefix}${target}`);
+			if (withPrefix) return withPrefix;
+			if (target.startsWith(prefix)) {
+				const withoutPrefix = subagents.find((item) => item.id === target.slice(prefix.length));
+				if (withoutPrefix) return withoutPrefix;
+			}
 		}
 	}
 	return subagents.find((item) => item.status === "running") ?? subagents[0] ?? null;

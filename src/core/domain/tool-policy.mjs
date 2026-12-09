@@ -15,14 +15,16 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 const WORKER_DENIED_TOOLS = Object.freeze(new Set(["todo", "goal", "task"]));
 
 export const OUTSIDE_SCOPE_NUDGE =
-	"You are outside a scope: a directory or file peek here is not reconnaissance, and Steward/QA/DevOps are sequential stages rather than a task-type menu. Even for an implementation task, do not jump straight to a monolithic DevOps todo—open a read-only sync Steward todo first and investigate thoroughly until the full design, shared contracts, and disjoint file ownership stand ready to write (never defer real investigation to DevOps), break, then dispatch async QA TDD RED todo(s) before opening sync DevOps GREEN.";
+	"You are outside a scope: a directory or file peek here is not reconnaissance. Prefer the Golden Workflow—open a read-only sync Steward todo first to lock the design, contracts, and disjoint file map, break, then dispatch async QA / DevOps or sync DevOps / QA scopes pragmatically according to the task graph.";
 
-export function stewardToolPolicy(name, args, phase) {
+export function stewardToolPolicy(name, args, phase, mode = null) {
 	if (phase === "worker") {
 		if (WORKER_DENIED_TOOLS.has(name)) return { denied: true };
+		if (mode !== "INVESTIGATE") return null;
+	}
+	if (phase !== "dispatch" && phase !== "investigate" && !(phase === "worker" && mode === "INVESTIGATE")) {
 		return null;
 	}
-	if (phase !== "dispatch" && phase !== "investigate") return null;
 	if (DIRECT_WRITE_TOOLS.has(name)) return { denied: true };
 	if (name === "lsp") {
 		const { action, apply } = args ?? {};

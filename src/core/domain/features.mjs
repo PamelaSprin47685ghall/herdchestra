@@ -1,6 +1,8 @@
 // /herd feature switches:
 // - `chinese`: on | off (default on)
-// - `qaModel` (CLI alias `qa-model`): inherit | smol[:thinking] | [provider/]model[:thinking]
+// - `model <role> <spec>`: role in {steward, qa, devops}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
+
+import { FEATURE_TO_ROLE, ROLE_SPECS, ROLES } from "./roles.mjs";
 
 const VALID_THINKING_LEVELS = new Set([
 	"off",
@@ -13,6 +15,10 @@ const VALID_THINKING_LEVELS = new Set([
 	"auto",
 ]);
 
+export const MODEL_ROLES = ROLES;
+
+const MODEL_STATES = Object.freeze(["inherit", "smol", "<provider/model>[:thinking]"]);
+
 function freezeFeature(definition) {
 	return Object.freeze({
 		...definition,
@@ -22,16 +28,16 @@ function freezeFeature(definition) {
 	});
 }
 
-export function parseQaModelSpec(raw) {
+export function parseModelSpec(raw) {
 	if (typeof raw !== "string") {
-		return { ok: false, code: "INVALID_QA_MODEL", message: "qa-model must be a non-empty string." };
+		return { ok: false, code: "INVALID_MODEL_SPEC", message: "model spec must be a non-empty string." };
 	}
 	const trimmed = raw.trim();
 	if (trimmed === "" || /\s/.test(trimmed)) {
 		return {
 			ok: false,
-			code: "INVALID_QA_MODEL",
-			message: `Invalid qa-model "${raw}". Expected inherit, smol[:thinking], or [provider/]model[:thinking].`,
+			code: "INVALID_MODEL_SPEC",
+			message: `Invalid model spec "${raw}". Expected inherit, smol[:thinking], or [provider/]model[:thinking].`,
 		};
 	}
 
@@ -44,8 +50,8 @@ export function parseQaModelSpec(raw) {
 		if (prefix === "" || !VALID_THINKING_LEVELS.has(suffix.toLowerCase())) {
 			return {
 				ok: false,
-				code: "INVALID_QA_MODEL",
-				message: `Invalid thinking level in qa-model "${trimmed}". Valid levels: ${[...VALID_THINKING_LEVELS].join(", ")}.`,
+				code: "INVALID_MODEL_SPEC",
+				message: `Invalid thinking level in model spec "${trimmed}". Valid levels: ${[...VALID_THINKING_LEVELS].join(", ")}.`,
 			};
 		}
 		target = prefix;
@@ -81,8 +87,8 @@ export function parseQaModelSpec(raw) {
 		if (provider === "" || modelId === "") {
 			return {
 				ok: false,
-				code: "INVALID_QA_MODEL",
-				message: `Invalid provider/model in qa-model "${trimmed}".`,
+				code: "INVALID_MODEL_SPEC",
+				message: `Invalid provider/model in model spec "${trimmed}".`,
 			};
 		}
 		return Object.freeze({
@@ -105,6 +111,20 @@ export function parseQaModelSpec(raw) {
 	});
 }
 
+export const parseQaModelSpec = parseModelSpec;
+
+export function modelFeatureForRole(role) {
+	if (typeof role !== "string") return null;
+	const key = role.trim().toLowerCase();
+	return Object.hasOwn(ROLE_SPECS, key) ? ROLE_SPECS[key].feature : null;
+}
+
+export function roleForModelFeature(feature) {
+	return typeof feature === "string" && Object.hasOwn(FEATURE_TO_ROLE, feature)
+		? FEATURE_TO_ROLE[feature]
+		: null;
+}
+
 export const FEATURES = Object.freeze({
 	chinese: freezeFeature({
 		kind: "enum",
@@ -112,28 +132,27 @@ export const FEATURES = Object.freeze({
 		states: ["off", "on"],
 		fallback: "on",
 	}),
-	qaModel: freezeFeature({
-		kind: "model",
-		cliName: "qa-model",
-		states: ["inherit", "smol", "<provider/model>[:thinking]"],
-		fallback: "inherit",
-	}),
+	...Object.fromEntries(
+		ROLES.map((role) => {
+			const spec = ROLE_SPECS[role];
+			return [
+				spec.feature,
+				freezeFeature({
+					kind: "model",
+					cliName: spec.cliName,
+					legacyCliName: spec.legacyCliName,
+					envKeys: spec.envKeys,
+					states: MODEL_STATES,
+					fallback: "inherit",
+				}),
+			];
+		}),
+	),
 });
 
 export const FEATURE_NAMES = Object.freeze(Object.keys(FEATURES));
 
-const FEATURE_ALIASES = Object.freeze({
-	chinese: "chinese",
-	qamodel: "qaModel",
-	"qa-model": "qaModel",
-	qa_model: "qaModel",
-});
-
-function resolveFeatureName(raw) {
-	if (typeof raw !== "string") return null;
-	const key = raw.trim().toLowerCase();
-	return Object.hasOwn(FEATURE_ALIASES, key) ? FEATURE_ALIASES[key] : null;
-}
+const TOP_LEVEL_COMMANDS = Object.freeze(["chinese", "model"]);
 
 function validateFeatureValue(name, raw) {
 	const definition = FEATURES[name];
@@ -144,7 +163,7 @@ function validateFeatureValue(name, raw) {
 		return { ok: true, value };
 	}
 	if (definition.kind === "model") {
-		const parsed = parseQaModelSpec(raw);
+		const parsed = parseModelSpec(raw);
 		return parsed.ok ? { ok: true, value: parsed.normalized } : { ok: false, value: String(raw ?? "") };
 	}
 	return { ok: false, value: null };
@@ -156,16 +175,19 @@ export function defaultFeatures() {
 	return out;
 }
 
+function readFeatureFromSource(source, name) {
+	const def = FEATURES[name];
+	if (Object.hasOwn(source, name)) return source[name];
+	if (def?.cliName && Object.hasOwn(source, def.cliName)) return source[def.cliName];
+	if (def?.legacyCliName && Object.hasOwn(source, def.legacyCliName)) return source[def.legacyCliName];
+	return undefined;
+}
+
 export function normalizeFeatures(input) {
 	const source = input !== null && typeof input === "object" ? input : {};
 	const out = {};
 	for (const name of FEATURE_NAMES) {
-		const cliName = FEATURES[name].cliName;
-		const raw = Object.hasOwn(source, name)
-			? source[name]
-			: Object.hasOwn(source, cliName)
-				? source[cliName]
-				: undefined;
+		const raw = readFeatureFromSource(source, name);
 		const checked = validateFeatureValue(name, raw);
 		out[name] = checked.ok ? checked.value : FEATURES[name].fallback;
 	}
@@ -211,8 +233,11 @@ export function parseFeatureEnv(env = process.env) {
 					if (legacyDisabled === "1" || legacyDisabled === "true") wanted = "off";
 				}
 			}
-		} else if (name === "qaModel") {
-			wanted = readEnv(env, "HERD_QA_MODEL");
+		} else if (Array.isArray(FEATURES[name]?.envKeys)) {
+			for (const envKey of FEATURES[name].envKeys) {
+				wanted = readEnv(env, envKey);
+				if (wanted !== undefined) break;
+			}
 		}
 		if (wanted === undefined) continue;
 		const checked = validateFeatureValue(name, wanted);
@@ -227,12 +252,7 @@ export function mergeFeatures(persisted, explicit) {
 	const out = normalizeFeatures(persisted);
 	if (explicit === null || typeof explicit !== "object") return out;
 	for (const name of FEATURE_NAMES) {
-		const cliName = FEATURES[name].cliName;
-		const raw = Object.hasOwn(explicit, name)
-			? explicit[name]
-			: Object.hasOwn(explicit, cliName)
-				? explicit[cliName]
-				: undefined;
+		const raw = readFeatureFromSource(explicit, name);
 		if (raw === undefined) continue;
 		const checked = validateFeatureValue(name, raw);
 		if (checked.ok) out[name] = checked.value;
@@ -245,52 +265,111 @@ export function parseHerdCommand(args = "", current = {}) {
 		.map((word) => String(word))
 		.filter((word) => word !== "");
 	const values = normalizeFeatures(current);
-	const cliNames = FEATURE_NAMES.map((name) => FEATURES[name].cliName);
+
 	if (words.length === 0) {
 		return {
 			kind: "list",
 			message: FEATURE_NAMES.map((name) => `${FEATURES[name].cliName}=${values[name]}`).join(" "),
 		};
 	}
-	const rawFeature = words[0];
-	const feature = resolveFeatureName(rawFeature);
-	if (!feature) {
+
+	const command = words[0].trim().toLowerCase();
+
+	if (command === "chinese") {
+		const definition = FEATURES.chinese;
+		if (words.length === 1) {
+			return {
+				kind: "show",
+				feature: "chinese",
+				state: values.chinese,
+				states: definition.states,
+				message: `${definition.cliName}=${values.chinese} (${definition.states.join(" | ")})`,
+			};
+		}
+		const checked = validateFeatureValue("chinese", words[1]);
+		if (!checked.ok) {
+			return {
+				kind: "refuse",
+				code: "INVALID_FEATURE_STATE",
+				feature: "chinese",
+				wanted: words[1],
+				available: definition.states,
+				message: `Invalid state "${words[1]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
+			};
+		}
+		const text = words.slice(2).join(" ");
 		return {
-			kind: "refuse",
-			code: "UNKNOWN_FEATURE",
-			feature: rawFeature,
-			available: cliNames,
-			message: `Unknown feature "${rawFeature}". Available: ${cliNames.join(", ")}`,
+			kind: "set",
+			feature: "chinese",
+			state: checked.value,
+			previous: values.chinese,
+			text,
+			message: `${definition.cliName}=${checked.value}`,
 		};
 	}
-	const definition = FEATURES[feature];
-	if (words.length === 1) {
+
+	if (command === "model") {
+		if (words.length === 1) {
+			return {
+				kind: "list",
+				message: MODEL_ROLES.map((role) => {
+					const feature = ROLE_SPECS[role].feature;
+					return `${FEATURES[feature].cliName}=${values[feature]}`;
+				}).join(" "),
+			};
+		}
+		const rawRole = words[1];
+		const role = rawRole.trim().toLowerCase();
+		const feature = modelFeatureForRole(role);
+		if (!feature) {
+			return {
+				kind: "refuse",
+				code: "UNKNOWN_MODEL_ROLE",
+				role: rawRole,
+				available: [...MODEL_ROLES],
+				message: `Unknown model role "${rawRole}". Available: ${MODEL_ROLES.join(", ")}`,
+			};
+		}
+		const definition = FEATURES[feature];
+		if (words.length === 2) {
+			return {
+				kind: "show",
+				feature,
+				role,
+				state: values[feature],
+				states: definition.states,
+				message: `${definition.cliName}=${values[feature]} (${definition.states.join(" | ")})`,
+			};
+		}
+		const checked = validateFeatureValue(feature, words[2]);
+		if (!checked.ok) {
+			return {
+				kind: "refuse",
+				code: "INVALID_FEATURE_STATE",
+				feature,
+				role,
+				wanted: words[2],
+				available: definition.states,
+				message: `Invalid state "${words[2]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
+			};
+		}
+		const text = words.slice(3).join(" ");
 		return {
-			kind: "show",
+			kind: "set",
 			feature,
-			state: values[feature],
-			states: definition.states,
-			message: `${definition.cliName}=${values[feature]} (${definition.states.join(" | ")})`,
+			role,
+			state: checked.value,
+			previous: values[feature],
+			text,
+			message: `${definition.cliName}=${checked.value}`,
 		};
 	}
-	const checked = validateFeatureValue(feature, words[1]);
-	if (!checked.ok) {
-		return {
-			kind: "refuse",
-			code: "INVALID_FEATURE_STATE",
-			feature,
-			wanted: words[1],
-			available: definition.states,
-			message: `Invalid state "${words[1]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
-		};
-	}
-	const text = words.slice(2).join(" ");
+
 	return {
-		kind: "set",
-		feature,
-		state: checked.value,
-		previous: values[feature],
-		text,
-		message: `${definition.cliName}=${checked.value}`,
+		kind: "refuse",
+		code: "UNKNOWN_FEATURE",
+		feature: words[0],
+		available: [...TOP_LEVEL_COMMANDS],
+		message: `Unknown feature "${words[0]}". Available: ${TOP_LEVEL_COMMANDS.join(", ")}`,
 	};
 }

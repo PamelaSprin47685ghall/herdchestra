@@ -20,6 +20,7 @@ import {
 	stewardCompactGuide,
 	stewardReceiptGuide,
 } from "../domain/guidance.mjs";
+import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import {
 	composeChildContextMessages,
 } from "../domain/prefix-pointer.mjs";
@@ -64,6 +65,7 @@ function listHostToolNames(host, ctx) {
 export class WorkerStation {
 	constructor({
 		scopeId,
+		workerRole = "qa",
 		prefixPointer = null,
 		parentCapKeys = [],
 		host = {},
@@ -74,6 +76,7 @@ export class WorkerStation {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
 		}
 		this._scopeId = scopeId;
+		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
 		this.host = host;
 		this.chinese = chinese === "off" ? "off" : "on";
@@ -92,6 +95,10 @@ export class WorkerStation {
 
 	role() {
 		return "worker";
+	}
+
+	workerRole() {
+		return this._workerRole;
 	}
 
 	scopeId() {
@@ -123,6 +130,7 @@ export class WorkerStation {
 	projectionFor(ctx) {
 		return projectCapabilities({
 			stewardMode: "worker",
+			workerRole: this._workerRole,
 			stewardRunning: 0,
 			readOnly: false,
 			scopeId: this._scopeId,
@@ -189,27 +197,32 @@ export class WorkerStation {
 
 	// -- Worker control transitions -----------------------------------------
 
+	roleLabel() {
+		return roleSpec(this._workerRole).label;
+	}
+
 	beginTodo() {
 		return {
 			kind: "error",
 			result: errorResult(
 				"DISPATCH_OUTSIDE_ONLY",
-				"Only the outer Steward may dispatch. QA workers cannot delegate; use break to return your report.",
+				`Only the outer Steward may dispatch. ${this.roleLabel()} workers cannot delegate; use break to return your report.`,
 			),
 		};
 	}
 
 	commitBreak(args) {
+		const label = this.roleLabel();
 		if (this.aborted) {
 			return {
 				ok: false,
-				result: errorResult("SCOPE_ABORTED", "This QA scope was aborted."),
+				result: errorResult("SCOPE_ABORTED", `This ${label} scope was aborted.`),
 			};
 		}
 		if (this.delivered) {
 			return {
 				ok: false,
-				result: errorResult("ALREADY_DELIVERED", "This QA scope already delivered its report."),
+				result: errorResult("ALREADY_DELIVERED", `This ${label} scope already delivered its report.`),
 			};
 		}
 		const rawReport = typeof args === "string" ? args : args?.report;
@@ -222,15 +235,15 @@ export class WorkerStation {
 		return {
 			ok: true,
 			report,
-			result: textResult(`QA report delivered for ${this._scopeId}.`, {
+			result: textResult(`${label} report delivered for ${this._scopeId}.`, {
 				stopLoop: true,
-				result: { delivered: true, scope: this._scopeId, report },
+				result: { delivered: true, scope: this._scopeId, role: this._workerRole, report },
 			}),
 		};
 	}
 
 	checkGoalToolCall() {
-		return { allowed: false, reason: "Goal belongs to Steward; QA must report with break." };
+		return { allowed: false, reason: `Goal belongs to Steward; ${this.roleLabel()} must report with break.` };
 	}
 
 	consumeReturnNudge() {
@@ -263,8 +276,8 @@ export class WorkerStation {
 			chinese: this.chinese,
 		});
 		const guide = shouldEmitModeGuide(this.projectionState, projection.mode)
-			? stewardReceiptGuide(projection.mode)
-			: stewardCompactGuide(projection.mode);
+			? stewardReceiptGuide(projection.mode, { async: true })
+			: stewardCompactGuide(projection.mode, { async: true });
 		return {
 			role: "user",
 			content: [{ type: "text", text: guide ? `${baseText}\n${guide}` : baseText }],

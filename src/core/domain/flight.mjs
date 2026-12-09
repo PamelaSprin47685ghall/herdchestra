@@ -1,15 +1,23 @@
 // Pure synchronous state machine for the outer Steward's logical phase and park/wake lock.
 //
-// Sync scopes (investigate / develop) live purely as logical phases in the same main
-// session. Only an idle outer Steward with running async work may park, and only the
-// first ready arrival claims the single wake right.
+// Sync scopes (investigate / develop / verify) live purely as logical phases in the
+// same main session. Only an idle outer Steward with running async work may park,
+// and only the first ready arrival claims the single wake right.
+
+import { PHASE_TO_ROLE, ROLE_SPECS } from "./roles.mjs";
 
 export function createFlightState() {
 	return Object.freeze({ phase: "dispatch", wakePending: false });
 }
 
 export function isSyncPhase(phase) {
-	return phase === "investigate" || phase === "develop";
+	return typeof phase === "string" && Object.hasOwn(PHASE_TO_ROLE, phase);
+}
+
+export function syncRoleForPhase(phase) {
+	return typeof phase === "string" && Object.hasOwn(PHASE_TO_ROLE, phase)
+		? PHASE_TO_ROLE[phase]
+		: null;
 }
 
 export function enterSyncScope(state, role) {
@@ -17,10 +25,12 @@ export function enterSyncScope(state, role) {
 	if (current.phase !== "dispatch") {
 		return { ok: false, state: current };
 	}
-	if (role !== "steward" && role !== "devops") {
+	const nextPhase = typeof role === "string" && Object.hasOwn(ROLE_SPECS, role)
+		? ROLE_SPECS[role].syncPhase
+		: null;
+	if (!nextPhase) {
 		return { ok: false, state: current };
 	}
-	const nextPhase = role === "devops" ? "develop" : "investigate";
 	return {
 		ok: true,
 		state: Object.freeze({ phase: nextPhase, wakePending: false }),
