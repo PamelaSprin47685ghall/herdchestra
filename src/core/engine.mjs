@@ -1,6 +1,6 @@
 // Core engine composition root: wires StewardStation, WorkerStation, tools,
-// lazy prefix handoff barriers, and fire-and-forget ticket boundaries without
-// importing any host module.
+// lazy prefix handoff barriers, short-window wake coalescing, and fire-and-forget
+// ticket boundaries without importing any host module.
 
 import { preloadPrompts } from "./prompts.mjs";
 import { StewardStation } from "./station/steward-station.mjs";
@@ -9,6 +9,7 @@ import { spawnQaTicket } from "./tickets/spawn-qa-ticket.mjs";
 import { createTools } from "./tools/catalog.mjs";
 
 const DEFAULT_KEY = Symbol("default-session");
+export const DEFAULT_WAKE_COALESCE_MS = 2000;
 
 function createDeferred() {
 	let resolve;
@@ -68,9 +69,19 @@ function sessionKeyOf(host, ctx) {
 	return ctx?.sessionManager ?? ctx ?? DEFAULT_KEY;
 }
 
-export function createEngine({ host = {}, tickets = {}, env = process.env } = {}) {
+export function createEngine({
+	host = {},
+	tickets = {},
+	env = process.env,
+	wakeCoalesceMs = DEFAULT_WAKE_COALESCE_MS,
+} = {}) {
 	const shared = host?.sharedWorkers?.() ?? createSharedWorkerStore();
 	const stewards = new Map();
+	const wakeTimers = new Map();
+	const coalesceWindowMs =
+		typeof wakeCoalesceMs === "number" && Number.isFinite(wakeCoalesceMs) && wakeCoalesceMs > 0
+			? Math.floor(wakeCoalesceMs)
+			: 0;
 
 	const detachTicket = (domain, run) => {
 		try {
@@ -85,25 +96,53 @@ export function createEngine({ host = {}, tickets = {}, env = process.env } = {}
 		}
 	};
 
-	const scheduleWake = ({ ctx, station }) => {
-		queueMicrotask(() => {
-			if (!station.flight?.wakePending) return;
-			const report = station.peekReadyReportText();
-			if (!report || !tickets?.canSteer || typeof tickets?.steer !== "function") {
-				station.resumeDispatchFromWake();
-				return;
-			}
-			const accepted = tickets.steer(report, ctx);
-			if (accepted !== false) {
-				station.drainReadyReports();
-			} else {
-				station.resumeDispatchFromWake();
-			}
-		});
+	const cancelWake = (station) => {
+		const pending = wakeTimers.get(station);
+		if (!pending) return;
+		clearTimeout(pending.timer);
+		wakeTimers.delete(station);
+	};
+
+	const deliverWakeNow = (station, ctx) => {
+		cancelWake(station);
+		if (station.flight?.phase !== "parked" || !station.flight?.wakePending) return;
+		const report = station.peekReadyReportText();
+		if (!report || !tickets?.canSteer || typeof tickets?.steer !== "function") {
+			station.resumeDispatchFromWake();
+			return;
+		}
+		const accepted = tickets.steer(report, ctx);
+		if (accepted !== false) {
+			station.drainReadyReports();
+		} else {
+			station.resumeDispatchFromWake();
+		}
+	};
+
+	const scheduleWake = ({ ctx, station, runningCount = 0 }) => {
+		cancelWake(station);
+		const remaining = Number.isInteger(runningCount) ? runningCount : station.workSummary().runningCount;
+		if (remaining <= 0 || coalesceWindowMs <= 0) {
+			queueMicrotask(() => deliverWakeNow(station, ctx));
+			return;
+		}
+		const timer = setTimeout(() => {
+			deliverWakeNow(station, ctx);
+		}, coalesceWindowMs);
+		timer.unref?.();
+		wakeTimers.set(station, { timer, ctx });
+	};
+
+	const flushWake = ({ ctx, station }) => {
+		const pending = wakeTimers.get(station);
+		if (!pending) return;
+		const targetCtx = ctx ?? pending.ctx;
+		cancelWake(station);
+		queueMicrotask(() => deliverWakeNow(station, targetCtx));
 	};
 
 	const launchQa = (station, launchSpec, ownerCtx) => {
-		const { scopeId, task, birthReceipt, parentCapKeys } = launchSpec;
+		const { scopeId, task, birthReceipt, parentCapKeys, qaModel, qaThinking } = launchSpec;
 		const deferred = createDeferred();
 		const abortController = new AbortController();
 		shared.flights.set(scopeId, { deferred, abortController, ownerStation: station });
@@ -131,6 +170,8 @@ export function createEngine({ host = {}, tickets = {}, env = process.env } = {}
 					workerStation,
 					ownerCtx,
 					abortSignal,
+					qaModel,
+					qaThinking,
 				});
 				if (!created || created.ok !== true) {
 					shared.workers.delete(scopeId);
@@ -212,6 +253,8 @@ export function createEngine({ host = {}, tickets = {}, env = process.env } = {}
 			onLaunchQa: (launchSpec, ownerCtx) => launchQa(station, launchSpec, ownerCtx),
 			onPrefixCaptured: resolvePrefixCaptures,
 			onWakeSteward: scheduleWake,
+			onWakeFlush: flushWake,
+			onCancelWake: cancelWake,
 			onAbortWorkers: abortWorkers,
 			onPersist: (snapshot) => host?.session?.persistState?.(ctx, snapshot),
 		});
@@ -240,6 +283,7 @@ export function createEngine({ host = {}, tickets = {}, env = process.env } = {}
 		const key = sessionKeyOf(host, ctx);
 		const existing = stewards.get(key);
 		if (existing) {
+			cancelWake(existing);
 			existing.onUserAbort(ctx, { reason: "session reset" });
 			stewards.delete(key);
 		}

@@ -36,6 +36,12 @@ import {
 	hydrateSubagents,
 	listSubagents,
 } from "../domain/subagents.mjs";
+import {
+	applyLedgerTelemetry,
+	applyPrefixTelemetry,
+	createTelemetryState,
+	snapshotTelemetry,
+} from "../domain/telemetry.mjs";
 
 export { ticketResultOutcomes, createDeltaMerger };
 
@@ -202,6 +208,7 @@ export function createUiBridgeStation(options) {
 		sessions: [],
 		queue: { steering: [], followUp: [] },
 		fenceStatus: null,
+		telemetry: createTelemetryState(),
 	};
 
 	function dispatch(event) {
@@ -282,6 +289,7 @@ export function createUiBridgeStation(options) {
 		resetHistory(manager?.getBranch?.() ?? []);
 		state.artifacts = [];
 		state.subagents = createSubagentRegistry();
+		state.telemetry = createTelemetryState();
 		state.streaming = null;
 		state.toolExecutions = {};
 		state.queue = { steering: [], followUp: [] };
@@ -753,6 +761,28 @@ export function createUiBridgeStation(options) {
 
 		onPlanReviewResolved(review) {
 			return commitResolveInteraction(review?.reviewId ?? review?.id, "tui", review);
+		},
+
+		onPrefixTelemetry(event) {
+			const next = applyPrefixTelemetry(state.telemetry, event);
+			if (next === state.telemetry) return { ok: false };
+			state.telemetry = next;
+			dispatch({
+				type: "telemetry.update",
+				payload: { telemetry: snapshotTelemetry(state.telemetry) },
+			});
+			return { ok: true };
+		},
+
+		onLedgerTelemetry(event) {
+			const next = applyLedgerTelemetry(state.telemetry, event);
+			if (next === state.telemetry) return { ok: false };
+			state.telemetry = next;
+			dispatch({
+				type: "telemetry.update",
+				payload: { telemetry: snapshotTelemetry(state.telemetry) },
+			});
+			return { ok: true };
 		},
 	};
 

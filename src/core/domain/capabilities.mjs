@@ -1,5 +1,5 @@
 // Single source of truth for per-turn capability projection, signature hashing,
-// REPL console probe rendering, and per-mode guide settling state.
+// REPL console probe rendering, and per-mode guide & Steward constitution settling.
 
 import { createHash } from "node:crypto";
 import { renderYamlView } from "../yaml-view.mjs";
@@ -27,6 +27,8 @@ export function createProjectionState(initialCapKeys = []) {
 		lastCapKeys: Array.isArray(initialCapKeys) ? initialCapKeys.slice() : [],
 		settledGuideMode: null,
 		stagedGuideMode: null,
+		stewardConstitutionSettled: false,
+		stagedStewardConstitution: false,
 	};
 }
 
@@ -37,16 +39,31 @@ export function shouldEmitModeGuide(state, mode) {
 	return emit;
 }
 
+export function shouldEmitStewardConstitution(state) {
+	if (!state) return false;
+	const emit = state.stewardConstitutionSettled !== true;
+	if (emit) state.stagedStewardConstitution = true;
+	return emit;
+}
+
 export function settleModeGuide(state, message) {
 	if (!state || message?.role !== "assistant") return;
 	if (message.stopReason === "aborted" || message.stopReason === "error") return;
 	if (state.stagedGuideMode) state.settledGuideMode = state.stagedGuideMode;
+	if (state.stagedStewardConstitution) {
+		state.stewardConstitutionSettled = true;
+		state.stagedStewardConstitution = false;
+	}
 }
 
-export function resetModeGuide(state) {
+export function resetModeGuide(state, { resetConstitution = false } = {}) {
 	if (!state) return;
 	state.settledGuideMode = null;
 	state.stagedGuideMode = null;
+	if (resetConstitution === true) {
+		state.stewardConstitutionSettled = false;
+		state.stagedStewardConstitution = false;
+	}
 }
 
 export function advanceCapKeys(state, tools) {

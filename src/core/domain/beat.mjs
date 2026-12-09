@@ -2,12 +2,14 @@
 // Pure synchronous state and Promise manipulation (zero async/await).
 
 export const TOOL_INTERRUPT_ABORT_REASON = Symbol.for("pi-agent-core.tool-interrupt");
+export const JS_TIMEOUT_ABORT_REASON = Symbol.for("herdchestra.js-timeout");
 
 export const BEAT_CLOSED = "BEAT_CLOSED";
 export const BEAT_NO_MORE_WAITS = "BEAT_NO_MORE_WAITS";
 export const BEAT_STEERED = "BEAT_STEERED";
 export const JS_INTERRUPTED = "JS_INTERRUPTED";
 export const JS_STEERED = "JS_STEERED";
+export const JS_TIMED_OUT = "JS_TIMED_OUT";
 
 const PARK_TOOLS = new Set(["wait", "ask"]);
 
@@ -19,6 +21,10 @@ export function isSoftAbort(reason) {
 	return reason === TOOL_INTERRUPT_ABORT_REASON;
 }
 
+export function isTimeoutAbort(reason) {
+	return reason === JS_TIMEOUT_ABORT_REASON;
+}
+
 export function beatError(code, message) {
 	const error = new Error(`${code}: ${message}`);
 	error.code = code;
@@ -27,6 +33,7 @@ export function beatError(code, message) {
 
 function describeReason(reason) {
 	if (reason === TOOL_INTERRUPT_ABORT_REASON) return "tool-interrupt";
+	if (reason === JS_TIMEOUT_ABORT_REASON) return "timeout";
 	if (reason && typeof reason === "object") {
 		if (typeof reason.message === "string" && reason.message !== "") return reason.message;
 		if (typeof reason.name === "string" && reason.name !== "") return reason.name;
@@ -34,7 +41,7 @@ function describeReason(reason) {
 	return String(reason ?? "aborted");
 }
 
-export function createBeat({ signal = null } = {}) {
+export function createBeat({ signal = null, onParkChange = null } = {}) {
 	const ops = new Map();
 	const details = {
 		decision: null,
@@ -46,6 +53,7 @@ export function createBeat({ signal = null } = {}) {
 	};
 	let closed = false;
 	let parksAllowed = true;
+	let activeParks = 0;
 	let seq = 0;
 	let resolveClosing = null;
 	const closing = new Promise((resolve) => {
@@ -56,6 +64,23 @@ export function createBeat({ signal = null } = {}) {
 		resolveSteerClosing = resolve;
 	});
 	let detach = null;
+
+	function notifyParkDelta(delta) {
+		const previous = activeParks;
+		activeParks = Math.max(0, activeParks + delta);
+		if (previous === 0 && activeParks > 0) {
+			onParkChange?.(true);
+		} else if (previous > 0 && activeParks === 0) {
+			onParkChange?.(false);
+		}
+	}
+
+	function finishOp(op) {
+		if (!op || op.done) return;
+		op.done = true;
+		ops.delete(op.id);
+		if (op.cls === "park") notifyParkDelta(-1);
+	}
 
 	function inFlight() {
 		return [...ops.values()]
@@ -76,7 +101,7 @@ export function createBeat({ signal = null } = {}) {
 	function decide(reason) {
 		if (details.decision !== null) return details.decision;
 		const explicit = !isSoftAbort(reason);
-		details.reason = explicit ? "explicit" : "soft";
+		details.reason = isTimeoutAbort(reason) ? "timeout" : explicit ? "explicit" : "soft";
 		details.abortReason = describeReason(reason);
 		details.inFlight = inFlight();
 		const hasWork = details.inFlight.some((op) => op.cls === "work");
@@ -125,6 +150,10 @@ export function createBeat({ signal = null } = {}) {
 			return closed;
 		},
 
+		get activeParks() {
+			return activeParks;
+		},
+
 		rejectIfClosed(name) {
 			if (closed) {
 				details.lateCalls += 1;
@@ -154,6 +183,7 @@ export function createBeat({ signal = null } = {}) {
 				done: false,
 			};
 			ops.set(op.id, op);
+			if (cls === "park") notifyParkDelta(1);
 			return op;
 		},
 
@@ -164,30 +194,26 @@ export function createBeat({ signal = null } = {}) {
 		},
 
 		endOp(op) {
-			if (!op || op.done) return;
-			op.done = true;
-			ops.delete(op.id);
+			finishOp(op);
 		},
 
 		sealOps(reason = null) {
-			for (const op of ops.values()) {
+			for (const op of [...ops.values()]) {
 				if (op.entry && op.entry.resultText === undefined) {
 					op.entry.isError = true;
 					op.entry.resultText =
 						reason ??
 						`${op.name} interrupted (${details.abortReason ?? "aborted"}) before it returned`;
 				}
-				op.done = true;
+				finishOp(op);
 			}
-			ops.clear();
 		},
 
 		abortParks(reason = new Error("BEAT_EXITED")) {
 			parksAllowed = false;
-			for (const op of ops.values()) {
+			for (const op of [...ops.values()]) {
 				if (!op.done && op.cls === "park") {
-					op.done = true;
-					ops.delete(op.id);
+					finishOp(op);
 					op.controller.abort(reason);
 				}
 			}

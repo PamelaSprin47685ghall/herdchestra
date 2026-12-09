@@ -1,6 +1,11 @@
-import type { ArtifactItem, OverlaySummary, SubagentRun } from "../protocol/types";
+import type {
+	ArtifactItem,
+	OverlaySummary,
+	SubagentRun,
+	TelemetryState,
+} from "../protocol/types";
 
-export type WorkbenchTab = "artifacts" | "workers" | "surface";
+export type WorkbenchTab = "artifacts" | "workers" | "telemetry" | "surface";
 export type ArtifactFilterKind = "all" | "changed" | "read";
 
 export const DEFAULT_WORKBENCH_WIDTH = 460;
@@ -18,6 +23,7 @@ export interface WorkbenchBadges {
 	runningWorkers: number;
 	totalWorkers: number;
 	overlayCount: number;
+	prefixBreaks: number;
 	totalActive: number;
 }
 
@@ -62,6 +68,14 @@ export function openSurfaceInWorkbench(current: WorkbenchState): WorkbenchState 
 	};
 }
 
+export function openTelemetryInWorkbench(current: WorkbenchState): WorkbenchState {
+	return {
+		...current,
+		open: true,
+		tab: "telemetry",
+	};
+}
+
 export function reconcileWorkbenchOnSessionSwitch(
 	current: WorkbenchState,
 ): WorkbenchState {
@@ -76,20 +90,24 @@ export function deriveWorkbenchBadges({
 	artifacts,
 	subagents,
 	overlays,
+	telemetry,
 }: {
 	artifacts: readonly ArtifactItem[];
 	subagents: readonly SubagentRun[];
 	overlays: readonly OverlaySummary[];
+	telemetry?: TelemetryState | null;
 }): WorkbenchBadges {
 	const artifactCount = artifacts.length;
 	const totalWorkers = subagents.length;
 	const runningWorkers = subagents.filter((item) => item.status === "running").length;
 	const overlayCount = overlays.length;
+	const prefixBreaks = telemetry?.prefix?.breakCount ?? 0;
 	return {
 		artifactCount,
 		runningWorkers,
 		totalWorkers,
 		overlayCount,
+		prefixBreaks,
 		totalActive: artifactCount + totalWorkers + overlayCount,
 	};
 }

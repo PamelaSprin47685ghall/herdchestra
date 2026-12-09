@@ -217,6 +217,7 @@ describe("web/src/lib UX helpers (workbench, shortcuts, step-summary, safe-links
 			runningWorkers: 1,
 			totalWorkers: 2,
 			overlayCount: 1,
+			prefixBreaks: 0,
 			totalActive: 5,
 		});
 	});

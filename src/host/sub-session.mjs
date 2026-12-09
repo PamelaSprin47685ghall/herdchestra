@@ -4,12 +4,12 @@
 // file (<parentSessionDir>/<scopeId>.jsonl) or SessionManager.inMemory(cwd)
 // under --no-session. Zero parent history is copied into the child JSONL;
 // WorkerStation.onContext lazily prepends the parent's DiskPrefixPointer slice.
-// Because every QA owns its own SessionManager, it registers natively in
-// AgentRegistry.global(), reports lifecycle/progress on TASK_SUBAGENT_* channels,
-// tracks its running job on owner.asyncJobManager, and disposes cleanly.
+// Supports both same-model KV-cache-shared forks and 90/10 heterogeneous model
+// routing (reusing omp's modelRegistry / --smol with isolated promptCacheKey).
 
 import fs from "node:fs";
 import path from "node:path";
+import { parseQaModelSpec } from "../core/domain/features.mjs";
 import { safeRead } from "./adapter.mjs";
 import { rememberSession } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
@@ -41,6 +41,177 @@ function callZero(target, methodName) {
 	} catch {
 		return null;
 	}
+}
+
+function isModelObject(value) {
+	return Boolean(value && typeof value === "object" && isNonEmptyString(value.id));
+}
+
+function sameModelIdentity(left, right) {
+	if (!isModelObject(left) || !isModelObject(right)) return true;
+	return left.id === right.id && (left.provider ?? null) === (right.provider ?? null);
+}
+
+function modelLabelOf(model) {
+	if (!isModelObject(model)) return undefined;
+	return isNonEmptyString(model.provider) ? `${model.provider}/${model.id}` : model.id;
+}
+
+function lookupExplicitModel({ ownerSession, ownerCtx, provider, modelId }) {
+	const candidates = provider ? [`${provider}/${modelId}`, modelId] : [modelId];
+	const ctxModels = safeRead(ownerCtx, "models");
+	if (typeof ctxModels?.resolve === "function") {
+		for (const spec of candidates) {
+			try {
+				const found = ctxModels.resolve(spec);
+				if (isModelObject(found) && (!provider || found.provider === provider)) return found;
+			} catch {
+				// Try next lookup path.
+			}
+		}
+	}
+	if (typeof ctxModels?.list === "function") {
+		try {
+			const list = ctxModels.list();
+			if (Array.isArray(list)) {
+				const hit = list.find(
+					(item) =>
+						isModelObject(item) &&
+						item.id === modelId &&
+						(!provider || item.provider === provider),
+				);
+				if (hit) return hit;
+			}
+		} catch {
+			// Fall through to modelRegistry.
+		}
+	}
+	const registry = safeRead(ownerSession, "modelRegistry");
+	if (typeof registry?.find === "function") {
+		try {
+			const found = provider ? registry.find(provider, modelId) : registry.find(modelId);
+			if (isModelObject(found)) return found;
+		} catch {
+			// Fall through to registry list.
+		}
+	}
+	for (const method of ["getAll", "list", "getAvailable"]) {
+		const list = callZero(registry, method);
+		if (!Array.isArray(list)) continue;
+		const hit = list.find(
+			(item) =>
+				isModelObject(item) &&
+				item.id === modelId &&
+				(!provider || item.provider === provider),
+		);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+function readSmolHint(ownerSession, env = process.env) {
+	const direct = safeRead(ownerSession, "smolModel");
+	if (isModelObject(direct) || isNonEmptyString(direct)) return direct;
+	const settings = safeRead(ownerSession, "settings");
+	if (typeof settings?.get === "function") {
+		for (const key of ["models.smol", "modelRoles.smol", "smolModel", "smol"]) {
+			try {
+				const value = settings.get(key);
+				if (isModelObject(value) || isNonEmptyString(value)) return value;
+			} catch {
+				// Continue probing setting keys.
+			}
+		}
+	}
+	const envSmol = env?.PI_SMOL_MODEL;
+	return isNonEmptyString(envSmol) ? envSmol.trim() : null;
+}
+
+/**
+ * Resolve a QA worker's model & thinking level from `qaModel` / `qaThinking`,
+ * reusing omp's `ctx.models` / `ownerSession.modelRegistry` / `--smol` role.
+ * Unresolvable specs fall back safely to `ownerSession.model`.
+ */
+export function resolveQaModelSelection({
+	ownerSession,
+	ownerCtx = null,
+	qaModel = "inherit",
+	qaThinking = null,
+	env = process.env,
+} = {}) {
+	const ownerModel = safeRead(ownerSession, "model") ?? null;
+	const parsed = parseQaModelSpec(typeof qaModel === "string" ? qaModel : "inherit");
+	const requestedThinking =
+		isNonEmptyString(qaThinking)
+			? qaThinking.trim().toLowerCase()
+			: parsed.ok
+				? parsed.thinking
+				: null;
+
+	if (!parsed.ok || parsed.kind === "inherit") {
+		return {
+			model: ownerModel,
+			thinkingLevel: requestedThinking,
+			heterogeneous: false,
+			fallback: !parsed.ok,
+			spec: parsed.ok ? parsed.normalized : "inherit",
+		};
+	}
+
+	let resolved = null;
+	if (parsed.kind === "smol") {
+		const ctxModels = safeRead(ownerCtx, "models");
+		if (typeof ctxModels?.resolve === "function") {
+			try {
+				const direct = ctxModels.resolve("smol");
+				if (isModelObject(direct)) resolved = direct;
+			} catch {
+				// Fall through to settings/env smol lookup.
+			}
+		}
+		if (!resolved) {
+			const hint = readSmolHint(ownerSession, env);
+			if (isModelObject(hint)) {
+				resolved = hint;
+			} else if (isNonEmptyString(hint)) {
+				const hintParsed = parseQaModelSpec(hint);
+				if (hintParsed.ok && hintParsed.kind === "explicit") {
+					resolved = lookupExplicitModel({
+						ownerSession,
+						ownerCtx,
+						provider: hintParsed.provider,
+						modelId: hintParsed.modelId,
+					});
+				}
+			}
+		}
+	} else if (parsed.kind === "explicit") {
+		resolved = lookupExplicitModel({
+			ownerSession,
+			ownerCtx,
+			provider: parsed.provider,
+			modelId: parsed.modelId,
+		});
+	}
+
+	if (!isModelObject(resolved)) {
+		record("qa", `QA model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
+		return {
+			model: ownerModel,
+			thinkingLevel: requestedThinking,
+			heterogeneous: false,
+			fallback: true,
+			spec: parsed.normalized,
+		};
+	}
+
+	return {
+		model: resolved,
+		thinkingLevel: requestedThinking,
+		heterogeneous: !sameModelIdentity(ownerModel, resolved),
+		fallback: false,
+		spec: parsed.normalized,
+	};
 }
 
 export function clearSessionQueues(session, agent = session?.agent) {
@@ -225,8 +396,10 @@ export function deriveSubSessionConfig({
 		return { ok: false, reason: "QA scopeId is required." };
 	}
 
-	const resolvedModel = model ?? safeRead(ownerSession, "model");
+	const ownerModel = safeRead(ownerSession, "model");
+	const resolvedModel = model ?? ownerModel;
 	if (!resolvedModel) return { ok: false, reason: "Owner model is unavailable." };
+	const heterogeneousModel = !sameModelIdentity(ownerModel, resolvedModel);
 
 	const modelRegistry = safeRead(ownerSession, "modelRegistry");
 	const authStorage = safeRead(modelRegistry, "authStorage");
@@ -270,9 +443,14 @@ export function deriveSubSessionConfig({
 	const taskPromptCacheKey =
 		ownerHeader && typeof ownerHeader === "object" ? ownerHeader.taskPromptCacheKey : undefined;
 	const cacheRoute = ownerCacheRoute(ownerSession, resolvedModel, taskPromptCacheKey);
-	const promptCacheKey = cacheRoute.legacyHeader && cacheRoute.key
+	const basePromptCacheKey = cacheRoute.legacyHeader && cacheRoute.key
 		? undefined
 		: cacheRoute.key ?? sessionId;
+	// Isolate promptCacheKey when QA routes to a different model so upstream
+	// cache affinity never collides with the parent's flagship model route.
+	const promptCacheKey = heterogeneousModel
+		? `${basePromptCacheKey ?? sessionId}:qa:${resolvedModel.provider ?? "default"}:${resolvedModel.id}`
+		: basePromptCacheKey;
 
 	const configuredThinking =
 		callZero(ownerSession, "configuredThinkingLevel") ??
@@ -315,7 +493,7 @@ export function deriveSubSessionConfig({
 		advertiseHeadlessAsk: activeToolNames.includes("ask"),
 		providerSessionId: sessionId,
 		providerPromptCacheKey: promptCacheKey,
-		taskPromptCacheKey,
+		taskPromptCacheKey: heterogeneousModel ? undefined : taskPromptCacheKey,
 		modelRegistry,
 		authStorage,
 		settings: resolvedSettings,
@@ -356,6 +534,8 @@ export async function createQaSubSession({
 	task,
 	workerStation,
 	abortSignal = null,
+	qaModel = "inherit",
+	qaThinking = null,
 	createAgentSessionOverride = null,
 } = {}) {
 	if (!ownerSession || typeof ownerSession !== "object") {
@@ -408,10 +588,19 @@ export async function createQaSubSession({
 		(bus, idx, arr) => bus && arr.indexOf(bus) === idx,
 	);
 
+	const selection = resolveQaModelSelection({
+		ownerSession,
+		ownerCtx,
+		qaModel,
+		qaThinking,
+	});
+
 	const derived = deriveSubSessionConfig({
 		ownerSession,
 		childSessionManager,
 		scopeId,
+		model: selection.model,
+		thinkingLevel: selection.thinkingLevel,
 		cwd,
 		agentRegistry,
 		eventBus,
@@ -440,7 +629,7 @@ export async function createQaSubSession({
 		}
 	}
 
-	const qaPrefix = stewardToolPrefix(ownerSession);
+	const qaPrefix = selection.heterogeneous ? null : stewardToolPrefix(ownerSession);
 	let created;
 	try {
 		created = await factory(derived.config);
@@ -460,7 +649,7 @@ export async function createQaSubSession({
 	}
 
 	rememberSession(session);
-	pinQaToolPrefix(session, qaPrefix);
+	if (qaPrefix) pinQaToolPrefix(session, qaPrefix);
 	stopAfterBreak(session.agent, session);
 
 	// Bind receipt commit explicitly so the very first prompt gets a QA receipt
@@ -536,6 +725,7 @@ export async function createQaSubSession({
 	const index = nextSubagentIndex;
 	nextSubagentIndex += 1;
 	const startedAt = Date.now();
+	const modelLabel = modelLabelOf(derived.config.model);
 	let toolCount = 0;
 	let totalTokens = 0;
 	let currentTool = undefined;
@@ -548,6 +738,7 @@ export async function createQaSubSession({
 		description: typeof task === "string" ? task.slice(0, 120) : scopeId,
 		status: "started",
 		sessionFile: subSessionFile ?? undefined,
+		model: modelLabel,
 		index,
 		detached: true,
 	});
@@ -582,6 +773,7 @@ export async function createQaSubSession({
 					agentSource: "bundled",
 					task: typeof task === "string" ? task : scopeId,
 					sessionFile: subSessionFile ?? undefined,
+					model: modelLabel,
 					detached: true,
 					progress: {
 						index,
@@ -590,6 +782,7 @@ export async function createQaSubSession({
 						agentSource: "bundled",
 						status: "running",
 						task: typeof task === "string" ? task : scopeId,
+						model: modelLabel,
 						currentTool,
 						recentTools: recentTools.map(({ name, status }) => ({ name, status })),
 						recentOutput: [],
@@ -623,6 +816,7 @@ export async function createQaSubSession({
 			description: typeof task === "string" ? task.slice(0, 120) : scopeId,
 			status,
 			sessionFile: subSessionFile ?? undefined,
+			model: modelLabel,
 			index,
 			detached: true,
 		});

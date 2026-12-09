@@ -86,6 +86,7 @@ export type SubagentToolEntry = {
 export type SubagentRun = {
 	id: string;
 	agent: string;
+	model?: string;
 	description: string;
 	task: string;
 	status: SubagentStatus;
@@ -313,6 +314,60 @@ export type LiveSessionState = {
 	history?: LiveHistory;
 };
 
+export type PrefixDifference = {
+	index: number;
+	before: string | null;
+	after: string | null;
+};
+
+export type PrefixObservation = {
+	scopeId: string;
+	role: string;
+	provider: string | null;
+	modelId: string | null;
+	sequence: number;
+	classification: string;
+	format: string | null;
+	reason: string | null;
+	messageCount: number | null;
+	changedFields: string[];
+	commonMessages: number | null;
+	beforeMessages: number | null;
+	firstDifference: PrefixDifference | null;
+	timestamp: number;
+};
+
+export type ModelLedgerTotal = {
+	input: number;
+	cacheRead: number;
+	cacheWrite: number;
+	output: number;
+	cost: number;
+	cacheRate: number;
+	requests: number;
+};
+
+export type ModelLedgerBucket = ModelLedgerTotal & {
+	key: string;
+	role: "root" | "qa";
+	provider: string;
+	modelId: string;
+};
+
+export type TelemetryState = {
+	prefix: {
+		latest: PrefixObservation | null;
+		history: PrefixObservation[];
+		breakCount: number;
+		preservedCount: number;
+	};
+	ledger: {
+		updatedAt: number | null;
+		total: ModelLedgerTotal;
+		buckets: ModelLedgerBucket[];
+	};
+};
+
 export type WebState = {
 	transcriptSeq: number;
 	streamRev: number;
@@ -348,6 +403,7 @@ export type WebState = {
 	subagents: SubagentRun[];
 	toolExecutions: Record<string, ToolExecution>;
 	widgets: Record<string, string[] | null>;
+	telemetry: TelemetryState;
 };
 
 export type ToolExecution = {

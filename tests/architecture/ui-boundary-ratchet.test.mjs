@@ -154,7 +154,8 @@ describe("Herdchestra Web UI architectural & vendor compliance ratchet", () => {
 		const { SERVER_FRAMES } = await import(path.join(UI_ROOT, "domain/protocol.mjs"));
 		expect(SERVER_FRAMES.has("subagent.update")).toBe(true);
 		expect(SERVER_FRAMES.has("artifact.update")).toBe(true);
-		expect(SERVER_FRAMES.size).toBe(16);
+		expect(SERVER_FRAMES.has("telemetry.update")).toBe(true);
+		expect(SERVER_FRAMES.size).toBe(17);
 
 		const storeSource = fs.readFileSync(path.join(WEB_SRC_ROOT, "protocol/store.ts"), "utf8");
 		const framesSource = fs.readFileSync(

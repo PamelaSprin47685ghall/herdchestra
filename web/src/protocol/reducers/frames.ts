@@ -1,10 +1,15 @@
 import type {
 	MetaState,
+	ModelLedgerBucket,
+	ModelLedgerTotal,
 	Notification,
+	PrefixDifference,
+	PrefixObservation,
 	ServerFrame,
 	SubagentRun,
 	SubagentStatus,
 	SubagentToolEntry,
+	TelemetryState,
 	WebState,
 } from "../types";
 import { asNumber, asString, isRecord } from "../guards";
@@ -67,6 +72,7 @@ export function normalizeSubagent(raw: unknown): SubagentRun | null {
 	return {
 		id,
 		agent: asString(raw.agent, "subagent"),
+		model: typeof raw.model === "string" && raw.model ? raw.model : undefined,
 		description: asString(raw.description, id),
 		task: asString(raw.task, asString(raw.description)),
 		status,
@@ -304,6 +310,152 @@ function reduceArtifactUpdate(state: WebState, frame: ServerFrame): WebState {
 	return { ...state, artifacts: normalizeArtifacts(frame.artifacts) };
 }
 
+const EMPTY_LEDGER_TOTAL: ModelLedgerTotal = {
+	input: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	output: 0,
+	cost: 0,
+	cacheRate: 0,
+	requests: 0,
+};
+
+export function createInitialTelemetryState(): TelemetryState {
+	return {
+		prefix: {
+			latest: null,
+			history: [],
+			breakCount: 0,
+			preservedCount: 0,
+		},
+		ledger: {
+			updatedAt: null,
+			total: { ...EMPTY_LEDGER_TOTAL },
+			buckets: [],
+		},
+	};
+}
+
+function nonNegative(value: unknown): number {
+	const num = asNumber(value);
+	return num !== undefined && num >= 0 ? num : 0;
+}
+
+function nullableInt(value: unknown): number | null {
+	const num = asNumber(value);
+	return num !== undefined && Number.isInteger(num) && num >= 0 ? num : null;
+}
+
+function nullableText(value: unknown): string | null {
+	return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+function normalizePrefixDifference(raw: unknown): PrefixDifference | null {
+	if (!isRecord(raw)) return null;
+	const index = nullableInt(raw.index);
+	if (index === null) return null;
+	return {
+		index,
+		before: nullableText(raw.before),
+		after: nullableText(raw.after),
+	};
+}
+
+function normalizePrefixObservation(raw: unknown): PrefixObservation | null {
+	if (!isRecord(raw)) return null;
+	const classification = nullableText(raw.classification);
+	if (!classification) return null;
+	return {
+		scopeId: nullableText(raw.scopeId) ?? "main",
+		role: nullableText(raw.role) ?? "steward",
+		provider: nullableText(raw.provider),
+		modelId: nullableText(raw.modelId),
+		sequence: nullableInt(raw.sequence) ?? 0,
+		classification,
+		format: nullableText(raw.format),
+		reason: nullableText(raw.reason),
+		messageCount: nullableInt(raw.messageCount),
+		changedFields: Array.isArray(raw.changedFields)
+			? raw.changedFields.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+			: [],
+		commonMessages: nullableInt(raw.commonMessages),
+		beforeMessages: nullableInt(raw.beforeMessages),
+		firstDifference: normalizePrefixDifference(raw.firstDifference),
+		timestamp: Math.floor(nonNegative(raw.timestamp)),
+	};
+}
+
+function normalizeLedgerBucket(raw: unknown): ModelLedgerBucket | null {
+	if (!isRecord(raw)) return null;
+	const role = raw.role === "qa" ? "qa" : "root";
+	const provider = nullableText(raw.provider) ?? "unknown";
+	const modelId = nullableText(raw.modelId) ?? "unknown";
+	return {
+		key: nullableText(raw.key) ?? `${role}:${provider}/${modelId}`,
+		role,
+		provider,
+		modelId,
+		input: nonNegative(raw.input),
+		cacheRead: nonNegative(raw.cacheRead),
+		cacheWrite: nonNegative(raw.cacheWrite),
+		output: nonNegative(raw.output),
+		cost: nonNegative(raw.cost),
+		cacheRate: Math.min(1, nonNegative(raw.cacheRate)),
+		requests: Math.floor(nonNegative(raw.requests)),
+	};
+}
+
+export function normalizeTelemetry(raw: unknown): TelemetryState {
+	if (!isRecord(raw)) return createInitialTelemetryState();
+	const rawPrefix = isRecord(raw.prefix) ? raw.prefix : null;
+	const rawLedger = isRecord(raw.ledger) ? raw.ledger : null;
+	const history = Array.isArray(rawPrefix?.history)
+		? rawPrefix.history
+				.map(normalizePrefixObservation)
+				.filter((item): item is PrefixObservation => item !== null)
+				.slice(-32)
+		: [];
+	const latest =
+		normalizePrefixObservation(rawPrefix?.latest) ??
+		(history.length > 0 ? history[history.length - 1] : null);
+	const rawTotal = isRecord(rawLedger?.total) ? rawLedger.total : null;
+	const total: ModelLedgerTotal = rawTotal
+		? {
+				input: nonNegative(rawTotal.input),
+				cacheRead: nonNegative(rawTotal.cacheRead),
+				cacheWrite: nonNegative(rawTotal.cacheWrite),
+				output: nonNegative(rawTotal.output),
+				cost: nonNegative(rawTotal.cost),
+				cacheRate: Math.min(1, nonNegative(rawTotal.cacheRate)),
+				requests: Math.floor(nonNegative(rawTotal.requests)),
+			}
+		: { ...EMPTY_LEDGER_TOTAL };
+	const buckets = Array.isArray(rawLedger?.buckets)
+		? rawLedger.buckets
+				.map(normalizeLedgerBucket)
+				.filter((item): item is ModelLedgerBucket => item !== null)
+		: [];
+	return {
+		prefix: {
+			latest,
+			history,
+			breakCount: Math.floor(nonNegative(rawPrefix?.breakCount)),
+			preservedCount: Math.floor(nonNegative(rawPrefix?.preservedCount)),
+		},
+		ledger: {
+			updatedAt: asNumber(rawLedger?.updatedAt) !== undefined ? Math.floor(nonNegative(rawLedger?.updatedAt)) : null,
+			total,
+			buckets,
+		},
+	};
+}
+
+function reduceTelemetryUpdate(state: WebState, frame: ServerFrame): WebState {
+	const raw = isRecord(frame.telemetry) ? frame.telemetry : frame;
+	if (!isRecord(raw.prefix) && !isRecord(raw.ledger)) return state;
+	return { ...state, telemetry: normalizeTelemetry(raw) };
+}
+
 export function reduceFrame(state: WebState, frame: ServerFrame): WebState | undefined {
 	switch (frame.type) {
 		case "command.pending":
@@ -334,6 +486,8 @@ export function reduceFrame(state: WebState, frame: ServerFrame): WebState | und
 			return reduceSubagentUpdate(state, frame);
 		case "artifact.update":
 			return reduceArtifactUpdate(state, frame);
+		case "telemetry.update":
+			return reduceTelemetryUpdate(state, frame);
 		default:
 			return undefined;
 	}

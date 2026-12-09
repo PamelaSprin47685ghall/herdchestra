@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { BundledLanguage } from "shiki";
 import {
+	ActivityIcon,
 	BanIcon,
 	BrainIcon,
 	CheckCircle2Icon,
@@ -67,6 +68,7 @@ import type {
 	SubagentRun,
 	SubagentTranscriptResponse,
 	SurfaceDocument,
+	TelemetryState,
 	UiMessage,
 } from "../protocol/types";
 import {
@@ -80,6 +82,7 @@ import {
 } from "../lib/workbench";
 import { DiffView } from "./tool/DiffView";
 import { IncremarkMessage } from "./IncremarkMessage";
+import { TelemetryPane } from "./TelemetryPane";
 import { ToolStepCard } from "./ToolStepCard";
 import { TuiSurfacePanel } from "./TuiSurfaceOverlay";
 import type { SurfaceAction } from "./tui-surface/node-view";
@@ -651,6 +654,11 @@ function WorkersPane({
 									<Badge variant="outline" className="text-[10px]">
 										{run.agent}
 									</Badge>
+									{run.model && (
+										<Badge variant="secondary" className="max-w-[9rem] truncate font-mono text-[10px]">
+											{run.model}
+										</Badge>
+									)}
 									<span className="ml-auto shrink-0">
 										<WorkerStatusBadge status={run.status} />
 									</span>
@@ -711,6 +719,11 @@ function WorkersPane({
 								<p className="text-muted-foreground text-xs whitespace-pre-wrap">{active.task}</p>
 							)}
 							<div className="text-muted-foreground flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+								{active.model && (
+									<Badge variant="secondary" className="text-[10px]">
+										{active.model}
+									</Badge>
+								)}
 								<Badge variant="outline" className="text-[10px]">
 									{active.toolCount} 工具调用
 								</Badge>
@@ -814,6 +827,7 @@ function WorkbenchInner({
 	surface,
 	overlays,
 	fences,
+	telemetry,
 	canUseTuiSurface,
 	onSurfaceEvent,
 	onSurfaceKeys,
@@ -832,12 +846,14 @@ function WorkbenchInner({
 	surface: SurfaceDocument;
 	overlays: OverlaySummary[];
 	fences?: Record<string, unknown> | null;
+	telemetry: TelemetryState;
 	canUseTuiSurface: boolean;
 	onSurfaceEvent: SurfaceAction;
 	onSurfaceKeys: (data: string) => void;
 	onClose: () => void;
 }) {
 	const runningCount = subagents.filter((item) => item.status === "running").length;
+	const prefixBreaks = telemetry.prefix.breakCount;
 	return (
 		<div className="bg-sidebar flex h-full min-h-0 flex-col">
 			<div className="flex items-center gap-2 border-b px-3 py-2">
@@ -853,7 +869,7 @@ function WorkbenchInner({
 				onValueChange={(value) => onTabChange(value as WorkbenchTab)}
 				className="flex min-h-0 flex-1 flex-col gap-0"
 			>
-				<TabsList className="mx-3 mt-2 grid w-auto grid-cols-3">
+				<TabsList className="mx-3 mt-2 grid w-auto grid-cols-4">
 					<TabsTrigger value="artifacts" className="gap-1 text-xs">
 						<FileCode2Icon className="size-3.5" />
 						<span>产物</span>
@@ -874,6 +890,18 @@ function WorkbenchInner({
 								}`}
 							>
 								{runningCount > 0 ? `${runningCount}/${subagents.length}` : subagents.length}
+							</Badge>
+						)}
+					</TabsTrigger>
+					<TabsTrigger value="telemetry" className="gap-1 text-xs">
+						<ActivityIcon className="size-3.5" />
+						<span>诊断</span>
+						{prefixBreaks > 0 && (
+							<Badge
+								variant="secondary"
+								className="bg-destructive/15 text-destructive h-4 px-1 text-[10px]"
+							>
+								{prefixBreaks}
 							</Badge>
 						)}
 					</TabsTrigger>
@@ -905,6 +933,9 @@ function WorkbenchInner({
 						onInspectArtifact={onInspectArtifact}
 						onFetchTranscript={onFetchSubagentTranscript}
 					/>
+				</TabsContent>
+				<TabsContent value="telemetry" className="m-0 flex min-h-0 flex-1 flex-col">
+					<TelemetryPane telemetry={telemetry} />
 				</TabsContent>
 				<TabsContent value="surface" className="m-0 flex min-h-0 flex-1 flex-col">
 					<TuiSurfacePanel
@@ -952,6 +983,7 @@ export function WorkbenchDrawer(props: {
 	surface: SurfaceDocument;
 	overlays: OverlaySummary[];
 	fences?: Record<string, unknown> | null;
+	telemetry: TelemetryState;
 	canUseTuiSurface: boolean;
 	onSurfaceEvent: SurfaceAction;
 	onSurfaceKeys: (data: string) => void;

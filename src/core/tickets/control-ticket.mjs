@@ -19,6 +19,16 @@ export const stewardControlSpecs = Object.freeze({
 					type: "string",
 					description: "Optional short label for an asynchronous QA scope (for example: parser-tests).",
 				}),
+				model: Object.freeze({
+					type: "string",
+					description:
+						"Optional QA worker model override for async QA: inherit, smol[:thinking], or [provider/]model[:thinking].",
+				}),
+				thinking: Object.freeze({
+					type: "string",
+					enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+					description: "Optional thinking level override for async QA.",
+				}),
 			}),
 		}),
 	}),

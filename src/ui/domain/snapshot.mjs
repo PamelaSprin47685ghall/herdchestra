@@ -3,6 +3,7 @@
 
 import { alignToTurnStart, TURN_ALIGN_LIMIT } from "./history-page.mjs";
 import { groupTranscriptForDisplay } from "./transcript.mjs";
+import { snapshotTelemetry } from "./telemetry.mjs";
 
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 128 * 1024;
@@ -277,6 +278,7 @@ export function projectSnapshot({ state, total, range, interactions, limit = 80 
 				? { ...state.fenceStatus }
 				: state.fenceStatus,
 		toolExecutions: Object.fromEntries(tools.map((entry) => [entry.toolCallId, entry])),
+		telemetry: snapshotTelemetry(state.telemetry),
 	};
 	return fitSnapshot(doc);
 }

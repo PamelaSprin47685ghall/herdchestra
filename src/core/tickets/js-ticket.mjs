@@ -2,18 +2,120 @@
 //
 // Sandwich pattern (AGENTS.md Guide 4):
 //   1. Synchronous pre-check (`station.beginJsCall(ctx)`) freezes the turn capability set.
-//   2. Sandboxed VM execution races `beat.closing` / `beat.steerClosing`.
-//   3. Control calls (`todo`, `break`) and host tools share one admission funnel.
+//   2. Sandboxed VM execution races `beat.closing` / `beat.steerClosing` and a
+//      park-pausing wall-clock deadline (`timeout_ms`).
+//   3. Every `api.<name>(args)` call returns a clean-break non-throwing structured
+//      envelope `{ ok, value, output, error?, code? }` so one failing call inside
+//      `Promise.all` never discards sibling results.
 
 import vm from "node:vm";
 import { coerceComplex } from "../primitives.mjs";
 import { renderYamlView } from "../yaml-view.mjs";
 import { errorResult, textResult } from "../results.mjs";
-import { JS_INTERRUPTED, JS_STEERED, createBeat } from "../domain/beat.mjs";
+import {
+	JS_INTERRUPTED,
+	JS_STEERED,
+	JS_TIMED_OUT,
+	JS_TIMEOUT_ABORT_REASON,
+	createBeat,
+} from "../domain/beat.mjs";
 import { endsScopeTurn, isStewardControl } from "./control-ticket.mjs";
+
+export { JS_INTERRUPTED, JS_STEERED, JS_TIMED_OUT };
+
+export const JS_DEFAULT_TIMEOUT_MS = 120_000;
+export const JS_MAX_TIMEOUT_MS = 3_600_000;
 
 export const REPL_ECHO =
 	"> await AsyncFunction('api', 'state', 'inputs', code)(api, state, inputs)";
+
+/**
+ * Resolve `timeout_ms` leniently: omitted or non-positive/invalid values fall
+ * back to `JS_DEFAULT_TIMEOUT_MS`, values above `JS_MAX_TIMEOUT_MS` clamp
+ * silently instead of failing schema validation.
+ */
+export function resolveJsWallClock(requested) {
+	if (requested === undefined) {
+		return Object.freeze({ ms: JS_DEFAULT_TIMEOUT_MS, source: "default" });
+	}
+	if (typeof requested !== "number" || !Number.isFinite(requested) || requested <= 0) {
+		return Object.freeze({ ms: JS_DEFAULT_TIMEOUT_MS, source: "invalid" });
+	}
+	if (requested > JS_MAX_TIMEOUT_MS) {
+		return Object.freeze({ ms: JS_MAX_TIMEOUT_MS, source: "capped" });
+	}
+	return Object.freeze({ ms: Math.floor(requested), source: "requested" });
+}
+
+function createWallClock(limitMs, onTimeout) {
+	let remainingMs = Math.max(1, limitMs);
+	let runningSince = Date.now();
+	let pausedSince = null;
+	let accumulatedPausedMs = 0;
+	let timer = null;
+	let fired = false;
+	let disposed = false;
+
+	const clearTimer = () => {
+		if (timer !== null) {
+			clearTimeout(timer);
+			timer = null;
+		}
+	};
+
+	const fire = () => {
+		if (disposed || fired) return;
+		fired = true;
+		clearTimer();
+		onTimeout();
+	};
+
+	const arm = () => {
+		clearTimer();
+		if (disposed || fired || pausedSince !== null) return;
+		if (remainingMs <= 0) {
+			fire();
+			return;
+		}
+		timer = setTimeout(fire, remainingMs);
+		timer.unref?.();
+	};
+
+	arm();
+
+	return {
+		pause() {
+			if (disposed || fired || pausedSince !== null) return;
+			const now = Date.now();
+			const elapsed = Math.max(0, now - runningSince);
+			remainingMs = Math.max(1, remainingMs - elapsed);
+			clearTimer();
+			pausedSince = now;
+		},
+		resume() {
+			if (disposed || fired || pausedSince === null) return;
+			const now = Date.now();
+			accumulatedPausedMs += Math.max(0, now - pausedSince);
+			pausedSince = null;
+			runningSince = now;
+			arm();
+		},
+		get timedOut() {
+			return fired;
+		},
+		pausedMs() {
+			return (
+				accumulatedPausedMs +
+				(pausedSince !== null ? Math.max(0, Date.now() - pausedSince) : 0)
+			);
+		},
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			clearTimer();
+		},
+	};
+}
 
 // Prevent orphaned rejected Promises inside user scripts from surfacing as
 // process-level unhandledRejection while keeping awaited rejections intact.
@@ -45,7 +147,13 @@ const observeSandboxBatches = new vm.Script(`(() => {
 	return NativePromise;
 })()`);
 
-function attachPreservedReads(text, calls, { body, succeeded }) {
+/**
+ * Only rescue un-echoed `read` results when the script failed/aborted/timed out
+ * OR finished with no explicit return value. When the script succeeded and
+ * returned a filtered value, never re-inject raw unfiltered file contents.
+ */
+function attachPreservedReads(text, calls, { body, succeeded, hasExplicitReturn }) {
+	if (succeeded && hasExplicitReturn) return text;
 	const missing = [];
 	const seen = new Set();
 	for (const call of calls) {
@@ -66,7 +174,7 @@ function attachPreservedReads(text, calls, { body, succeeded }) {
 	if (missing.length === 0) return text;
 	const blocks = missing.map(
 		({ label, content }) =>
-			`[AUTO-PRESERVED read RESULT (${label}) — script returned another value or failed after reading]\n${content}`,
+			`[AUTO-PRESERVED read RESULT (${label}) — script failed or returned no value after reading]\n${content}`,
 	);
 	return `${text}\n\n${blocks.join("\n\n")}`;
 }
@@ -107,15 +215,37 @@ export function formatReplValue(value, outputs) {
 	return formatOne(value);
 }
 
-function unwrapResult(res) {
-	const text = (res?.content ?? []).map((part) => part?.text ?? "").join("\n");
-	if (res?.isError) {
-		const error = new Error(text || "Tool call failed");
-		error.code = res?.details?.code;
-		throw error;
+function normalizeToolEnvelope(raw) {
+	const text = (raw?.content ?? []).map((part) => part?.text ?? "").join("\n");
+	if (raw?.isError) {
+		const message = text || "Tool call failed";
+		const code =
+			typeof raw?.details?.code === "string" && raw.details.code !== ""
+				? raw.details.code
+				: "TOOL_ERROR";
+		return {
+			ok: false,
+			error: message,
+			code,
+			output: message,
+		};
 	}
-	if (res?.details && Object.hasOwn(res.details, "result")) return res.details.result;
-	return text;
+	const hasStructured = Boolean(raw?.details && Object.hasOwn(raw.details, "result"));
+	const value = hasStructured ? raw.details.result : text;
+	const output =
+		typeof value === "string"
+			? value
+			: text !== ""
+				? text
+				: renderYamlView(value, {
+						depth: Number.POSITIVE_INFINITY,
+						maxStringLength: Number.POSITIVE_INFINITY,
+					});
+	return {
+		ok: true,
+		value,
+		output,
+	};
 }
 
 export async function jsTicket(
@@ -176,7 +306,32 @@ export async function jsTicket(
 	});
 
 	const dispatch = host?.dispatchInnerTool;
-	const beat = createBeat({ signal });
+	const wallClockSpec = resolveJsWallClock(params?.timeout_ms);
+	const linkedController = new AbortController();
+	let detachExternalSignal = null;
+	if (signal) {
+		if (signal.aborted) {
+			linkedController.abort(signal.reason);
+		} else {
+			const onExternalAbort = () => linkedController.abort(signal.reason);
+			signal.addEventListener("abort", onExternalAbort, { once: true });
+			detachExternalSignal = () => signal.removeEventListener?.("abort", onExternalAbort);
+		}
+	}
+
+	const wallClock = createWallClock(wallClockSpec.ms, () => {
+		if (!linkedController.signal.aborted) {
+			linkedController.abort(JS_TIMEOUT_ABORT_REASON);
+		}
+	});
+
+	const beat = createBeat({
+		signal: linkedController.signal,
+		onParkChange: (parked) => {
+			if (parked) wallClock.pause();
+			else wallClock.resume();
+		},
+	});
 
 	const calls = [];
 	const outputs = [];
@@ -222,11 +377,22 @@ export async function jsTicket(
 				);
 				raw = await beat.attach(op, rawPromise, entry);
 			} catch (error) {
-				entry.isError = true;
-				entry.resultText = String(error?.message ?? error);
 				beat.endOp(op);
 				refreshState();
-				throw error;
+				// Hard interrupts/timeouts propagate immediately rather than turning
+				// into a normal tool failure object.
+				if (beat.closed || op.controller.signal.aborted) {
+					entry.isError = true;
+					entry.resultText = String(error?.message ?? error);
+					throw error;
+				}
+				const message = String(error?.message ?? error ?? "Tool call failed");
+				const code =
+					typeof error?.code === "string" && error.code !== "" ? error.code : "TOOL_ERROR";
+				entry.isError = true;
+				entry.resultText = message;
+				outputs.push(`[error ${name}] ${message}`);
+				return { ok: false, error: message, code, output: message };
 			}
 			beat.endOp(op);
 			refreshState();
@@ -238,31 +404,22 @@ export async function jsTicket(
 				terminalDetails = raw.details;
 				if (raw.details.stewardPark === true) station.noteStewardPark?.(toolCallId);
 			}
-			let value;
-			try {
-				value = unwrapResult(raw);
-			} catch (error) {
-				entry.isError = true;
-				entry.resultText = String(error?.message ?? error);
-				throw error;
+			const envelope = normalizeToolEnvelope(raw);
+			entry.isError = !envelope.ok;
+			entry.resultText = envelope.output;
+			if (!envelope.ok) {
+				outputs.push(`[error ${name}] ${envelope.error}`);
+				return envelope;
 			}
-			entry.isError = false;
-			entry.resultText =
-				typeof value === "string"
-					? value
-					: renderYamlView(value, {
-							depth: Number.POSITIVE_INFINITY,
-							maxStringLength: Number.POSITIVE_INFINITY,
-						});
 			const outputValue =
 				name === "read" &&
-				typeof value === "string" &&
+				typeof envelope.output === "string" &&
 				typeof args?.path === "string" &&
 				args.path.trim() !== ""
-					? `[read ${args.path.trim()}]\n${value}`
-					: value;
+					? `[read ${args.path.trim()}]\n${envelope.output}`
+					: envelope.value;
 			outputs.push(outputValue);
-			return value;
+			return envelope;
 		};
 		const fn = (args) => {
 			const result = invoke(args);
@@ -330,13 +487,20 @@ export async function jsTicket(
 		}
 	} finally {
 		scriptSettled = true;
+		wallClock.dispose();
+		detachExternalSignal?.();
 		beat.abortParks?.();
 		beat.dispose();
 	}
 
+	const pausedMs = wallClock.pausedMs();
+	const timedOut = wallClock.timedOut && !halted;
+
 	const details = {
 		...(controlDetails ?? {}),
 		...(terminalDetails ?? {}),
+		timeoutMs: wallClockSpec.ms,
+		pausedMs,
 		innerCalls: calls.map(({ id, name, args, resultText, isError }) => ({
 			id,
 			name,
@@ -349,12 +513,25 @@ export async function jsTicket(
 
 	const softSteerAfterHalt = halted && beat.details.reason === "soft";
 
+	if (timedOut) {
+		const text = attachPreservedReads(
+			`${REPL_ECHO}\njs script timed out after ${wallClockSpec.ms}ms (paused ${pausedMs}ms during interactive waits). Pass a larger timeout_ms (up to ${JS_MAX_TIMEOUT_MS}) if this script needs more time.`,
+			calls,
+			{ body: "", succeeded: false, hasExplicitReturn: false },
+		);
+		return {
+			isError: true,
+			content: [{ type: "text", text }],
+			details: { ...details, code: JS_TIMED_OUT },
+		};
+	}
+
 	if (interrupted && !softSteerAfterHalt) {
 		const reason = beat.details.reason ?? "explicit";
 		const text = attachPreservedReads(
 			`${REPL_ECHO}\nbeat interrupted (${reason}) before the script finished.`,
 			calls,
-			{ body: "", succeeded: false },
+			{ body: "", succeeded: false, hasExplicitReturn: false },
 		);
 		return {
 			isError: true,
@@ -368,7 +545,7 @@ export async function jsTicket(
 		const text = attachPreservedReads(
 			`${REPL_ECHO}\nbeat steered (${reason}); its work settled, but the script did not finish.`,
 			calls,
-			{ body: "", succeeded: false },
+			{ body: "", succeeded: false, hasExplicitReturn: false },
 		);
 		return {
 			isError: true,
@@ -384,6 +561,7 @@ export async function jsTicket(
 		const text = attachPreservedReads(`${REPL_ECHO}\n${body}`, calls, {
 			body,
 			succeeded: false,
+			hasExplicitReturn: false,
 		});
 		return {
 			isError: true,
@@ -393,12 +571,14 @@ export async function jsTicket(
 	}
 
 	const value = outcome?.ok === true ? outcome.value : undefined;
+	const hasExplicitReturn = outcome?.ok === true && value !== undefined;
 	const body = failed
 		? `Uncaught ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? String(outcome.error)}`
 		: formatReplValue(value, outputs);
 	const text = attachPreservedReads(`${REPL_ECHO}\n${body}`, calls, {
 		body,
 		succeeded: !failed,
+		hasExplicitReturn,
 	});
 	if (failed) {
 		return {

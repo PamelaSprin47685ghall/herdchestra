@@ -552,6 +552,7 @@ export function AppShell() {
 		artifacts: state.artifacts,
 		subagents: state.subagents,
 		overlays: state.overlays,
+		telemetry: state.telemetry,
 	});
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
 
@@ -610,6 +611,7 @@ export function AppShell() {
 							setWorkbench((current) => ({ ...current, open: !current.open }))
 						}
 						onOpenWorkers={() => handleOpenWorkbenchTab("workers")}
+						onOpenTelemetry={() => handleOpenWorkbenchTab("telemetry")}
 					/>
 					{connection === "offline" && (
 						<div className="flex items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-900 dark:text-amber-300">
@@ -707,6 +709,7 @@ export function AppShell() {
 					surface={state.surface}
 					overlays={state.overlays}
 					fences={state.meta.fence}
+					telemetry={state.telemetry}
 					canUseTuiSurface={capabilities?.canUseTuiSurface !== false}
 					onSurfaceEvent={(payload) =>
 						send("surface.event", {

@@ -1,24 +1,42 @@
-// Preserve the exact owner OpenAI-completions wire tool declarations on matching QA
-// sub-sessions for prompt-cache parity without sharing execution authority.
+// Preserve exact owner wire tool declarations across OpenAI Completions,
+// Anthropic Messages, and OpenAI / Codex Responses on matching QA sub-sessions
+// for prompt-cache parity without sharing execution authority.
 
 import { isDeepStrictEqual } from "node:util";
+import { inspectWireTool } from "../core/domain/tool-window.mjs";
+
+const SUPPORTED_APIS = new Set([
+	"openai-completions",
+	"anthropic-messages",
+	"openai-responses",
+	"openai-codex-responses",
+]);
 
 const ownerFrames = new WeakMap();
 const qaFrames = new WeakMap();
 
-function routeKey(payload, model) {
+function hasPayloadMessages(payload, api) {
+	if (api === "openai-responses" || api === "openai-codex-responses") {
+		return Array.isArray(payload?.input) || typeof payload?.input === "string";
+	}
+	return Array.isArray(payload?.messages);
+}
+
+export function wireRouteKey(payload, model) {
+	const api = model?.api;
 	if (
-		model?.api !== "openai-completions" ||
+		!SUPPORTED_APIS.has(api) ||
 		!Array.isArray(payload?.tools) ||
-		!Array.isArray(payload.messages) ||
+		!hasPayloadMessages(payload, api) ||
 		typeof payload.model !== "string"
 	) {
 		return null;
 	}
 	return JSON.stringify([
-		model.provider,
-		model.id,
-		model.baseUrl,
+		api,
+		model.provider ?? null,
+		model.id ?? null,
+		model.baseUrl ?? null,
 		payload.model,
 		payload.prompt_cache_key ?? null,
 		payload.session_id ?? null,
@@ -28,27 +46,16 @@ function routeKey(payload, model) {
 function indexTools(tools) {
 	const map = new Map();
 	for (const tool of tools) {
-		const name = tool?.function?.name;
-		if (tool?.type !== "function" || typeof name !== "string" || map.has(name)) return null;
-		map.set(name, tool);
+		const info = inspectWireTool(tool);
+		if (!info || map.has(info.name)) return null;
+		map.set(info.name, { raw: tool, contract: info.contract });
 	}
 	return map;
 }
 
-function sameContract(owner, worker) {
-	const ownerFn = { ...owner.function };
-	const workerFn = { ...worker.function };
-	delete ownerFn.description;
-	delete workerFn.description;
-	return isDeepStrictEqual(
-		{ ...owner, function: ownerFn },
-		{ ...worker, function: workerFn },
-	);
-}
-
 export function observeStewardToolPrefix(session, payload, model) {
 	if (!session || typeof session !== "object") return;
-	const key = routeKey(payload, model);
+	const key = wireRouteKey(payload, model);
 	const tools = key ? indexTools(payload.tools) : null;
 	if (!tools?.has("todo") || !tools.has("break")) return;
 	ownerFrames.set(session, { key, tools: structuredClone(payload.tools) });
@@ -66,15 +73,16 @@ export function pinQaToolPrefix(session, frame) {
 
 export function applyQaToolPrefix(session, payload, model) {
 	const frame = session && typeof session === "object" ? qaFrames.get(session) : null;
-	if (!frame || routeKey(payload, model) !== frame.key) return undefined;
+	if (!frame || wireRouteKey(payload, model) !== frame.key) return undefined;
 	const worker = indexTools(payload.tools);
 	if (!worker) return undefined;
-	for (const parent of frame.tools) {
-		const name = parent.function.name;
-		const local = worker.get(name);
-		if (!local && name === "goal") continue;
-		if (!local || !sameContract(parent, local)) return undefined;
-		worker.delete(name);
+	for (const parentRaw of frame.tools) {
+		const parentInfo = inspectWireTool(parentRaw);
+		if (!parentInfo) return undefined;
+		const local = worker.get(parentInfo.name);
+		if (!local && parentInfo.name === "goal") continue;
+		if (!local || !isDeepStrictEqual(parentInfo.contract, local.contract)) return undefined;
+		worker.delete(parentInfo.name);
 	}
 	if (worker.size > 0) return undefined;
 	if (JSON.stringify(payload.tools) === JSON.stringify(frame.tools)) return undefined;

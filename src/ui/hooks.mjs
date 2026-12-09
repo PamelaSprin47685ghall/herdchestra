@@ -3,6 +3,8 @@
 
 const LIFECYCLE_CHANNEL = "task:subagent:lifecycle";
 const PROGRESS_CHANNEL = "task:subagent:progress";
+const TELEMETRY_PREFIX_CHANNEL = "herd:telemetry:prefix";
+const TELEMETRY_LEDGER_CHANNEL = "herd:telemetry:ledger";
 
 function availableThinkingLevels(ctx) {
 	try {
@@ -102,6 +104,8 @@ export function wireHooks({
 
 	subscribeBus(LIFECYCLE_CHANNEL, "onSubagentLifecycle");
 	subscribeBus(PROGRESS_CHANNEL, "onSubagentProgress");
+	subscribeBus(TELEMETRY_PREFIX_CHANNEL, "onPrefixTelemetry");
+	subscribeBus(TELEMETRY_LEDGER_CHANNEL, "onLedgerTelemetry");
 
 	pi.on("session_start", guard("session_start", onSessionStart));
 	pi.on(

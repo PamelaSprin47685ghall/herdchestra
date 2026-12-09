@@ -103,6 +103,7 @@ export function applySubagentLifecycle(list, event, now = Date.now()) {
 	const record = freezeRun({
 		id,
 		agent: cleanString(event.agent) ?? existing?.agent ?? "subagent",
+		model: cleanString(event.model) ?? existing?.model,
 		description: cleanString(event.description) ?? existing?.description ?? id,
 		task: cleanString(event.task) ?? existing?.task ?? cleanString(event.description) ?? "",
 		status,
@@ -181,6 +182,7 @@ export function applySubagentProgress(list, event, now = Date.now()) {
 	const record = freezeRun({
 		id,
 		agent: cleanString(progress.agent) ?? cleanString(event.agent) ?? existing?.agent ?? "subagent",
+		model: cleanString(progress.model) ?? cleanString(event.model) ?? existing?.model,
 		description,
 		task,
 		status,
@@ -245,6 +247,7 @@ export function hydrateSubagents(list, discovered, now = Date.now()) {
 		const record = freezeRun({
 			id,
 			agent: cleanString(raw.agent) ?? cleanString(raw.role) ?? existing?.agent ?? "qa",
+			model: cleanString(raw.model) ?? existing?.model,
 			description,
 			task,
 			status,

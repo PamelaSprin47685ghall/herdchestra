@@ -25,7 +25,7 @@ import {
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
-import { applyQaToolPrefix, observeStewardToolPrefix } from "./qa-cache-prefix.mjs";
+import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-cache-prefix.mjs";
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
 	abortSubSession,
@@ -180,6 +180,8 @@ export function wireExtension(pi, env = process.env) {
 				task: spec.task,
 				workerStation: spec.workerStation,
 				abortSignal: spec.abortSignal,
+				qaModel: spec.qaModel,
+				qaThinking: spec.qaThinking,
 			}),
 		abortSubSession,
 		disposeSubSession,
@@ -258,10 +260,23 @@ export function wireExtension(pi, env = process.env) {
 			pinAppendOnlyHistory(settingsFor(ctx));
 		}
 		if (mode === "worker") return applyQaToolPrefix(session, event?.payload, ctx?.model);
-		if (mode === "dispatch" || mode === "native") {
-			observeStewardToolPrefix(session, event?.payload, ctx?.model);
+
+		let effectivePayload = event?.payload;
+		let rewritten = undefined;
+		if (mode && mode !== "native" && typeof station.freezeProviderTools === "function") {
+			const key = wireRouteKey(event?.payload, ctx?.model);
+			if (key) {
+				const frozen = station.freezeProviderTools(key, event.payload.tools);
+				if (frozen.changed) {
+					effectivePayload = { ...event.payload, tools: frozen.tools };
+					rewritten = effectivePayload;
+				}
+			}
 		}
-		return undefined;
+		if (mode === "dispatch" || mode === "native" || mode === "investigate" || mode === "develop") {
+			observeStewardToolPrefix(session, effectivePayload, ctx?.model);
+		}
+		return rewritten;
 	});
 
 	wireProviderObservation(pi, engine);
@@ -347,7 +362,7 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	pi.registerCommand?.("herd", {
-		description: "Feature switches: /herd [feature [state [text...]]]",
+		description: "Feature switches: /herd [chinese|qa-model [value [text...]]]",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
 			if (typeof station.onHerdCommand !== "function") return undefined;

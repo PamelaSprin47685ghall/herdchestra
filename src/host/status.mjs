@@ -1,14 +1,16 @@
-// One-line status widget above the editor aggregating root + all QA sub-sessions.
+// One-line status widget above the editor aggregating root + all QA sub-sessions,
+// plus orthogonal multi-model cost ledger emission on `herd:telemetry:ledger`.
 //
 // Each session (root and independent QA sub-sessions) owns its own SessionManager
 // and contributes its usage bucket to the process-wide shared totals map so `Σ`
-// always reflects the whole session tree's spend.
+// and the Web Workbench ledger always reflect the whole session tree's spend.
 
 import os from "node:os";
 import { record } from "./diagnostics.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import {
 	accumulateUsage,
+	cacheRate,
 	entryUsage,
 	hostLabel,
 	sessionPrefix,
@@ -17,6 +19,8 @@ import {
 	usageSnapshot,
 	zeroUsage,
 } from "./usage.mjs";
+
+export const TELEMETRY_LEDGER_CHANNEL = "herd:telemetry:ledger";
 
 function freshSessionRecord() {
 	return {
@@ -55,15 +59,45 @@ function hostLabelFromProcess() {
 	}
 }
 
+function modelInfoOf(message, ctx) {
+	const provider =
+		(typeof message?.provider === "string" && message.provider.trim() !== ""
+			? message.provider.trim()
+			: null) ??
+		(typeof ctx?.model?.provider === "string" && ctx.model.provider.trim() !== ""
+			? ctx.model.provider.trim()
+			: null) ??
+		(typeof ctx?.session?.model?.provider === "string" && ctx.session.model.provider.trim() !== ""
+			? ctx.session.model.provider.trim()
+			: null) ??
+		"unknown";
+	const modelId =
+		(typeof message?.model === "string" && message.model.trim() !== ""
+			? message.model.trim()
+			: null) ??
+		(typeof ctx?.model?.id === "string" && ctx.model.id.trim() !== ""
+			? ctx.model.id.trim()
+			: null) ??
+		(typeof ctx?.session?.model?.id === "string" && ctx.session.model.id.trim() !== ""
+			? ctx.session.model.id.trim()
+			: null) ??
+		"unknown";
+	return { provider, modelId };
+}
+
 function sharedStatusState() {
-	return getProcessRegistry().statusState(() => ({
+	const state = getProcessRegistry().statusState(() => ({
 		sessions: new WeakMap(),
 		totals: new Map(),
+		buckets: new Map(),
 		orphanKey: {},
 		activeUsageKey: null,
 		displayHost: null,
 		rootRecord: null,
+		eventBus: null,
 	}));
+	if (!state.buckets) state.buckets = new Map();
+	return state;
 }
 
 export function createStatusRuntime(options = {}) {
@@ -94,12 +128,85 @@ export function createStatusRuntime(options = {}) {
 		return key && (typeof key === "object" || typeof key === "function") ? key : shared.orphanKey;
 	}
 
-	function readBranchUsage(manager, recordEntry) {
+	function recordModelBucket(role, provider, modelId, snapshot) {
+		const bucketKey = `${role}:${provider}/${modelId}`;
+		let bucket = shared.buckets.get(bucketKey);
+		if (!bucket) {
+			bucket = {
+				key: bucketKey,
+				role,
+				provider,
+				modelId,
+				usage: zeroUsage(),
+				requests: 0,
+			};
+			shared.buckets.set(bucketKey, bucket);
+		}
+		accumulateUsage(bucket.usage, snapshot);
+		bucket.requests += 1;
+	}
+
+	function ledgerSnapshot() {
+		const total = totalUsage(shared.totals.values());
+		let totalRequests = 0;
+		const buckets = [];
+		for (const bucket of shared.buckets.values()) {
+			totalRequests += bucket.requests;
+			buckets.push({
+				key: bucket.key,
+				role: bucket.role,
+				provider: bucket.provider,
+				modelId: bucket.modelId,
+				input: bucket.usage.input,
+				cacheRead: bucket.usage.cacheRead,
+				cacheWrite: bucket.usage.cacheWrite,
+				output: bucket.usage.output,
+				cost: bucket.usage.cost,
+				cacheRate: cacheRate(bucket.usage),
+				requests: bucket.requests,
+			});
+		}
+		buckets.sort((left, right) => {
+			if (left.role !== right.role) return left.role === "root" ? -1 : 1;
+			if (right.cost !== left.cost) return right.cost - left.cost;
+			return left.key.localeCompare(right.key);
+		});
+		return {
+			updatedAt: Date.now(),
+			total: {
+				input: total.input,
+				cacheRead: total.cacheRead,
+				cacheWrite: total.cacheWrite,
+				output: total.output,
+				cost: total.cost,
+				cacheRate: cacheRate(total),
+				requests: totalRequests,
+			},
+			buckets,
+		};
+	}
+
+	function emitLedger(bus = shared.eventBus) {
+		if (typeof bus?.emit !== "function") return;
+		try {
+			bus.emit(TELEMETRY_LEDGER_CHANNEL, ledgerSnapshot());
+		} catch {
+			// Telemetry must never disrupt status updates.
+		}
+	}
+
+	function readBranchUsage(manager, recordEntry, ctx) {
 		try {
 			const branch = manager?.getBranchView?.() ?? manager?.getBranch?.() ?? [];
+			const role = isSubagentContext(ctx) ? "qa" : "root";
 			for (const entry of Array.isArray(branch) ? branch : []) {
 				const usage = entryUsage(entry);
-				if (usage) accumulateUsage(recordEntry.totals, usageSnapshot(usage));
+				if (!usage) continue;
+				const snap = usageSnapshot(usage);
+				accumulateUsage(recordEntry.totals, snap);
+				const message = entry?.type === "message" ? entry.message : entry;
+				const { provider, modelId } = modelInfoOf(message, ctx);
+				recordModelBucket(role, provider, modelId, snap);
 			}
 		} catch (error) {
 			record("status", error, { stage: "branch-usage" });
@@ -112,8 +219,17 @@ export function createStatusRuntime(options = {}) {
 		shared.sessions.set(key, { sessionId, session: recordEntry });
 		shared.totals.set(key, recordEntry.totals);
 		if (!isSubagentContext(ctx)) shared.rootRecord = recordEntry;
-		readBranchUsage(key, recordEntry);
+		readBranchUsage(key, recordEntry, ctx);
 		return recordEntry;
+	}
+
+	function resetTreeTotals(key, ctx) {
+		shared.totals.clear();
+		shared.buckets.clear();
+		const session = initSessionUsage(ctx);
+		shared.totals.set(key, session.totals);
+		shared.activeUsageKey = null;
+		return session;
 	}
 
 	function ensureInitialized(ctx) {
@@ -125,12 +241,11 @@ export function createStatusRuntime(options = {}) {
 			return { key, session: existing.session, created: false };
 		}
 		const isSessionSwitch = Boolean(existing && existing.sessionId !== currentId);
-		const recordEntry = initSessionUsage(ctx, currentId);
 		if (isSessionSwitch && !isSubagentContext(ctx)) {
-			shared.totals.clear();
-			shared.totals.set(key, recordEntry.totals);
-			shared.activeUsageKey = null;
+			const session = resetTreeTotals(key, ctx);
+			return { key, session, created: true };
 		}
+		const recordEntry = initSessionUsage(ctx, currentId);
 		return { key, session: recordEntry, created: true };
 	}
 
@@ -225,6 +340,10 @@ export function createStatusRuntime(options = {}) {
 			accumulateUsage(session.totals, snapshot);
 			session.last = snapshot;
 			shared.activeUsageKey = key;
+			const role = isSubagentContext(ctx) ? "qa" : "root";
+			const { provider, modelId } = modelInfoOf(message, ctx);
+			recordModelBucket(role, provider, modelId, snapshot);
+			emitLedger();
 		}
 		showSessionPrefix(ctx);
 		showHost(ctx);
@@ -243,6 +362,9 @@ export function createStatusRuntime(options = {}) {
 	}
 
 	function install(pi) {
+		if (pi?.events && typeof pi.events.emit === "function") {
+			shared.eventBus = pi.events;
+		}
 		const on = (event, handler) => {
 			try {
 				pi?.on?.(event, handler);
@@ -254,15 +376,17 @@ export function createStatusRuntime(options = {}) {
 		on(
 			"session_start",
 			safe((_event, ctx) => {
-				const { key, session, created } = ensureInitialized(ctx);
+				if (pi?.events && typeof pi.events.emit === "function" && !isSubagentContext(ctx)) {
+					shared.eventBus = pi.events;
+				}
+				const { key, created } = ensureInitialized(ctx);
 				if (created && !isSubagentContext(ctx)) {
-					shared.totals.clear();
-					shared.totals.set(key, session.totals);
-					shared.activeUsageKey = null;
+					resetTreeTotals(key, ctx);
 				}
 				showSessionPrefix(ctx);
 				showHost(ctx);
 				showUsage(ctx);
+				emitLedger(pi?.events ?? shared.eventBus);
 			}),
 		);
 
@@ -274,15 +398,12 @@ export function createStatusRuntime(options = {}) {
 			}
 			if (!isSubagentContext(ctx)) {
 				rememberDisplayHost(ctx);
-				const key = keyFor(ctx);
-				const session = initSessionUsage(ctx);
-				shared.totals.clear();
-				shared.totals.set(key, session.totals);
-				shared.activeUsageKey = null;
+				resetTreeTotals(keyFor(ctx), ctx);
 			}
 			showSessionPrefix(ctx);
 			showHost(ctx);
 			showUsage(ctx);
+			emitLedger(pi?.events ?? shared.eventBus);
 		};
 
 		on("session_switch", safe(handleReset));
@@ -309,6 +430,7 @@ export function createStatusRuntime(options = {}) {
 		showUsage,
 		showSessionPrefix,
 		showHost,
+		ledgerSnapshot,
 		stateFor: (ctx) => ensureInitialized(ctx).session,
 		totalOfAllSessions,
 	};

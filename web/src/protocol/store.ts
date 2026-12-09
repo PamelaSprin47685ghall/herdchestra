@@ -24,7 +24,7 @@ import {
 import { liveCommit } from "./reducers/live";
 import { applyDelta } from "./reducers/transcript";
 import { reduceSnapshot, surfacePatch } from "./reducers/snapshot";
-import { reduceFrame } from "./reducers/frames";
+import { createInitialTelemetryState, reduceFrame } from "./reducers/frames";
 export { renderIndexes } from "./reducers/live";
 import { MessageLog } from "./message-log";
 
@@ -67,6 +67,7 @@ export function createInitialWebState(): WebState {
 		subagents: [],
 		toolExecutions: {},
 		widgets: {},
+		telemetry: createInitialTelemetryState(),
 	};
 }
 
@@ -198,6 +199,7 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 				artifacts: [],
 				subagents: [],
 				openInteractions: [],
+				telemetry: createInitialTelemetryState(),
 			});
 		}
 

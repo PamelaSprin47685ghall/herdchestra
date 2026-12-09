@@ -1,8 +1,11 @@
-// Non-mutating observer of provider request/response hooks for /herd-diag.
+// Non-mutating observer of provider request/response hooks for /herd-diag
+// and orthogonal `pi.events` prefix-cache telemetry (`herd:telemetry:prefix`).
 
 import { createHash } from "node:crypto";
 import { record } from "./diagnostics.mjs";
 import { captureRequestFrame, compareRequestFrames } from "./request-frames.mjs";
+
+export const TELEMETRY_PREFIX_CHANNEL = "herd:telemetry:prefix";
 
 const APIS = new Set([
 	"anthropic-messages",
@@ -184,7 +187,32 @@ function firstDifference(before, after, comparison) {
 	};
 }
 
-function observeProviderRequest(station, event, ctx) {
+function emitPrefixTelemetry(pi, station, report, model) {
+	if (typeof pi?.events?.emit !== "function") return;
+	try {
+		pi.events.emit(TELEMETRY_PREFIX_CHANNEL, {
+			scopeId: typeof station?.scopeId === "function" ? station.scopeId() : "main",
+			role: typeof station?.role === "function" ? station.role() : "steward",
+			provider: model?.provider ?? null,
+			modelId: model?.id ?? null,
+			sequence: report.sequence,
+			classification: report.classification,
+			format: report.format,
+			reason: report.reason,
+			messageCount: report.messageCount,
+			changedFields: report.comparison?.changedFields ? [...report.comparison.changedFields] : [],
+			commonMessages: report.comparison?.messages?.commonMessages ?? null,
+			beforeMessages: report.comparison?.messages?.beforeMessages ?? null,
+			firstDifference: report.firstDifference ? { ...report.firstDifference } : null,
+			hashes: report.hashes ? { ...report.hashes } : null,
+			timestamp: Date.now(),
+		});
+	} catch {
+		// Telemetry must never disrupt provider request flow.
+	}
+}
+
+function observeProviderRequest(pi, station, event, ctx) {
 	const previous = previousObservation(station);
 	const sequence = (previous?.sequence ?? 0) + 1;
 	const projected = projectProviderRequest(event?.payload, ctx?.model);
@@ -241,6 +269,7 @@ function observeProviderRequest(station, event, ctx) {
 	if (classification === "prefix-changed" || classification === "unavailable") {
 		record("provider", `Provider payload observation: ${classification}`, report);
 	}
+	emitPrefixTelemetry(pi, station, report, ctx?.model);
 	return report;
 }
 
@@ -260,7 +289,7 @@ function observeProviderResponse(station, event) {
 export function wireProviderObservation(pi, engine) {
 	pi.on?.("before_provider_request", (event, ctx) => {
 		try {
-			observeProviderRequest(engine.station(ctx), event, ctx);
+			observeProviderRequest(pi, engine.station(ctx), event, ctx);
 		} catch {
 			record("provider", "Provider payload observation unavailable", {
 				layer: "provider",

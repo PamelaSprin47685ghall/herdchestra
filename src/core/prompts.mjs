@@ -1,8 +1,11 @@
 // Prompt resource loader and idempotent system-prompt injection.
 //
 // Reads resources/prompts/constitution.md once at startup so no station method
-// ever performs disk I/O. The managed block is byte-stable across every turn
-// and across parent and child sub-sessions so KV cache prefixes stay aligned.
+// ever performs disk I/O. Only the byte-stable core stance (`STEWARD_INTRO` +
+// `## core`) is placed in `systemPrompt` so native sessions and read-only
+// subagents pay zero holding cost for `## steward`; the Steward workflow
+// constitution is appended lazily on first engagement via the mode receipt so
+// KV cache prefixes are never invalidated mid-session.
 
 import { readFileSync } from "node:fs";
 
@@ -70,6 +73,14 @@ export function preloadPrompts() {
 	return 1;
 }
 
+/**
+ * Deferred Steward workflow constitution appended once on first engagement
+ * (and once after compaction) instead of taxing every native turn in `systemPrompt`.
+ */
+export function stewardConstitutionBlock() {
+	return loadConstitution().steward;
+}
+
 function managedBlock() {
 	if (cachedManagedBlock !== null) return cachedManagedBlock;
 	const constitution = loadConstitution();
@@ -78,8 +89,6 @@ function managedBlock() {
 		STEWARD_INTRO,
 		"",
 		constitution.core,
-		"",
-		constitution.steward,
 		SYSTEM_PROMPT_END,
 	].join("\n");
 	return cachedManagedBlock;

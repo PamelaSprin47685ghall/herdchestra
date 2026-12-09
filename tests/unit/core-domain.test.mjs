@@ -39,7 +39,6 @@ import {
 } from "../../src/core/domain/prefix-pointer.mjs";
 import { allocateScopeId, normalizeScopeName } from "../../src/core/domain/scope-id.mjs";
 import {
-	MAX_REPORT_CHARS,
 	abortAllRunning,
 	attachPrefixPointer,
 	createScopeLedger,
@@ -125,11 +124,12 @@ describe("scope-ledger lifecycle & persistence", () => {
 		ledger = attached.ledger;
 		expect(pendingPrefixScopeIds(ledger)).toEqual([]);
 
-		// Oversized report is truncated cleanly.
-		const huge = "x".repeat(MAX_REPORT_CHARS + 500);
+		// Long QA report is preserved losslessly without silent truncation.
+		const huge = `HEAD-${"x".repeat(25_000)}-TAIL`;
 		const settled1 = markScopeReady(ledger, "qa-parser", { report: huge, failed: false });
 		expect(settled1.ok).toBe(true);
-		expect(settled1.record.report.length).toBe(MAX_REPORT_CHARS);
+		expect(settled1.record.report).toBe(huge);
+		expect(settled1.record.report.length).toBe(huge.length);
 		ledger = settled1.ledger;
 
 		// Failed worker with no report preserves reason.
@@ -284,17 +284,20 @@ describe("prefix-pointer & transcript filtering", () => {
 
 describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	test("parses feature env and /herd commands cleanly", () => {
-		expect(defaultFeatures()).toEqual({ chinese: "on" });
+		expect(defaultFeatures()).toEqual({ chinese: "on", qaModel: "inherit" });
 		expect(parseFeatureEnv({ HERD_CHINESE: "OFF" })).toEqual({
 			ok: true,
 			explicit: { chinese: "off" },
-			values: { chinese: "off" },
+			values: { chinese: "off", qaModel: "inherit" },
 		});
 		expect(parseFeatureEnv({ HERD_CHINESE: "maybe" }).ok).toBe(false);
-		expect(mergeFeatures(defaultFeatures(), { chinese: "off" })).toEqual({ chinese: "off" });
+		expect(mergeFeatures(defaultFeatures(), { chinese: "off" })).toEqual({
+			chinese: "off",
+			qaModel: "inherit",
+		});
 
-		expect(parseHerdCommand("", { chinese: "on" }).kind).toBe("list");
-		expect(parseHerdCommand("chinese off", { chinese: "on" })).toEqual({
+		expect(parseHerdCommand("", { chinese: "on", qaModel: "inherit" }).kind).toBe("list");
+		expect(parseHerdCommand("chinese off", { chinese: "on", qaModel: "inherit" })).toEqual({
 			kind: "set",
 			feature: "chinese",
 			previous: "on",
@@ -302,8 +305,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			text: "",
 			message: "chinese=off",
 		});
-		expect(parseHerdCommand("chinese on 请用中文", { chinese: "off" }).text).toBe("请用中文");
-		expect(parseHerdCommand("unknown on", { chinese: "on" }).kind).toBe("refuse");
+		expect(parseHerdCommand("chinese on 请用中文", { chinese: "off", qaModel: "inherit" }).text).toBe("请用中文");
+		expect(parseHerdCommand("unknown on", { chinese: "on", qaModel: "inherit" }).kind).toBe("refuse");
 	});
 
 	test("enforces Steward direct-write denials and outer read warnings", () => {
@@ -373,6 +376,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		const once = injectSystemPrompt("Base prompt");
 		expect(once).toContain(SYSTEM_PROMPT_START);
 		expect(once).toContain(SYSTEM_PROMPT_END);
+		expect(once).toContain(constitution.core);
+		expect(once).not.toContain(constitution.steward);
 		expect(injectSystemPrompt(once)).toBe(once);
 
 		const arrOnce = injectSystemPrompt(["Static head", "Dynamic tail"]);

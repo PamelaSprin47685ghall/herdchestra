@@ -7,6 +7,7 @@ import {
 	MoonIcon,
 	PanelLeftIcon,
 	PanelLeftOpenIcon,
+	ShieldAlertIcon,
 	SunIcon,
 } from "lucide-react";
 import { Badge } from "@herd/deer-flow-ui/ui/badge";
@@ -44,6 +45,7 @@ export function TopHeader({
 	onOpenPalette,
 	onToggleWorkbench,
 	onOpenWorkers,
+	onOpenTelemetry,
 }: {
 	state: WebState;
 	connection: ConnectionState;
@@ -59,6 +61,7 @@ export function TopHeader({
 	onOpenPalette: () => void;
 	onToggleWorkbench: () => void;
 	onOpenWorkers: () => void;
+	onOpenTelemetry?: () => void;
 }) {
 	const usage = selectUsage(state);
 	const goal = selectModeStatus(state.modes, "goal");
@@ -154,6 +157,18 @@ export function TopHeader({
 				)}
 			</div>
 
+			{badges.prefixBreaks > 0 && onOpenTelemetry && (
+				<button
+					type="button"
+					onClick={onOpenTelemetry}
+					className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+					title="查看 Prefix-Cache 实时诊断与断流位置"
+				>
+					<ShieldAlertIcon className="size-3" />
+					<span>断流 {badges.prefixBreaks}</span>
+				</button>
+			)}
+
 			{badges.runningWorkers > 0 && (
 				<button
 					type="button"
@@ -248,7 +263,7 @@ export function TopHeader({
 					</Button>
 				</TooltipTrigger>
 				<TooltipContent>
-					产物 ({badges.artifactCount}) · 子会话 ({badges.totalWorkers}) · TUI (⌘.)
+					产物 ({badges.artifactCount}) · 子会话 ({badges.totalWorkers}) · 诊断 · TUI (⌘.)
 				</TooltipContent>
 			</Tooltip>
 

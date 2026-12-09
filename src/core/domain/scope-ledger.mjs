@@ -1,15 +1,13 @@
 // Flat asynchronous scope ledger: immutable transitions, FIFO completion queue,
-// single-direction lifecycle, and lossless persistence round-trip.
+// single-direction lifecycle, lossless full QA reports, and lossless persistence round-trip.
 
 import { allocateScopeId } from "./scope-id.mjs";
 
-export const MAX_REPORT_CHARS = 12000;
 const INTERRUPTED_REASON = "interrupted by session reload";
 const VALID_STATUSES = new Set(["running", "ready", "delivered", "abandoned"]);
 
-function clipReport(value) {
-	if (typeof value !== "string") return "";
-	return value.length > MAX_REPORT_CHARS ? value.slice(0, MAX_REPORT_CHARS) : value;
+function normalizeReport(value) {
+	return typeof value === "string" ? value : "";
 }
 
 function freezeRecord(record) {
@@ -125,7 +123,7 @@ export function markScopeReady(
 	const record = freezeRecord({
 		...existing,
 		status: "ready",
-		report: clipReport(report),
+		report: normalizeReport(report),
 		failed: failed === true,
 		reason: typeof reason === "string" && reason.trim() !== "" ? reason : null,
 		readyAt: Number.isFinite(now) ? now : Date.now(),
@@ -311,7 +309,7 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 			report: isInterrupted
 				? ""
 				: entry.status === "ready" && typeof entry.report === "string"
-					? clipReport(entry.report)
+					? normalizeReport(entry.report)
 					: null,
 			failed: isInterrupted ? true : entry.failed === true,
 			reason: isInterrupted

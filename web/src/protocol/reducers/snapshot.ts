@@ -32,7 +32,11 @@ import {
 	normalizeUsage,
 	pickSnapshot,
 } from "./normalize";
-import { normalizeSubagents } from "./frames";
+import {
+	createInitialTelemetryState,
+	normalizeSubagents,
+	normalizeTelemetry,
+} from "./frames";
 import { liveCommit } from "./live";
 import { MessageLog } from "../message-log";
 import type { LiveHistory, LiveSessionWithHistory } from "./live";
@@ -162,6 +166,12 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 					: [],
 		toolExecutions: tools ?? (sameSession ? state.toolExecutions : {}),
 		widgets: widgets ?? (sameSession ? state.widgets : {}),
+		telemetry:
+			snap.telemetry !== undefined
+				? normalizeTelemetry(snap.telemetry)
+				: sameSession
+					? state.telemetry
+					: createInitialTelemetryState(),
 		notifications,
 		fenceStatus:
 			typeof snap.fenceStatus === "string"

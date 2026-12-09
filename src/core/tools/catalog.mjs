@@ -3,7 +3,11 @@
 
 import { errorResult } from "../results.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../tickets/control-ticket.mjs";
-import { jsTicket } from "../tickets/js-ticket.mjs";
+import {
+	JS_DEFAULT_TIMEOUT_MS,
+	JS_MAX_TIMEOUT_MS,
+	jsTicket,
+} from "../tickets/js-ticket.mjs";
 
 export const JS_TOOL_NAME = "js";
 const ESSENTIAL = "essential";
@@ -23,8 +27,20 @@ export const jsParameters = Object.freeze({
 			minLength: 1,
 			description: "Short JavaScript calling the current api. Await each tool call.",
 		}),
+		timeout_ms: Object.freeze({
+			type: "number",
+			description: `Optional wall-clock timeout in milliseconds (default ${JS_DEFAULT_TIMEOUT_MS}, capped at ${JS_MAX_TIMEOUT_MS}). Pauses automatically while waiting on interactive ask/wait calls.`,
+		}),
 	}),
 });
+
+export const JS_TOOL_DESCRIPTION = [
+	"Run short async JavaScript against the current api and state. Pass long tool arguments through inputs rather than embedding them in code. If a scope is open, break is its only exit.",
+	"Every api.<name>(args) call settles to a non-throwing result { ok: true, value, output } or { ok: false, error, code, output }, so one failing call inside Promise.all never discards sibling results.",
+	"Put independent calls in one Promise.all: read, grep, glob, and writes/edits to disjoint files execute concurrently (many at once), while overlapping writes to the same file serialize automatically in FIFO call order.",
+	'Batch example: const [a, b, hits] = await Promise.all([api.read({ path: "src/a.mjs:1-80" }), api.read({ path: "src/b.mjs:1-80" }), api.grep({ pattern: "export" })]); return { a: a.ok ? a.output : a.error, b: b.ok ? b.output : b.error, hits: hits.output };',
+	`Filter large read outputs in JS and return only the compact summary you need. Default timeout_ms is ${JS_DEFAULT_TIMEOUT_MS}ms (max ${JS_MAX_TIMEOUT_MS}ms); interactive ask/wait time does not count against it.`,
+].join("\n");
 
 export function createTools({ stationFor, onLaunchQa = null, onDeliverQa = null } = {}) {
 	const resolveStation = typeof stationFor === "function" ? stationFor : () => null;
@@ -32,8 +48,7 @@ export function createTools({ stationFor, onLaunchQa = null, onDeliverQa = null 
 	const jsTool = {
 		name: JS_TOOL_NAME,
 		label: "JS",
-		description:
-			"Run short async JavaScript against the current api and state. Pass long tool arguments through inputs rather than embedding them in code. If a scope is open, break is its only exit.",
+		description: JS_TOOL_DESCRIPTION,
 		parameters: jsParameters,
 		loadMode: ESSENTIAL,
 		interruptible: true,

@@ -5,7 +5,7 @@
 // - Never imports WorkerStation or host modules.
 // - Three-phase transitions: Compute -> Commit -> Tail-dispatch capability callback.
 
-import { injectSystemPrompt } from "../prompts.mjs";
+import { injectSystemPrompt, stewardConstitutionBlock } from "../prompts.mjs";
 import { continueFeedback, errorResult, textResult } from "../results.mjs";
 import {
 	advanceCapKeys,
@@ -15,12 +15,14 @@ import {
 	resetModeGuide,
 	settleModeGuide,
 	shouldEmitModeGuide,
+	shouldEmitStewardConstitution,
 } from "../domain/capabilities.mjs";
 import {
 	defaultFeatures,
 	mergeFeatures,
 	parseFeatureEnv,
 	parseHerdCommand,
+	parseQaModelSpec,
 } from "../domain/features.mjs";
 import {
 	claimWake,
@@ -51,6 +53,12 @@ import {
 	serializeScopeLedger,
 	workCounts,
 } from "../domain/scope-ledger.mjs";
+import {
+	consumeToolWindowNotice,
+	createToolWindowState,
+	planFrozenToolWindow,
+	resetToolWindowState,
+} from "../domain/tool-window.mjs";
 import {
 	nativeStewardBoundary,
 	withoutParkedGoal,
@@ -87,6 +95,8 @@ export class StewardStation {
 		onLaunchQa = null,
 		onPrefixCaptured = null,
 		onWakeSteward = null,
+		onWakeFlush = null,
+		onCancelWake = null,
 		onAbortWorkers = null,
 		onPersist = null,
 	} = {}) {
@@ -95,6 +105,8 @@ export class StewardStation {
 		this.onLaunchQa = onLaunchQa;
 		this.onPrefixCaptured = onPrefixCaptured;
 		this.onWakeSteward = onWakeSteward;
+		this.onWakeFlush = onWakeFlush;
+		this.onCancelWake = onCancelWake;
 		this.onAbortWorkers = onAbortWorkers;
 		this.onPersist = onPersist;
 
@@ -108,6 +120,7 @@ export class StewardStation {
 			? restoreScopeLedger(restoredState.ledger)
 			: createScopeLedger();
 		this.projectionState = createProjectionState();
+		this.toolWindow = createToolWindowState();
 		this.turnProjection = null;
 		this.terminatedTurn = false;
 
@@ -156,6 +169,16 @@ export class StewardStation {
 
 	hasPendingPrefixCaptures() {
 		return pendingPrefixScopeIds(this.ledger).length > 0;
+	}
+
+	// -- Compaction-window tool freeze --------------------------------------
+
+	freezeProviderTools(routeKey, tools) {
+		return planFrozenToolWindow(this.toolWindow, { routeKey, tools });
+	}
+
+	resetToolWindow() {
+		resetToolWindowState(this.toolWindow);
 	}
 
 	// -- Capability projection (single source of truth) ---------------------
@@ -302,6 +325,23 @@ export class StewardStation {
 				result: errorResult("INVALID_TODO", "Async todo requires role qa."),
 			};
 		}
+
+		const rawQaModel =
+			typeof args?.model === "string" && args.model.trim() !== ""
+				? args.model.trim()
+				: this.features.qaModel ?? "inherit";
+		const parsedQaModel = parseQaModelSpec(rawQaModel);
+		if (!parsedQaModel.ok) {
+			return {
+				kind: "error",
+				result: errorResult(parsedQaModel.code, parsedQaModel.message),
+			};
+		}
+		const qaThinking =
+			typeof args?.thinking === "string" && args.thinking.trim() !== ""
+				? args.thinking.trim().toLowerCase()
+				: parsedQaModel.thinking ?? null;
+
 		const requestedName =
 			typeof args?.name === "string" && args.name.trim() !== ""
 				? args.name
@@ -337,10 +377,12 @@ export class StewardStation {
 			label: registered.record.label,
 			birthReceipt,
 			parentCapKeys,
+			qaModel: parsedQaModel.normalized,
+			qaThinking,
 		});
 
 		const result = textResult(`QA started asynchronously: ${scopeId}`, {
-			result: { started: true, scope: scopeId },
+			result: { started: true, scope: scopeId, qaModel: parsedQaModel.normalized },
 		});
 
 		// Tail position: notify launch capability if directly wired.
@@ -419,13 +461,17 @@ export class StewardStation {
 		const marked = markScopeReady(this.ledger, scopeId, outcome);
 		if (!marked.ok) return { ok: false, code: marked.code, woke: false };
 		this.ledger = marked.ledger;
-		const { readyCount } = workCounts(this.ledger);
+		const { runningCount, readyCount } = workCounts(this.ledger);
 		const claimed = claimWake(this.flight, readyCount > 0);
 		if (claimed.ok) this.flight = claimed.state;
 		this.persist();
 		if (claimed.ok) {
-			// Tail position: wake the parked outer Steward exactly once.
-			this.onWakeSteward?.({ ctx, station: this });
+			// Tail position: wake the parked outer Steward exactly once (with
+			// remaining runningCount so engine can coalesce or flush immediately).
+			this.onWakeSteward?.({ ctx, station: this, runningCount });
+		} else if (runningCount === 0 && this.flight.phase === "parked" && this.flight.wakePending) {
+			// The last running QA settled during an active coalesce window -> flush immediately.
+			this.onWakeFlush?.({ ctx, station: this });
 		}
 		return { ok: true, record: marked.record, woke: claimed.ok };
 	}
@@ -546,7 +592,11 @@ export class StewardStation {
 		}
 		const projection = this.projectionFor(ctx);
 		this.freezeTurnProjection(projection);
+		const toolNotice = consumeToolWindowNotice(this.toolWindow);
+		const emitConstitution = shouldEmitStewardConstitution(this.projectionState);
 		if (
+			!toolNotice &&
+			!emitConstitution &&
 			previous?.herdSkill === true &&
 			typeof previous.capSig === "string" &&
 			previous.capSig === projection.signature
@@ -561,9 +611,13 @@ export class StewardStation {
 		const guide = shouldEmitModeGuide(this.projectionState, projection.mode)
 			? stewardReceiptGuide(projection.mode)
 			: stewardCompactGuide(projection.mode);
+		const parts = [baseText];
+		if (guide) parts.push(guide);
+		if (emitConstitution) parts.push(stewardConstitutionBlock());
+		if (toolNotice) parts.push(toolNotice);
 		return {
 			role: "user",
-			content: [{ type: "text", text: guide ? `${baseText}\n${guide}` : baseText }],
+			content: [{ type: "text", text: parts.join("\n") }],
 			attribution: "agent",
 			timestamp: Date.now(),
 			herdSkill: true,
@@ -639,7 +693,7 @@ export class StewardStation {
 				const claimed = claimWake(this.flight, true);
 				if (claimed.ok) {
 					this.flight = claimed.state;
-					this.onWakeSteward?.({ ctx, station: this });
+					this.onWakeSteward?.({ ctx, station: this, runningCount });
 				}
 			} else if (runningCount > 0 && this.flight.phase === "dispatch") {
 				const parked = decideStop(this.flight, {
@@ -684,7 +738,8 @@ export class StewardStation {
 		const { ledger, abortedIds } = abortAllRunning(this.ledger, reason);
 		this.ledger = ledger;
 		this.persist();
-		// Tail position: cancel all pending and running async QA workers.
+		// Tail position: cancel any pending coalesce wake timer and running QA workers.
+		this.onCancelWake?.(this);
 		if (abortedIds.length > 0) {
 			this.onAbortWorkers?.(abortedIds, reason, ctx);
 		}
@@ -694,15 +749,18 @@ export class StewardStation {
 	onSessionSwitch(_event, _ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState);
+		resetModeGuide(this.projectionState, { resetConstitution: true });
+		resetToolWindowState(this.toolWindow);
 		this.syncOfficialGoalState(null, false);
+		this.onCancelWake?.(this);
 		return undefined;
 	}
 
 	onSessionCompact(_ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState);
+		resetModeGuide(this.projectionState, { resetConstitution: true });
+		resetToolWindowState(this.toolWindow);
 		return undefined;
 	}
 

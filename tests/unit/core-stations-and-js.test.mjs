@@ -319,7 +319,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 
 		const okRes = await jsTool.execute(
 			"js-1",
-			{ code: "const a = await api.read({ path: 'a.txt' }); return { got: a, tag: 'ok-tag' };" },
+			{ code: "const a = await api.read({ path: 'a.txt' }); return { ok: a.ok, got: a.output, tag: 'ok-tag' };" },
 			undefined,
 			undefined,
 			ctx,
@@ -327,6 +327,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(okRes.isError).toBeUndefined();
 		expect(okRes.content[0].text).toContain("ok-tag");
 		expect(okRes.content[0].text).toContain("content:a.txt");
+		expect(okRes.content[0].text).not.toContain("Preserved tool reads:");
 
 		// Mixing break with another in-flight tool call in one beat is rejected.
 		const hostSlow = makeFakeHost({
