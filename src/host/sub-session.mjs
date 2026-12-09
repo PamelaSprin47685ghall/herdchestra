@@ -726,16 +726,26 @@ export async function createQaSubSession({
 	nextSubagentIndex += 1;
 	const startedAt = Date.now();
 	const modelLabel = modelLabelOf(derived.config.model);
+	const resolvedThinkingLevel =
+		typeof derived.config.thinkingLevel === "string" && derived.config.thinkingLevel.trim()
+			? derived.config.thinkingLevel.trim()
+			: undefined;
+	const taskText = typeof task === "string" ? task : scopeId;
+	const taskDescription = taskText.slice(0, 120);
 	let toolCount = 0;
+	let requests = 0;
 	let totalTokens = 0;
+	let totalCost = 0;
 	let currentTool = undefined;
+	let currentToolStartMs = undefined;
 	let recentTools = [];
+	const toolEndTimes = new Map();
 
 	emitOnBuses(telemetryBuses, lifecycleChannel, {
 		id: scopeId,
 		agent: "qa",
 		agentSource: "bundled",
-		description: typeof task === "string" ? task.slice(0, 120) : scopeId,
+		description: taskDescription,
 		status: "started",
 		sessionFile: subSessionFile ?? undefined,
 		model: modelLabel,
@@ -747,23 +757,46 @@ export async function createQaSubSession({
 	if (typeof session.subscribe === "function") {
 		try {
 			unsubscribe = session.subscribe((event) => {
+				const now = Date.now();
 				if (event?.type === "tool_execution_start") {
+					const toolName =
+						typeof event.toolName === "string" && event.toolName.trim()
+							? event.toolName.trim()
+							: undefined;
 					toolCount += 1;
-					currentTool = event.toolName;
-					recentTools = recordRecentTool(recentTools, {
-						id: event.toolCallId,
-						name: event.toolName,
-						status: "running",
-					});
+					currentTool = toolName;
+					currentToolStartMs = toolName ? now : undefined;
+					if (toolName) {
+						recentTools = recordRecentTool(recentTools, {
+							id: event.toolCallId,
+							name: toolName,
+							status: "running",
+						});
+					}
 				} else if (event?.type === "tool_execution_end") {
+					const toolName =
+						typeof event.toolName === "string" && event.toolName.trim()
+							? event.toolName.trim()
+							: currentTool;
 					currentTool = undefined;
-					recentTools = recordRecentTool(recentTools, {
-						id: event.toolCallId,
-						name: event.toolName,
-						status: event.isError ? "failed" : "completed",
-					});
+					currentToolStartMs = undefined;
+					if (toolName) {
+						if (typeof event.toolCallId === "string" && event.toolCallId.trim()) {
+							toolEndTimes.set(event.toolCallId.trim(), now);
+						}
+						recentTools = recordRecentTool(recentTools, {
+							id: event.toolCallId,
+							name: toolName,
+							status: event.isError ? "failed" : "completed",
+						});
+					}
 				} else if (event?.type === "message_end") {
+					requests += 1;
 					totalTokens += accumulateUsageTokens(event?.message?.usage);
+					const turnCost = event?.message?.usage?.cost?.total;
+					if (typeof turnCost === "number" && Number.isFinite(turnCost) && turnCost > 0) {
+						totalCost += turnCost;
+					}
 				} else {
 					return;
 				}
@@ -771,7 +804,7 @@ export async function createQaSubSession({
 					index,
 					agent: "qa",
 					agentSource: "bundled",
-					task: typeof task === "string" ? task : scopeId,
+					task: taskText,
 					sessionFile: subSessionFile ?? undefined,
 					model: modelLabel,
 					detached: true,
@@ -781,14 +814,21 @@ export async function createQaSubSession({
 						agent: "qa",
 						agentSource: "bundled",
 						status: "running",
-						task: typeof task === "string" ? task : scopeId,
+						task: taskText,
+						description: taskDescription,
 						model: modelLabel,
+						resolvedModel: modelLabel,
+						resolvedModelIdentity: modelLabel,
+						resolvedThinkingLevel,
 						currentTool,
-						recentTools: recentTools.map(({ name, status }) => ({ name, status })),
+						currentToolStartMs,
+						recentTools: toProgressRecentTools(recentTools, now, toolEndTimes),
 						recentOutput: [],
 						toolCount,
+						requests,
 						tokens: totalTokens,
-						durationMs: Date.now() - startedAt,
+						cost: totalCost,
+						durationMs: now - startedAt,
 					},
 				});
 			});
@@ -906,4 +946,52 @@ export function recordRecentTool(list, entry, max = 6) {
 	}
 	next.push(normalized);
 	return next.slice(-limit);
+}
+
+/**
+ * Format recorded tools into omp's `AgentProgress.recentTools` contract
+ * (newest-first with mandatory string `tool`, `args`, `isError`, and numeric
+ * `endMs`), while preserving `{ name, status }` for Herdchestra's Web UI.
+ */
+export function toProgressRecentTools(list, fallbackEndMs = Date.now(), endTimes = null) {
+	if (!Array.isArray(list)) return [];
+	const fallback =
+		typeof fallbackEndMs === "number" && Number.isFinite(fallbackEndMs)
+			? Math.floor(fallbackEndMs)
+			: Date.now();
+	const out = [];
+	for (let i = list.length - 1; i >= 0; i -= 1) {
+		const item = list[i];
+		if (!item || typeof item !== "object") continue;
+		const tool =
+			typeof item.tool === "string" && item.tool.trim()
+				? item.tool.trim()
+				: typeof item.name === "string" && item.name.trim()
+					? item.name.trim()
+					: "";
+		if (!tool) continue;
+		const status =
+			item.status === "failed" || item.status === "completed"
+				? item.status
+				: item.isError === true
+					? "failed"
+					: "running";
+		const mappedEnd =
+			endTimes && typeof item.id === "string" ? endTimes.get(item.id) : undefined;
+		const endMs =
+			typeof item.endMs === "number" && Number.isFinite(item.endMs)
+				? Math.floor(item.endMs)
+				: typeof mappedEnd === "number" && Number.isFinite(mappedEnd)
+					? Math.floor(mappedEnd)
+					: fallback;
+		out.push({
+			tool,
+			args: typeof item.args === "string" ? item.args : "",
+			isError: status === "failed" || item.isError === true,
+			endMs,
+			name: tool,
+			status,
+		});
+	}
+	return out;
 }

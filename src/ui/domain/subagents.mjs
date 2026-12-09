@@ -30,10 +30,18 @@ function normalizeRecentTools(raw, fallback = []) {
 	const out = [];
 	for (const item of raw) {
 		if (!item || typeof item !== "object") continue;
-		const name = cleanString(item.name);
+		const name = cleanString(item.name) ?? cleanString(item.tool);
 		if (!name) continue;
 		const status =
-			item.status === "failed" || item.status === "completed" ? item.status : "running";
+			item.status === "failed" || item.status === "completed"
+				? item.status
+				: item.status === "running"
+					? "running"
+					: item.isError === true
+						? "failed"
+						: typeof item.endMs === "number"
+							? "completed"
+							: "running";
 		out.push(Object.freeze({ name, status }));
 	}
 	return Object.freeze(out.slice(-MAX_RECENT_TOOLS));

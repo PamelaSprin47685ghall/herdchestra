@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
 	accumulateUsageTokens,
 	recordRecentTool,
+	toProgressRecentTools,
 } from "../../src/host/sub-session.mjs";
 import { SERVER_FRAMES } from "../../src/ui/domain/protocol.mjs";
 import {
@@ -67,6 +68,34 @@ describe("host/sub-session telemetry helpers", () => {
 		}
 		expect(list).toHaveLength(6);
 		expect(list.map((item) => item.id)).toEqual(["t4", "t5", "t6", "t7", "t8", "t9"]);
+	});
+
+	test("toProgressRecentTools emits omp AgentProgress schema (newest-first, string tool/args, isError, endMs) and preserves Web fields", () => {
+		const endTimes = new Map([
+			["t1", 1000],
+			["t2", 2000],
+		]);
+		const recorded = [
+			{ id: "t1", name: "read", status: "completed" },
+			{ id: "t2", name: "grep", status: "failed" },
+		];
+		const formatted = toProgressRecentTools(recorded, 3000, endTimes);
+		expect(formatted).toEqual([
+			{ tool: "grep", args: "", isError: true, endMs: 2000, name: "grep", status: "failed" },
+			{ tool: "read", args: "", isError: false, endMs: 1000, name: "read", status: "completed" },
+		]);
+		// Every entry must satisfy omp's replaceTabs(recent.tool) contract (string tool & args)
+		for (const item of formatted) {
+			expect(typeof item.tool).toBe("string");
+			expect(item.tool.includes("\t")).toBe(false);
+			expect(typeof item.args).toBe("string");
+			expect(typeof item.endMs).toBe("number");
+			expect(typeof item.isError).toBe("boolean");
+		}
+		// Malformed entries without a valid name/tool are dropped cleanly
+		expect(toProgressRecentTools([null, {}, { name: "" }, { tool: "bash", isError: true, endMs: 500 }])).toEqual([
+			{ tool: "bash", args: "", isError: true, endMs: 500, name: "bash", status: "failed" },
+		]);
 	});
 });
 
