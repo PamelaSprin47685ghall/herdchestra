@@ -6,7 +6,7 @@ import { errorResult } from "../results.mjs";
 export const stewardControlSpecs = Object.freeze({
 	todo: Object.freeze({
 		description:
-			"Dispatch a Herdchestra workflow scope. Recommended Golden Workflow: 1) sync steward when upcoming edits need full verbatim reference text in the shared prefix; 2) async qa for adversarial TDD RED tests alongside sync devops for GREEN; 3) sync devops to integrate once reports arrive. All six combinations of role in {steward, qa, devops} × mode in {sync, async} are legal—use async steward when you only need concise conclusions without keeping exploration transcripts in main context, async devops for disjoint parallel implementation slices, or sync qa for focused in-session verification.",
+			"Dispatch a Herdchestra scope. For implementation the Golden Workflow is the minimum, not a task-type menu: 1) read-only sync Steward until design, shared contracts, edge cases, and disjoint file ownership are ready to write; 2) dispatch independent async QA for adversarial RED checks, then open 3) sync DevOps for GREEN alongside QA; 4) once QA reports arrive, open sync DevOps to integrate and verify. All six role/mode combinations are legal; use extra scopes where they help, not to replace those stages.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
@@ -24,7 +24,7 @@ export const stewardControlSpecs = Object.freeze({
 	}),
 	break: Object.freeze({
 		description:
-			"Exit the current scope. For async workers (steward, qa, or devops), include a concise report (findings/files touched, commands run, RED/pass status, unfinished work); workers cannot use `next`. From a synchronous scope, omit `next` to return to outer Steward (needed before dispatching async work, calling relax, or finishing), or pass `next: { role, task }` to atomically switch straight into the next synchronous scope without an extra outer turn. If asynchronous worker reports are already ready when `next` is supplied, `next` is ignored without error and you return to outer Steward with those reports injected so you can reopen immediately or adapt.",
+			"Exit the current scope. In sync investigation, break only when the design, shared contracts, edge cases, and disjoint file map are ready to write; return to outer Steward to dispatch independent async QA before sync DevOps. For async workers (steward, qa, or devops), report exact paths, commands, observed RED/pass status, and unfinished work; workers cannot use `next`. From a synchronous scope, omit `next` to return to outer Steward (needed before dispatching async work, calling relax, or finishing), or pass `next: { role, task }` to atomically switch to a next synchronous scope whose prerequisites are already met; do not use it to bypass async QA dispatch or integration. If asynchronous worker reports are already ready when `next` is supplied, `next` is ignored without error and you return to outer Steward with those reports injected so you can reopen immediately or adapt.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
@@ -46,7 +46,7 @@ export const stewardControlSpecs = Object.freeze({
 	}),
 	relax: Object.freeze({
 		description: [
-			"Non-destructively compress future context presentation (including independent async sub-sessions inheriting this session) without mutating stored history.",
+			"Compress future context presentation (including inherited async context) without mutating stored history. Use relax outside a scope if much work remains or a large share of earlier context is no longer useful; otherwise skip it.",
 			"List every currently visible tool call in order, one entry per line (must be single-line), split at the first delimiter into `<tool>` and `NONE`, `FULL`, or any replacement text:",
 			"1. bash, NONE",
 			"2. read, exports verifyToken(jwt) and throws AuthError",
@@ -54,7 +54,7 @@ export const stewardControlSpecs = Object.freeze({
 			"- NONE (exact uppercase): hide both the tool call and its result from future context.",
 			"- FULL (exact uppercase): keep both call and result verbatim.",
 			"- any other non-empty single-line string: keep the tool call and replace its result with `REPLACED BY RELAX -- <text>`.",
-			"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated relax calls merge monotonically under the restriction lattice (NONE < replacement text < FULL; a newer replacement text refines an earlier one without ever restoring dropped raw output). Consider calling relax outside a scope—after break and before todo.",
+			"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated relax calls merge monotonically under the restriction lattice (NONE < replacement text < FULL; a newer replacement text refines an earlier one without ever restoring dropped raw output).",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
