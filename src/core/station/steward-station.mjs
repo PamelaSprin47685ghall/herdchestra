@@ -38,6 +38,7 @@ import {
 	transitionSyncScope,
 } from "../domain/flight.mjs";
 import {
+	DIRECT_PRODUCT_HINT,
 	formatReports,
 	stewardCompactGuide,
 	stewardReceiptGuide,
@@ -86,6 +87,10 @@ const SYNC_ENTER_TEXT = Object.freeze({
 		"Entered sync DevOps in this same session: every earlier read, grep, and tool result from Steward investigation above is STILL live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async reports wait until break.",
 	qa: "Entered sync QA in this same session: every earlier read, grep, and tool result above is STILL live in your context. Do NOT re-read unchanged files on turn 1; write or run adversarial behavioral verification tests in your assigned test files, then call break with concrete evidence. Async reports wait until break.",
 });
+
+function todoStartText(text, role) {
+	return role === "steward" ? `${text}\n\n${DIRECT_PRODUCT_HINT}` : text;
+}
 
 function isOfficialGoalActive(status, enabled) {
 	if (status === "active") return true;
@@ -357,7 +362,7 @@ export class StewardStation {
 				kind: "sync",
 				role,
 				modelSpec: normalizedModel,
-				result: textResult(SYNC_ENTER_TEXT[role], {
+				result: textResult(todoStartText(SYNC_ENTER_TEXT[role], role), {
 					result: {
 						mode: "sync",
 						role,
@@ -411,7 +416,7 @@ export class StewardStation {
 			workerThinking,
 		});
 
-		const result = textResult(`${roleSpec(role).label} started asynchronously: ${scopeId}`, {
+		const result = textResult(todoStartText(`${roleSpec(role).label} started asynchronously: ${scopeId}`, role), {
 			result: { started: true, scope: scopeId, role, model: normalizedModel },
 		});
 

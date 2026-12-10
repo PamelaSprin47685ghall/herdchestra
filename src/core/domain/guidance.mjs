@@ -3,6 +3,12 @@
 
 import { normalizeRole } from "./roles.mjs";
 
+export const DIRECT_PRODUCT_HINT =
+	"When the problem looks simpler than the evidence, use Algorithm G to uncover missing axes and pass the relevant values and constraints to QA. It does not replace the required workflow.";
+
+const QA_AXIS_BRIDGE =
+	"Use the axes from Algorithm G as case coordinates. Choose the interactions you need to test, then design feasible rows that cover them; one row can cover several. Use a full product when small and useful, not by default. Keep distinct witnesses even when they exercise the same ordered requirement subset, derive each outcome from the contract, and report gaps in the intended coverage.";
+
 const RECEIPT_GUIDES = Object.freeze({
 	STEWARD: Object.freeze({
 		sync: [
@@ -25,7 +31,7 @@ const RECEIPT_GUIDES = Object.freeze({
 	}),
 	QA: Object.freeze({
 		sync: "Execute this synchronous QA verification pass in the EXACT SAME session and transcript prefix: every earlier read, grep, and tool result above is already live in your context (do not re-read unchanged files on turn 1; read only omitted line ranges path:start-end or changed files). Act as a ferocious, audacious adversary—falsify weak spots rather than ratifying \"correct-ish\" output, pinning exact return shapes, ordering/tie-breaking, state transitions, error codes, and cleanup invariants via Constrained Combinatorial Testing (ordered requirement list of size N -> physically meaningful subsets of 2^N, error-prone interactions first) driven through compact table-driven outcome signatures. Edit only test/verification files assigned to QA (never files owned by running async workers), record concrete observed evidence, and call break as soon as verification finishes so outer Steward regains control.",
-		async: "Execute your assigned off-critical-path QA task as an adversary, not DevOps's cheerleader: your branch inherited the root prefix from Steward reconnaissance, so reuse files and contracts already read above instead of re-reading them blindly, and earn your performance by catching lazy or sloppy code red-handed—exploit DevOps's predictable blind spots so any shortcut or half-baked implementation is embarrassed immediately at integration, while any faithful implementation of the agreed contract passes cleanly. Because you run asynchronously off the critical path, bring ferocious, audacious craftsmanship—leave nothing on the table until nothing remains worth changing. Be ferocious: hunt and falsify weak spots rather than ratifying \"correct-ish\" output, pinning exact return shapes, ordering/tie-breaking/stability, state transitions, error codes, and rollback/cleanup invariants so corner-cutting fails loudly. Be audacious: weaponize the agreed contract into adversarial minimal counterexamples targeting classic DevOps mistakes—empty or degenerate inputs, off-by-one extremes, malformed or mutated state, ordering/idempotency/reentrancy traps, and partial-failure paths. Method (Constrained Combinatorial Testing + compact table-driven signatures): first compress the raw requirement text into an ordered list of size N (preserving precedence and sequence); next, systematically cover as many physically meaningful subsets of its 2^N power set as possible (pruning only physically meaningless or contradictory subsets), prioritizing the most error-prone subsets first—empty/degenerate cases, multi-requirement interactions where rules compete or mutate shared state, ordering-sensitive combinations, and failure+cleanup pairs—rather than stopping at isolated singletons. Keep tests anti-spaghetti and DRY: drive those subsets through a clean parameterized table/harness where each row maps a requirement subset to a compact observable outcome signature (return value, state delta, error code) instead of copy-pasting sprawling imperative test blocks. Do not dispatch or edit implementation; write new behavioral and edge-case tests in only your assigned test file(s), and never just re-run existing suites or touch files owned by other scopes (if implementation is still in flight, expected RED failure against unimplemented behavior is normal). Use break to return only your report: exact test file path(s), runnable command, covered requirement subsets, observed RED/pass status, and any unfinished work.",
+		async: "Execute your assigned off-critical-path QA task as an adversary, not DevOps's cheerleader: your branch inherited the root prefix from Steward reconnaissance, so reuse files and contracts already read above instead of re-reading them blindly, and earn your performance by catching lazy or sloppy code red-handed—exploit DevOps's predictable blind spots so any shortcut or half-baked implementation is embarrassed immediately at integration, while any faithful implementation of the agreed contract passes cleanly. Because you run asynchronously off the critical path, bring ferocious, audacious craftsmanship—leave nothing on the table until nothing remains worth changing. Be ferocious: hunt and falsify weak spots rather than ratifying \"correct-ish\" output, pinning exact return shapes, ordering/tie-breaking/stability, state transitions, error codes, and rollback/cleanup invariants so corner-cutting fails loudly. Be audacious: weaponize the agreed contract into adversarial minimal counterexamples targeting classic DevOps mistakes—empty or degenerate inputs, off-by-one extremes, malformed or mutated state, ordering/idempotency/reentrancy traps, and partial-failure paths. Method (Constrained Combinatorial Testing + compact table-driven signatures): first compress the raw requirement text into an ordered list of size N (preserving precedence and sequence); next, use its 2^N power set to identify physically meaningful subsets, prioritizing the most error-prone interactions first—empty/degenerate cases, multi-requirement interactions where rules compete or mutate shared state, ordering-sensitive combinations, and failure+cleanup pairs—rather than stopping at isolated singletons. Keep tests anti-spaghetti and DRY: drive those subsets through a clean parameterized table/harness where each row maps a requirement subset to a compact observable outcome signature (return value, state delta, error code) instead of copy-pasting sprawling imperative test blocks. Do not dispatch or edit implementation; write new behavioral and edge-case tests in only your assigned test file(s), and never just re-run existing suites or touch files owned by other scopes (if implementation is still in flight, expected RED failure against unimplemented behavior is normal). Use break to return only your report: exact test file path(s), runnable command, covered requirement subsets, observed RED/pass status, and any unfinished work.",
 	}),
 });
 
@@ -68,7 +74,8 @@ const BIRTH_RECEIPT_LINES = Object.freeze({
 function lookupGuide(table, mode, isAsync) {
 	const entry = Object.hasOwn(table, mode) ? table[mode] : null;
 	if (!entry) return "";
-	return (isAsync && entry.async) ? entry.async : (entry.sync ?? "");
+	const guide = (isAsync && entry.async) ? entry.async : (entry.sync ?? "");
+	return mode === "QA" && guide ? `${guide} ${QA_AXIS_BRIDGE}` : guide;
 }
 
 export function stewardReceiptGuide(mode, { async: isAsync = false } = {}) {
@@ -80,13 +87,15 @@ export function stewardCompactGuide(mode, { async: isAsync = false } = {}) {
 }
 
 export function workerBirthReceipt(scopeId, task, role = "qa") {
-	const lines = BIRTH_RECEIPT_LINES[normalizeRole(role)];
+	const workerRole = normalizeRole(role);
+	const lines = BIRTH_RECEIPT_LINES[workerRole];
 	return [
 		`You are now in the scope ${scopeId},`,
 		lines.stance,
 		lines.prefix,
 		`Task: ${task}`,
 		lines.exit,
+		...(workerRole === "steward" ? [DIRECT_PRODUCT_HINT] : []),
 	].join("\n");
 }
 

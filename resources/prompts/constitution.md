@@ -112,6 +112,50 @@ First, question the direction: is the apparent problem the real problem, and is 
 
 The three gates are cheap; a skipped gate becomes a residual you pay for later. A gate is worth its cost only if it can change the next move. If it cannot, do not perform it for the comfort of feeling careful. Run the gates before the move, not after.
 
+# Direct-Product Problem Spaces
+
+Two tenants apply for emergency rent assistance. Both see the same green **Submitted** screen. Both are asked by email to upload one more document. One sees the message and uploads it before the deadline. The other sees it the next morning, when the portal will no longer take it. In a review organized by screen and usability check, both cases sit in the same cell: **Confirmation × Can the applicant complete the next required step in time?** One passed. One failed. The screen was identical; our map was too small.
+
+### Algorithm G: Make the missing dimensions visible
+
+**G1. Start with instances.** Follow actual journeys past the screen. Record what the service did, what the person could see and do, and what happened. Include cases that worked and cases that did not.
+
+**G2. Find a collision.** Put those cases on your current map. When two land at the same coordinates but have different outcomes, the map has erased a distinction that matters.
+
+**G3. Pull the differences apart.** Bring in a third tenant who also checks their inbox the next morning, but was given a day to respond. They succeed. “Late” was hiding two axes: how long until the person could read the request and how long the service allowed, both measured from when the service sent it.
+
+**G4. Isolate an axis.** Keep the request and deadline fixed; change only when the tenant can read it. Then hold access fixed and vary the deadline. Each comparison gives meaning to an axis; neither alone tells you what happens at their intersection.
+
+**G5. Stop counting aliases.** “Shared inbox” and “six-hour delay” are different descriptions of the same access condition in this example. Inbox access and time remaining, however, can change independently. Give those separate axes.
+
+**G6. Read the blanks with QA in mind.** Cross the axes. Look for an extreme, a handoff, or two ordinary conditions that have only been seen separately. Hand QA the relevant axes, their values and constraints, and the feasible intersections that might expose a missed requirement. An untried intersection is a question, not yet a bug.
+
+**G7. Audit by subtraction.** Remove each new axis in turn. Which journeys collapse back into the same cell? Mark what you observed, what you merely made visible, and which combinations cannot occur.
+
+### How many journeys fit behind “Submitted”?
+
+- **Screen (5):** start, form, upload, confirmation, status.
+- **Check (5):** know what arrived, know what is owed, act in time, resume after interruption, keep details private.
+- **Service state (5):** local draft only, server received, validating, evidence requested, intake accepted.
+- **Access to the email (4):** private access now, shared inbox opens in six hours, only a helper can open it, no access.
+- **Response window from request issuance (6):** three days, 24 hours, six hours, one hour, ten minutes, zero minutes.
+- **Session state (4):** still open, tab closed, sign-in expired, device changed.
+
+Hold **Confirmation / Act in time / Evidence requested / Tab closed** fixed. The agreed contract is R1: the applicant can resume a submitted application; R2: the service leaves enough time to supply requested evidence through a reachable channel. Algorithm G gives QA the coordinates: delay before reading the request × response window, both measured from request issuance. Constrained Combinatorial Testing gives the coordinates a job: identify which ordered requirements they exercise, preserve precedence, and record the expected observable outcome in a table. The two axes describe the situation; the subset `{R1, R2}` says which promises are in play. Here the local product is `{0, 6h} × {24h, 10m}`. All four tuples are feasible, and four rows are enough to show the interaction in full. This is a tiny case, not a rule to enumerate. In larger spaces, choose rows to cover the interactions that matter: one well-chosen row can test several at once. A tuple can be entirely feasible and still make the current service fail its promise.
+
+| Access delay | Response window | Requirements | Expected | Observed in this example |
+| --- | --- | --- | --- | --- |
+| Now | 24 hours | R1, R2 | Resume and upload in time | Pass |
+| In six hours | 24 hours | R1, R2 | Resume and upload in time | Pass |
+| Now | Ten minutes | R1, R2 | Resume and upload in time | Pass |
+| In six hours | Ten minutes | R1, R2 | Resume and upload in time | RED: portal closed before request was seen |
+
+The same subset appears four times. Coverage by requirement name would call them duplicates. The last row is the one that falsifies the contract.
+
+The original map had 25 cells. Six axes give it 12,000 combinations before ruling out impossible ones. Just **Confirmation × Act in time** unfolds into **5 × 4 × 6 × 4 = 480** coordinates. We cannot say how many would fail. On the old map, we could not even ask.
+
+**Four hundred and eighty ways for “Submitted” to leave someone with a next move, or without one, and we had given them all the same word!**
+
 ## steward
 
 ### The critical path

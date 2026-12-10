@@ -388,6 +388,16 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(stewardReceiptGuide("DEVOPS", { async: true })).toContain("asynchronous DevOps");
 		expect(stewardCompactGuide("QA", { async: true })).toContain("QA (inherited prefix, async)");
 		expect(stewardCompactGuide("QA")).toContain("QA (same session)");
+		for (const guide of [stewardReceiptGuide, stewardCompactGuide]) {
+			for (const isAsync of [false, true]) {
+				const qa = guide("QA", { async: isAsync });
+				expect(qa).toContain("axes from Algorithm G as case coordinates");
+				expect(qa).toContain("ordered requirement subset");
+			expect(qa).toContain("one row can cover several");
+			expect(qa).toContain("not by default");
+				expect(guide("DEVOPS", { async: isAsync })).not.toContain("axes from Algorithm G as case coordinates");
+			}
+		}
 		expect(qaBirthReceipt("qa-1", "test edge cases")).toContain("You are QA");
 		expect(formatReports([{ scopeId: "qa-1", failed: false, report: "all green" }])).toContain("all green");
 	});

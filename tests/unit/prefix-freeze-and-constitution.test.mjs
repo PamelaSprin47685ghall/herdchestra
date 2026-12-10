@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DIRECT_PRODUCT_HINT } from "../../src/core/domain/guidance.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import {
 	injectSystemPrompt,
@@ -84,12 +85,38 @@ describe("Slice 2.1 — Deferred ## steward constitution", () => {
 		const { core, steward } = loadConstitution();
 		const sys = injectSystemPrompt("Host base");
 		expect(sys).toContain(core);
+		expect(core).toContain("# Direct-Product Problem Spaces");
+		expect(injectSystemPrompt(sys)).toBe(sys);
 		expect(sys).not.toContain("## steward");
 		expect(sys).not.toContain(steward);
 
 		const block = stewardConstitutionBlock();
 		expect(block).toBe(steward);
 		expect(block).toContain("### The critical path");
+	});
+
+	test("only Steward todo starts add the Direct-Product reminder without replacing the workflow", () => {
+		for (const mode of ["sync", "async"]) {
+			for (const role of ["steward", "qa", "devops"]) {
+				const station = new StewardStation({ host: makeFakeHost() });
+				const start = station.beginTodo({ mode, role, task: "Collect evidence" }, {});
+				expect(start.kind).toBe(mode);
+				const receipts = [start.result.content[0].text];
+				if (mode === "async") receipts.push(start.launchSpec.birthReceipt);
+				for (const receipt of receipts) {
+					if (role === "steward") {
+						expect(receipt.split(DIRECT_PRODUCT_HINT)).toHaveLength(2);
+						expect(receipt).toContain("does not replace the required workflow");
+					} else {
+						expect(receipt).not.toContain(DIRECT_PRODUCT_HINT);
+					}
+				}
+			}
+		}
+
+		const station = new StewardStation({ host: makeFakeHost() });
+		const invalid = station.beginTodo({ mode: "async", role: "steward", task: "" }, {});
+		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
 	test("StewardStation emits steward constitution once on first engagement, retries on error, settles on stop, resets on compaction", () => {
