@@ -24,7 +24,7 @@ export const tailSearchParameters = {
 };
 
 export const rgSelectSpec = {
-	description: "Investigate the code and return exact source in one call. Supply an intent, an initial rg query, the SQL result to return, and an accept predicate. If the predicate is false or NULL, a read-only Scout follows the intent and returns prose and source blocks. Use this instead of searching for paths and reading them again.",
+	description: "Find the exact code you need in one call. Start here instead of chaining grep and read: choose matching lines, enclosing declarations, or whole files. When accept says the selected evidence is enough, local ripgrep and SQLite return it directly. There is no extra model call; the returned text costs only what it adds to your context. If accept is false or NULL, a read-only Scout follows intent to fill the gap.",
 	parameters: {
 		...tailSearchParameters,
 		properties: {
