@@ -87,6 +87,7 @@ export function projectCapabilities({
 	stewardMode = "native",
 	stewardRunning = 0,
 	workerRole = "qa",
+	shellAnalysis = false,
 	readOnly = false,
 	scopeId = "main",
 	unreceived = 0,
@@ -106,8 +107,10 @@ export function projectCapabilities({
 		tools = [
 			...new Set([
 				"todo",
+				"rg_select",
+				"bash_select",
 				"relax",
-				...hostNames.filter((name) => name !== "js" && name !== "break"),
+				...hostNames.filter((name) => name !== "js" && name !== "break" && name !== "grep" && name !== "bash"),
 			]),
 		].sort();
 	} else {
@@ -123,14 +126,16 @@ export function projectCapabilities({
 			role = spec.role;
 		}
 		const readOnlyMode = mode === "STEWARD" || mode === "INVESTIGATE";
-		const set = new Set(mode === "STEWARD" ? ["todo", "relax", "ask", "goal"] : ["break"]);
+		const set = new Set(mode === "STEWARD" ? ["todo", "relax", "ask", "goal", "rg_select"] : ["break", "rg_select"]);
+		if (shellAnalysis) set.delete("rg_select");
 		for (const name of hostNames) {
-			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
+			if (shellAnalysis || EXCLUDED_HOST_TOOLS.has(name) || name === "grep" || name === "bash") continue;
 			if (readOnlyMode && !READ_ONLY_STEWARD_TOOLS.has(name)) {
 				continue;
 			}
 			set.add(name);
 		}
+		if (mode !== "INVESTIGATE" || shellAnalysis) set.add("bash_select");
 		tools = [...set].sort();
 	}
 

@@ -112,91 +112,16 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(station.stewardMode()).toBe("dispatch");
 	});
 
-	test("break({ report, next }) switches sync scopes atomically when readyQueue is empty, ignores next without error when async reports are ready, and validates malformed next atomically", () => {
-		const station = new StewardStation({
-			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
-		});
-
-		// Enter sync steward while an async QA worker is still running (readyQueue empty).
-		const qa = station.beginTodo({ mode: "async", role: "qa", name: "audit", task: "Check invariants" }, {});
-		expect(qa.kind).toBe("async");
-		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Recon" }, {}).kind).toBe("sync");
-		expect(station.stewardMode()).toBe("investigate");
-
-		// Malformed `next` fails cleanly WITHOUT exiting the active sync scope.
-		for (const badNext of [
-			"devops",
-			[],
-			{ role: "bogus", task: "x" },
-			{ role: "devops", task: "   " },
-			{ role: "devops" },
-		]) {
-			const bad = station.commitBreak({ report: "half", next: badNext });
-			expect(bad.ok).toBe(false);
-			expect(bad.result.isError).toBe(true);
-			expect(bad.result.details.code).toBe("INVALID_NEXT");
-			expect(station.stewardMode()).toBe("investigate");
-		}
-
-		// Atomic switch: sync steward -> sync devops (async QA still running, readyQueue empty).
-		const toDev = station.commitBreak({
-			report: "Anchors locked",
-			next: { role: "devops", task: "Implement slice 1" },
-		});
-		expect(toDev.ok).toBe(true);
-		expect(toDev.result.isError).toBeUndefined();
-		expect(toDev.transitioned).toBe(true);
-		expect(toDev.previousRole).toBe("steward");
-		expect(toDev.role).toBe("devops");
-		expect(toDev.result.details.result).toMatchObject({
-			mode: "sync",
-			role: "devops",
-			previousRole: "steward",
-			transitioned: true,
-			sameSession: true,
-			task: "Implement slice 1",
-			report: "Anchors locked",
-		});
-		expect(station.stewardMode()).toBe("develop");
-
-		// Same-role atomic switch: sync devops slice 1 -> sync devops slice 2.
-		const toDev2 = station.commitBreak({
-			report: "Slice 1 done",
-			next: { role: "devops", task: "Implement slice 2" },
-		});
-		expect(toDev2.ok).toBe(true);
-		expect(toDev2.transitioned).toBe(true);
-		expect(toDev2.role).toBe("devops");
-		expect(station.stewardMode()).toBe("develop");
-
-		// Now async QA finishes while sync devops is active -> enters readyQueue.
-		expect(station.settleQaResult(qa.scopeId, { report: "Found edge bug in parser", failed: false }).ok).toBe(true);
-
-		// Calling break({ report, next }) while readyQueue is non-empty MUST NOT error:
-		// ignores `next`, exits to outer Steward (`dispatch`), and injects ready reports!
-		const fallback = station.commitBreak({
-			report: "Slice 2 done",
-			next: { role: "qa", task: "Run verification" },
-		});
-		expect(fallback.ok).toBe(true);
-		expect(fallback.result.isError).toBeUndefined();
-		expect(fallback.transitioned).toBe(false);
-		expect(fallback.nextSkipped).toBe(true);
+	test("break exits the synchronous scope and carries its report and ready QA results", () => {
+		const station = new StewardStation({ host: makeFakeHost() });
+		const qa = station.beginTodo({ mode: "async", role: "qa", task: "Check invariants" }, {});
+		station.beginTodo({ mode: "sync", role: "devops", task: "Implement" }, {});
+		station.settleQaResult(qa.scopeId, { report: "Found edge bug", failed: false });
+		const out = station.commitBreak({ report: "Implementation ready" });
+		expect(out.ok).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
-		expect(fallback.result.content.some((b) => b.text.includes("Found edge bug in parser"))).toBe(true);
-		expect(fallback.result.details.result).toMatchObject({
-			mode: "dispatch",
-			nextSkipped: true,
-			nextSkippedReason: "READY_REPORTS_PENDING",
-			requestedNext: { role: "qa", task: "Run verification" },
-			report: "Slice 2 done",
-		});
-		expect(fallback.result.details.result.reports).toContain("Found edge bug in parser");
-
-		// LLM can immediately open the next scope right afterward if it chooses to!
-		const reopened = station.beginTodo({ mode: "sync", role: "qa", task: "Run verification" }, {});
-		expect(reopened.kind).toBe("sync");
-		expect(station.stewardMode()).toBe("verify");
+		expect(out.result.content.map((item) => item.text).join(" ")).toContain("Implementation ready");
+		expect(out.result.content.map((item) => item.text).join(" ")).toContain("Found edge bug");
 	});
 
 	test("captures pending prefixes on same-turn todo(async) + goal(complete) park to prevent deadlock", () => {
@@ -226,7 +151,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 
 	test("onSessionStop nudges inside sync scope, parks on running QA, nudges on active Goal, and exits when idle", () => {
 		const station = new StewardStation({ host: makeFakeHost({}) });
-		station.beginTodo({ mode: "sync", role: "steward", task: "Investigate" }, {});
+		station.beginTodo({ mode: "sync", role: "qa", task: "Verify" }, {});
 		expect(station.onSessionStop({}, { officialGoalActive: false })?.continue).toBe(true);
 
 		station.commitBreak({});
@@ -303,11 +228,9 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ report: "Tests authored", next: { role: "devops", task: "ignored" } });
+		const brk = worker.commitBreak({ report: "Tests authored" });
 		expect(brk.ok).toBe(true);
-		expect(brk.nextIgnored).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
-		expect(brk.result.details.result.nextIgnored).toBe(true);
 		expect(worker.commitBreak({ report: "Again" }).ok).toBe(false);
 	});
 

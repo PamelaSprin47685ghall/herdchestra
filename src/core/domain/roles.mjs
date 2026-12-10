@@ -4,11 +4,10 @@
 export const ROLE_SPECS = Object.freeze({
 	steward: Object.freeze({
 		role: "steward",
-		label: "Steward",
-		feature: "stewardModel",
-		cliName: "model.steward",
-		legacyCliName: "steward-model",
-		envKeys: Object.freeze(["HERD_MODEL_STEWARD", "HERD_STEWARD_MODEL"]),
+		label: "Scout",
+		feature: "scoutModel",
+		cliName: "model.scout",
+		envKeys: Object.freeze(["HERD_MODEL_SCOUT"]),
 		syncPhase: "investigate",
 		mode: "INVESTIGATE",
 		scopePrefix: "steward",

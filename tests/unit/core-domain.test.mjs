@@ -301,7 +301,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	test("parses feature env and /herd commands cleanly", () => {
 		expect(defaultFeatures()).toEqual({
 			chinese: "on",
-			stewardModel: "inherit",
+			scoutModel: "inherit",
 			qaModel: "inherit",
 			devopsModel: "inherit",
 		});
@@ -310,7 +310,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			explicit: { chinese: "off" },
 			values: {
 				chinese: "off",
-				stewardModel: "inherit",
+				scoutModel: "inherit",
 				qaModel: "inherit",
 				devopsModel: "inherit",
 			},
@@ -318,7 +318,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(parseFeatureEnv({ HERD_CHINESE: "maybe" }).ok).toBe(false);
 		expect(mergeFeatures(defaultFeatures(), { chinese: "off" })).toEqual({
 			chinese: "off",
-			stewardModel: "inherit",
+			scoutModel: "inherit",
 			qaModel: "inherit",
 			devopsModel: "inherit",
 		});

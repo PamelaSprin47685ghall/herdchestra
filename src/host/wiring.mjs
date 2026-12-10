@@ -3,6 +3,8 @@
 // Zero domain logic lives here: every hook, command, tool, and abort signal is
 // forwarded straight to the pure core engine or host port adapters.
 
+import { selectShell, validateShellSelection } from "./bash-select.mjs";
+import { createRgSelect } from "./rg-select.mjs";
 import { isSyncPhase } from "../core/domain/flight.mjs";
 import { createEngine } from "../core/engine.mjs";
 import {
@@ -37,7 +39,7 @@ import {
 	registerOwnerUI,
 	stopAfterBreak,
 } from "./sub-session.mjs";
-import { createToolGateway, installToolGateway, prepareToolWrappers } from "./tool-gateway.mjs";
+import { createToolGateway, hideReplacedTools, installToolGateway, prepareToolWrappers } from "./tool-gateway.mjs";
 
 const STATE_CUSTOM_TYPE = "herdchestra.state";
 const CTX_ABORT_WRAPPED = Symbol.for("herdchestra.ctx-abort-wrapped.v1");
@@ -187,6 +189,9 @@ export function wireExtension(pi, env = process.env) {
 			materialize: prefixMaterializer.materialize,
 		},
 		tools: createToolGateway(() => engine),
+		selectShell,
+		validateShellSelection,
+		search: createRgSelect({ match: async (args) => (await import("@oh-my-pi/pi-natives")).astMatch(args) }),
 		report: { record },
 	};
 
@@ -305,16 +310,16 @@ export function wireExtension(pi, env = process.env) {
 		if (mode && mode !== "native") {
 			pinAppendOnlyHistory(settingsFor(ctx));
 		}
-		if (mode === "worker") return applyQaToolPrefix(session, event?.payload, ctx?.model);
+		let effectivePayload = hideReplacedTools(event?.payload);
+		let rewritten = effectivePayload === event?.payload ? undefined : effectivePayload;
+		if (mode === "worker") return applyQaToolPrefix(session, effectivePayload, ctx?.model) ?? rewritten;
 
-		let effectivePayload = event?.payload;
-		let rewritten = undefined;
 		if (mode && mode !== "native" && typeof station.freezeProviderTools === "function") {
-			const key = wireRouteKey(event?.payload, ctx?.model);
+			const key = wireRouteKey(effectivePayload, ctx?.model);
 			if (key) {
-				const frozen = station.freezeProviderTools(key, event.payload.tools);
+				const frozen = station.freezeProviderTools(key, effectivePayload.tools);
 				if (frozen.changed) {
-					effectivePayload = { ...event.payload, tools: frozen.tools };
+					effectivePayload = { ...effectivePayload, tools: frozen.tools };
 					rewritten = effectivePayload;
 				}
 			}
@@ -408,7 +413,7 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	pi.registerCommand?.("herd", {
-		description: "Feature switches: /herd [chinese [on|off] | model [steward|qa|devops [value [text...]]]]",
+		description: "Feature switches: /herd [chinese [on|off] | model [scout|qa|devops [value [text...]]]]",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
 			if (typeof station.onHerdCommand !== "function") return undefined;

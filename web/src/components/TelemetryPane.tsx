@@ -145,7 +145,7 @@ const LEDGER_ROLE_STYLE: Record<
 		bar: "bg-primary",
 	},
 	steward: {
-		label: "Steward",
+		label: "Scout",
 		badge: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
 		bar: "bg-amber-500",
 	},

@@ -14,7 +14,7 @@ const nativeFixture = process.env.LITE2_FIXTURE_CASE === "native";
 const script = goalFixture
 	? [["goal", { op: "complete" }]]
 	: nativeFixture
-		? [["bash", { command: "ls" }]]
+		? [["bash_select", { command: "ls" }]]
 		: asyncFixture
 			? [
 					["todo", { mode: "async", role: "qa", name: "alpha", task: "Produce worker report ALPHA." }],
@@ -22,12 +22,15 @@ const script = goalFixture
 					["goal", { op: "complete" }],
 				]
 			: [
-					["todo", { mode: "sync", role: "steward", task: "Opt in to the Steward test." }],
+					["todo", { mode: "sync", role: "qa", task: "Opt in to the Lead test." }],
 					["break", {}],
-					["bash", { command: "printf 'fixture allowed bash'" }],
+					["bash_select", { command: "printf 'fixture allowed bash'" }],
 					["read", { path: "AGENTS.md", limit: 6 }],
-					["grep", { pattern: "Ticket Station Method", path: "AGENTS.md" }],
-					["todo", { mode: "sync", role: "steward", task: "Investigate the fake fixture." }],
+					["rg_select", {
+						intent: "Find the fixture heading",
+						rg: { pattern: "Ticket Station Method", path: "AGENTS.md" },
+						sql: "SELECT * FROM evidence LIMIT 1", accept: "1", body: "line",
+					}],
 					[
 						"write",
 						{
@@ -35,7 +38,6 @@ const script = goalFixture
 							content: "must not run",
 						},
 					],
-					["break", {}],
 					["todo", { mode: "sync", role: "devops", task: "Write the disposable integration witness." }],
 					["write", { path: process.env.LITE2_FIXTURE_DEVOPS, content: "devops integration witness" }],
 					["break", {}],
@@ -93,7 +95,7 @@ export default function activate(pi) {
 			const artifact = (id) => join(artifactDir ?? "/tmp", `qa-${id}.mjs`);
 			const integrationSteps = [
 				["todo", { mode: "sync", role: "devops", task: "Integrate the actual QA tests." }],
-				["bash", { command: `node "${artifact("ALPHA")}" && node "${artifact("BETA")}"` }],
+				["bash_select", { command: `node "${artifact("ALPHA")}" && node "${artifact("BETA")}"` }],
 				["break", {}],
 			];
 

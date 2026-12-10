@@ -543,7 +543,7 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 		);
 
 		// Enter sync scope -> relax rejected; break -> relax allowed again
-		await todoTool.execute("t1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
+		await todoTool.execute("t1", { mode: "sync", role: "qa", task: "verify" }, undefined, undefined, ctx);
 		const blocked = await relaxTool.execute("call-rx-2", { ol: "1. read, NONE" }, undefined, undefined, ctx);
 		expect(blocked.isError).toBe(true);
 		await breakTool.execute("b1", { report: "done" }, undefined, undefined, ctx);

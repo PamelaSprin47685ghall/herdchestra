@@ -61,9 +61,9 @@ if sys.argv[2] == "goal":
     print("Offline native Goal RPC: host-initiated goal opts in and completes.")
     raise SystemExit(0)
 if sys.argv[2] == "native":
-    assert steps == ["bash"], steps
+    assert steps == ["bash_select"], steps
     assert all(not r.get("stewardReceipt") for r in trace), "native ls received a Steward receipt"
-    ls_results = [r for o in trace for r in o.get("recent", []) if r.get("name") == "bash"]
+    ls_results = [r for o in trace for r in o.get("recent", []) if r.get("name") == "bash_select"]
     assert any(not r.get("isError") and "AGENTS.md" in r.get("text", "") for r in ls_results)
     assert all(not r.get("warned") for r in ls_results)
     print("Offline native ls: one tool call, one normal reply, no dispatch or break.")
@@ -79,7 +79,7 @@ if sys.argv[2] == "async":
     if print_case:
         for marker in ("ALPHA", "BETA"):
             assert (root / f"qa-{marker}.mjs").is_file(), f"QA {marker} did not write the shared test"
-            assert any(r.get("name") == "bash" and not r.get("isError") and
+            assert any(r.get("name") == "bash_select" and not r.get("isError") and
                        f"QA test executed: {marker}" in r.get("text", "")
                        for o in trace if not o.get("worker") for r in o.get("recent", [])), f"DevOps did not run QA {marker}'s test"
     # Verify independent child JSONL files were created and contain zero copied parent history!
@@ -91,7 +91,7 @@ if sys.argv[2] == "async":
         assert "Exercise two asynchronous QA workers" not in content, f"Parent prompt leaked into child JSONL {sf}"
     print(f"Offline asynchronous Steward smoke passed ({len(sub_files)} isolated QA sub-session JSONLs verified).")
     raise SystemExit(0)
-expected = ["todo", "break", "bash", "read", "grep", "todo", "write", "break", "todo", "write", "break"]
+expected = ["todo", "break", "bash_select", "read", "rg_select", "write", "todo", "write", "break"]
 if not print_case:
     expected.append("goal")
 if steps != expected:
@@ -100,14 +100,16 @@ if steps != expected:
 if (root / "must-not-write").exists():
     raise SystemExit("Steward write reached the filesystem")
 results = [r for o in trace for r in o.get("recent", [])]
-if not any(r.get("name") == "bash" and not r.get("isError") and "fixture allowed bash" in r.get("text", "") and "outside a scope" in r.get("text", "") for r in results):
+if not any(r.get("name") == "bash_select" and not r.get("isError") and "fixture allowed bash" in r.get("text", "") and "outside a scope" in r.get("text", "") for r in results):
     print(results[:12])
     raise SystemExit("outside Bash did not return real output plus a warning")
 if not any(r.get("name") == "write" and r.get("isError") for r in results):
     raise SystemExit("native write did not produce a denial")
-for name in ("read", "grep"):
+for name in ("read",):
     if not any(r.get("name") == name and not r.get("isError") and "Ticket Station Method" in r.get("text", "") and r.get("warned") for r in results):
         raise SystemExit(f"Steward {name} did not return actual output plus its warning")
+if not any(r.get("name") == "rg_select" and not r.get("isError") and "Ticket Station Method" in r.get("text", "") for r in results):
+    raise SystemExit("rg_select did not return verbatim evidence")
 if (root / "devops-wrote").read_text() != "devops integration witness":
     raise SystemExit("DevOps could not write in its synchronous scope")
 root_turns = [o for o in trace if "todo" in o.get("tools", []) and not o.get("sideChannel")]

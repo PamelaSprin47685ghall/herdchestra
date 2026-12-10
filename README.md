@@ -7,15 +7,35 @@ Flat Steward workflow, lazy-prefix asynchronous QA sub-sessions, and a DeerFlow-
 - **Independent QA Sub-Sessions (No Shared JSONL Interleaving)**: Each asynchronous QA worker runs in its own `omp` `AgentSession` and `SessionManager` (`<parentSessionDir>/<scopeId>.jsonl`, or `SessionManager.inMemory(cwd)` under `--no-session`), registered with `AgentRegistry.global()`, tracked on `owner.asyncJobManager`, and publishing native `task:subagent:lifecycle` / `task:subagent:progress` events.
 - **Zero-Copy Lazy Disk Prefix Inheritance & Compaction-Window Tool Freeze**: At fork time, the parent captures a lightweight `DiskPrefixPointer` (`{ sessionFile, byteOffset, leafId }`) before committing its next turn receipt. QA writes zero parent history into its own `.jsonl` and lazily materializes `[0, byteOffset)` (memoized in a `WeakMap`) in `beforeModelCall`, while `qa-cache-prefix` and `tool-window` keep wire tool declarations byte-identical across OpenAI Completions, Anthropic Messages, and OpenAI / Codex Responses within each compaction window (emitting trailing `<tool-availability-update>` notices on drift). The `## steward` constitution is deferred out of the always-on system prompt until first engagement.
 - **Clean-Break Programmatic Tool Calls (`js`)**: `api.<tool>(args)` settles to non-throwing structured envelopes `{ ok: true, value, output }` / `{ ok: false, error, code, output }` so `Promise.all` batches never lose sibling results; explicit returns never re-inject duplicate raw `read` bodies; and lenient wall-clock `timeout_ms` (default 120s, max 3600s) pauses automatically during interactive `park` waits (`ask`/`wait`).
-- **Orthogonal `{steward, qa, devops} × {sync, async}` Scopes & User-Controlled Model Routing**: All six combinations of role (`steward` read-only reconnaissance / `qa` / `devops`) and mode (`sync` / `async`) are legal (the Golden Workflow is the implementation floor: sync reconnaissance, independent async QA before sync DevOps, then sync DevOps integration; other scopes can supplement these stages). Users—never the LLM—control per-role models via `/herd model steward|qa|devops <spec>` (or `HERD_MODEL_STEWARD`, `HERD_MODEL_QA` / `HERD_QA_MODEL`, `HERD_MODEL_DEVOPS` / `HERD_DEVOPS_MODEL`) supporting `inherit`, `smol[:thinking]`, or `[provider/]model[:thinking]`. Out-of-scope outer dispatch always stays on the main session model; entering a `sync` scope switches to that role's configured model and restores the main model on `break` or abort, while `async` workers launch on the role's configured model with isolated `providerPromptCacheKey` on heterogeneous routes. Full async reports are preserved losslessly and concurrent completions coalesce inside a short wake window (flushing immediately once the last worker finishes).
+- **Code Investigation and Implementation Scopes**: Lead investigates through `rg_select`, dispatches independent async QA before sync DevOps, then integrates and verifies. `rg_select` runs the initial `rg` query and a read-only SQLite `SELECT`. The caller's SQL `accept` expression independently decides whether to return the selected source blocks (possibly none) or let a read-only Scout follow the intent. Scout can attach exact source with a real tail call in `break.exec`. Both sync and async search are supported. `todo` takes only `qa` or `devops`. Configure Scout independently with `/herd model scout <spec>` or `HERD_MODEL_SCOUT`.
 - **Non-Destructive Context Relaxation (`relax(ol)`)**: Outside a scope (after `break` / before `todo`, or in native mode), the model can pass a single-line-per-entry numbered tool-retention list split at the first delimiter (`1. bash, NONE`, `2. read, exports verifyToken()`, `3. edit, FULL`). Exact uppercase `NONE` hides the call and result, exact uppercase `FULL` keeps both verbatim, and any other non-empty single-line text replaces the tool result with `REPLACED BY RELAX -- <text>`. Entries align against real visible tool calls via minimum edit distance (with ordinal tie-breaking), never mutate stored transcripts, merge monotonically under the restriction lattice (`NONE < replacement text < FULL`), persist across reloads, and automatically govern both future main-session turns and inherited prefixes of newly forked async sub-sessions.
-- **Atomic Synchronous Sibling Switch (`break({ report, next })`)**: From any synchronous scope, passing `next: { role, task }` on `break` exits the current scope and enters the next synchronous scope (including per-role model switching) in one call without an extra outer dispatch turn. If asynchronous worker reports are already waiting in `readyQueue`, `next` is safely ignored without error and execution returns to outer Steward with the settled reports injected.
+- **Final Tool Call**: `break({ report, exec: { tool, args } })` ends the scope and appends the result of one authorized tool call. Use `rg_select` for source evidence, `bash_select` for a command result, or `todo` to dispatch from Lead after a synchronous scope. Ready reports take priority under ordinary todo dispatch rules.
+- **Shell Selection**: `bash_select` replaces Bash in the agent tool list, keeping OMP's native approval, timeout, and background behavior. With no SQL it returns the native receipt unchanged. Optional `sql` selects `stream, line, text` from the captured `lines` table. `run` provides status and exit code. Pair `accept` with `intent` to let a read-only Scout query the same completed output when needed. Background-start receipts remain native; no command is rerun.
 - **Two Orthogonal Extensions in One Clean Layout**:
   - `./src/host/main.mjs` + `src/core/**`: Orchestration engine (`todo`, `break`, `relax`, `js`, lazy prefix inheritance, compaction-window tool freeze, heterogeneous role routing).
   - `./src/ui/main.mjs` + `src/ui/**`: Machine-wide fixed-port Web manager, TUI fence, and real-time bridge subscribing orthogonally over `pi.events`. Zero cross-imports between `src/core`/`src/host` and `src/ui`.
   - `src/shared/**`: Pure isomorphic tool-view and turn-grouping primitives shared by Node and Web.
   - `web/**`: Same-origin React 19 SPA reusing unmodified `vendor/deer-flow` UI components (`ai-elements/*`, `ui/*`, `workspace/*`) via `web/deerflow/`.
 - **Ticket Station Method (`AGENTS.md`)**: Pure synchronous `domain/` modules and decoupled `StewardStation` / `WorkerStation` / `UiBridgeStation` / `ManagerStation` aggregate roots (zero `async`/`await`, zero disk/network I/O, zero `@oh-my-pi/*` imports), enforced by ESLint and architectural ratchet tests.
+
+### Querying source with rg_select
+
+Pass an intent, an initial ripgrep query, a SQLite SELECT, and a separate SQLite acceptance expression:
+
+```js
+{
+  intent: "Find the definition of createEngine and return its full source.",
+  rg: { pattern: "export function createEngine", path: "src/core" },
+  sql: "SELECT * FROM evidence ORDER BY path, start_line LIMIT 1",
+  accept: "EXISTS (SELECT 1 FROM result)",
+  body: "block"
+}
+```
+
+The SELECT returns `path`, `start_line`, `end_line`, and `body` from `evidence`. The acceptance expression sees `result` after SQL filtering and LIMIT, and `coverage.complete` for the attempted grep and body expansion. A true expression accepts even an empty result. A false or NULL expression sends the intent to Scout. SQL errors are errors, not Scout requests.
+
+A source block starts with `@ "path" start..end` and is followed by the exact source lines. `body` can be `line`, `block` (default), or `file`. Unavailable declaration boundaries are reported as partial evidence. `LIMIT` operates on returned blocks, not individual text hits. `mode: "async"` lets Lead continue while a Scout is running; synchronous search is the default.
+
 
 ## Web Workbench UX
 
@@ -31,7 +51,7 @@ Flat Steward workflow, lazy-prefix asynchronous QA sub-sessions, and a DeerFlow-
 
 ## Commands
 
-- `/herd [chinese [on|off] | model [steward|qa|devops [inherit|smol[:thinking]|[provider/]model[:thinking]]]] [text...]` — Inspect or toggle feature switches and per-role (`steward` / `qa` / `devops`) model routing (out-of-scope always follows the main model).
+- `/herd [chinese [on|off] | model [scout|qa|devops [inherit|smol[:thinking]|[provider/]model[:thinking]]]] [text...]` — Inspect or toggle feature switches and per-role (`scout` / `qa` / `devops`) model routing (out-of-scope always follows the main model).
 - `/herd-diag` — Print bounded diagnostics and latest provider frame observations.
 - `/web` — Show the local Herdchestra Web Workbench URL and access token.
 

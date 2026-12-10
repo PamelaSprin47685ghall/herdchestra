@@ -37,14 +37,15 @@ export const jsParameters = Object.freeze({
 export const JS_TOOL_DESCRIPTION = [
 	"Run short async JavaScript against the current api and state. Pass long tool arguments through inputs rather than embedding them in code. If a scope is open, break is its only exit.",
 	"Every api.<name>(args) call settles to a non-throwing result { ok: true, value, output } or { ok: false, error, code, output }, so one failing call inside Promise.all never discards sibling results.",
-	"Put independent calls in one Promise.all: read, grep, glob, and writes/edits to disjoint files execute concurrently (many at once), while overlapping writes to the same file serialize automatically in FIFO call order.",
-	'Batch example: const [a, b, hits] = await Promise.all([api.read({ path: "src/a.mjs:1-80" }), api.read({ path: "src/b.mjs:1-80" }), api.grep({ pattern: "export" })]); return { a: a.ok ? a.output : a.error, b: b.ok ? b.output : b.error, hits: hits.output };',
+	"Put independent calls in one Promise.all: rg_select, read, glob, and writes/edits to disjoint files execute concurrently (many at once), while overlapping writes to the same file serialize automatically in FIFO call order.",
+	'Batch example: const [a, b] = await Promise.all([api.rg_select(inputs.a), api.rg_select(inputs.b)]); return [a.output, b.output];',
 	`Filter large read outputs in JS and return only the compact summary you need. Default timeout_ms is ${JS_DEFAULT_TIMEOUT_MS}ms (max ${JS_MAX_TIMEOUT_MS}ms); interactive ask/wait time does not count against it.`,
 ].join("\n");
 
 export function createTools({
 	stationFor,
 	onLaunchQa = null,
+	launchScout = null,
 	onDeliverQa = null,
 	onEnterSyncScope = null,
 	onExitSyncScope = null,
@@ -72,6 +73,7 @@ export function createTools({
 							ctx: innerCtx ?? ctx,
 							signal: innerSignal ?? signal ?? null,
 							onLaunchQa,
+							launchScout,
 							onDeliverQa,
 							onEnterSyncScope,
 							onExitSyncScope,
@@ -113,12 +115,14 @@ export function createTools({
 		description: spec.description,
 		parameters: spec.parameters,
 		loadMode: ESSENTIAL,
-		execute: (toolCallId, params, signal, _onUpdate, ctx) =>
+		execute: (toolCallId, params, signal, onUpdate, ctx) =>
 			executeControlTicket(resolveStation(ctx), name, params, {
 				callId: toolCallId,
+				onUpdate,
 				ctx,
 				signal: signal ?? null,
 				onLaunchQa,
+				launchScout,
 				onDeliverQa,
 				onEnterSyncScope,
 				onExitSyncScope,
@@ -127,6 +131,8 @@ export function createTools({
 
 	return Object.freeze([
 		jsTool,
+		controlTool("bash_select", stewardControlSpecs.bash_select),
+		controlTool("rg_select", stewardControlSpecs.rg_select),
 		controlTool("todo", stewardControlSpecs.todo),
 		controlTool("break", stewardControlSpecs.break),
 		controlTool("relax", stewardControlSpecs.relax),

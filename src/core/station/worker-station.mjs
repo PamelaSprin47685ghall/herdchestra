@@ -73,6 +73,7 @@ export class WorkerStation {
 		scopeId,
 		workerRole = "qa",
 		prefixPointer = null,
+		capturedShell = null,
 		birthReceipt = "",
 		parentCapKeys = [],
 		host = {},
@@ -96,6 +97,8 @@ export class WorkerStation {
 		this.returnNudges = 0;
 		this.delivered = false;
 		this._deliveredReport = null;
+		this._tailCall = null;
+		this._capturedShell = capturedShell;
 		this._ownAssistantRecords = [];
 		this.aborted = false;
 	}
@@ -140,6 +143,7 @@ export class WorkerStation {
 		return projectCapabilities({
 			stewardMode: "worker",
 			workerRole: this._workerRole,
+			shellAnalysis: this._capturedShell != null,
 			stewardRunning: 0,
 			readOnly: false,
 			scopeId: this._scopeId,
@@ -215,12 +219,16 @@ export class WorkerStation {
 			kind: "error",
 			result: errorResult(
 				"DISPATCH_OUTSIDE_ONLY",
-				`Only the outer Steward may dispatch. ${this.roleLabel()} workers cannot delegate; use break to return your report.`,
+				`Only Lead may dispatch. ${this.roleLabel()} workers cannot delegate; use break to return your report.`,
 			),
 		};
 	}
 
-	commitBreak(args) {
+	tailCall() { return this._tailCall; }
+
+	capturedShell() { return this._capturedShell; }
+
+	commitBreak(args, ctx, callId) {
 		const label = this.roleLabel();
 		if (this.aborted) {
 			return {
@@ -234,22 +242,20 @@ export class WorkerStation {
 				result: errorResult("ALREADY_DELIVERED", `This ${label} scope already delivered its report.`),
 			};
 		}
+		this._tailCall = args?.exec == null ? null : { call: args.exec, ctx, callId };
 		const rawReport = typeof args === "string" ? args : args?.report;
 		const report = typeof rawReport === "string" && rawReport.trim() !== ""
 			? rawReport.trim()
 			: "Work completed without a separate report.";
-		const nextIgnored = typeof args === "object" && args !== null && args.next !== undefined && args.next !== null;
 		this.delivered = true;
 		this._deliveredReport = report;
 		this.terminatedTurn = true;
 		return {
 			ok: true,
 			report,
-			...(nextIgnored ? { nextIgnored: true } : {}),
+
 			result: textResult(
-				nextIgnored
-					? `${label} report delivered for ${this._scopeId} (ignored next: async workers cannot switch scopes).`
-					: `${label} report delivered for ${this._scopeId}.`,
+				this._tailCall ? `${label} handed off its final call.` : `${label} report delivered for ${this._scopeId}.`,
 				{
 					stopLoop: true,
 					result: {
@@ -257,7 +263,7 @@ export class WorkerStation {
 						scope: this._scopeId,
 						role: this._workerRole,
 						report,
-						...(nextIgnored ? { nextIgnored: true } : {}),
+
 					},
 				},
 			),
@@ -269,7 +275,7 @@ export class WorkerStation {
 			ok: false,
 			result: errorResult(
 				"DISPATCH_OUTSIDE_ONLY",
-				`Only the outer Steward may call relax. ${this.roleLabel()} workers must finish and return via break.`,
+				`Only the Lead may call relax. ${this.roleLabel()} workers must finish and return via break.`,
 			),
 		};
 	}

@@ -29,7 +29,7 @@ export function createScopeLedger() {
 	return buildLedger({ seq: 0, readySeq: 0, order: [], scopes: {}, readyQueue: [] });
 }
 
-export function registerScope(ledger, { task, name = null, role = "qa", now = Date.now() } = {}) {
+export function registerScope(ledger, { task, name = null, role = "qa", independent = false, now = Date.now() } = {}) {
 	const base = ledger ?? createScopeLedger();
 	const trimmedTask = typeof task === "string" ? task.trim() : "";
 	if (trimmedTask === "") {
@@ -45,7 +45,7 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 		task: trimmedTask,
 		label,
 		status: "running",
-		prefixState: "pending",
+		prefixState: independent ? "independent" : "pending",
 		prefixPointer: null,
 		report: null,
 		failed: false,
@@ -306,7 +306,7 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 			task: typeof entry.task === "string" ? entry.task : "",
 			label: typeof entry.label === "string" && entry.label !== "" ? entry.label : null,
 			status: isInterrupted ? "ready" : entry.status,
-			prefixState: entry.prefixState === "captured" ? "captured" : "pending",
+			prefixState: ["captured", "independent"].includes(entry.prefixState) ? entry.prefixState : "pending",
 			prefixPointer: null,
 			report: isInterrupted
 				? ""

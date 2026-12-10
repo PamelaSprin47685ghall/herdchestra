@@ -93,6 +93,7 @@ export async function spawnQaTicket(
 		birthReceipt,
 		parentCapKeys = [],
 		prefixReady,
+		independent = false,
 		abortSignal = null,
 	},
 	ports = {},
@@ -132,7 +133,7 @@ export async function spawnQaTicket(
 		if (prefixOutcome?.aborted || abortSignal?.aborted) {
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted while awaiting prefix" };
 		}
-		if (!prefixOutcome?.ok || !prefixOutcome.pointer) {
+		if (!prefixOutcome?.ok || (!independent && !prefixOutcome.pointer)) {
 			const reason = String(prefixOutcome?.error?.message ?? prefixOutcome?.error ?? "prefix capture unavailable");
 			settle({ report: "", failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
@@ -221,7 +222,18 @@ export async function spawnQaTicket(
 		const rawReport = isDelivered()
 			? (workerStation?.deliveredReport?.() ?? ports.deliveredReport?.(session) ?? "")
 			: "";
-		const report = composeWorkerReport({ prose, report: rawReport });
+		let report = composeWorkerReport({ prose, report: rawReport });
+		const tail = workerStation?.tailCall?.();
+		if (tail && typeof ports.executeTail === "function") {
+			const evidence = await ports.executeTail(workerStation, tail, abortSignal);
+			if (abortSignal?.aborted) return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted during final tool call" };
+			const output = evidence?.content?.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+			if (output) report = [report, evidence.isError ? `Final tool call failed: ${output}` : output].filter(Boolean).join("\n\n");
+			if (evidence?.isError) {
+				failed = true;
+				reason = "Final tool call failed.";
+			}
+		}
 		settle({ report, failed, reason });
 		return { ok: true, scopeId, failed, reason, report, prose };
 	} catch (error) {

@@ -35,7 +35,6 @@ import {
 	resetFlight,
 	resumeDispatch,
 	syncRoleForPhase,
-	transitionSyncScope,
 } from "../domain/flight.mjs";
 import {
 	formatReports,
@@ -52,7 +51,7 @@ import {
 	normalizeRelaxRules,
 	parseRelaxList,
 } from "../domain/relax.mjs";
-import { isValidRole, roleSpec } from "../domain/roles.mjs";
+import { roleSpec } from "../domain/roles.mjs";
 import {
 	abortAllRunning,
 	attachPrefixPointer,
@@ -80,11 +79,9 @@ import {
 const MAX_PARKED_GOAL_IDS = 256;
 
 const SYNC_ENTER_TEXT = Object.freeze({
-	steward:
-		"Entered sync Steward investigation in this same session so the verbatim files you read stay in the shared transcript prefix for upcoming edits and downstream branches (use async Steward instead if you only want concise conclusions). Read target edit regions with explicit line ranges (path:start-end) or :raw—bare read on code files returns folded declarations only. Async reports wait until break.",
 	devops:
-		"Entered sync DevOps in this same session: every earlier read, grep, and tool result from Steward investigation above is STILL live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async reports wait until break.",
-	qa: "Entered sync QA in this same session: every earlier read, grep, and tool result above is STILL live in your context. Do NOT re-read unchanged files on turn 1; write or run adversarial behavioral verification tests in your assigned test files, then call break with concrete evidence. Async reports wait until break.",
+		"Entered sync DevOps in this same session: the source evidence returned by rg_select is still live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async reports wait until break.",
+	qa: "Entered sync QA in this same session: the source evidence returned by rg_select is still live in your context. Do NOT re-read unchanged files on turn 1; write or run adversarial behavioral verification tests in your assigned test files, then call break with concrete evidence. Async reports wait until break.",
 });
 
 function isOfficialGoalActive(status, enabled) {
@@ -297,6 +294,27 @@ export class StewardStation {
 
 	// -- Control-plane domain commands (Compute -> Commit -> Dispatch) ------
 
+	beginInvestigation(intent, name, ctx, evidence) {
+		if (isSyncPhase(this.stewardMode())) return errorResult("DISPATCH_OUTSIDE_ONLY", "Break before starting an asynchronous investigation.");
+		const registered = registerScope(this.ledger, { task: intent, name, role: "steward", independent: true });
+		if (!registered.ok) return errorResult("INVALID_INTENT", "An investigation needs a non-empty intent.");
+		this.flight = resumeDispatch(this.flight).state;
+		this.ledger = registered.ledger;
+		this.optedIn = true;
+		this.persist();
+		const selection = parseModelSpec(this.modelSpecForRole("steward"));
+		const launchSpec = {
+			scopeId: registered.scopeId, role: "steward", task: intent, independent: true,
+			workerModel: selection.ok ? selection.normalized : "inherit",
+			workerThinking: selection.ok ? selection.thinking : null,
+			birthReceipt: workerBirthReceipt(registered.scopeId, intent, "steward") + "\n\nInitial evidence:\n" + evidence,
+			parentCapKeys: [],
+		};
+		this.onLaunchQa?.(launchSpec, ctx);
+		return textResult(`Investigation started: ${registered.scopeId}. Its report arrives when it settles.`,
+			{ result: { started: true, scope: registered.scopeId } });
+	}
+
 	beginTodo(args, ctx) {
 		const phase = this.stewardMode();
 		if (isSyncPhase(phase)) {
@@ -304,7 +322,7 @@ export class StewardStation {
 				kind: "error",
 				result: errorResult(
 					"DISPATCH_OUTSIDE_ONLY",
-					"Only the outer Steward may dispatch. Break out of this scope first.",
+					"Only Lead may dispatch. Break out of this scope first.",
 				),
 			};
 		}
@@ -328,10 +346,10 @@ export class StewardStation {
 			};
 		}
 
-		if (!isValidRole(role)) {
+		if (role !== "qa" && role !== "devops") {
 			return {
 				kind: "error",
-				result: errorResult("INVALID_TODO", "Todo requires role steward, qa, or devops."),
+				result: errorResult("INVALID_TODO", "Todo accepts qa or devops. Use rg_select to investigate."),
 			};
 		}
 
@@ -368,7 +386,7 @@ export class StewardStation {
 			};
 		}
 
-		// Async mode: orthogonal Steward / QA / DevOps worker, path-free scope id allocation.
+		// Async mode: QA / DevOps worker, path-free scope id allocation.
 		const workerThinking = parsedModel.ok ? parsedModel.thinking : null;
 
 		const requestedName =
@@ -433,77 +451,8 @@ export class StewardStation {
 			};
 		}
 
-		// Phase 1 (Compute): validate optional `next` before mutating station state.
-		const hasNext = args?.next !== undefined && args?.next !== null;
-		let nextRole = null;
-		let nextTask = "";
-		if (hasNext) {
-			if (typeof args.next !== "object" || Array.isArray(args.next)) {
-				return {
-					ok: false,
-					result: errorResult(
-						"INVALID_NEXT",
-						"break.next must be an object with role (steward, qa, or devops) and a non-empty task.",
-					),
-				};
-			}
-			nextRole = args.next.role;
-			nextTask = typeof args.next.task === "string" ? args.next.task.trim() : "";
-			if (!isValidRole(nextRole) || nextTask === "") {
-				return {
-					ok: false,
-					result: errorResult(
-						"INVALID_NEXT",
-						"break.next requires role steward, qa, or devops and a non-empty task.",
-					),
-				};
-			}
-		}
-
 		const previousRole = syncRoleForPhase(this.flight.phase);
 		const report = typeof args?.report === "string" ? args.report.trim() : "";
-		const { readyCount } = workCounts(this.ledger);
-
-		// Atomic sibling transition when `next` is supplied and no async reports wait.
-		if (hasNext && readyCount === 0) {
-			const transitioned = transitionSyncScope(this.flight, nextRole);
-			if (!transitioned.ok) {
-				return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
-			}
-			const rawModel = this.modelSpecForRole(nextRole);
-			const parsedModel = parseModelSpec(rawModel);
-			const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
-
-			// Phase 2 (Commit): switch phase atomically without leaving an outer gap.
-			this.flight = transitioned.state;
-			this.optedIn = true;
-			resetModeGuide(this.projectionState);
-			this.persist();
-
-			return {
-				ok: true,
-				previousRole,
-				transitioned: true,
-				role: nextRole,
-				modelSpec: normalizedModel,
-				result: textResult(
-					`Switched directly from sync ${previousRole} to sync ${nextRole} in this same session.\n${SYNC_ENTER_TEXT[nextRole]}`,
-					{
-						result: {
-							mode: "sync",
-							role: nextRole,
-							previousRole,
-							transitioned: true,
-							sameSession: true,
-							model: normalizedModel,
-							task: nextTask,
-							...(report ? { report } : {}),
-						},
-					},
-				),
-			};
-		}
-
 		const exited = exitSyncScope(this.flight);
 		if (!exited.ok) {
 			return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
@@ -511,49 +460,17 @@ export class StewardStation {
 		this.flight = exited.state;
 		resetModeGuide(this.projectionState);
 
-		const drained = this.drainReadyReports();
+		// An exec(todo) applies the ordinary todo report-first rule.
+		const drained = args?.exec?.tool === "todo" ? null : this.drainReadyReports();
 		this.persist();
-
-		// When `next` was requested while ready async reports waited in `readyQueue`,
-		// refuse the direct jump WITHOUT error: ignore `next`, exit to outer Steward,
-		// and inject the settled reports so the LLM can either reopen immediately or adapt.
-		if (hasNext) {
-			const content = [
-				{
-					type: "text",
-					text: `Scope exited in this same session. Skipped next (${nextRole}) because ready async reports arrived—you are now in outer Steward. Review the reports below, then open the next todo immediately or adapt.`,
-				},
-			];
-			if (drained) content.push({ type: "text", text: drained });
-
-			return {
-				ok: true,
-				previousRole,
-				transitioned: false,
-				nextSkipped: true,
-				result: {
-					content,
-					details: {
-						result: {
-							mode: "dispatch",
-							nextSkipped: true,
-							nextSkippedReason: "READY_REPORTS_PENDING",
-							requestedNext: { role: nextRole, task: nextTask },
-							next: "Review ready reports, then open the next todo or adapt.",
-							...(report ? { report } : {}),
-							...(drained ? { reports: drained } : {}),
-						},
-					},
-				},
-			};
-		}
 
 		const content = [
 			{
 				type: "text",
-				text: "Scope exited in this same session (all prior read/grep results remain in context). Open the next todo now.",
+				text: "Scope exited. Lead can use prior source evidence and ready reports.",
 			},
 		];
+		if (report) content.push({ type: "text", text: report });
 		if (drained) content.push({ type: "text", text: drained });
 
 		return {
@@ -565,7 +482,6 @@ export class StewardStation {
 				details: {
 					result: {
 						mode: "dispatch",
-						next: "Use todo for the next scope.",
 						...(report ? { report } : {}),
 						...(drained ? { reports: drained } : {}),
 					},

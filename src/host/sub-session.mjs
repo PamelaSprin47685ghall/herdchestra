@@ -793,7 +793,7 @@ export async function createQaSubSession({
 		}
 	}
 
-	const qaPrefix = selection.heterogeneous ? null : stewardToolPrefix(ownerSession);
+	const qaPrefix = workerRole === "steward" || selection.heterogeneous ? null : stewardToolPrefix(ownerSession);
 	let created;
 	try {
 		created = await factory(derived.config);

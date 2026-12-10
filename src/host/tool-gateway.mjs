@@ -5,21 +5,29 @@
 // `api.<name>()` call inside `js` shares the exact same admission policy,
 // Goal wrapping, write serialization, and outer-Steward read warning.
 
+import { inspectWireTool } from "../core/domain/tool-window.mjs";
 import { isSyncPhase } from "../core/domain/flight.mjs";
 import { stewardToolPolicy, withStewardWarning } from "../core/domain/tool-policy.mjs";
-import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
+import { cwdOf, jsonSchemaOf, sessionOf, settingsFor } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const JS_TOOL_NAME = "js";
-const CONTROL_TOOL_NAMES = new Set(["todo", "break", "relax"]);
+const CONTROL_TOOL_NAMES = new Set(["todo", "break", "relax", "rg_select", "bash_select"]);
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
 const WRAPPED_DIRECT = new WeakSet();
 const WRAPPED_WRITE = new WeakSet();
 const WRAPPED_EXECUTES = new WeakSet();
+
+// Remove the superseded tool before the provider's cache window is frozen.
+export function hideReplacedTools(payload) {
+	if (!Array.isArray(payload?.tools)) return payload;
+	const tools = payload.tools.filter((tool) => !["bash", "grep"].includes(inspectWireTool(tool)?.name));
+	return tools.length === payload.tools.length ? payload : { ...payload, tools };
+}
 
 function errorToolResult(code, text, extra = {}) {
 	return {
@@ -179,6 +187,7 @@ function wrapDirectTool(tool, getEngine) {
 				{ tool: name },
 			);
 		}
+		if (name === "grep" || name === "bash") return errorToolResult("TOOL_REPLACED", `Use ${name === "grep" ? "rg_select" : "bash_select"} instead.`);
 		if (station.stewardMode?.() === "native") {
 			return await nativeGoalCall(station, name, args, () =>
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
@@ -327,7 +336,9 @@ export function createToolGateway(getEngine = () => null) {
 		return specs;
 	}
 
-	function execute(name, callId, args, signal, onUpdate, ctx) {
+	function execute(name, callId, args, signal, onUpdate, ctx, { nativeBash = false, live = false } = {}) {
+		if (!nativeBash && (name === "bash" || name === "grep")) throw new Error(`"${name}" has been replaced.`);
+		const policyName = nativeBash ? "bash_select" : name;
 		if (typeof name !== "string" || name === "") {
 			throw new Error("Tool dispatch requires a tool name.");
 		}
@@ -359,17 +370,24 @@ export function createToolGateway(getEngine = () => null) {
 		const station = resolveStation(getEngine, ctx);
 		let policy = null;
 		if (station && station.stewardMode?.() !== "native") {
-			const projection = projectionForAdmission(station, ctx);
-			policy = stewardToolPolicy(name, args, phaseOf(station, projection), projection?.mode ?? null);
-			if (!isAdmitted(name, projection, policy)) {
+			const projection = live ? station.projectionFor(ctx) : projectionForAdmission(station, ctx);
+			policy = stewardToolPolicy(policyName, args, phaseOf(station, projection), projection?.mode ?? null);
+			if (!isAdmitted(policyName, projection, policy)) {
 				throw new Error(`Tool "${name}" is not admitted in this turn.`);
 			}
 		}
 
+		const settings = settingsFor(ctx);
+		const executionContext = ctx && settings && !ctx.settings
+			? Object.assign(Object.create(ctx), { settings })
+			: ctx;
 		return Promise.resolve(
-			runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, ctx),
+			runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, executionContext),
 		).then((result) => withStewardWarning(result, policy));
 	}
 
-	return { listSpecs, execute };
+	return {
+		listSpecs, execute,
+		executeBash: (callId, args, signal, onUpdate, ctx) => execute("bash", callId, args, signal, onUpdate, ctx, { nativeBash: true, live: true }),
+	};
 }

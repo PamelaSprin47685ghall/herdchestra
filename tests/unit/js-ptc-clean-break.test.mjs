@@ -14,6 +14,7 @@ import { JS_TOOL_DESCRIPTION, jsParameters } from "../../src/core/tools/catalog.
 function makeHost(handlers = {}) {
 	return {
 		tools: {
+			executeBash: (callId, args, signal, onUpdate, ctx) => handlers.bash_select(args, { callId, signal, onUpdate, ctx }),
 			listSpecs: () =>
 				Object.keys(handlers).map((name) => ({
 					name,
@@ -245,7 +246,7 @@ describe("Slice 1 — js PTC clean-break contracts", () => {
 		const engine = createEngine({
 			host: makeHost({
 				read: async () => ({ content: [{ type: "text", text: "PRE_TIMEOUT_READ" }] }),
-				bash: (_args, { signal }) =>
+				bash_select: (_args, { signal }) =>
 					new Promise((_resolve, reject) => {
 						signal?.addEventListener("abort", () => {
 							childAborted = true;
@@ -260,7 +261,7 @@ describe("Slice 1 — js PTC clean-break contracts", () => {
 		const res = await jsTool.execute(
 			"js-to",
 			{
-				code: "await api.read({ path: 'a.ts' }); await api.bash({ command: 'sleep 99' });",
+				code: "await api.read({ path: 'a.ts' }); await api.bash_select({ command: 'sleep 99' });",
 				timeout_ms: 40,
 			},
 			undefined,

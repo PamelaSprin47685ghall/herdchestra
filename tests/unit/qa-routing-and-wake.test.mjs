@@ -130,7 +130,7 @@ class FakeOwnerSession {
 	}
 }
 
-describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () => {
+describe("User-only /herd model scout|qa|devops routing & LLM poka-yoke", () => {
 	test("todo and break tool schemas expose zero LLM model or thinking controls", () => {
 		const props = stewardControlSpecs.todo.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
@@ -140,9 +140,9 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 
 		const breakProps = stewardControlSpecs.break.parameters.properties;
 		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
-		expect(Object.keys(breakProps).sort()).toEqual(["next", "report"]);
-		expect(breakProps.next.additionalProperties).toBe(false);
-		expect(Object.keys(breakProps.next.properties).sort()).toEqual(["role", "task"]);
+		expect(Object.keys(breakProps).sort()).toEqual(["exec", "report"]);
+		expect(breakProps.exec.additionalProperties).toBe(false);
+		expect(Object.keys(breakProps.exec.properties).sort()).toEqual(["args", "tool"]);
 	});
 
 	test("parseModelSpec handles inherit, smol, provider/model, thinking suffix, and rejects malformed specs", () => {
@@ -160,16 +160,16 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 		}
 	});
 
-	test("HERD_MODEL_* env vars and /herd model steward|qa|devops work cleanly across all 3 roles", () => {
+	test("HERD_MODEL_* env vars and /herd model scout|qa|devops work cleanly across all 3 roles", () => {
 		const envAll = parseFeatureEnv({
-			HERD_MODEL_STEWARD: "smol:medium",
+			HERD_MODEL_SCOUT: "smol:medium",
 			HERD_MODEL_QA: "smol:low",
 			HERD_MODEL_DEVOPS: "openai/gpt-5-mini:high",
 		});
 		expect(envAll.ok).toBe(true);
 		expect(envAll.values).toEqual({
 			chinese: "on",
-			stewardModel: "smol:medium",
+			scoutModel: "smol:medium",
 			qaModel: "smol:low",
 			devopsModel: "openai/gpt-5-mini:high",
 		});
@@ -182,42 +182,43 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 			HERD_MODEL_QA: "openai/gpt-5-mini",
 		});
 		expect(envLegacy.ok).toBe(true);
-		expect(envLegacy.values.stewardModel).toBe("inherit:low");
+		expect(envLegacy.values.scoutModel).toBe("inherit");
 		expect(envLegacy.values.qaModel).toBe("openai/gpt-5-mini");
 		expect(envLegacy.values.devopsModel).toBe("inherit:medium");
 
-		expect(parseFeatureEnv({ HERD_MODEL_STEWARD: "smol:bogus" }).ok).toBe(false);
+		expect(parseFeatureEnv({ HERD_MODEL_SCOUT: "smol:bogus" }).ok).toBe(false);
 
 		// Persistence compatibility with legacy qa-model key
 		expect(mergeFeatures({ chinese: "off", "qa-model": "smol:low" }, {})).toEqual({
 			chinese: "off",
-			stewardModel: "inherit",
+			scoutModel: "inherit",
 			qaModel: "smol:low",
 			devopsModel: "inherit",
 		});
 
 		// /herd list & /herd model list
 		expect(parseHerdCommand("", defaultFeatures()).message).toBe(
-			"chinese=on model.steward=inherit model.qa=inherit model.devops=inherit",
+			"chinese=on model.scout=inherit model.qa=inherit model.devops=inherit",
 		);
 		expect(parseHerdCommand("model", defaultFeatures()).message).toBe(
-			"model.steward=inherit model.qa=inherit model.devops=inherit",
+			"model.scout=inherit model.qa=inherit model.devops=inherit",
 		);
 
 		// Table-driven /herd model <role> show & set
 		for (const role of ROLES) {
 			const spec = ROLE_SPECS[role];
-			const shown = parseHerdCommand(`model ${role}`, defaultFeatures());
+			const name = spec.cliName.slice("model.".length);
+			const shown = parseHerdCommand(`model ${name}`, defaultFeatures());
 			expect(shown.kind).toBe("show");
 			expect(shown.feature).toBe(spec.feature);
-			expect(shown.role).toBe(role);
+			expect(shown.role).toBe(name);
 			expect(shown.message).toContain(`${spec.cliName}=inherit`);
 
-			const set = parseHerdCommand(`model ${role} smol:low 附带消息`, defaultFeatures());
+			const set = parseHerdCommand(`model ${name} smol:low 附带消息`, defaultFeatures());
 			expect(set).toEqual({
 				kind: "set",
 				feature: spec.feature,
-				role,
+				role: name,
 				previous: "inherit",
 				state: "smol:low",
 				text: "附带消息",
@@ -227,22 +228,24 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 
 		// Refusals: unknown role, bad spec, retired qa-model
 		expect(parseHerdCommand("model unknown smol", defaultFeatures()).code).toBe("UNKNOWN_MODEL_ROLE");
-		expect(parseHerdCommand("model steward smol:turbo", defaultFeatures()).code).toBe("INVALID_FEATURE_STATE");
+		expect(parseHerdCommand("model steward smol", defaultFeatures()).code).toBe("UNKNOWN_MODEL_ROLE");
+		expect(parseFeatureEnv({ HERD_MODEL_STEWARD: "smol" }).values.scoutModel).toBe("inherit");
+		expect(parseHerdCommand("model scout smol:turbo", defaultFeatures()).code).toBe("INVALID_FEATURE_STATE");
 		expect(parseHerdCommand("qa-model smol", defaultFeatures()).code).toBe("UNKNOWN_FEATURE");
 	});
 
-	test("StewardStation ignores LLM model/thinking args and routes all 3 roles strictly from user config", () => {
+	test("todo ignores LLM model/thinking args and uses the user configuration", () => {
 		const station = new StewardStation({
 			host: makeFakeHost(),
 			env: {
-				HERD_MODEL_STEWARD: "smol:minimal",
+				HERD_MODEL_SCOUT: "smol:minimal",
 				HERD_MODEL_QA: "smol:low",
 				HERD_MODEL_DEVOPS: "openai/gpt-5-mini:medium",
 			},
 		});
 
 		const cases = [
-			{ role: "steward", name: "recon", expectedScope: "steward-recon", expectedModel: "smol:minimal", expectedThinking: "minimal", banner: "You are Steward" },
+
 			{ role: "qa", name: "tests", expectedScope: "qa-tests", expectedModel: "smol:low", expectedThinking: "low", banner: "You are QA" },
 			{ role: "devops", name: "impl", expectedScope: "devops-impl", expectedModel: "openai/gpt-5-mini:medium", expectedThinking: "medium", banner: "You are DevOps" },
 		];
@@ -336,8 +339,8 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 
 		// Guides explicitly distinguish sync steward (full reference text for upcoming edits)
 		// vs async steward (distilled conclusions only, no transcript merged)
-		expect(stewardReceiptGuide("INVESTIGATE", { async: false })).toContain("shared transcript prefix for upcoming edits");
-		expect(stewardReceiptGuide("INVESTIGATE", { async: true })).toContain("only wants your distilled conclusions");
+		expect(stewardReceiptGuide("INVESTIGATE", { async: false })).toContain("break.exec");
+		expect(stewardReceiptGuide("INVESTIGATE", { async: true })).toContain("break.exec");
 
 		// Invalid role is rejected in both sync and async
 		const station = new StewardStation({ host: makeFakeHost() });
@@ -384,7 +387,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(missingSel.fallback).toBe(true);
 	});
 
-	test("out-of-scope always follows main model; sync steward/qa/devops switch to configured role model and restore main model on break/abort", async () => {
+	test("out-of-scope always follows main model; sync qa/devops switch to configured role model and restore main model on break/abort", async () => {
 		const opus = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
 		const mini = { provider: "openai", id: "gpt-5-mini", api: "openai-completions" };
 		const ownerSession = new FakeOwnerSession(opus, [mini], "high");
@@ -422,27 +425,17 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			ui: { notify: () => {} },
 		};
 
-		// 1. Configure /herd model steward smol:low while OUT OF SCOPE -> main model MUST NOT change!
-		expect(herdCmd.handler("model steward smol:low", ctx).ok).toBe(true);
+		// 1. Configure /herd model scout smol:low while OUT OF SCOPE -> main model MUST NOT change!
+		expect(herdCmd.handler("model scout smol:low", ctx).ok).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 2. Enter sync steward -> switches to steward model (mini/low)
-		const enterSteward = await todoTool.execute(
-			"c1",
-			{ mode: "sync", role: "steward", task: "read exact target regions" },
-			undefined,
-			undefined,
-			ctx,
+		// The retired role cannot switch the lead model.
+		const retired = await todoTool.execute(
+			"c1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx,
 		);
-		expect(enterSteward.isError).toBeUndefined();
-		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
-
-		// 3. Break back to out-of-scope dispatch -> restores main model (opus/high), NOT steward model!
-		const exitSteward = await breakTool.execute("c2", { report: "anchors ready" }, undefined, undefined, ctx);
-		expect(exitSteward.isError).toBeUndefined();
+		expect(retired.isError).toBe(true);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
@@ -477,76 +470,76 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 7. Chained atomic break({ report, next }) switches models role-to-role while preserving
+		// 7. Chained atomic break.exec(todo) switches models role-to-role while preserving
 		//    the original Steward baseline (opus/high), and restores main model when ready reports
 		//    cause `next` to fall back to outer dispatch without error!
-		expect(herdCmd.handler("model steward smol:low", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model scout smol:low", ctx).ok).toBe(true);
 		expect(herdCmd.handler("model devops smol:minimal", ctx).ok).toBe(true);
 		expect(herdCmd.handler("model qa inherit", ctx).ok).toBe(true);
 
-		// Enter sync steward (mini/low) -> atomic break.next to devops (mini/minimal) -> atomic break.next to qa (inherit -> opus/high)
-		await todoTool.execute("n1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
+		// Enter sync DevOps (mini/minimal) -> atomic break.exec to devops (mini/minimal) -> atomic break.exec to qa (inherit -> opus/high)
+		await todoTool.execute("n1", { mode: "sync", role: "devops", task: "recon" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
+		expect(ownerSession.thinkingLevel).toBe("minimal");
 
 		const jumpDev = await breakTool.execute(
 			"n2",
-			{ report: "recon done", next: { role: "devops", task: "implement" } },
+			{ report: "recon done", exec: { tool: "todo", args: { mode: "sync", role: "devops", task: "implement" } } },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(jumpDev.isError).toBeUndefined();
-		expect(jumpDev.details.result.transitioned).toBe(true);
+		expect(jumpDev.details.exec.result.sameSession).toBe(true);
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("minimal");
 		expect(engine.station(ctx).stewardMode()).toBe("develop");
 
 		const jumpQa = await breakTool.execute(
 			"n3",
-			{ report: "impl done", next: { role: "qa", task: "verify" } },
+			{ report: "impl done", exec: { tool: "todo", args: { mode: "sync", role: "qa", task: "verify" } } },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(jumpQa.isError).toBeUndefined();
-		expect(jumpQa.details.result.transitioned).toBe(true);
+		expect(jumpQa.details.exec.result.sameSession).toBe(true);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 		expect(engine.station(ctx).stewardMode()).toBe("verify");
 
-		// Switch back to steward (mini/low), inject a ready async report, then call break({ next: devops }):
+		// Switch back to DevOps (mini/minimal), inject a ready async report, then call break({ next: devops }):
 		// must skip `next` without error, exit to outer dispatch, inject report, AND restore opus/high!
-		const jumpSteward = await breakTool.execute(
+		const jumpDevAgain = await breakTool.execute(
 			"n4",
-			{ report: "qa done", next: { role: "steward", task: "recheck" } },
+			{ report: "qa done", exec: { tool: "todo", args: { mode: "sync", role: "devops", task: "recheck" } } },
 			undefined,
 			undefined,
 			ctx,
 		);
-		expect(jumpSteward.isError).toBeUndefined();
+		expect(jumpDevAgain.isError).toBeUndefined();
 		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
+		expect(ownerSession.thinkingLevel).toBe("minimal");
 
-		// Exit briefly to register a running async worker, re-enter sync steward, then settle it.
+		// Exit briefly to register a running async worker, re-enter sync DevOps, then settle it.
 		await breakTool.execute("n5", { report: "pause" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(opus);
 		const asyncReg = await todoTool.execute("n6", { mode: "async", role: "qa", name: "bg", task: "bg check" }, undefined, undefined, ctx);
 		const bgScope = asyncReg.details.result.scope;
-		await todoTool.execute("n7", { mode: "sync", role: "steward", task: "recon 2" }, undefined, undefined, ctx);
+		await todoTool.execute("n7", { mode: "sync", role: "devops", task: "recon 2" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
+		expect(ownerSession.thinkingLevel).toBe("minimal");
 		engine.station(ctx).settleQaResult(bgScope, { report: "BG_REPORT_READY", failed: false });
 
 		const skipped = await breakTool.execute(
 			"n8",
-			{ report: "recon 2 done", next: { role: "devops", task: "should skip" } },
+			{ report: "recon 2 done", exec: { tool: "todo", args: { mode: "sync", role: "devops", task: "should skip" } } },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(skipped.isError).toBeUndefined();
-		expect(skipped.details.result.nextSkipped).toBe(true);
+		expect(skipped.details.exec.result.ready).toBe(true);
 		expect(skipped.content.some((b) => b.text.includes("BG_REPORT_READY"))).toBe(true);
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
@@ -625,7 +618,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const gates = new Map();
 		const observedSpecs = [];
 		const engine = createEngine({
-			host: makeFakeHost(),
+			host: { ...makeFakeHost(), search: async () => ({ accepted: false, output: "No evidence yet." }) },
 			env,
 			wakeCoalesceMs,
 			tickets: {
@@ -670,12 +663,12 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const { engine, steered, gates, observedSpecs } = createControlledEngine(120);
 		const ctx = { sessionManager: { id: "wake-1" }, agent: { id: "Main" } };
 		const station = engine.station(ctx);
-		expect(station.onHerdCommand("model steward smol:minimal").ok).toBe(true);
+		expect(station.onHerdCommand("model scout smol:minimal").ok).toBe(true);
 		expect(station.onHerdCommand("model qa smol:low").ok).toBe(true);
 		expect(station.onHerdCommand("model devops openai/gpt-5-mini:medium").ok).toBe(true);
 
 		const todoTool = engine.tools.find((t) => t.name === "todo");
-		const r0 = await todoTool.execute("t0", { mode: "async", role: "steward", name: "recon", task: "conclusions only" }, undefined, undefined, ctx);
+		const r0 = await engine.tools.find((t) => t.name === "rg_select").execute("t0", { mode: "async", name: "recon", intent: "conclusions only" }, undefined, undefined, ctx);
 		const r1 = await todoTool.execute("t1", { mode: "async", role: "qa", name: "a", task: "task a" }, undefined, undefined, ctx);
 		const r2 = await todoTool.execute("t2", { mode: "async", role: "devops", name: "b", task: "task b" }, undefined, undefined, ctx);
 		const [s0, s1, s2] = [r0, r1, r2].map((r) => r.details.result.scope);
@@ -726,7 +719,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const ctx = { sessionManager: { id: "wake-2" }, agent: { id: "Main" } };
 		const todoTool = engine.tools.find((t) => t.name === "todo");
 
-		const r1 = await todoTool.execute("t1", { mode: "async", role: "steward", name: "fast", task: "fast" }, undefined, undefined, ctx);
+		const r1 = await engine.tools.find((t) => t.name === "rg_select").execute("t1", { mode: "async", name: "fast", intent: "fast" }, undefined, undefined, ctx);
 		const r2 = await todoTool.execute("t2", { mode: "async", role: "devops", name: "slow", task: "slow" }, undefined, undefined, ctx);
 		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
 
@@ -742,7 +735,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
 		const abortTodo = abortHarness.engine.tools.find((t) => t.name === "todo");
 		const a1 = await abortTodo.execute("a1", { mode: "async", role: "qa", name: "x", task: "x" }, undefined, undefined, abortCtx);
-		const a2 = await abortTodo.execute("a2", { mode: "async", role: "steward", name: "y", task: "y" }, undefined, undefined, abortCtx);
+		const a2 = await abortHarness.engine.tools.find((t) => t.name === "rg_select").execute("a2", { mode: "async", name: "y", intent: "y" }, undefined, undefined, abortCtx);
 		abortHarness.engine.station(abortCtx).onSessionStop(abortCtx, { officialGoalActive: false });
 
 		const finishX = await waitForGate(abortHarness.gates, a1.details.result.scope);

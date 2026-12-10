@@ -1,6 +1,6 @@
 // /herd feature switches:
 // - `chinese`: on | off (default on)
-// - `model <role> <spec>`: role in {steward, qa, devops}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
+// - `model <role> <spec>`: role in {scout, qa, devops}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
 
 import { FEATURE_TO_ROLE, ROLE_SPECS, ROLES } from "./roles.mjs";
 
@@ -15,7 +15,11 @@ const VALID_THINKING_LEVELS = new Set([
 	"auto",
 ]);
 
-export const MODEL_ROLES = ROLES;
+const MODEL_FEATURES_BY_NAME = new Map(ROLES.map((role) => {
+	const { cliName, feature } = ROLE_SPECS[role];
+	return [cliName.slice("model.".length), feature];
+}));
+export const MODEL_ROLES = Object.freeze([...MODEL_FEATURES_BY_NAME.keys()]);
 
 const MODEL_STATES = Object.freeze(["inherit", "smol", "<provider/model>[:thinking]"]);
 
@@ -313,14 +317,14 @@ export function parseHerdCommand(args = "", current = {}) {
 			return {
 				kind: "list",
 				message: MODEL_ROLES.map((role) => {
-					const feature = ROLE_SPECS[role].feature;
+					const feature = MODEL_FEATURES_BY_NAME.get(role);
 					return `${FEATURES[feature].cliName}=${values[feature]}`;
 				}).join(" "),
 			};
 		}
 		const rawRole = words[1];
 		const role = rawRole.trim().toLowerCase();
-		const feature = modelFeatureForRole(role);
+		const feature = MODEL_FEATURES_BY_NAME.get(role);
 		if (!feature) {
 			return {
 				kind: "refuse",
