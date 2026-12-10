@@ -1,8 +1,9 @@
 import { errorResult, textResult } from "../results.mjs";
+import { hasSelectContract, selectEconomics, selectIntent, selectPredicate } from "../domain/select-guidance.mjs";
 
 const field = (description) => ({ type: "string", minLength: 1, description });
 const searchFields = {
-	intent: field("What the evidence must establish if the direct search is insufficient."),
+	intent: field(selectIntent),
 	rg: {
 		type: "object", additionalProperties: false, required: ["pattern"],
 		properties: {
@@ -14,7 +15,7 @@ const searchFields = {
 		},
 	},
 	sql: field("One read-only SQLite SELECT over evidence(path,start_line,end_line,body) and coverage(complete). Return those four evidence columns. Use SQL LIMIT to bound returned blocks."),
-	accept: field("SQLite boolean expression over result (the selected rows) and coverage(complete). True returns the rows directly, even when empty; false or NULL follows intent. Ask what evidence would let you take the next step. If you know what would settle the question, test for that evidence and make the judgment yourself. Bring in Scout to find where to look or connect clues, not simply to read evidence you already know how to find. If you set accept to 0, cite in intent the evidence that justifies delegating regardless of what this search returns."),
+	accept: field("SQLite boolean expression over result (the selected rows) and coverage(complete). " + selectPredicate),
 	body: { type: "string", enum: ["line", "block", "file"], description: "Verbatim source per evidence row: matching line, complete enclosing declaration (default), or whole file." },
 };
 
@@ -24,7 +25,7 @@ export const tailSearchParameters = {
 };
 
 export const rgSelectSpec = {
-	description: "Find the exact code you need in one call. Start here instead of chaining grep and read: choose matching lines, enclosing declarations, or whole files. When accept says the selected evidence is enough, local ripgrep and SQLite return it directly. There is no extra model call; the returned text costs only what it adds to your context. If accept is false or NULL, a read-only Scout follows intent to fill the gap.",
+	description: "Get the exact code you need in one call. Start here instead of chaining grep and read: local ripgrep and SQLite return matching lines, enclosing declarations, or whole files. " + selectEconomics + " Set intent and accept to make that choice explicit.",
 	parameters: {
 		...tailSearchParameters,
 		properties: {
@@ -36,7 +37,8 @@ export const rgSelectSpec = {
 };
 
 export async function rgSelectTicket(station, args, { ctx, signal, launchScout, tail = false } = {}) {
-	if (station?.capturedShell?.()) return errorResult("READ_ONLY", "This Scout analyzes captured shell output only. Use bash_select with sql.");
+	if (station?.capturedShell?.()) return errorResult("READ_ONLY", "This Scout analyzes captured shell output only. Use bash_select with intent, accept, and a focused sql query.");
+	if (!hasSelectContract(args ?? {})) return errorResult("INVALID_RG_SELECT", "intent and accept are required.");
 	const search = station?.host?.search;
 	if (typeof search !== "function") return errorResult("SEARCH_UNAVAILABLE", "Code search is unavailable in this host.");
 	try {

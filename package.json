@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "3.0.2",
+  "version": "4.0.0",
   "description": "Herdchestra: flat Steward and lazy-prefix asynchronous work scopes for OMP",
   "type": "module",
   "private": true,

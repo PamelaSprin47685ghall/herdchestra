@@ -261,7 +261,7 @@ describe("Slice 1 — js PTC clean-break contracts", () => {
 		const res = await jsTool.execute(
 			"js-to",
 			{
-				code: "await api.read({ path: 'a.ts' }); await api.bash_select({ command: 'sleep 99' });",
+				code: "await api.read({ path: 'a.ts' }); await api.bash_select({ command: 'sleep 99', accept: '1', intent: 'Need the native completion receipt.' });",
 				timeout_ms: 40,
 			},
 			undefined,

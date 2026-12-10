@@ -14,7 +14,7 @@ const nativeFixture = process.env.LITE2_FIXTURE_CASE === "native";
 const script = goalFixture
 	? [["goal", { op: "complete" }]]
 	: nativeFixture
-		? [["bash_select", { command: "ls" }]]
+		? [["bash_select", { command: "ls", intent: "Inspect the directory listing directly.", accept: "1" }]]
 		: asyncFixture
 			? [
 					["todo", { mode: "async", role: "qa", name: "alpha", task: "Produce worker report ALPHA." }],
@@ -24,7 +24,7 @@ const script = goalFixture
 			: [
 					["todo", { mode: "sync", role: "qa", task: "Opt in to the Lead test." }],
 					["break", {}],
-					["bash_select", { command: "printf 'fixture allowed bash'" }],
+					["bash_select", { command: "printf 'fixture allowed bash'", intent: "Read the raw fixture output.", accept: "1" }],
 					["read", { path: "AGENTS.md", limit: 6 }],
 					["rg_select", {
 						intent: "Find the fixture heading",
@@ -95,7 +95,7 @@ export default function activate(pi) {
 			const artifact = (id) => join(artifactDir ?? "/tmp", `qa-${id}.mjs`);
 			const integrationSteps = [
 				["todo", { mode: "sync", role: "devops", task: "Integrate the actual QA tests." }],
-				["bash_select", { command: `node "${artifact("ALPHA")}" && node "${artifact("BETA")}"` }],
+				["bash_select", { command: `node "${artifact("ALPHA")}" && node "${artifact("BETA")}"`, intent: "Use native output and exit status to verify both artifacts.", accept: "1" }],
 				["break", {}],
 			];
 

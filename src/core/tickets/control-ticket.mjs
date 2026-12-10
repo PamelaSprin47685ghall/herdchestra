@@ -27,7 +27,7 @@ export const stewardControlSpecs = Object.freeze({
 		}),
 	}),
 	break: Object.freeze({
-		description: 'End the scope and deliver the report. Optionally exec one tool after leaving; normal permissions and dispatch rules apply. Examples: Scout attaches source with exec {tool:"rg_select",args:{...}}; DevOps attaches a test with exec {tool:"bash_select",args:{command:"bun test"}}; Lead starts another scope with exec {tool:"todo",args:{mode:"sync",role:"devops",task:"Integrate and verify"}}.',
+		description: 'End the scope and deliver the report. Optionally exec one tool after leaving; normal permissions and dispatch rules apply. Examples: Scout attaches source with exec {tool:"rg_select",args:{...}}; DevOps attaches a test with exec {tool:"bash_select",args:{command:"bun test",intent:"Check integration tests; the exit code and runner output establish the outcome.",accept:"1"}}; Lead starts another scope with exec {tool:"todo",args:{mode:"sync",role:"devops",task:"Integrate and verify"}}.',
 		parameters: Object.freeze({
 			type: "object", additionalProperties: false,
 			properties: Object.freeze({

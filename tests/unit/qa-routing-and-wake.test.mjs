@@ -668,7 +668,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(station.onHerdCommand("model devops openai/gpt-5-mini:medium").ok).toBe(true);
 
 		const todoTool = engine.tools.find((t) => t.name === "todo");
-		const r0 = await engine.tools.find((t) => t.name === "rg_select").execute("t0", { mode: "async", name: "recon", intent: "conclusions only" }, undefined, undefined, ctx);
+		const r0 = await engine.tools.find((t) => t.name === "rg_select").execute("t0", { mode: "async", name: "recon", intent: "conclusions only", accept: "0", rg: { pattern: "fixture" }, sql: "SELECT * FROM evidence" }, undefined, undefined, ctx);
 		const r1 = await todoTool.execute("t1", { mode: "async", role: "qa", name: "a", task: "task a" }, undefined, undefined, ctx);
 		const r2 = await todoTool.execute("t2", { mode: "async", role: "devops", name: "b", task: "task b" }, undefined, undefined, ctx);
 		const [s0, s1, s2] = [r0, r1, r2].map((r) => r.details.result.scope);
@@ -719,7 +719,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const ctx = { sessionManager: { id: "wake-2" }, agent: { id: "Main" } };
 		const todoTool = engine.tools.find((t) => t.name === "todo");
 
-		const r1 = await engine.tools.find((t) => t.name === "rg_select").execute("t1", { mode: "async", name: "fast", intent: "fast" }, undefined, undefined, ctx);
+		const r1 = await engine.tools.find((t) => t.name === "rg_select").execute("t1", { mode: "async", name: "fast", intent: "fast", accept: "0", rg: { pattern: "fixture" }, sql: "SELECT * FROM evidence" }, undefined, undefined, ctx);
 		const r2 = await todoTool.execute("t2", { mode: "async", role: "devops", name: "slow", task: "slow" }, undefined, undefined, ctx);
 		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
 
@@ -735,7 +735,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
 		const abortTodo = abortHarness.engine.tools.find((t) => t.name === "todo");
 		const a1 = await abortTodo.execute("a1", { mode: "async", role: "qa", name: "x", task: "x" }, undefined, undefined, abortCtx);
-		const a2 = await abortHarness.engine.tools.find((t) => t.name === "rg_select").execute("a2", { mode: "async", name: "y", intent: "y" }, undefined, undefined, abortCtx);
+		const a2 = await abortHarness.engine.tools.find((t) => t.name === "rg_select").execute("a2", { mode: "async", name: "y", intent: "y", accept: "0", rg: { pattern: "fixture" }, sql: "SELECT * FROM evidence" }, undefined, undefined, abortCtx);
 		abortHarness.engine.station(abortCtx).onSessionStop(abortCtx, { officialGoalActive: false });
 
 		const finishX = await waitForGate(abortHarness.gates, a1.details.result.scope);

@@ -38,10 +38,10 @@ class Handler(BaseHTTPRequestHandler):
             if bash_smoke:
                 if child:
                     call = ("break", {"report": "SCOUT-LOG-REPORT", "exec": {
-                        "tool": "bash_select", "args": {"sql": "SELECT * FROM lines WHERE text = 'needle'"}}})
+                        "tool": "bash_select", "args": {"sql": "SELECT * FROM lines WHERE text = 'needle'", "intent": "Return the exact needle line.", "accept": "EXISTS (SELECT 1 FROM result)"}}})
                     prose = "SCOUT-LOG-PROSE"
                 elif "SCOUT-LOG-PROSE" in action and "2: needle" in action:
-                    call = ("bash_select", {"command": "sleep 2; printf y >> executions"})
+                    call = ("bash_select", {"command": "sleep 2; printf y >> executions", "intent": "Verify the native job receipt; it is the only evidence needed.", "accept": "1"})
                 elif "background" in action.lower():
                     finished.set()
                 elif not action:
