@@ -3,6 +3,8 @@
 
 import { normalizeRole } from "./roles.mjs";
 
+export const scoutReportGuide = "Lead with the answer. Report only findings that change the caller's next step and uncertainties that could change the conclusion. Attach only the shortest exact excerpts needed to support the answer. Leave out the search narrative, duplicate evidence, and bulk output.";
+
 const RECEIPT_GUIDES = Object.freeze({
 	STEWARD: Object.freeze({
 		sync: [
@@ -13,7 +15,7 @@ const RECEIPT_GUIDES = Object.freeze({
 		].join("\n"),
 	}),
 	INVESTIGATE: Object.freeze({
-		sync: "Scout: Follow the question through the code without editing. Use rg_select to test another query; use break.exec with rg_select to attach the exact source the caller needs. Return findings and gaps rather than copying source by hand.",
+		sync: "Scout: Follow the question through the code without editing. Use rg_select to test another query; use break.exec with rg_select only to attach decisive source excerpts. Lead with the answer and flag consequential gaps.",
 	}),
 	DEVOPS: Object.freeze({
 		sync: "Hold the critical path here in the EXACT SAME session and transcript prefix as the Lead's investigation: every earlier rg_select evidence and tool result above is already live in your context (this todo is an in-place mode switch, not a fresh subagent—never re-read unchanged files on turn 1 or repeat a bare read already in context; edit directly against the lines above, and call read only with specific omitted line ranges path:start-end or :raw if an earlier bare read folded a target body, or after a file changed). Execute GREEN or integrate using host-approved tools while async reports wait outside until break. DevOps is for decisive execution, not deferred reconnaissance—do not absorb discovery and test authoring into a solo DevOps pass. If the architecture, shared contracts, or separable QA work are unsettled, call break so Lead can finish reconnoitering and fan out QA first. On a GREEN pass, edit only your assigned files (never files owned by running async workers) and call break as soon as implementation is ready—do not wait or poll inside a sync scope. On an integration pass, run the authored tests and necessary regressions, fix mismatches until green, and call break with verification evidence and any outstanding work.",
@@ -30,7 +32,7 @@ const COMPACT_GUIDES = Object.freeze({
 		sync: "Lead: Collect ready reports. Investigate with rg_select, dispatch async QA before sync DevOps, then integrate and verify before closing.",
 	}),
 	INVESTIGATE: Object.freeze({
-		sync: "Scout: Follow the intent, report findings and gaps, and attach source with break.exec with rg_select.",
+		sync: "Scout: Answer the intent directly. If needed, attach only decisive evidence with break.exec (rg_select).",
 	}),
 	DEVOPS: Object.freeze({
 		sync: "DEVOPS (same session): reuse prior rg_select evidence already in context (no duplicate bare reads; read only omitted ranges); edit assigned files and break when done.",
@@ -46,7 +48,7 @@ const BIRTH_RECEIPT_LINES = Object.freeze({
 	steward: Object.freeze({
 		stance: "You are Scout. Investigate the intent in a separate read-only session.",
 		prefix: "The caller receives your prose and attached source, not your investigation transcript.",
-		exit: "Use break to report what you found and what remains uncertain. Attach exact source with break.exec with rg_select, which executes after this session ends. Do not copy source into the report by hand.",
+		exit: scoutReportGuide + " Use break to finish. If exact source is needed, use break.exec with rg_select after this session ends rather than pasting source into the report.",
 	}),
 	devops: Object.freeze({
 		stance: "You are DevOps, an asynchronous implementation worker on an independent branch: implement your assigned slice cleanly (DRY, KISS, exact contract compliance) in only your assigned disjoint file(s)—do not delegate or edit files owned by other scopes.",

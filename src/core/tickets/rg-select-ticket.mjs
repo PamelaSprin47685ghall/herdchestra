@@ -14,7 +14,7 @@ const searchFields = {
 		},
 	},
 	sql: field("One read-only SQLite SELECT over evidence(path,start_line,end_line,body) and coverage(complete). Return those four evidence columns. Use SQL LIMIT to bound returned blocks."),
-	accept: field("SQLite boolean expression over result (the rows actually selected) and coverage(complete). True returns result directly, even when empty. False or NULL follows intent."),
+	accept: field("SQLite boolean expression over result (the selected rows) and coverage(complete). True returns the rows directly, even when empty; false or NULL follows intent. Ask what evidence would let you take the next step. If you know what would settle the question, test for that evidence and make the judgment yourself. Bring in Scout to find where to look or connect clues, not simply to read evidence you already know how to find. If you set accept to 0, cite in intent the evidence that justifies delegating regardless of what this search returns."),
 	body: { type: "string", enum: ["line", "block", "file"], description: "Verbatim source per evidence row: matching line, complete enclosing declaration (default), or whole file." },
 };
 
