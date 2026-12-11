@@ -501,6 +501,13 @@ html.dark .shiki span {
     color: var(--content-violet);
   }
 
+  /* Code blocks live inside flat Android sections (no outer card padding):
+     keep the block surface inset from section edges so text never touches them.
+     Unlayered + at file end so @incremark/theme pre styles cannot override margins. */
+  .incremark pre {
+    margin-inline: 0.75rem;
+  }
+
   .katex {
     font-size: 1.02em;
     line-height: 1.35;
@@ -748,49 +755,45 @@ html.dark .shiki span {
     --tool-accent: var(--tool-generic);
     position: relative;
     overflow: hidden;
-    border-radius: var(--radius-xl, 0.75rem);
-    border: 1px solid var(--tool-rule);
-    background: color-mix(in oklab, var(--bot-green-bg) 34%, var(--card));
-    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+    border: 0;
+    border-top: 1px solid var(--tool-rule);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    transition: background-color 160ms ease;
   }
 
   .tool-card::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: 3px;
-    background: var(--tool-accent);
-    opacity: 0.92;
-    pointer-events: none;
+    content: none;
   }
 
   .tool-card:hover {
-    border-color: color-mix(in oklab, var(--tool-accent) 44%, var(--tool-rule));
+    background: color-mix(in oklab, var(--muted) 42%, transparent);
   }
   .tool-card[data-state="ok"] {
-    border-color: color-mix(in oklab, var(--bot-green-border) 70%, var(--tool-rule));
+    border-color: var(--tool-rule);
+    background: transparent;
   }
   .tool-card[data-state="ok"][data-bot-tone="yellow"] {
-    background: color-mix(in oklab, var(--bot-yellow-bg) 42%, var(--card));
-    border-color: color-mix(in oklab, var(--bot-yellow-border) 72%, var(--tool-rule));
+    background: transparent;
+    border-color: var(--tool-rule);
   }
   .tool-card[data-state="running"] {
-    border-color: var(--bot-green-border);
-    background: color-mix(in oklab, var(--bot-green-bg) 70%, var(--card));
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--bot-green-dot) 18%, transparent);
+    border-color: var(--tool-rule);
+    background: color-mix(in oklab, var(--bot-green-bg) 46%, transparent);
+    box-shadow: none;
   }
   .tool-card[data-state="running"][data-bot-tone="orange"] {
-    border-color: var(--bot-orange-border);
-    background: color-mix(in oklab, var(--bot-orange-bg) 78%, var(--card));
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--bot-orange-dot) 22%, transparent);
+    border-color: var(--tool-rule);
+    background: color-mix(in oklab, var(--bot-orange-bg) 72%, transparent);
+    box-shadow: none;
   }
   .tool-card[data-state="running"][data-bot-tone="orange"]::before {
     background: var(--bot-orange-dot);
   }
   .tool-card[data-state="error"] {
-    border-color: var(--bot-red-border);
-    background: color-mix(in oklab, var(--bot-red-bg) 82%, var(--card));
+    border-color: var(--tool-rule);
+    background: color-mix(in oklab, var(--bot-red-bg) 66%, transparent);
   }
   .tool-card[data-state="error"]::before {
     background: var(--bot-red-dot);
@@ -809,23 +812,23 @@ html.dark .shiki span {
   .tool-card[data-kind="eval"] { --tool-accent: var(--tool-js); }
 
   .tool-js-glow {
-    background-image: linear-gradient(110deg, color-mix(in oklab, var(--tool-js) 15%, transparent), transparent 72%);
-    box-shadow: inset 0 1px 0 color-mix(in oklab, var(--tool-js) 24%, transparent);
+    box-shadow: inset 2px 0 0 var(--tool-js);
   }
 
   .tool-workflow-glow {
-    background-image: linear-gradient(110deg, color-mix(in oklab, var(--tool-workflow) 12%, transparent), transparent 72%);
+    box-shadow: inset 2px 0 0 var(--tool-workflow);
   }
 
   .tool-call {
-    border: 1px solid var(--tool-rule);
-    border-radius: 0.5rem;
-    background: color-mix(in oklab, var(--card) 82%, var(--tool-js) 3%);
-    transition: border-color 150ms ease, background-color 150ms ease;
+    border: 0;
+    border-top: 1px solid var(--tool-rule);
+    border-radius: 0;
+    background: transparent;
+    transition: background-color 150ms ease;
   }
   .tool-call:hover,
   .tool-call[open] {
-    border-color: color-mix(in oklab, var(--tool-js) 35%, var(--tool-rule));
+    background: color-mix(in oklab, var(--muted) 38%, transparent);
   }
   .tool-call summary:focus-visible {
     outline: 2px solid var(--tool-js);
@@ -890,4 +893,7 @@ html.dark .shiki span {
 }
 .incremark tbody tr:nth-child(even) {
   background: color-mix(in oklab, var(--content-cyan-soft) 55%, transparent);
+}
+.incremark pre {
+  margin-inline: 0.75rem;
 }

@@ -31,6 +31,27 @@ export interface PageLayout {
 	panes: 1 | 2 | 3;
 }
 
+/**
+ * Which of the two lower panes owns the expanded slot in a 3-pane page.
+ * `null` when the page is not 3-pane. `steps` = 用户提问 + 正在工作(展开) +
+ * 最终输出(合拢); `body` = 用户提问 + 正在工作(合拢) + 最终输出(展开, 默认).
+ * `stepsOpen` is the effective steps-open state (manual choice or run-derived).
+ */
+export type ThreePaneFocus = "steps" | "body" | null;
+
+export function computeThreePaneFocus({
+	hasSteps,
+	hasBody,
+	stepsOpen,
+}: {
+	hasSteps: boolean;
+	hasBody: boolean;
+	stepsOpen: boolean;
+}): ThreePaneFocus {
+	if (!hasSteps || !hasBody) return null;
+	return stepsOpen ? "steps" : "body";
+}
+
 function textPreviewOf(group: TurnGroup | null): string {
 	if (!group) return "";
 	if (group.kind === "user") {
@@ -133,7 +154,8 @@ export function selectPageTarget(
  * Fixed 1 / 2 / 3-pane vertical allocation inside one non-scrolling page:
  * - 1 栏: 仅用户提问
  * - 2 栏: 用户提问 + 正在工作(展开/合拢)，或无步骤时的 用户提问 + 最终输出
- * - 3 栏: 用户提问 + 正在工作(合拢或手动展开) + 最终输出
+ * - 3 栏(默认): 用户提问 + 正在工作(合拢) + 最终输出(展开)
+ * - 3 栏(手动点开已执行): 用户提问 + 正在工作(展开) + 最终输出(合拢)
  */
 export function computePageLayout({
 	hasSteps,

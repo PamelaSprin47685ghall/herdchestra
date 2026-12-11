@@ -64,11 +64,11 @@ export const TerminalRun = memo(function TerminalRun({
   const output = message.output ?? textBlocks(message, "text");
   const isPython = message.role === "pythonExecution";
   // One shell card for both the tool path and the bare execution path: the same
-  // .tool-card frame, the same ANSI terminal, so a run never looks like a
+  // flat section row, the same ANSI terminal, so a run never looks like a
   // second, poorer cousin of a `bash` tool call.
   return (
     <div className="tool-card" data-kind="bash" data-state={message.isError ? "error" : "ok"}>
-      <div className="p-2 pl-3">
+      <div className="py-1">
         <TerminalView
           output={output}
           command={command}
@@ -101,7 +101,7 @@ export function BoundarySummary({ message }: { message: UiMessage }) {
           </button>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <div className="text-muted-foreground bg-muted/40 mt-2 rounded-lg border px-3 py-2 text-sm">
+          <div className="text-muted-foreground mt-2 border-t border-border/70 px-1 py-2 text-sm">
             {summary || "（无摘要）"}
           </div>
         </CollapsibleContent>
@@ -117,7 +117,7 @@ export function NeutralMessage({ message }: { message: UiMessage }) {
     (message.role === "compactionSummary" ? "compaction" : message.role);
   const body = message.summary || textBlocks(message, "text") || message.text || "";
   return (
-    <div className="bg-muted/30 rounded-lg border border-dashed px-3 py-2 text-sm">
+    <div className="bg-transparent px-1 py-2 text-sm">
       <div className="text-muted-foreground mb-1 flex items-center gap-2 text-xs">
         <FileIcon className="size-3.5" />
         <Badge variant="outline" className="text-[10px]">

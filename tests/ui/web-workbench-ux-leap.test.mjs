@@ -10,6 +10,7 @@ import {
 import {
 	buildTurnPages,
 	computePageLayout,
+	computeThreePaneFocus,
 	resolveActivePageIndex,
 	selectPageTarget,
 } from "../../web/src/lib/turn-pages";
@@ -180,6 +181,51 @@ describe("ProcessingSteps end-state / closed-state contract (正在执行 → �
 				JSON.stringify(row),
 			).toBe(row.want);
 		}
+	});
+
+	test("trailing herdSkill receipt after the final assistant answer must NOT wrap that answer inside ProcessingSteps", () => {
+		const { groups } = buildTurnGroupsResumable(
+			[
+				{ id: "u1", role: "user", attribution: "user", blocks: [{ type: "text", text: "跑一下" }] },
+				{
+					id: "a1",
+					role: "assistant",
+					blocks: [
+						{ type: "thinking", text: "先跑" },
+						{ type: "toolCall", id: "tc-1", name: "bash", args: { command: "ls" }, status: "completed" },
+					],
+				},
+				{
+					id: "tr1",
+					role: "toolResult",
+					toolCallId: "tc-1",
+					toolName: "bash",
+					blocks: [{ type: "text", text: "main.mjs\nREADME.md" }],
+				},
+				{
+					id: "a2",
+					role: "assistant",
+					blocks: [{ type: "text", text: "本地目录包含 main.mjs 和 AGENTS.md。" }],
+				},
+				{
+					id: "receipt-1",
+					role: "user",
+					attribution: "agent",
+					herdSkill: true,
+					blocks: [{ type: "text", text: "mode: DEVOPS // capability receipt" }],
+				},
+			],
+			null,
+		);
+		const proc = groups.find((g) => g.kind === "processing");
+		expect(proc?.kind).toBe("processing");
+		if (proc?.kind !== "processing") return;
+		// Final answer stays in the body pane...
+		expect(proc.body).toBe("本地目录包含 main.mjs 和 AGENTS.md。");
+		// ...and is NOT duplicated as a text step inside 已执行.
+		const stepTexts = proc.steps.filter((s) => s.kind === "text" || s.kind === "thinking").map((s) => s.text);
+		expect(stepTexts).not.toContain("本地目录包含 main.mjs 和 AGENTS.md。");
+		expect(stepTexts).toContain("mode: DEVOPS // capability receipt");
 	});
 
 	test("persisted/snapshot toolCall blocks without status/result pair with toolResult and NEVER stay stuck running", () => {
@@ -619,10 +665,48 @@ describe("Horizontal turn-paged conversation (buildTurnPages, user steer page-br
 		expect(computePageLayout({ hasSteps: true, stepsOpen: false, hasBody: false })).toEqual({ mode: "2-pane-steps-collapsed", panes: 2 });
 		// 2 栏：用户提问 + 最终输出（无步骤）
 		expect(computePageLayout({ hasSteps: false, stepsOpen: false, hasBody: true })).toEqual({ mode: "2-pane-body", panes: 2 });
-		// 3 栏：用户提问 + 正在工作(合拢) + 最终输出
+		// 3 栏默认：用户提问 + 正在工作(合拢) + 最终输出(展开)
 		expect(computePageLayout({ hasSteps: true, stepsOpen: false, hasBody: true })).toEqual({ mode: "3-pane-collapsed", panes: 3 });
-		// 3 栏：用户提问 + 已执行(手动展开) + 最终输出
+		// 3 栏(手动点开正在工作)：用户提问 + 正在工作(展开) + 最终输出(合拢)
 		expect(computePageLayout({ hasSteps: true, stepsOpen: true, hasBody: true })).toEqual({ mode: "3-pane-expanded", panes: 3 });
+		// 仅一栏赢家：手动切换只改变 focus，不改变 pane 数量
+		expect(computeThreePaneFocus({ hasSteps: true, hasBody: true, stepsOpen: false })).toBe("body");
+		expect(computeThreePaneFocus({ hasSteps: true, hasBody: true, stepsOpen: true })).toBe("steps");
+		expect(computeThreePaneFocus({ hasSteps: true, hasBody: false, stepsOpen: true })).toBeNull();
+		expect(computeThreePaneFocus({ hasSteps: false, hasBody: true, stepsOpen: true })).toBeNull();
+	});
+});
+
+describe("ConversationView manual 3-pane switch (source contract)", () => {
+	test("clicking 已执行 expands steps and collapses final output; clicking 最终输出 reverses it", () => {
+		const source = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
+		expect(source).toContain("data-slot=\"turn-page-body\"");
+		expect(source).toContain("data-body-open=");
+		expect(source).toContain("handleBodyOpenChange");
+		expect(source).toContain("handleStepsToggle");
+		expect(source).toContain("open={stepsExpanded}");
+		expect(source).toContain("最终输出");
+	});
+
+	test("ProcessingSteps accepts a controlled open prop so the parent owns the 3-pane focus", () => {
+		const source = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
+		expect(source).toContain("currentOpen");
+		expect(source).toContain("open?: boolean");
+	});
+
+	test("Android flat sections: no card-in-card chrome, dividers and bare rows instead", () => {
+		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
+		expect(css).toContain(".tool-card {");
+		expect(css).toMatch(/\.tool-card\s*\{[^}]*border:\s*0;/s);
+		expect(css).toMatch(/\.tool-card::before\s*\{\s*content:\s*none;/s);
+		const view = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
+		expect(view).toContain('data-slot="turn-page-section-user"');
+		expect(view).toContain('data-slot="turn-page-section-body"');
+		expect(view).not.toContain("rounded-2xl rounded-br-sm border border-brand/20");
+		expect(view).not.toContain("rounded-2xl rounded-bl-sm border");
+		const steps = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
+		expect(steps).toContain('data-slot="processing-steps"');
+		expect(steps).not.toContain("rounded-xl border");
 	});
 });
 

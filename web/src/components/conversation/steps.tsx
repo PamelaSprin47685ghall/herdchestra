@@ -30,7 +30,7 @@ function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolea
 				userTouched.current = true;
 				setOpen(next);
 			}}
-			className="bg-muted/35 rounded-xl border border-dashed px-3 py-2"
+			className="border-t border-border/70 first:border-t-0"
 		>
 			<CollapsibleTrigger asChild>
 				<button
@@ -67,8 +67,9 @@ export function ProcessingSteps({
 	runningTools,
 	turnStreaming = false,
 	tools,
-	openClassName = "flex-1",
+	open,
 	onOpenChange,
+	openClassName = "flex-1",
 	onInspectArtifact,
 	onInspectSubagent,
 }: {
@@ -78,41 +79,56 @@ export function ProcessingSteps({
 	runningTools: number;
 	turnStreaming?: boolean;
 	tools: Record<string, ToolExecution>;
-	openClassName?: string;
+	/** Controlled open state; when omitted the component self-manages from `running`. */
+	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
+	openClassName?: string;
 	onInspectArtifact?: (path: string) => void;
 	onInspectSubagent?: (scopeId: string) => void;
 }) {
 	const running = turnStreaming || hasStreamingStep || runningTools > 0;
-	const [open, setOpenState] = useState(running);
-	const [everOpened, setEverOpened] = useState(open);
+	const [internalOpen, setInternalOpen] = useState(running);
+	const isControlled = open !== undefined;
+	const currentOpen = isControlled ? open : internalOpen;
+	const [everOpened, setEverOpened] = useState(currentOpen);
 	const userOpen = useRef<boolean | null>(null);
 	const wasRunning = useRef(running);
+	const wasControlledOpen = useRef(open);
 
 	useEffect(() => {
-		if (wasRunning.current === running) return;
-		wasRunning.current = running;
-		if (userOpen.current !== null) {
-			setOpenState(userOpen.current);
+		if (open !== undefined && wasControlledOpen.current !== open) {
+			wasControlledOpen.current = open;
+			if (open === true) {
+				userOpen.current = null;
+				setInternalOpen(true);
+			}
 			return;
 		}
-		setOpenState(running);
-	}, [running]);
+		if (wasRunning.current === running) return;
+		wasRunning.current = running;
+		if (isControlled) return;
+		if (userOpen.current !== null) {
+			setInternalOpen(userOpen.current);
+			return;
+		}
+		setInternalOpen(running);
+	}, [running, isControlled, open]);
 
 	useEffect(() => {
-		if (open) setEverOpened(true);
-		onOpenChange?.(open);
-	}, [open, onOpenChange]);
+		if (currentOpen) setEverOpened(true);
+		onOpenChange?.(currentOpen);
+	}, [currentOpen, onOpenChange]);
 
 	const setOpen = useCallback((next: boolean) => {
 		userOpen.current = next;
-		setOpenState(next);
-	}, []);
+		setInternalOpen(next);
+		onOpenChange?.(next);
+	}, [onOpenChange]);
 
 	const windowed = useWindowedScroll({
 		total: totalSteps,
 		running,
-		open,
+		open: currentOpen,
 		page: 30,
 		runningTail: 12,
 		autoFollow: true,
@@ -166,21 +182,21 @@ export function ProcessingSteps({
 
 	return (
 		<Collapsible
-			open={open}
+			open={currentOpen}
 			onOpenChange={setOpen}
 			data-steps-tone={stepsTone}
+			data-slot="processing-steps"
 			className={
-				open
-					? `border-border/75 bg-card/65 flex min-h-0 w-full flex-col overflow-hidden rounded-xl border ${openClassName}`
-					: "border-border/75 bg-card/65 w-full shrink-0 overflow-hidden rounded-xl border"
+				currentOpen
+					? `flex min-h-0 w-full flex-col overflow-hidden border-t border-border/70 ${openClassName}`
+					: "w-full shrink-0 overflow-hidden border-t border-border/70"
 			}
 		>
 			<CollapsibleTrigger asChild>
 				<button
 					type="button"
 					data-tone={stepsTone}
-					data-interactive="true"
-					className="bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-sm"
+					className="bot-surface flex w-full shrink-0 items-center gap-2 px-1 py-2.5 text-left text-sm"
 				>
 					<BrainIcon className="size-4 shrink-0 opacity-85" />
 					<span className="inline-flex min-w-0 flex-1 items-center gap-2">
@@ -198,18 +214,18 @@ export function ProcessingSteps({
 						)}
 					</span>
 					<ChevronDownIcon
-						className={`ml-auto size-4 shrink-0 transition-transform ${open ? "rotate-180" : "rotate-0"}`}
+						className={`ml-auto size-4 shrink-0 transition-transform ${currentOpen ? "rotate-180" : "rotate-0"}`}
 					/>
 				</button>
 			</CollapsibleTrigger>
 			{everOpened && (
-				<CollapsibleContent className="border-border/60 flex min-h-0 flex-1 flex-col overflow-hidden border-t">
+				<CollapsibleContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
 					<div
 						ref={windowed.scrollRef}
 						data-slot="processing-steps-scroll"
 						className={
-							open
-								? "min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3.5 py-3"
+							currentOpen
+								? "min-h-0 flex-1 space-y-0 overflow-y-auto overscroll-contain py-1"
 								: "hidden"
 						}
 						onWheelCapture={(event) => {
@@ -228,7 +244,7 @@ export function ProcessingSteps({
 						}}
 						onScroll={windowed.onScroll}
 					>
-						{open && window.start > 0 && (
+						{currentOpen && window.start > 0 && (
 							<button
 								type="button"
 								className="text-muted-foreground hover:text-foreground w-full py-1 text-xs"
@@ -237,10 +253,7 @@ export function ProcessingSteps({
 								加载更早的 {Math.min(30, window.start)} 个步骤
 							</button>
 						)}
-						<div
-							ref={windowed.contentRef}
-							className="border-border/70 space-y-2.5 border-l-2 pl-3.5"
-						>
+						<div ref={windowed.contentRef} className="space-y-0">
 							{visibleSteps.map((step) =>
 								step.kind === "tool" ? (
 									<ToolStepCard

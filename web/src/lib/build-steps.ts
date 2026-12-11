@@ -528,6 +528,22 @@ function groupTurnMessages(
     let body = "";
     let bodyFinished = true;
     let stepsFinished = true;
+    // Body owner: the LAST assistant message in this turn that produced a
+    // final body. A trailing receipt / synthetic user message (e.g. the
+    // Herdchestra capability receipt re-injected before the next request)
+    // must not demote that final answer into a step.
+    let bodyOwnerIndex = -1;
+    if (allowBody) {
+      for (let i = run.length - 1; i >= 0; i -= 1) {
+        const candidate = run[i];
+        if (candidate.role !== "assistant") continue;
+        const candidateBuilt = buildSteps(candidate);
+        if (hasVisibleText(candidateBuilt.body)) {
+          bodyOwnerIndex = i;
+          break;
+        }
+      }
+    }
     run.forEach((message, index) => {
       const pairedResult =
         message.role === "toolResult" &&
@@ -561,7 +577,7 @@ function groupTurnMessages(
         (step) => step.kind === "tool" && step.tool.status === "running",
       ).length;
       stepsFinished = stepsFinished && built.stepsFinished;
-      if (allowBody && index === run.length - 1 && message.role === "assistant") {
+      if (allowBody && index === bodyOwnerIndex && message.role === "assistant") {
         body = built.body;
         bodyFinished = built.bodyFinished;
       } else if (hasVisibleText(built.body)) {

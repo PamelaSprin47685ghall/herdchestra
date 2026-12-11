@@ -123,11 +123,11 @@ function DiffStyleCodeBlock({ node }: { node: { lang?: string; value?: string } 
       </div>
       {html ? (
         <div
-          className="overflow-x-auto p-3 text-xs [&_code]:font-mono [&_pre]:m-0 [&_pre]:!bg-transparent [&_pre]:p-0"
+          className="overflow-x-auto px-4 py-3 text-xs [&_code]:font-mono [&_pre]:m-0 [&_pre]:!bg-transparent [&_pre]:p-0"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-auto p-3 font-mono text-xs text-foreground">
+        <pre className="overflow-auto px-4 py-3 font-mono text-xs leading-relaxed text-foreground">
           <code>{code}</code>
         </pre>
       )}
