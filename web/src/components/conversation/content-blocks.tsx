@@ -1,6 +1,5 @@
 import { memo } from "react";
 import { ChevronDownIcon, CircleSlashIcon, FileIcon } from "lucide-react";
-import { Badge } from "@herd/deer-flow-ui/ui/badge";
 import {
   Collapsible,
   CollapsibleContent,
@@ -93,7 +92,7 @@ export function BoundarySummary({ message }: { message: UiMessage }) {
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-xs"
+            className="clearlooks-btn text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
           >
             <CircleSlashIcon className="size-3.5" />
             {title}
@@ -117,14 +116,12 @@ export function NeutralMessage({ message }: { message: UiMessage }) {
     (message.role === "compactionSummary" ? "compaction" : message.role);
   const body = message.summary || textBlocks(message, "text") || message.text || "";
   return (
-    <div className="clearlooks-subframe px-3 py-2 text-sm">
-      <div className="text-muted-foreground mb-1 flex items-center gap-2 text-xs">
+    <div className="clearlooks-subframe overflow-hidden text-sm">
+      <div className="clearlooks-bar text-muted-foreground flex items-center gap-2 border-b px-3 py-1 text-xs">
         <FileIcon className="size-3.5" />
-        <Badge variant="outline" className="text-[10px]">
-          {label}
-        </Badge>
+        <span className="tool-chip">{label}</span>
       </div>
-      <div className="whitespace-pre-wrap">{body}</div>
+      <div className="clearlooks-well px-3 py-2 whitespace-pre-wrap">{body}</div>
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // Ordered requirements (precedence preserved):
 //   R1 空闲有内容 → send（唯一常用路径）
 //   R2 生成中无内容 → stop
-//   R3 生成中有内容 → 必须同时给出 steer 与 followUp 两个显式可区分动作（新纯函数 resolveComposerDeliveryChoice）
+//   R3 生成中有内容 → 必须同时给出 interrupt(打断) / steer(择机) / followUp(排队) 三个显式可区分动作（resolveComposerDeliveryChoice）
 //   R4 断线（connection!=connected）→ 任何提交被拒且理由可读，绝不假装已发送
 //   R5 interaction.open 同 id 重放/重连重演 → 只一张内联卡（按 id 去重）
 //   R6 interaction.close 后 → 不在等待列表；已答态可由 resolvedInteractions 查得；再次 open 同 id 不复活旧卡
@@ -23,7 +23,7 @@ import { createInitialWebState, reduceWebState } from "../../web/src/protocol/st
 // resolveComposerDeliveryChoice({working, hasContent, connected}) ->
 //   {kind:"send"}                  空闲+有内容+连接
 //   {kind:"stop"}                  生成中+无内容+连接
-//   {kind:"choose", choices:["steer","followUp"]}  生成中+有内容+连接（两按钮并列，顺序固定）
+//   {kind:"choose", choices:["interrupt","steer","followUp"]}  生成中+有内容+连接（大按钮两斜线切三片，顺序固定）
 //   {kind:"disabled"|"rejected", reason:string}   断线或无内容（reason 必须非空中文可读）
 // interactionCardState(request, state) ->
 //   {status:"waiting", label 含"等待你的回答"} | {status:"answered"} | {status:"error"} | {status:"gone"}
@@ -37,7 +37,7 @@ describe("R1-R4 composer 提交语义表（生成×内容×连接 全积 8 行�
     [false, true,  true,  { kind: "send" }],
     [false, false, true,  { kind: "disabled" }],
     [true,  false, true,  { kind: "stop" }],
-    [true,  true,  true,  { kind: "choose", choices: ["steer", "followUp"] }],
+    [true,  true,  true,  { kind: "choose", choices: ["interrupt", "steer", "followUp"] }],
     [false, true,  false, { kind: "rejected" }],
     [false, false, false, { kind: "rejected" }],
     [true,  false, false, { kind: "rejected" }],
@@ -52,10 +52,11 @@ describe("R1-R4 composer 提交语义表（生成×内容×连接 全积 8 行�
       expect(got?.kind, coord).toBe(want.kind);
       if (want.kind === "choose") {
         expect(got.choices, coord).toEqual(want.choices);
-        // 证伪行：旧单 toggle 设计只有一按钮。用 choices 长度锁死双动作，不得退化为单 steer。
+        // 锁死三片动作（打断 / 择机 / 排队），不得退化为单 steer 或缺省 interrupt。
+        expect(got.choices).toContain("interrupt");
         expect(got.choices).toContain("steer");
         expect(got.choices).toContain("followUp");
-        expect(got.choices.length).toBe(2);
+        expect(got.choices.length).toBe(3);
       }
       if (want.kind === "rejected" || want.kind === "disabled") {
         expect(typeof got.reason, coord).toBe("string");
@@ -71,8 +72,8 @@ describe("R1-R4 composer 提交语义表（生成×内容×连接 全积 8 行�
     expect(resolveComposerSubmit({ working: true, hasContent: true })).toBe("steer");
     const choice = resolveComposerDeliveryChoice({ working: true, hasContent: true, connected: true });
     expect(choice.kind).toBe("choose");
-    // 两路必须可区分：choices 中 followUp 不是 steer 的别名复写
-    expect(new Set(choice.choices).size).toBe(2);
+    // 三路必须可区分：interrupt / steer / followUp 互不为别名复写
+    expect(new Set(choice.choices).size).toBe(3);
   });
 
   test("证伪：connected 缺省/undefined 不得当作已连接放行（拔线瞬间不假发送）", () => {

@@ -1,9 +1,11 @@
 export type ComposerAction = "send" | "steer" | "stop" | "disabled";
 
+export type ComposerDeliveryMode = "interrupt" | "steer" | "followUp";
+
 export type ComposerDelivery =
 	| { kind: "send" }
 	| { kind: "stop" }
-	| { kind: "choose"; choices: ["steer", "followUp"] }
+	| { kind: "choose"; choices: ["interrupt", "steer", "followUp"] }
 	| { kind: "disabled"; reason: string }
 	| { kind: "rejected"; reason: string };
 
@@ -26,7 +28,7 @@ export function resolveComposerSubmit(input: {
 
 /**
  * 提交语义全积：生成状态 × 内容 × 连接。connected 缺省/undefined 不当已连接。
- * 生成中且有内容时必须给出 steer/followUp 双动作（choices 固定顺序）。
+ * 生成中且有内容时必须给出 interrupt(打断) / steer(择机) / followUp(排队) 三片动作（顺序固定）。
  */
 export function resolveComposerDeliveryChoice(input: {
 	working: boolean;
@@ -41,7 +43,7 @@ export function resolveComposerDeliveryChoice(input: {
 			? { kind: "stop" }
 			: { kind: "disabled", reason: "消息为空，请输入内容后再发送。" };
 	}
-	if (input.working) return { kind: "choose", choices: ["steer", "followUp"] };
+	if (input.working) return { kind: "choose", choices: ["interrupt", "steer", "followUp"] };
 	return { kind: "send" };
 }
 

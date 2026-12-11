@@ -976,25 +976,122 @@ html.dark .shiki span {
       0 1px 2px rgb(0 0 0 / 0.42);
   }
 
-  .tool-icon-plate {
+  /* Code frame title bar: Clearlooks glossy bar tinted with orthogonal content-blue */
+  .clearlooks-code-bar {
+    background-color: color-mix(in oklab, var(--content-blue-soft) 84%, var(--card));
+    border-color: color-mix(in oklab, var(--content-blue) 24%, var(--border-soft));
+    color: var(--content-blue);
+  }
+
+  /* Tri-slice Clearlooks diagonal split button (大按钮两斜线切三片: 打断 / 择机 / 排队) */
+  .clearlooks-trislice {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
+    width: 15.75rem;
+    height: 2.25rem;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border-soft);
+    overflow: hidden;
+    background: var(--card);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.72),
+      0 1px 3px rgb(0 0 0 / 0.10);
+  }
+  .dark .clearlooks-trislice {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 1px 3px rgb(0 0 0 / 0.48);
+  }
+
+  .clearlooks-trislice-slice {
+    grid-area: 1 / 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    border: 0;
+    cursor: pointer;
     background-image: linear-gradient(
       180deg,
-      rgb(255 255 255 / 0.5) 0%,
-      color-mix(in oklab, var(--tool-accent) 10%, transparent) 52%,
-      color-mix(in oklab, var(--tool-accent) 22%, transparent) 100%
+      rgb(255 255 255 / 0.46) 0%,
+      rgb(255 255 255 / 0.10) 48%,
+      rgb(0 0 0 / 0.06) 52%,
+      rgb(0 0 0 / 0.02) 100%
     );
-    border: 1px solid color-mix(in oklab, var(--tool-accent) 38%, var(--border-soft));
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.55),
-      inset 0 -1px 0 color-mix(in oklab, var(--tool-accent) 20%, transparent),
-      0 1px 1px rgb(0 0 0 / 0.06);
+    transition: filter 120ms ease, box-shadow 120ms ease;
   }
-  .dark .tool-icon-plate {
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.1),
-      inset 0 -1px 0 rgb(0 0 0 / 0.4),
-      0 1px 1px rgb(0 0 0 / 0.35);
+  .dark .clearlooks-trislice-slice {
+    background-image: linear-gradient(
+      180deg,
+      rgb(255 255 255 / 0.11) 0%,
+      rgb(255 255 255 / 0.02) 48%,
+      rgb(0 0 0 / 0.22) 52%,
+      rgb(0 0 0 / 0.10) 100%
+    );
   }
+  .clearlooks-trislice-slice:hover:not(:disabled) {
+    filter: brightness(1.05);
+  }
+  .clearlooks-trislice-slice:active:not(:disabled) {
+    filter: brightness(0.95);
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.22);
+  }
+  .clearlooks-trislice-slice:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: -2px;
+    z-index: 2;
+  }
+  .clearlooks-trislice-slice:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  /* Three exact non-overlapping diagonal polygons partitioning [0, 100%], slant run = 10px over 36px */
+  .clearlooks-trislice-slice[data-slice="left"] {
+    clip-path: polygon(0 0, calc(33.333% + 5px) 0, calc(33.333% - 5px) 100%, 0 100%);
+    padding-right: 66.667%;
+  }
+  .clearlooks-trislice-slice[data-slice="center"] {
+    clip-path: polygon(calc(33.333% + 5px) 0, calc(66.667% + 5px) 0, calc(66.667% - 5px) 100%, calc(33.333% - 5px) 100%);
+    padding-inline: 33.333%;
+  }
+  .clearlooks-trislice-slice[data-slice="right"] {
+    clip-path: polygon(calc(66.667% + 5px) 0, 100% 0, 100% 100%, calc(66.667% - 5px) 100%);
+    padding-left: 66.667%;
+  }
+  .clearlooks-trislice-slice[data-default="true"]::after {
+    content: "";
+    position: absolute;
+    bottom: 2px;
+    left: 41%;
+    right: 41%;
+    height: 2px;
+    border-radius: 9999px;
+    background: currentColor;
+    opacity: 0.65;
+  }
+  /* Two Clearlooks engraved diagonal bevel slashes matching atan2(10, 36) = 15.524deg */
+  .clearlooks-trislice-slash {
+    pointer-events: none;
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    z-index: 3;
+    transform-origin: center;
+    transform: translateX(-50%) skewX(-15.524deg);
+    background: linear-gradient(90deg, var(--border-soft) 0 1px, rgb(255 255 255 / 0.65) 1px 2px);
+  }
+  .dark .clearlooks-trislice-slash {
+    background: linear-gradient(90deg, rgb(0 0 0 / 0.72) 0 1px, rgb(255 255 255 / 0.14) 1px 2px);
+  }
+  .clearlooks-trislice-slash[data-slash="1"] { left: 33.333%; }
+  .clearlooks-trislice-slash[data-slash="2"] { left: 66.667%; }
 
   .tool-card {
     --tool-accent: var(--tool-generic);

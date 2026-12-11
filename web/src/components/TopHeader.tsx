@@ -6,7 +6,6 @@ import {
 	PanelLeftOpenIcon,
 	SunIcon,
 } from "lucide-react";
-import { Badge } from "@herd/deer-flow-ui/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@herd/deer-flow-ui/ui/tooltip";
 import type { ConnectionState } from "../protocol/client";
 import { selectModeStatus, selectUsage } from "../protocol/store";
@@ -102,17 +101,17 @@ export function TopHeader({
 			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={cwd || undefined}>
 				{base && <span className="min-w-0 truncate font-mono text-xs font-medium">{base}</span>}
 				{plan === "active" && (
-					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">Plan</Badge>
+					<span className="tool-chip shrink-0">Plan</span>
 				)}
 				{goal !== "inactive" && (
-					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">
+					<span className="tool-chip shrink-0">
 						{goal === "active" ? "Goal" : `Goal · ${goal}`}
-					</Badge>
+					</span>
 				)}
 				{loop !== "inactive" && (
-					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">
+					<span className="tool-chip shrink-0">
 						{loop === "active" ? "Loop" : `Loop · ${loop}`}
-					</Badge>
+					</span>
 				)}
 			</div>
 			{runningSubagents > 0 && (

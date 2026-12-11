@@ -108,12 +108,11 @@ export function resolvePagePaneState({
 		};
 	}
 	if (hasSteps && !hasOutput) {
-		const stepsExpanded =
-			override === "steps"
-				? true
-				: override === "steps-closed" || override === "body"
-					? false
-					: stepRunning;
+		// 2-pane (用户提问 + 正在工作/已执行): keep the steps well expanded so
+		// the 2nd pane fills the viewport cleanly without a 400px blank void
+		// unless the user explicitly folded it. Finished state is communicated
+		// by the header ("已执行") and calm yellow/red botanical tone.
+		const stepsExpanded = override !== "steps-closed" && override !== "body";
 		return {
 			panes: 2,
 			mode: stepsExpanded ? "2-pane-steps" : "2-pane-steps-collapsed",
@@ -179,9 +178,56 @@ function textPreviewOf(group: TurnGroup | null): string {
 	return (group.message.summary ?? group.message.text ?? "").replace(/\s+/g, " ").trim().slice(0, 48);
 }
 
+function mergeProcessingGroups(
+	first: ProcessingTurnGroup,
+	second: ProcessingTurnGroup,
+): ProcessingTurnGroup {
+	const segments = [...first.segments];
+	let extraSteps = 0;
+	if (first.body.trim()) {
+		segments.push({
+			id: `${first.id}:body`,
+			steps: [
+				{
+					key: `${first.id}:body`,
+					kind: "text",
+					text: first.body,
+					format: "markdown",
+					messageId: first.id,
+					streaming: false,
+				},
+			],
+		});
+		extraSteps = 1;
+	}
+	segments.push(...second.segments);
+	const merged: ProcessingTurnGroup = {
+		kind: "processing",
+		id: second.id,
+		messages: [...first.messages, ...second.messages],
+		segments,
+		totalSteps: first.totalSteps + extraSteps + second.totalSteps,
+		hasStreamingStep: first.hasStreamingStep || second.hasStreamingStep,
+		runningTools: first.runningTools + second.runningTools,
+		steps: [],
+		body: second.body || first.body,
+		streaming: first.streaming || second.streaming,
+		bodyFinished: second.body ? second.bodyFinished : first.bodyFinished,
+		stepsFinished: first.stepsFinished && second.stepsFinished,
+	};
+	Object.defineProperty(merged, "steps", {
+		get() {
+			return segments.flatMap((segment) => segment.steps);
+		},
+	});
+	return merged;
+}
+
 /**
  * Pair each real user message (including mid-turn user steer, which breaks into
  * a new page) with its following assistant processing / reply turn as 1 page.
+ * Mid-turn extras (fileMention, compaction, terminal runs) never detach the
+ * continuing assistant reply into a user-less phantom page.
  */
 export function buildTurnPages(groups: Iterable<TurnGroup>): TurnPage[] {
 	const pages: TurnPage[] = [];
@@ -210,9 +256,10 @@ export function buildTurnPages(groups: Iterable<TurnGroup>): TurnPage[] {
 			continue;
 		}
 		if (group.kind === "processing") {
-			if (!current || current.processing !== null) {
-				flush();
+			if (!current) {
 				current = { id: group.id, user: null, processing: group, extras: [] };
+			} else if (current.processing !== null) {
+				current.processing = mergeProcessingGroups(current.processing, group);
 			} else {
 				current.processing = group;
 			}

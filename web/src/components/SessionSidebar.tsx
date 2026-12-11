@@ -8,7 +8,6 @@ import {
 	SearchIcon,
 	XIcon,
 } from "lucide-react";
-import { Input } from "@herd/deer-flow-ui/ui/input";
 import {
 	Sheet,
 	SheetContent,
@@ -51,7 +50,8 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 					event.stopPropagation();
 					setConfirming(true);
 				}}
-				className="text-destructive hover:bg-destructive/10 ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md"
+				className="clearlooks-btn bot-surface ml-1 inline-flex size-6 shrink-0 items-center justify-center"
+				data-tone="red"
 			>
 				<XIcon className="size-3.5" />
 			</button>
@@ -67,7 +67,8 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 					event.stopPropagation();
 					close();
 				}}
-				className="text-destructive hover:bg-destructive/10 inline-flex size-6 items-center justify-center rounded-md"
+				data-tone="red"
+				className="clearlooks-btn bot-surface inline-flex size-6 items-center justify-center"
 			>
 				<XIcon className="size-3.5" />
 			</button>
@@ -79,7 +80,7 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 					event.stopPropagation();
 					setConfirming(false);
 				}}
-				className="text-muted-foreground hover:text-foreground rounded-md px-1.5 py-0.5"
+				className="clearlooks-btn px-1.5 py-0.5 text-[10px]"
 			>
 				取消
 			</button>
@@ -112,7 +113,7 @@ function modelTone(label: string): string {
 	if (key.includes("deepseek") || key.includes("muse") || key.includes("gemini")) {
 		return "border-[var(--bot-yellow-border)] bg-[var(--bot-yellow-bg)] text-[var(--bot-yellow-fg)]";
 	}
-	return "border-border bg-muted/60 text-muted-foreground";
+	return "border-[var(--border-soft)] bg-card text-muted-foreground";
 }
 
 type SidebarProps = {
@@ -233,11 +234,12 @@ export function SessionSidebarContent({
 
 			<div className="relative px-2.5 py-2">
 				<SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-1/2" />
-				<Input
+				<input
+					type="search"
 					value={query}
 					onChange={(event) => setQuery(event.target.value)}
 					placeholder="过滤会话或目录…"
-					className="clearlooks-input h-8 pl-8 text-xs shadow-none"
+					className="clearlooks-input text-foreground h-8 w-full pr-2.5 pl-8 text-xs outline-none"
 				/>
 			</div>
 

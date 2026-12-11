@@ -5,6 +5,7 @@ import {
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
+import { CodeFrame } from "./tool/CodeFrame";
 import { DiffView } from "./tool/DiffView";
 import { describeTool, type EditView } from "../protocol/tool-view";
 import type { ToolExecution } from "../protocol/types";
@@ -74,7 +75,7 @@ export function ChangesPanel({
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto p-3">
 				{changed.length === 0 ? (
-					<p className="clearlooks-well text-muted-foreground rounded-md border py-6 text-center text-xs">暂无文件改动</p>
+					<p className="clearlooks-subframe text-muted-foreground py-6 text-center text-xs">暂无文件改动</p>
 				) : (
 					<>
 						<ul className="space-y-1">
@@ -148,9 +149,14 @@ export function ChangesPanel({
 					)}
 					{reportLoading && <p className="text-muted-foreground mt-2 text-xs">加载报告…</p>}
 					{report && (
-						<pre className="tool-terminal mt-2 max-h-64 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
-							{report}
-						</pre>
+						<div className="clearlooks-subframe mt-2 overflow-hidden">
+							<div className="clearlooks-bar text-muted-foreground border-b px-3 py-1 text-[11px] font-medium">
+								子代理报告
+							</div>
+							<pre className="tool-terminal clearlooks-well border-0 rounded-none max-h-64 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
+								{report}
+							</pre>
+						</div>
 					)}
 					</div>
 				</div>
@@ -177,10 +183,16 @@ function ArtifactDiff({
 	}
 	if (typeof artifact.previous === "string" && typeof artifact.content === "string") {
 		return (
-			<div className="space-y-2 font-mono text-xs">
-				<p className="text-muted-foreground">先前 → 当前</p>
-				<pre className="overflow-auto rounded border p-2 whitespace-pre-wrap">{artifact.content}</pre>
-			</div>
+			<CodeFrame
+				code={artifact.content}
+				lang={artifact.path?.split(".").pop() || "text"}
+				header={
+					<>
+						<span className="truncate font-mono font-medium">{artifact.path || "当前内容"}</span>
+						<span className="tool-chip">先前 → 当前</span>
+					</>
+				}
+			/>
 		);
 	}
 	return <p className="text-muted-foreground text-xs">该改动暂无可对比的差异内容。</p>;

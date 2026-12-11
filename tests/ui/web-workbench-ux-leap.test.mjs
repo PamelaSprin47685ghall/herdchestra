@@ -23,6 +23,7 @@ import {
 	resolveToolTone,
 } from "../../web/src/lib/botanical-tone";
 import { createUiBridgeStation } from "../../src/ui/station/bridge-station.mjs";
+import { createHostTickets } from "../../src/ui/tickets/host-tickets.mjs";
 
 describe("web/protocol/tool-view allocatedScope priority fix", () => {
 	test("prefers allocated details.result.scope (qa-auth-edge) over raw args.name (auth-edge)", () => {
@@ -699,9 +700,11 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: true, override: collapsedRun })).toEqual({
 			panes: 2, mode: "2-pane-steps-collapsed", isThreePane: false, stepsExpanded: false, bodyExpanded: false, focus: null,
 		});
-		// 2 栏：纯步骤结束态默认合拢，点开后展开
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false }).stepsExpanded).toBe(false);
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false, override: "steps" }).stepsExpanded).toBe(true);
+		// 2 栏：纯步骤结束态仍占满第 2 栏（避免 400px 留白洞），用户仍可手动合拢
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false })).toEqual({
+			panes: 2, mode: "2-pane-steps", isThreePane: false, stepsExpanded: true, bodyExpanded: false, focus: null,
+		});
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false, override: "steps-closed" }).stepsExpanded).toBe(false);
 		// 3 栏：最终输出到达（override=null, stepRunning=false）-> 步骤自动合拢、最终输出展开
 		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false })).toEqual({
 			panes: 3, mode: "3-pane-collapsed", isThreePane: true, stepsExpanded: false, bodyExpanded: true, focus: "body",
@@ -744,10 +747,10 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 			".clearlooks-btn",
 			".clearlooks-progress",
 			".clearlooks-subframe",
-			".tool-icon-plate",
 		]) {
 			expect(css, `missing ${cls}`).toContain(cls);
 		}
+		expect(css).not.toContain(".tool-icon-plate");
 		expect(css).toMatch(/\.tool-card\s*\{[^}]*border:\s*1px solid/s);
 		expect(css).toMatch(/\.tool-card\s*\{[^}]*border-radius:\s*7px/s);
 		const view = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
@@ -767,11 +770,112 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 			["../../web/src/components/composer/model-controls.tsx", "clearlooks-btn"],
 			["../../web/src/components/InteractionInline.tsx", "clearlooks-frame"],
 			["../../web/src/components/ChangesPanel.tsx", "clearlooks-chrome"],
-			["../../web/src/components/ToolStepCard.tsx", "tool-icon-plate"],
+			["../../web/src/components/ToolStepCard.tsx", "clearlooks-well"],
 		]) {
 			const src = readFileSync(new URL(rel, import.meta.url), "utf8");
 			expect(src, `${rel} missing ${expectedClass}`).toContain(expectedClass);
 		}
+		const toolSrc = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
+		expect(toolSrc).not.toContain("tool-icon-plate");
+		// Uniform 1/2/3-pane grammar: Pane 1 (用户提问), Pane 2 (正在工作/已执行), Pane 3 (最终输出)
+		// all use .clearlooks-frame + .clearlooks-bar + .clearlooks-well in every layout mode.
+		expect(view).toContain("用户提问");
+		expect(view).toContain("用户插话");
+		expect(view).toContain("最终输出");
+		const userSection = view.match(/data-slot="turn-page-section-user"[\s\S]*?<\/section>/)?.[0] ?? "";
+		expect(userSection).toContain("clearlooks-frame");
+		expect(userSection).toContain("clearlooks-bar");
+		expect(userSection).toContain("clearlooks-well");
+		expect(userSection).not.toContain('flex min-h-0 flex-1 flex-col overflow-hidden"');
+	});
+
+	test("mid-turn fileMention/compactionSummary merges continuing assistant turn into the same user page (never spawns a user-less page)", () => {
+		const { groups } = buildTurnGroupsResumable([
+			{ id: "u1", role: "user", blocks: [{ type: "text", text: "读完文件再总结" }], text: "读完文件再总结" },
+			{ id: "a1", role: "assistant", blocks: [{ type: "thinking", text: "先看文件" }, { type: "toolCall", id: "t1", name: "read", args: { path: "README.md" }, status: "completed" }] },
+			{ id: "tr1", role: "toolResult", toolCallId: "t1", toolName: "read", blocks: [{ type: "text", text: "readme" }] },
+			{ id: "fm1", role: "fileMention", path: "README.md" },
+			{ id: "a2", role: "assistant", blocks: [{ type: "text", text: "最终总结内容" }] },
+		], null);
+		const pages = buildTurnPages(groups);
+		expect(pages).toHaveLength(1);
+		expect(pages[0]?.user?.id).toBe("u1");
+		expect(pages[0]?.extras).toHaveLength(1);
+		expect(pages[0]?.processing?.totalSteps).toBeGreaterThanOrEqual(2);
+		expect(pages[0]?.processing?.body).toBe("最终总结内容");
+	});
+
+	test("submitComposerTicket supports interrupt (abort -> sendUserMessage), steer, and followUp modes cleanly", async () => {
+		const order = [];
+		const sent = [];
+		const tickets = createHostTickets({
+			pi: {
+				sendUserMessage: async (content, opts) => {
+					order.push("send");
+					sent.push({ content, opts });
+				},
+			},
+			ctx: {
+				abort: async () => {
+					await Promise.resolve();
+					order.push("abort");
+				},
+			},
+			userAbort: () => {
+				order.push("userAbort");
+			},
+		});
+		const r1 = await tickets.submitComposerTicket({ text: "立刻停下换方向", mode: "interrupt" });
+		expect(r1).toEqual({ ok: true });
+		expect(order).toEqual(["userAbort", "abort", "send"]);
+		expect(sent[0]).toEqual({ content: "立刻停下换方向", opts: undefined });
+
+		const r2 = await tickets.submitComposerTicket({ text: "顺路看下测试", mode: "steer" });
+		expect(r2).toEqual({ ok: true });
+		expect(sent[1]).toEqual({ content: "顺路看下测试", opts: { deliverAs: "steer" } });
+
+		const r3 = await tickets.submitComposerTicket({ text: "做完再发版", mode: "followUp" });
+		expect(r3).toEqual({ ok: true });
+		expect(sent[2]).toEqual({ content: "做完再发版", opts: { deliverAs: "followUp" } });
+	});
+
+	test("zero dual-skin audit: no DeerFlow CodeBlock / MessageResponse / shadcn Button/Badge/Input/Textarea left in web components, and ComposerDock renders tri-slice diagonal button", () => {
+		const composer = readFileSync(new URL("../../web/src/components/ComposerDock.tsx", import.meta.url), "utf8");
+		expect(composer).toContain("clearlooks-trislice");
+		expect(composer).toContain('data-mode="interrupt"');
+		expect(composer).toContain('data-mode="steer"');
+		expect(composer).toContain('data-mode="followUp"');
+		expect(composer).toContain("打断");
+		expect(composer).toContain("择机");
+		expect(composer).toContain("排队");
+		expect(composer).toContain('data-slash="1"');
+		expect(composer).toContain('data-slash="2"');
+
+		const unifiedFiles = [
+			"../../web/src/components/ToolStepCard.tsx",
+			"../../web/src/components/IncremarkMessage.tsx",
+			"../../web/src/components/ChangesPanel.tsx",
+			"../../web/src/components/tool/TerminalView.tsx",
+			"../../web/src/components/tool/DiffView.tsx",
+			"../../web/src/components/InteractionInline.tsx",
+			"../../web/src/components/interaction/typed-dialogs.tsx",
+			"../../web/src/components/interaction/ask-dialog.tsx",
+			"../../web/src/components/interaction/form-dialog.tsx",
+			"../../web/src/components/composer/overlays.tsx",
+			"../../web/src/components/TopHeader.tsx",
+			"../../web/src/components/SessionSidebar.tsx",
+			"../../web/src/components/AppShell.tsx",
+		];
+		const forbidden = /@herd\/deer-flow-ui\/ui\/(?:button|badge|input|textarea)|from "@herd\/deer-flow-ui\/ai-elements\/(?:code-block|message)"/;
+		for (const rel of unifiedFiles) {
+			const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+			expect(forbidden.test(src), `dual-skin import leaked in ${rel}`).toBe(false);
+		}
+		// Shared CodeFrame owns highlighted code across both Markdown and ToolStepCard.
+		const tool = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
+		const md = readFileSync(new URL("../../web/src/components/IncremarkMessage.tsx", import.meta.url), "utf8");
+		expect(tool).toContain("CodeFrame");
+		expect(md).toContain("CodeFrame");
 	});
 });
 
@@ -999,7 +1103,9 @@ describe("Kami-botanical semantic tones (克制红橙黄绿植物色系)", () =>
 		expect(incremark).toContain("#204e96");
 		expect(incremark).toContain("#5b4391");
 		expect(incremark).toContain("#0e5a6d");
-		expect(incremark).toContain("--content-blue");
+		expect(incremark).toContain("CodeFrame");
+		const codeFrame = readFileSync(new URL("../../web/src/components/tool/CodeFrame.tsx", import.meta.url), "utf8");
+		expect(codeFrame).toContain("clearlooks-code-bar");
 		// Tool-kind accents are plant-derived: no blue/purple tool token remains.
 		for (const toolToken of ["--tool-read", "--tool-write", "--tool-edit", "--tool-search", "--tool-web", "--tool-task", "--tool-workflow", "--tool-todo", "--tool-ask", "--tool-js"]) {
 			const lightValue = css.match(new RegExp(`${toolToken}:\\s*(#[0-9a-fA-F]{6})`))?.[1];

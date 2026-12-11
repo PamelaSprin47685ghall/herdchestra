@@ -126,25 +126,39 @@ export function createHostTickets({
 				const checked = decodeAttachments(attachments);
 				if (!checked.ok) return checked;
 				const decoded = checked.decoded;
+				const buildPayload = () => {
+					if (!decoded.length) return content;
+					const textParts = [
+						content,
+						...decoded
+							.filter((item) => item.mimeType.startsWith("text/"))
+							.map((item) => decodeText(item.bytes)),
+					].filter(Boolean);
+					return [
+						...(textParts.length ? [{ type: "text", text: textParts.join("\n\n") }] : []),
+						...decoded
+							.filter((item) => item.mimeType.startsWith("image/"))
+							.map((item) => ({ type: "image", mimeType: item.mimeType, data: item.data })),
+					];
+				};
+				if (mode === "interrupt") {
+					if (typeof pi?.sendUserMessage !== "function") return { ok: false, code: "unsupported" };
+					if (typeof userAbort === "function") {
+						try {
+							userAbort(ctx, { kind: "USER_ABORT", source: "web" });
+						} catch (error) {
+							return fail("abort-gate", error);
+						}
+					}
+					if (typeof ctx?.abort === "function") {
+						await Promise.resolve(ctx.abort());
+					}
+					await pi.sendUserMessage(buildPayload());
+					return { ok: true };
+				}
 				if (mode === "steer" || mode === "followUp") {
 					if (typeof pi?.sendUserMessage !== "function") return { ok: false, code: "unsupported" };
-					if (decoded.length) {
-						const textParts = [
-							content,
-							...decoded
-								.filter((item) => item.mimeType.startsWith("text/"))
-								.map((item) => decodeText(item.bytes)),
-						].filter(Boolean);
-						const blocks = [
-							...(textParts.length ? [{ type: "text", text: textParts.join("\n\n") }] : []),
-							...decoded
-								.filter((item) => item.mimeType.startsWith("image/"))
-								.map((item) => ({ type: "image", mimeType: item.mimeType, data: item.data })),
-						];
-						await pi.sendUserMessage(blocks, { deliverAs: mode });
-					} else {
-						await pi.sendUserMessage(content, { deliverAs: mode });
-					}
+					await pi.sendUserMessage(buildPayload(), { deliverAs: mode });
 					return { ok: true };
 				}
 				const defaultEditor = getEditor();

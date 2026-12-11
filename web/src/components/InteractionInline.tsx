@@ -1,4 +1,3 @@
-import { Badge } from "@herd/deer-flow-ui/ui/badge";
 import type { InteractionError, InteractionRequest } from "../protocol/types";
 import { AskDialogCard } from "./interaction/ask-dialog";
 import { FormDialogCard } from "./interaction/form-dialog";
@@ -45,7 +44,7 @@ function InteractionBody({
 					<p className="text-muted-foreground text-sm">
 						这个交互类型需要在 TUI overlay 中完成（{item.kind}）。
 					</p>
-					<pre className="bg-muted/40 max-h-40 overflow-auto rounded-md border p-2 font-mono text-xs whitespace-pre-wrap">
+					<pre className="tool-terminal clearlooks-well max-h-40 overflow-auto p-2.5 font-mono text-xs whitespace-pre-wrap">
 						{JSON.stringify(item.payload, null, 2)}
 					</pre>
 					<DialogFooter item={item} onRespond={onRespond} />
@@ -86,15 +85,15 @@ export function InteractionInline({
 							<KindIcon kind={item.kind} />
 							<span className="font-medium">{KIND_LABEL[item.kind] ?? item.kind}</span>
 							<span className="truncate opacity-80">{titleOf(item)}</span>
-							<Badge variant="outline" className="ml-auto border-current/25 text-[10px] text-current">
+							<span className="tool-chip ml-auto shrink-0">
 								{connected === false ? "未连接 · 待重连后作答" : "等待你的回答"}
-							</Badge>
+							</span>
 						</div>
 						<div className="clearlooks-well p-3">
 							{error && item.kind !== "formDialog" && (
 								<p
 									data-tone="red"
-									className="bot-surface mb-2 rounded-md border px-3 py-1.5 text-xs"
+									className="clearlooks-subframe bot-surface mb-2 px-3 py-1.5 text-xs"
 								>
 									{error.message || error.code || "交互提交失败"}
 								</p>

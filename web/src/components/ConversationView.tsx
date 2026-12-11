@@ -1,6 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent, WheelEvent } from "react";
-import { ChevronDownIcon, FileDiffIcon, FileIcon, MessageSquareTextIcon, SparklesIcon } from "lucide-react";
+import {
+	BrainIcon,
+	ChevronDownIcon,
+	FileDiffIcon,
+	FileIcon,
+	MessageSquareTextIcon,
+	SparklesIcon,
+	UserIcon,
+} from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
 import { StreamingIndicator } from "@herd/deer-flow-ui/workspace/streaming-indicator";
@@ -390,12 +398,13 @@ function ConversationViewInner({
 		streaming &&
 		isLastPage &&
 		!hasSteps &&
-		!hasBody &&
+		!hasOutputPane &&
 		(proc === null || proc.streaming);
+	const hasWorkPane = hasSteps || waiting;
 	const pane = resolvePagePaneState({
-		hasSteps,
+		hasSteps: hasWorkPane,
 		hasOutput: hasOutputPane,
-		stepRunning,
+		stepRunning: stepRunning || waiting,
 		override: overrideByPage[activePage.id] ?? null,
 	});
 	const outputPreview = proc?.body
@@ -435,57 +444,67 @@ function ConversationViewInner({
 					key={activePage.id}
 					className="mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col gap-2.5 overflow-hidden"
 				>
+					{/* Pane 1 — 用户提问：在 1/2/3 栏中保持完全一致的 Clearlooks 窗体、顶栏与自然高度 */}
 					{activePage.user && (
 						<section
 							data-slot="turn-page-section-user"
 							className={
 								pane.mode === "1-pane"
-									? "clearlooks-frame flex min-h-0 flex-1 flex-col overflow-hidden"
-									: "clearlooks-frame flex max-h-[26%] shrink-0 flex-col overflow-hidden"
+									? "clearlooks-frame flex max-h-full shrink-0 flex-col overflow-hidden"
+									: "clearlooks-frame flex max-h-[28%] shrink-0 flex-col overflow-hidden"
 							}
 						>
 							<div
-								data-slot="turn-page-user"
-								className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-2.5"
+								data-tone={activePage.isSteer ? "orange" : undefined}
+								className={`clearlooks-bar flex w-full shrink-0 items-center gap-2 border-b px-3.5 py-2 text-sm ${
+									activePage.isSteer
+										? "bot-surface"
+										: "border-border/80 text-foreground"
+								}`}
 							>
-								<div className="flex items-start gap-2.5">
-									<span
-										data-tone="green"
-										className="clearlooks-bar bot-surface mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-medium"
-									>
-										你
-									</span>
-									<div className="min-w-0 flex-1 text-[15px] leading-relaxed">
-										{activePage.isSteer && (
-											<span
-												data-tone="orange"
-												className="bot-surface mr-1.5 inline-flex rounded border px-1.5 py-0.5 align-middle text-[10px] font-medium"
-											>
-												插话
-											</span>
-										)}
-										<div className="break-words whitespace-pre-wrap">
-											<UserBlocks message={activePage.user.message} />
-										</div>
-									</div>
+								<UserIcon
+									className={`size-4 shrink-0 ${
+										activePage.isSteer ? "opacity-85" : "text-brand opacity-85"
+									}`}
+								/>
+								<span className="truncate font-medium">
+									{activePage.isSteer ? "用户插话" : "用户提问"}
+								</span>
+								<span className="text-muted-foreground ml-auto shrink-0 font-mono text-[11px]">
+									#{activePage.number}
+								</span>
+							</div>
+							<div
+								data-slot="turn-page-user"
+								className="clearlooks-well min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-2.5 text-[15px] leading-relaxed"
+							>
+								<div className="break-words whitespace-pre-wrap">
+									<UserBlocks message={activePage.user.message} />
 								</div>
-								{waiting && (
-									<div className="text-muted-foreground mt-3 flex items-center gap-2.5 text-sm">
-										<SparklesIcon className="text-brand size-4 animate-pulse" />
-										<span className="herd-shimmer">正在思考与规划…</span>
-										<StreamingIndicator size="sm" />
-									</div>
-								)}
 							</div>
 						</section>
 					)}
 
-					{!activePage.user && waiting && (
-						<div className="clearlooks-frame text-muted-foreground flex shrink-0 items-center gap-2.5 px-3.5 py-2.5 text-sm">
-							<SparklesIcon className="text-brand size-4 animate-pulse" />
-							<span className="herd-shimmer">正在思考与规划…</span>
-							<StreamingIndicator size="sm" />
-						</div>
+					{/* Pane 2 — 正在工作 / 已执行：等待态与步骤态共用同一 Clearlooks 窗体文法 */}
+					{waiting && !hasSteps && (
+						<section
+							data-slot="processing-steps"
+							data-steps-tone="green"
+							className="clearlooks-frame flex min-h-0 w-full flex-1 flex-col overflow-hidden"
+						>
+							<div
+								data-tone="green"
+								className="clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 border-b px-3.5 py-2 text-sm"
+							>
+								<BrainIcon className="size-4 shrink-0 opacity-85" />
+								<span className="herd-shimmer truncate font-medium">正在工作…</span>
+								<StreamingIndicator size="sm" />
+							</div>
+							<div className="clearlooks-well text-muted-foreground flex min-h-0 flex-1 items-start gap-2.5 overflow-y-auto px-4 py-3.5 text-sm">
+								<SparklesIcon className="text-brand mt-0.5 size-4 shrink-0 animate-pulse" />
+								<span className="herd-shimmer">正在思考与规划…</span>
+							</div>
+						</section>
 					)}
 
 					{proc && hasSteps && (
@@ -505,7 +524,8 @@ function ConversationViewInner({
 						/>
 					)}
 
-					{hasOutputPane && pane.isThreePane && (
+					{/* Pane 3 — 最终输出：2 栏直答与 3 栏统一拥有 Clearlooks 标题栏 + 内凹正文槽 */}
+					{hasOutputPane && (
 						<section
 							data-slot="turn-page-section-body"
 							className={
@@ -519,28 +539,45 @@ function ConversationViewInner({
 								data-body-open={pane.bodyExpanded ? "true" : "false"}
 								className="contents"
 							>
-								<button
-									type="button"
-									aria-expanded={pane.bodyExpanded}
-									onClick={() => handleBodyToggle(!pane.bodyExpanded)}
-									className={`clearlooks-bar text-foreground flex w-full shrink-0 items-center gap-2 px-3.5 py-2 text-left text-sm ${
+								<div
+									className={`clearlooks-bar text-foreground flex w-full shrink-0 items-center gap-1 pr-2 ${
 										pane.bodyExpanded ? "border-b border-border/80" : ""
 									}`}
-									data-body-open={pane.bodyExpanded ? "true" : "false"}
 								>
-									<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
-									<span className="shrink-0 font-medium">最终输出</span>
-									{!pane.bodyExpanded && outputPreview && (
-										<span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
-											{outputPreview}
-										</span>
+									{pane.isThreePane ? (
+										<button
+											type="button"
+											aria-expanded={pane.bodyExpanded}
+											onClick={() => handleBodyToggle(!pane.bodyExpanded)}
+											className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-left text-sm"
+											data-body-open={pane.bodyExpanded ? "true" : "false"}
+										>
+											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
+											<span className="shrink-0 font-medium">最终输出</span>
+											{!pane.bodyExpanded && outputPreview && (
+												<span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+													{outputPreview}
+												</span>
+											)}
+											<ChevronDownIcon
+												className={`ml-auto size-4 shrink-0 transition-transform ${
+													pane.bodyExpanded ? "rotate-180" : "rotate-0"
+												}`}
+											/>
+										</button>
+									) : (
+										<div className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-sm">
+											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
+											<span className="shrink-0 font-medium">最终输出</span>
+										</div>
 									)}
-									<ChevronDownIcon
-										className={`ml-auto size-4 shrink-0 transition-transform ${
-											pane.bodyExpanded ? "rotate-180" : "rotate-0"
-										}`}
-									/>
-								</button>
+									{proc && hasBody && (!streaming || proc.bodyFinished) && (
+										<CopyButton
+											clipboardData={proc.body}
+											className="text-muted-foreground hover:text-foreground size-6 shrink-0"
+										/>
+									)}
+								</div>
 								{pane.bodyExpanded && (
 									<div className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5">
 										{proc && hasBody && (
@@ -550,41 +587,9 @@ function ConversationViewInner({
 												</IncremarkMessage>
 											</div>
 										)}
-										{proc && hasBody && (!streaming || proc.bodyFinished) && (
-											<div className="flex items-center gap-1 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100">
-												<CopyButton clipboardData={proc.body} className="text-muted-foreground size-7" />
-											</div>
-										)}
 										{activePage.extras.map(renderExtra)}
 									</div>
 								)}
-							</div>
-						</section>
-					)}
-
-					{hasOutputPane && !pane.isThreePane && (
-						<section
-							data-slot="turn-page-section-body"
-							className="clearlooks-frame flex min-h-0 flex-1 flex-col overflow-hidden"
-						>
-							<div
-								data-slot="turn-page-body"
-								data-body-open="true"
-								className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5"
-							>
-								{proc && hasBody && (
-									<div className="max-w-none">
-										<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
-											{proc.body}
-										</IncremarkMessage>
-									</div>
-								)}
-								{proc && hasBody && (!streaming || proc.bodyFinished) && (
-									<div className="flex items-center gap-1 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100">
-										<CopyButton clipboardData={proc.body} className="text-muted-foreground size-7" />
-									</div>
-								)}
-								{activePage.extras.map(renderExtra)}
 							</div>
 						</section>
 					)}

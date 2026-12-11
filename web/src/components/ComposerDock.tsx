@@ -1,12 +1,13 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
-	ArrowUpIcon,
 	CircleStopIcon,
 	CornerDownRightIcon,
+	ListEndIcon,
 	Loader2Icon,
 	PaperclipIcon,
 	SendIcon,
 	SparklesIcon,
+	ZapIcon,
 } from "lucide-react";
 import {
 	PromptInput,
@@ -29,7 +30,7 @@ import type { InstanceCapabilities } from "../lib/instance-capabilities";
 import { resolveComposerSubmit, resolveComposerBlockedReason, resolveComposerDeliveryChoice } from "../lib/composer-action";
 import { resolveComposerTone } from "../lib/botanical-tone";
 
-export type SubmitMode = "default" | "steer" | "followUp";
+export type SubmitMode = "default" | "interrupt" | "steer" | "followUp";
 
 const MAX_ATTACHMENTS = 10;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -256,7 +257,7 @@ function ComposerForm({
 			{connected !== true && (
 				<div
 					data-tone="red"
-					className="bot-surface mb-1.5 flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+					className="clearlooks-subframe bot-surface mb-1.5 flex items-center gap-2 px-2.5 py-1.5 text-xs"
 					role="status"
 				>
 					连接已断开，消息未发送；待重连后重试。
@@ -279,7 +280,7 @@ function ComposerForm({
 						{attachments.map((file, index) => (
 							<span
 								key={`${file.name}-${index}`}
-								className="border-border bg-muted/50 inline-flex max-w-[14rem] items-center gap-1 rounded-md border px-2 py-0.5 text-xs"
+								className="clearlooks-subframe inline-flex max-w-[14rem] items-center gap-1 px-2 py-0.5 text-xs"
 								title={file.name}
 							>
 								<span className="truncate">{file.name}</span>
@@ -377,37 +378,72 @@ function ComposerForm({
 						/>
 					</PromptInputTools>
 					<PromptInputTools className="ml-auto flex-none items-center gap-1.5 [order:4]">
-						{busy && Boolean(text.trim() || attachments.length) && (
-							<>
-								<button
-									type="button"
-									disabled={blocked || connected !== true}
-									onClick={() => void sendWithAttachments(text, "steer")}
-									title="立即引导当前运行"
-									data-tone="orange"
-									className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
-								>
-									<CornerDownRightIcon className="size-3" />
-									立即引导
-								</button>
-								<button
-									type="button"
-									disabled={blocked || connected !== true}
-									onClick={() => void sendWithAttachments(text, "followUp")}
-									title="排队跟进，当前回复结束后执行"
-									data-tone="yellow"
-									className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
-								>
-									排队跟进
-								</button>
-							</>
-						)}
 						{(() => {
 							const hasContent = Boolean(text.trim() || attachments.length);
 							const action = resolveComposerSubmit({
 								working: Boolean(streaming || working),
 								hasContent,
 							});
+							if (busy && hasContent) {
+								const disabledSlice = blocked || connected !== true;
+								return (
+									<div
+										role="group"
+										aria-label="中途插入模式"
+										data-slot="composer-trislice"
+										className="clearlooks-trislice"
+									>
+										<button
+											type="button"
+											data-slice="left"
+											data-mode="interrupt"
+											data-tone="red"
+											disabled={disabledSlice}
+											onClick={() => void sendWithAttachments(text, "interrupt")}
+											title="打断：立即中止当前生成并发送此消息"
+											className="clearlooks-trislice-slice bot-surface"
+										>
+											<span className="inline-flex items-center gap-1">
+												<ZapIcon className="size-3 shrink-0" />
+												<span>打断</span>
+											</span>
+										</button>
+										<button
+											type="button"
+											data-slice="center"
+											data-mode="steer"
+											data-tone="orange"
+											data-default="true"
+											disabled={disabledSlice}
+											onClick={() => void sendWithAttachments(text, "steer")}
+											title="择机：在下一步边界平滑插入对话流（Enter 默认）"
+											className="clearlooks-trislice-slice bot-surface"
+										>
+											<span className="inline-flex items-center gap-1">
+												<CornerDownRightIcon className="size-3 shrink-0" />
+												<span>择机</span>
+											</span>
+										</button>
+										<button
+											type="button"
+											data-slice="right"
+											data-mode="followUp"
+											data-tone="yellow"
+											disabled={disabledSlice}
+											onClick={() => void sendWithAttachments(text, "followUp")}
+											title="排队：等待当前回复完整结束后再执行"
+											className="clearlooks-trislice-slice bot-surface"
+										>
+											<span className="inline-flex items-center gap-1">
+												<ListEndIcon className="size-3 shrink-0" />
+												<span>排队</span>
+											</span>
+										</button>
+										<span aria-hidden="true" data-slash="1" className="clearlooks-trislice-slash" />
+										<span aria-hidden="true" data-slash="2" className="clearlooks-trislice-slash" />
+									</div>
+								);
+							}
 							if (action === "stop") {
 								return (
 									<Tooltip>
@@ -415,7 +451,7 @@ function ComposerForm({
 											<button
 												type="button"
 												data-tone="red"
-												className="clearlooks-btn bot-surface inline-flex size-7 items-center justify-center"
+												className="clearlooks-btn bot-surface inline-flex size-8 items-center justify-center"
 												aria-label="停止生成"
 												title="停止生成"
 												onClick={onAbort}
@@ -427,29 +463,21 @@ function ComposerForm({
 									</Tooltip>
 								);
 							}
-							const tip =
-								action === "steer"
-									? "发送并引导当前运行（或点上方「排队跟进」）"
-									: "发送（Enter）";
 							return (
 								<Tooltip>
 									<TooltipTrigger asChild>
 										<button
 											type="submit"
 											data-primary="true"
-											className="clearlooks-btn inline-flex size-7 items-center justify-center disabled:opacity-45"
+											className="clearlooks-btn inline-flex size-8 items-center justify-center disabled:opacity-45"
 											disabled={blocked || connected !== true || action === "disabled"}
-											aria-label={action === "steer" ? "追加指令" : "发送"}
-											title={tip}
+											aria-label="发送"
+											title="发送（Enter）"
 										>
-											{action === "steer" ? (
-												<ArrowUpIcon className="size-3.5" />
-											) : (
-												<SendIcon className="size-3.5" />
-											)}
+											<SendIcon className="size-3.5" />
 										</button>
 									</TooltipTrigger>
-									<TooltipContent>{tip}</TooltipContent>
+									<TooltipContent>发送（Enter）</TooltipContent>
 								</Tooltip>
 							);
 						})()}
@@ -524,7 +552,7 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 			{blocked ? (
 				<div
 					data-tone={props.disabled ? "orange" : "red"}
-					className="bot-surface mx-4 mb-2 flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs"
+					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
 					role="status"
 				>
 					{props.disabled ? (

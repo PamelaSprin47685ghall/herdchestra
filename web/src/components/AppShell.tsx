@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Loader2Icon, WifiOffIcon } from "lucide-react";
-import { toast, Toaster } from "sonner";
-import { Button } from "@herd/deer-flow-ui/ui/button";
-import { Input } from "@herd/deer-flow-ui/ui/input";
+import { Toaster, toast } from "sonner";
 import { TooltipProvider } from "@herd/deer-flow-ui/ui/tooltip";
 import { createBridgeClient, type ConnectionState } from "../protocol/client";
 import { isRecord } from "../protocol/guards";
@@ -396,35 +394,47 @@ export function AppShell() {
 		return (
 			<main className="bg-background text-foreground grid min-h-dvh place-items-center p-4">
 				<form
-					className="bg-card w-[min(30rem,94vw)] rounded-2xl border p-6 shadow-sm"
+					className="clearlooks-frame w-[min(30rem,94vw)] overflow-hidden"
 					onSubmit={unlock}
 				>
-					<div className="flex items-center gap-2">
-						<span aria-hidden className="text-xl">
+					<div className="clearlooks-bar flex items-center gap-2 border-b px-4 py-2.5">
+						<span aria-hidden className="text-lg">
 							🐘
 						</span>
-						<h1 className="text-lg font-semibold tracking-tight">解锁 Herdchestra</h1>
+						<h1 className="text-sm font-semibold tracking-tight">解锁 Herdchestra</h1>
 					</div>
-					<p className="text-muted-foreground mt-2 text-sm">
-						把 TUI 中 <code className="bg-muted rounded px-1">/web</code>{" "}
-						打印的带 token URL 直接打开，或在这里粘贴 token。凭据仅保存在当前浏览器标签页。
-					</p>
-					<Input
-						className="mt-4"
-						value={tokenDraft}
-						onChange={(event) => setTokenDraft(event.target.value)}
-						placeholder="粘贴访问 token"
-						autoFocus
-						aria-invalid={Boolean(tokenError)}
-					/>
-					{tokenError && <p className="text-destructive mt-2 text-xs">{tokenError}</p>}
-					<div className="mt-4 flex items-center gap-2">
-						<Button type="submit">进入</Button>
-						<span className="text-muted-foreground text-xs">
-							{connection === "unauthorized"
-								? "token 未通过校验或已失效"
-								: "仅监听 127.0.0.1 本机回环"}
-						</span>
+					<div className="clearlooks-well p-5">
+						<p className="text-muted-foreground text-sm">
+							把 TUI 中 <code className="tool-chip">/web</code>{" "}
+							打印的带 token URL 直接打开，或在这里粘贴 token。凭据仅保存在当前浏览器标签页。
+						</p>
+						<input
+							className="clearlooks-input text-foreground mt-4 w-full px-3 py-1.5 text-sm outline-none"
+							value={tokenDraft}
+							onChange={(event) => setTokenDraft(event.target.value)}
+							placeholder="粘贴访问 token"
+							autoFocus
+							aria-invalid={Boolean(tokenError)}
+						/>
+						{tokenError && (
+							<p data-tone="red" className="clearlooks-subframe bot-surface mt-2 px-3 py-1.5 text-xs">
+								{tokenError}
+							</p>
+						)}
+						<div className="mt-4 flex items-center gap-2">
+							<button
+								type="submit"
+								data-primary="true"
+								className="clearlooks-btn h-8 px-4 text-xs font-medium"
+							>
+								进入
+							</button>
+							<span className="text-muted-foreground text-xs">
+								{connection === "unauthorized"
+									? "token 未通过校验或已失效"
+									: "仅监听 127.0.0.1 本机回环"}
+							</span>
+						</div>
 					</div>
 				</form>
 			</main>
@@ -517,7 +527,7 @@ export function AppShell() {
 					{connection === "offline" && (
 						<div
 							data-tone="red"
-							className="bot-surface flex items-center gap-2 border-b px-4 py-1.5 text-xs"
+							className="clearlooks-bar bot-surface flex items-center gap-2 border-b px-4 py-1.5 text-xs"
 						>
 							<WifiOffIcon className="size-3.5" />
 							连接断开，正在自动重连；界面保留最后一帧状态。
@@ -550,7 +560,7 @@ export function AppShell() {
 					{opening && (
 						<div
 							data-tone="orange"
-							className="bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
+							className="clearlooks-bar bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
 						>
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在启动或连接会话…
@@ -559,7 +569,7 @@ export function AppShell() {
 					{connection === "connecting" && !state.messages.length && (
 						<div
 							data-tone="orange"
-							className="bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
+							className="clearlooks-bar bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
 						>
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在连接 Herdchestra…

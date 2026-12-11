@@ -193,7 +193,7 @@ export function ProcessingSteps({
 				<button
 					type="button"
 					data-tone={stepsTone}
-					className={`clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-sm ${
+					className={`clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2 text-left text-sm ${
 						currentOpen ? "border-b" : ""
 					}`}
 				>
@@ -276,12 +276,12 @@ export function ProcessingSteps({
 								) : step.format === "pre" ? (
 									<pre
 										key={step.key}
-										className="bg-muted/40 max-h-72 overflow-auto rounded-md border p-3 font-mono text-xs whitespace-pre-wrap"
+										className="tool-terminal clearlooks-well max-h-72 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap"
 									>
 										{stripAnsi(step.text)}
 									</pre>
 								) : (
-									<div key={step.key} className="text-sm">
+									<div key={step.key} className="clearlooks-subframe px-3.5 py-2.5 text-sm">
 										<IncremarkMessage streaming={running && step.streaming}>
 											{step.text}
 										</IncremarkMessage>
