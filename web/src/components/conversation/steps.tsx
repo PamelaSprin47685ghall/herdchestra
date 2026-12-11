@@ -215,13 +215,13 @@ export function ProcessingSteps({
 							{running ? (
 								<>
 									<span className="herd-shimmer truncate font-medium">
-										正在执行 {totalSteps} 步{summary ? ` · ${summary}` : ""}
+										正在执行 {totalSteps} 步{summary.detail ? ` · ${summary.detail}` : ""}
 									</span>
 									<StreamingIndicator size="sm" />
 								</>
 							) : (
 								<span className="truncate font-medium">
-									已执行 {totalSteps} 步{summary ? ` · ${summary}` : ""}
+									已执行 {totalSteps} 步{summary.detail ? ` · ${summary.detail}` : ""}
 								</span>
 							)}
 						</span>

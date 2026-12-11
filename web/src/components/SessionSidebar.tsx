@@ -114,6 +114,23 @@ function dirLabel(cwd: string | null | undefined): string {
 	return parts[parts.length - 1] ?? cwd;
 }
 
+/**
+ * Full project directory for display, elided in the middle only when it cannot
+ * fit: `/Users/me/IdeaProject/app` stays intact, deep paths keep the trailing
+ * segments that actually distinguish two projects.
+ */
+function shortenPath(cwd: string | null | undefined, max = 40): string {
+	if (!cwd) return "";
+	if (cwd.length <= max) return cwd;
+	const parts = cwd.split("/").filter(Boolean);
+	if (parts.length <= 1) return cwd;
+	for (let keep = Math.min(3, parts.length); keep >= 1; keep -= 1) {
+		const short = `…/${parts.slice(-keep).join("/")}`;
+		if (short.length <= max || keep === 1) return short;
+	}
+	return cwd;
+}
+
 function modelTone(label: string): string {
 	const key = label.toLowerCase();
 	if (key.includes("claude") || key.includes("sonnet") || key.includes("opus")) {
@@ -158,7 +175,17 @@ export function SessionSidebarContent({
 	availableCwds = [],
 }: SidebarProps) {
 	const [query, setQuery] = useState("");
+	const [dirMenuOpen, setDirMenuOpen] = useState(false);
 	const liveId = state.liveSession.session?.id ?? null;
+
+	useEffect(() => {
+		if (!dirMenuOpen) return;
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setDirMenuOpen(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [dirMenuOpen]);
 
 	const sessions = useMemo(() => {
 		const seen = new Set<string>();
@@ -195,15 +222,66 @@ export function SessionSidebarContent({
 					{state.streaming && <Loader2Icon className="text-brand size-3 animate-spin" />}
 				</div>
 				{onNew && (
-					<button
-						type="button"
-						className="clearlooks-btn inline-flex size-7 items-center justify-center"
-						onClick={() => onNew(uniqueCwds[0])}
-						aria-label="新建会话"
-						title="在当前项目新建会话"
-					>
-						<PlusIcon className="size-3.5" />
-					</button>
+					<div className="relative">
+						<button
+							type="button"
+							className="clearlooks-btn inline-flex size-7 items-center justify-center"
+							onClick={() => {
+								if (uniqueCwds.length <= 1) onNew(uniqueCwds[0]);
+								else setDirMenuOpen((open) => !open);
+							}}
+							aria-label="新建会话"
+							aria-haspopup={uniqueCwds.length > 1 ? "menu" : undefined}
+							aria-expanded={uniqueCwds.length > 1 ? dirMenuOpen : undefined}
+							title={
+								uniqueCwds.length > 1
+									? "选择项目目录后新建会话"
+									: "在当前项目新建会话"
+							}
+						>
+							<PlusIcon className="size-3.5" />
+						</button>
+						{dirMenuOpen && uniqueCwds.length > 1 && (
+							<>
+								<button
+									type="button"
+									aria-label="关闭目录选择"
+									tabIndex={-1}
+									className="fixed inset-0 z-40 cursor-default"
+									onClick={() => setDirMenuOpen(false)}
+								/>
+								<div
+									role="menu"
+									aria-label="选择项目目录"
+									className="clearlooks-frame absolute top-full right-0 z-50 mt-1 w-64 overflow-hidden p-1"
+								>
+									<p className="text-muted-foreground px-2 py-1 text-[10px] font-medium">
+										在哪个项目下新建会话
+									</p>
+									{uniqueCwds.map((cwd) => (
+										<button
+											key={cwd}
+											type="button"
+											role="menuitem"
+											title={cwd}
+											onClick={() => {
+												setDirMenuOpen(false);
+												onNew(cwd);
+											}}
+											className="hover:bg-accent hover:text-accent-foreground flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left"
+										>
+											<span className="text-foreground w-full truncate text-xs font-medium">
+												{dirLabel(cwd)}
+											</span>
+											<span className="text-muted-foreground w-full truncate font-mono text-[10px]">
+												{cwd}
+											</span>
+										</button>
+									))}
+								</div>
+							</>
+						)}
+					</div>
 				)}
 				{onRefresh && (
 					<button
@@ -295,7 +373,7 @@ export function SessionSidebarContent({
 						const modelLabel = active ? modelNickname(activeModel, state.models) : "";
 						const stamp = formatStamp(session.modified);
 						const day = stamp.split(" ").slice(0, 2).join(" ");
-						const meta = [day, dirLabel(session.cwd)].filter(Boolean).join(" · ");
+						const meta = day;
 						const tone = resolveSessionTone({
 							isLive,
 							isActive: active,
@@ -373,6 +451,14 @@ export function SessionSidebarContent({
 											</span>
 										)}
 									</span>
+									{session.cwd && (
+										<span
+											className="text-muted-foreground/85 mt-0.5 block min-w-0 truncate font-mono text-[10px]"
+											title={session.cwd}
+										>
+											{shortenPath(session.cwd)}
+										</span>
+									)}
 								</span>
 								{isLive && <CloseInstanceButton sessionId={session.id} />}
 							</div>

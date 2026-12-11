@@ -199,6 +199,15 @@ describe("web/src/lib UX helpers (step-summary, safe-links, capabilities)", () =
 		expect(summary.thinking).toBe(1);
 		expect(summary.tools).toBe(3);
 		expect(summary.label).toBe("4 步 · 1 思考 · 1 读 · 1 改 · 1 工作流");
+		// `detail` is what the collapsible header appends after its own "N 步",
+		// so it must never repeat the step count (regression: header rendered
+		// the whole StepSummary object, i.e. `[object Object]`).
+		expect(summary.detail).toBe("1 思考 · 1 读 · 1 改 · 1 工作流");
+		expect(summary.detail).not.toContain("步");
+	});
+
+	test("summarizeSteps detail is empty when there are no steps", () => {
+		expect(summarizeSteps([]).detail).toBe("");
 	});
 
 	test("safe-links rejects javascript:, data:, vbscript:, and control-char obfuscated URLs", () => {

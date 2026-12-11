@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { CornerDownRightIcon, ListEndIcon } from "lucide-react";
 import type { CompletionState } from "../../protocol/types";
 
@@ -45,7 +46,27 @@ export function CompletionMenu({
 	text: string;
 	onKeys: (data: string) => void;
 }) {
-	if (!(completion.open && completion.items.length > 0 && text.startsWith("/"))) {
+	const listRef = useRef<HTMLDivElement | null>(null);
+	const visible =
+		completion.open && completion.items.length > 0 && text.startsWith("/");
+
+	// Keep the keyboard-selected item inside the scroller. Without this the list
+	// stays put and arrow-key navigation walks off the visible area.
+	useEffect(() => {
+		if (!visible) return;
+		const list = listRef.current;
+		if (!list) return;
+		const node = list.querySelector<HTMLElement>('[data-completion-selected="true"]');
+		if (!node) return;
+		const top = node.offsetTop;
+		const bottom = top + node.offsetHeight;
+		const viewTop = list.scrollTop;
+		const viewBottom = viewTop + list.clientHeight;
+		if (top < viewTop) list.scrollTop = top;
+		else if (bottom > viewBottom) list.scrollTop = bottom - list.clientHeight;
+	}, [visible, completion.selectedIndex, completion.items.length, completion.prefix]);
+
+	if (!visible) {
 		return null;
 	}
 	return (
@@ -54,12 +75,13 @@ export function CompletionMenu({
 				<span>斜杠补全 · TUI 状态镜像</span>
 				<span className="font-mono">{completion.prefix}</span>
 			</div>
-			<div className="clearlooks-well max-h-[13rem] overflow-y-auto py-1">
+			<div ref={listRef} className="clearlooks-well relative max-h-[13rem] overflow-y-auto py-1">
 				{completion.items.map((item, index) => (
 					<button
 						key={`${item.value}-${index}`}
 						type="button"
 						disabled={item.disabled}
+						data-completion-selected={index === completion.selectedIndex ? "true" : undefined}
 						className={`flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-xs disabled:opacity-40 ${
 							index === completion.selectedIndex
 								? "bg-accent text-accent-foreground"

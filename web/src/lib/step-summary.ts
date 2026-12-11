@@ -5,7 +5,10 @@ export interface StepSummary {
 	total: number;
 	thinking: number;
 	tools: number;
+	/** 完整标签，含「N 步」前缀。 */
 	label: string;
+	/** 明细部分，「N 步」之后的片段。调用方已自行展示步数时用它，避免重复。 */
+	detail: string;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -44,8 +47,15 @@ export function summarizeSteps(segments: readonly StepSegment[]): StepSummary {
 			}
 		}
 	}
-	const parts: string[] = [`${total} 步`];
+	const parts: string[] = [];
 	if (thinking > 0) parts.push(`${thinking} 思考`);
 	for (const [label, count] of counts) parts.push(`${count} ${label}`);
-	return { total, thinking, tools, label: total ? parts.join(" · ") : "" };
+	const detail = total ? parts.join(" · ") : "";
+	return {
+		total,
+		thinking,
+		tools,
+		label: total ? [`${total} 步`, ...parts].join(" · ") : "",
+		detail,
+	};
 }

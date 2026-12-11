@@ -2,11 +2,13 @@ import { memo, useEffect, useRef, useState } from "react";
 import {
 	CircleStopIcon,
 	CornerDownRightIcon,
+	FileTextIcon,
 	ListEndIcon,
 	Loader2Icon,
 	PaperclipIcon,
 	SendIcon,
 	SparklesIcon,
+	XIcon,
 	ZapIcon,
 } from "lucide-react";
 import {
@@ -35,6 +37,64 @@ export type SubmitMode = "default" | "interrupt" | "steer" | "followUp";
 const MAX_ATTACHMENTS = 10;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileExtension(name: string): string {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0 || dot === name.length - 1) return "FILE";
+	return name.slice(dot + 1).toUpperCase().slice(0, 4);
+}
+
+/**
+ * One attachment chip above the textarea: image files show a thumbnail,
+ * everything else shows a file glyph plus its extension.
+ */
+function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }) {
+	const isImage = file.type.startsWith("image/");
+	const [preview, setPreview] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!isImage) {
+			setPreview(null);
+			return;
+		}
+		const url = URL.createObjectURL(file);
+		setPreview(url);
+		return () => URL.revokeObjectURL(url);
+	}, [file, isImage]);
+
+	return (
+		<div
+			className="clearlooks-subframe bg-secondary group relative size-14 shrink-0 overflow-hidden"
+			title={`${file.name} · ${formatBytes(file.size)}`}
+		>
+			{isImage && preview ? (
+				<img src={preview} alt={file.name} className="size-full object-cover" />
+			) : (
+				<div className="flex size-full flex-col items-center justify-center gap-0.5 px-1">
+					<FileTextIcon className="text-muted-foreground size-4 shrink-0" />
+					<span className="text-muted-foreground max-w-full truncate text-[9px] font-medium tracking-wide uppercase">
+						{fileExtension(file.name)}
+					</span>
+				</div>
+			)}
+			<button
+				type="button"
+				onClick={onRemove}
+				aria-label={`移除 ${file.name}`}
+				title={`移除 ${file.name}`}
+				className="bg-foreground/75 text-background hover:bg-foreground absolute top-0.5 right-0.5 inline-flex size-4 items-center justify-center rounded-full transition-colors"
+			>
+				<XIcon className="size-2.5" />
+			</button>
+		</div>
+	);
+}
 
 type ComposerProps = {
 	draft: DraftState;
@@ -273,31 +333,21 @@ function ComposerForm({
 				}`}
 			>
 				{(attachments.length > 0 || attachmentError || dragging) && (
-					<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2 text-xs">
+					<div className="flex w-full shrink-0 flex-wrap items-center gap-2 px-3 pt-2.5 pb-1 text-xs">
 						{dragging && (
-							<span className="text-brand font-medium">松开即可添加文件附件</span>
+							<span className="text-brand w-full font-medium">松开即可添加文件附件</span>
 						)}
 						{attachments.map((file, index) => (
-							<span
-								key={`${file.name}-${index}`}
-								className="clearlooks-subframe inline-flex max-w-[14rem] items-center gap-1 px-2 py-0.5 text-xs"
-								title={file.name}
-							>
-								<span className="truncate">{file.name}</span>
-								<button
-									type="button"
-									className="text-muted-foreground hover:text-foreground shrink-0"
-									aria-label={`移除 ${file.name}`}
-									onClick={() =>
-										setAttachments((current) => current.filter((_, i) => i !== index))
-									}
-								>
-									×
-								</button>
-							</span>
+							<AttachmentCard
+								key={`${file.name}-${file.size}-${index}`}
+								file={file}
+								onRemove={() =>
+									setAttachments((current) => current.filter((_, i) => i !== index))
+								}
+							/>
 						))}
 						{attachmentError && (
-							<span role="alert" className="text-destructive">
+							<span role="alert" className="text-destructive w-full">
 								{attachmentError}
 							</span>
 						)}
