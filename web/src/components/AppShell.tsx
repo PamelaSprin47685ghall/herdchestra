@@ -7,7 +7,6 @@ import { Input } from "@herd/deer-flow-ui/ui/input";
 import { TooltipProvider } from "@herd/deer-flow-ui/ui/tooltip";
 import { createBridgeClient, type ConnectionState } from "../protocol/client";
 import { isRecord } from "../protocol/guards";
-import { stripAnsi } from "../protocol/tool-view";
 import { createStreamBatcher } from "../protocol/stream-batcher";
 import { createCatalogRefresh, type CatalogRefresh } from "../protocol/catalog-refresh";
 import {
@@ -16,47 +15,32 @@ import {
 	frameType,
 	reduceWebState,
 	selectModelKey,
-	selectWidgetList,
 	selectWorkingText,
 } from "../protocol/store";
-import type { ServerFrame, WebState, WidgetEntry } from "../protocol/types";
-import { CommandPalette } from "./CommandPalette";
+import type { ServerFrame, WebState } from "../protocol/types";
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
 import { ConversationView } from "./ConversationView";
-import { InteractionDock } from "./InteractionDock";
+import { InteractionInline } from "./InteractionInline";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
-import { SubagentStrip } from "./SubagentStrip";
-import { TodoDock } from "./TodoDock";
+import { ChangesPanel } from "./ChangesPanel";
+import { TodoInline } from "./TodoInline";
 import { TopHeader } from "./TopHeader";
-import { WorkbenchDrawer } from "./WorkbenchDrawer";
 import {
 	capabilitiesForSession,
 	normalizeManagerInstance,
 	instanceSessionState,
 	type ManagerInstance,
 } from "../lib/instance-capabilities";
-import { matchShortcut } from "../lib/shortcuts";
 import {
-	createInitialWorkbenchState,
-	deriveWorkbenchBadges,
-	openArtifactInWorkbench,
-	openSubagentInWorkbench,
-	openSurfaceInWorkbench,
-	reconcileWorkbenchOnSessionSwitch,
-	type WorkbenchState,
-	type WorkbenchTab,
-} from "../lib/workbench";
+	createInitialChangesState,
+	filterChangedArtifacts,
+	openChangesPanel,
+	closeChangesPanel,
+	summarizeSubagents,
+	type ChangesState,
+} from "../lib/changes";
 
-const THEME_KEY = "herd.omp-ui.theme";
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
-
-function readTheme(): "dark" | "light" {
-	try {
-		return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
-	} catch {
-		return "dark";
-	}
-}
 
 function readSidebarOpen(): boolean {
 	try {
@@ -71,44 +55,15 @@ function toastLevel(level: string): "info" | "success" | "warning" | "error" {
 	return "info";
 }
 
-function WidgetStrip({ entries }: { entries: WidgetEntry[] }) {
-	if (!entries.length) return null;
-	return (
-		<div className="mx-auto w-full max-w-[var(--chat-max-w)] px-4">
-			<div className="text-muted-foreground bg-card/60 mb-1 space-y-0.5 rounded-lg border px-3 py-1.5 font-mono text-[10px]">
-				{entries.map(({ key, lines }) => {
-					const line = stripAnsi(lines.join("  "));
-					return (
-						<div key={key} className="min-w-0 truncate" title={line}>
-							<span className="text-muted-foreground/60 mr-2">[{key}]</span>
-							{line}
-						</div>
-					);
-				})}
-			</div>
-		</div>
-	);
-}
-
 export function AppShell() {
 	const client = useMemo(() => createBridgeClient(), []);
 	const [state, setState] = useState<WebState>(createInitialWebState);
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
 	const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarOpen);
 	const [mobileSidebar, setMobileSidebar] = useState(false);
-	const [paletteOpen, setPaletteOpen] = useState(false);
-	const [workbench, setWorkbench] = useState<WorkbenchState>(createInitialWorkbenchState);
-	const [dismissedOverlayKey, setDismissedOverlayKey] = useState<string | null>(null);
+	const [changes, setChanges] = useState<ChangesState>(createInitialChangesState);
 	const [tokenDraft, setTokenDraft] = useState("");
 	const [tokenError, setTokenError] = useState<string | null>(null);
-	const [theme, setTheme] = useState<"dark" | "light">(readTheme);
-	const [wideMode, setWideMode] = useState<boolean>(() => {
-		try {
-			return localStorage.getItem("omp-ui:wide-mode") !== "false";
-		} catch {
-			return true;
-		}
-	});
 	const [refreshing, setRefreshing] = useState(false);
 	const [catalogStale, setCatalogStale] = useState(false);
 	const [instances, setInstances] = useState<ManagerInstance[]>([]);
@@ -123,21 +78,9 @@ export function AppShell() {
 	const socketHydrated = useRef(false);
 
 	useEffect(() => {
-		document.documentElement.classList.toggle("dark", theme === "dark");
-		try {
-			localStorage.setItem(THEME_KEY, theme);
-		} catch {
-			// Ignore storage refusal in private browsing.
-		}
-	}, [theme]);
-
-	useEffect(() => {
-		try {
-			localStorage.setItem("omp-ui:wide-mode", wideMode ? "true" : "false");
-		} catch {
-			// Ignore storage refusal.
-		}
-	}, [wideMode]);
+		// 固定深色语义主题（clean break：删主题/宽窄切换自恋项）。
+		document.documentElement.classList.toggle("dark", true);
+	}, []);
 
 	useEffect(() => {
 		try {
@@ -146,36 +89,6 @@ export function AppShell() {
 			// Ignore storage refusal.
 		}
 	}, [sidebarOpen]);
-
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			const action = matchShortcut({
-				key: event.key,
-				metaKey: event.metaKey,
-				ctrlKey: event.ctrlKey,
-				altKey: event.altKey,
-				shiftKey: event.shiftKey,
-				isComposing: event.isComposing,
-				target: event.target as { tagName?: string; isContentEditable?: boolean } | null,
-			});
-			if (!action) return;
-			if (action === "command-palette") {
-				event.preventDefault();
-				setPaletteOpen((open) => !open);
-			} else if (action === "toggle-sidebar") {
-				event.preventDefault();
-				setSidebarOpen((open) => !open);
-			} else if (action === "toggle-workbench") {
-				event.preventDefault();
-				setWorkbench((current) => ({ ...current, open: !current.open }));
-			} else if (action === "close-panel") {
-				if (paletteOpen) setPaletteOpen(false);
-				else if (workbench.open) setWorkbench((current) => ({ ...current, open: false }));
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [paletteOpen, workbench.open]);
 
 	useEffect(() => {
 		const batcher = createStreamBatcher({
@@ -302,18 +215,7 @@ export function AppShell() {
 		};
 	}, [client]);
 
-	// Auto-surface active TUI overlays into the Workbench Surface tab when new overlays open.
-	const overlayKey = state.overlays.map((item) => item.id ?? item.title ?? "").join("|");
 	const capabilities = capabilitiesForSession(instances, state.liveSession.session?.id);
-	useEffect(() => {
-		if (
-			state.overlays.length > 0 &&
-			capabilities?.canUseTuiSurface !== false &&
-			overlayKey !== dismissedOverlayKey
-		) {
-			setWorkbench((current) => openSurfaceInWorkbench(current));
-		}
-	}, [state.overlays.length, overlayKey, dismissedOverlayKey, capabilities?.canUseTuiSurface]);
 
 	const send = useCallback(
 		(type: string, payload?: Record<string, unknown>) => {
@@ -333,7 +235,6 @@ export function AppShell() {
 				previousInstanceId: instances.find((item) => item.session?.id === previousId)?.instanceId,
 			};
 			setOpening(id);
-			setWorkbench((current) => reconcileWorkbenchOnSessionSwitch(current));
 			setState((current) => reduceWebState(current, { type: "session.select", sessionId: id }));
 			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId });
 			else client.sendCommand("manager.open_session", { sessionId: id });
@@ -352,7 +253,6 @@ export function AppShell() {
 			}
 			openingRef.current = { id: "", previousId, previousInstanceId: instance?.instanceId };
 			setOpening("正在启动新会话");
-			setWorkbench((current) => reconcileWorkbenchOnSessionSwitch(current));
 			client.sendCommand("manager.new_session", { cwd });
 		},
 		[client, instances, state.liveSession.session?.id],
@@ -435,15 +335,11 @@ export function AppShell() {
 	);
 
 	const handleInspectArtifact = useCallback((path: string) => {
-		setWorkbench((current) => openArtifactInWorkbench(current, path));
+		setChanges((current) => openChangesPanel(current, path));
 	}, []);
 
-	const handleInspectSubagent = useCallback((scopeId: string) => {
-		setWorkbench((current) => openSubagentInWorkbench(current, scopeId));
-	}, []);
-
-	const handleOpenWorkbenchTab = useCallback((tab: WorkbenchTab) => {
-		setWorkbench((current) => ({ ...current, open: true, tab }));
+	const handleInspectSubagent = useCallback((_scopeId: string) => {
+		setChanges((current) => openChangesPanel(current));
 	}, []);
 
 	useEffect(() => {
@@ -489,7 +385,7 @@ export function AppShell() {
 						<span aria-hidden className="text-xl">
 							🐘
 						</span>
-						<h1 className="text-lg font-semibold tracking-tight">解锁 Herdchestra 工作台</h1>
+						<h1 className="text-lg font-semibold tracking-tight">解锁 Herdchestra</h1>
 					</div>
 					<p className="text-muted-foreground mt-2 text-sm">
 						把 TUI 中 <code className="bg-muted rounded px-1">/web</code>{" "}
@@ -505,7 +401,7 @@ export function AppShell() {
 					/>
 					{tokenError && <p className="text-destructive mt-2 text-xs">{tokenError}</p>}
 					<div className="mt-4 flex items-center gap-2">
-						<Button type="submit">进入工作台</Button>
+						<Button type="submit">进入</Button>
 						<span className="text-muted-foreground text-xs">
 							{connection === "unauthorized"
 								? "token 未通过校验或已失效"
@@ -548,20 +444,14 @@ export function AppShell() {
 	const availableCwds = instances
 		.map((item) => item.session?.cwd)
 		.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
-	const badges = deriveWorkbenchBadges({
-		artifacts: state.artifacts,
-		subagents: state.subagents,
-		overlays: state.overlays,
-		telemetry: state.telemetry,
-	});
+	const changedCount = filterChangedArtifacts(state.artifacts).length;
+	const subSummary = summarizeSubagents(state.subagents);
+	const connected = connection === "connected";
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
 
 	return (
 		<TooltipProvider>
-			<div
-				data-wide={wideMode ? "true" : "false"}
-				className="bg-background text-foreground flex h-dvh overflow-hidden"
-			>
+			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
 				<SessionSidebar
 					open={sidebarOpen}
 					state={sidebarState}
@@ -569,7 +459,6 @@ export function AppShell() {
 					onRefresh={() => void refreshSessions()}
 					onNew={newSession}
 					onCollapse={() => setSidebarOpen(false)}
-					onOpenPalette={() => setPaletteOpen(true)}
 					liveIds={liveIds}
 					startingInstances={startingInstances}
 					availableCwds={availableCwds}
@@ -583,10 +472,6 @@ export function AppShell() {
 					onOpen={(id) => void openSession(id)}
 					onRefresh={() => void refreshSessions()}
 					onNew={newSession}
-					onOpenPalette={() => {
-						setMobileSidebar(false);
-						setPaletteOpen(true);
-					}}
 					liveIds={liveIds}
 					startingInstances={startingInstances}
 					availableCwds={availableCwds}
@@ -597,21 +482,15 @@ export function AppShell() {
 					<TopHeader
 						state={state}
 						connection={connection}
-						wideMode={wideMode}
 						sidebarOpen={sidebarOpen}
-						workbenchOpen={workbench.open}
-						badges={badges}
+						changesOpen={changes.open}
+						changedCount={changedCount}
+						runningSubagents={subSummary.runningCount}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
-						onToggleWide={() => setWideMode((current) => !current)}
-						theme={theme}
 						onMenu={() => setMobileSidebar(true)}
-						onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
-						onOpenPalette={() => setPaletteOpen(true)}
-						onToggleWorkbench={() =>
-							setWorkbench((current) => ({ ...current, open: !current.open }))
+						onToggleChanges={() =>
+							setChanges((current) => (current.open ? closeChangesPanel(current) : openChangesPanel(current)))
 						}
-						onOpenWorkers={() => handleOpenWorkbenchTab("workers")}
-						onOpenTelemetry={() => handleOpenWorkbenchTab("telemetry")}
 					/>
 					{connection === "offline" && (
 						<div className="flex items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-900 dark:text-amber-300">
@@ -633,20 +512,14 @@ export function AppShell() {
 						onLoadHistory={loadHistory}
 						onInspectArtifact={handleInspectArtifact}
 						onInspectSubagent={handleInspectSubagent}
-						onOpenPalette={() => setPaletteOpen(true)}
-						onOpenWorkbench={() => handleOpenWorkbenchTab("artifacts")}
+							onOpenWorkbench={() => setChanges((current) => openChangesPanel(current))}
 					/>
-					<SubagentStrip
-						subagents={state.subagents}
-						selectedId={workbench.open && workbench.tab === "workers" ? workbench.selectedSubagentId : null}
-						onSelect={handleInspectSubagent}
-					/>
-					<WidgetStrip entries={selectWidgetList(state)} />
-					<TodoDock todos={state.todos} phases={state.todoPhases} />
-					<InteractionDock
+					<TodoInline phases={state.todoPhases} />
+					<InteractionInline
 						items={state.openInteractions}
 						errors={state.interactionErrors}
 						onRespond={respond}
+						connected={connected}
 					/>
 					{opening && (
 						<div className="text-muted-foreground flex items-center gap-2 px-4 py-1 text-xs">
@@ -671,6 +544,7 @@ export function AppShell() {
 						streaming={state.streaming}
 						working={selectWorkingText(state)}
 						disabled={disabled}
+						connected={connected}
 						capabilities={capabilities}
 						queue={state.queue}
 						completion={state.completion}
@@ -684,63 +558,19 @@ export function AppShell() {
 					/>
 				</main>
 
-				<WorkbenchDrawer
-					open={workbench.open}
-					onOpenChange={(next) => {
-						if (!next && workbench.tab === "surface" && overlayKey) {
-							setDismissedOverlayKey(overlayKey);
-						}
-						setWorkbench((current) => ({ ...current, open: next }));
-					}}
-					tab={workbench.tab}
-					onTabChange={(tab) => setWorkbench((current) => ({ ...current, tab }))}
+				<ChangesPanel
+					open={changes.open}
+					onClose={() => setChanges((current) => closeChangesPanel(current))}
+					state={changes}
 					artifacts={state.artifacts}
-					selectedArtifactPath={workbench.selectedArtifactPath}
-					onSelectArtifactPath={(path) =>
-						setWorkbench((current) => ({ ...current, selectedArtifactPath: path }))
-					}
 					subagents={state.subagents}
-					selectedSubagentId={workbench.selectedSubagentId}
-					onSelectSubagentId={(id) =>
-						setWorkbench((current) => ({ ...current, selectedSubagentId: id }))
-					}
-					onInspectArtifact={handleInspectArtifact}
+					toolExecutions={state.toolExecutions}
+					onSelectPath={(path) => setChanges((current) => ({ ...current, selectedPath: path }))}
 					onFetchSubagentTranscript={fetchSubagentTranscript}
-					surface={state.surface}
-					overlays={state.overlays}
-					fences={state.meta.fence}
-					telemetry={state.telemetry}
-					canUseTuiSurface={capabilities?.canUseTuiSurface !== false}
-					onSurfaceEvent={(payload) =>
-						send("surface.event", {
-							sf: state.surface.sf || "s:web",
-							...payload,
-						})
-					}
-					onSurfaceKeys={handleKeys}
 				/>
 			</div>
 
-			<CommandPalette
-				open={paletteOpen}
-				onOpenChange={setPaletteOpen}
-				state={state}
-				sessions={sidebarState.sessions}
-				liveIds={liveIds}
-				theme={theme}
-				wideMode={wideMode}
-				sidebarOpen={sidebarOpen}
-				onOpenSession={(id) => void openSession(id)}
-				onNewSession={() => newSession()}
-				onRefreshSessions={() => void refreshSessions()}
-				onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
-				onToggleWide={() => setWideMode((current) => !current)}
-				onToggleSidebar={() => setSidebarOpen((open) => !open)}
-				onOpenWorkbench={handleOpenWorkbenchTab}
-				onModel={handleModel}
-				onMode={handleMode}
-			/>
-			<Toaster theme={theme} position="top-right" richColors />
+			<Toaster theme="dark" position="top-right" richColors />
 		</TooltipProvider>
 	);
 }

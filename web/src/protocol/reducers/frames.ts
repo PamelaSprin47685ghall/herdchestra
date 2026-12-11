@@ -176,6 +176,8 @@ function reduceHistoryPage(state: WebState, frame: ServerFrame): WebState {
 function reduceInteractionOpen(state: WebState, frame: ServerFrame): WebState {
 	const request = normalizeInteraction(frame);
 	if (!request) return state;
+	// 已答卡不复活：close 后同 id 的 open 回放（重连快照重演）直接丢弃。
+	if (request.id in state.resolvedInteractions) return state;
 	const interactionErrors = { ...state.interactionErrors };
 	delete interactionErrors[request.id];
 	return {
@@ -489,7 +491,8 @@ export function reduceFrame(state: WebState, frame: ServerFrame): WebState | und
 		case "toast":
 			return reduceToast(state, frame);
 		case "widget.update":
-			return reduceWidgetUpdate(state, frame);
+			// 前端已删 WidgetStrip：安全丢弃，不驱动任何面板、不改核心状态。
+			return state;
 		case "client.error":
 			return reduceClientError(state, frame);
 		case "subagent.update":
@@ -497,7 +500,8 @@ export function reduceFrame(state: WebState, frame: ServerFrame): WebState | und
 		case "artifact.update":
 			return reduceArtifactUpdate(state, frame);
 		case "telemetry.update":
-			return reduceTelemetryUpdate(state, frame);
+			// 前端已删遥测面：安全丢弃，不改 messages/session/model。
+			return state;
 		default:
 			return undefined;
 	}

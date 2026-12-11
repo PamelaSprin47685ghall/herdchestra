@@ -27,7 +27,7 @@ import { ModelControlsBar } from "./composer/model-controls";
 import { CompletionMenu, QueueChips } from "./composer/overlays";
 import type { CompletionState, DraftState, ModelRef, WebState } from "../protocol/types";
 import type { InstanceCapabilities } from "../lib/instance-capabilities";
-import { resolveComposerSubmit } from "../lib/composer-action";
+import { resolveComposerSubmit, resolveComposerBlockedReason, resolveComposerDeliveryChoice } from "../lib/composer-action";
 
 export type SubmitMode = "default" | "steer" | "followUp";
 
@@ -45,6 +45,7 @@ type ComposerProps = {
 	streaming: boolean;
 	working: string | null;
 	disabled: boolean;
+	connected?: boolean;
 	capabilities: InstanceCapabilities | null;
 	queue: { steering: string[]; followUp: string[] };
 	completion: CompletionState;
@@ -72,6 +73,7 @@ function ComposerForm({
 	working,
 	capabilities,
 	queue,
+	connected,
 	blocked,
 	completion,
 	onKeys,
@@ -87,7 +89,6 @@ function ComposerForm({
 	const [attachments, setAttachments] = useState<File[]>([]);
 	const [attachmentError, setAttachmentError] = useState("");
 	const [dragging, setDragging] = useState(false);
-	const [busyDelivery, setBusyDelivery] = useState<"steer" | "followUp">("steer");
 	const syncedRev = useRef<number | null>(null);
 	const userEdited = useRef(false);
 	const onDraftRef = useRef(onDraft);
@@ -164,6 +165,16 @@ function ComposerForm({
 	};
 
 	const sendWithAttachments = async (value: string, mode: SubmitMode) => {
+		const delivery = resolveComposerDeliveryChoice({ working: busy, hasContent: Boolean(value.trim() || attachments.length), connected });
+		if (delivery.kind === "rejected") {
+			setAttachmentError(delivery.reason);
+			return;
+		}
+		const blockedReason = resolveComposerBlockedReason({ connected });
+		if (blockedReason) {
+			setAttachmentError(blockedReason);
+			return;
+		}
 		const clean = value.trim();
 		if (!clean && !attachments.length) {
 			if (busy) onAbort();
@@ -189,7 +200,7 @@ function ComposerForm({
 					return { name: file.name, mimeType: file.type || "text/plain", data: await promise };
 				}),
 			);
-			const effectiveMode = mode === "default" && busy ? busyDelivery : mode;
+			const effectiveMode = mode === "default" && busy ? "steer" : mode;
 			await onSubmit(clean, effectiveMode, encoded);
 			setAttachments((current) => current.filter((file) => !submittedFiles.includes(file)));
 			setAttachmentError("");
@@ -240,6 +251,11 @@ function ComposerForm({
 				</div>
 			)}
 			<QueueChips queue={queue} />
+			{connected !== true && (
+				<div className="text-amber-800 dark:text-amber-300 mb-1.5 flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs" role="status">
+					连接已断开，消息未发送；待重连后重试。
+				</div>
+			)}
 			<CompletionMenu completion={completion} text={text} onKeys={onKeys} />
 			<PromptInput
 				onSubmit={({ text: submitted }) => sendWithAttachments(submitted, "default")}
@@ -285,7 +301,7 @@ function ComposerForm({
 						data-omp-completion="1"
 						placeholder={
 							busy
-								? "运行中：输入引导内容（可切换 Steer / Follow-up），或直接回车停止…"
+								? "运行中：输入内容后点「立即引导」或「排队跟进」，或直接回车停止…"
 								: "写给 Herdchestra…  Enter 发送，Shift+Enter 换行，支持粘贴截图与拖放文件"
 						}
 						onChange={() => {
@@ -356,21 +372,27 @@ function ComposerForm({
 					</PromptInputTools>
 					<PromptInputTools className="ml-auto flex-none items-center gap-1 [order:4]">
 						{busy && Boolean(text.trim() || attachments.length) && (
-							<button
-								type="button"
-								onClick={() =>
-									setBusyDelivery((mode) => (mode === "steer" ? "followUp" : "steer"))
-								}
-								title={
-									busyDelivery === "steer"
-										? "当前为 Steer（立即引导），点击切为 Follow-up（排队）"
-										: "当前为 Follow-up（排队跟进），点击切为 Steer（立即引导）"
-								}
-								className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors"
-							>
-								<CornerDownRightIcon className="size-3" />
-								{busyDelivery === "steer" ? "Steer" : "Queue"}
-							</button>
+							<>
+								<button
+									type="button"
+									disabled={blocked || connected !== true}
+									onClick={() => void sendWithAttachments(text, "steer")}
+									title="立即引导当前运行"
+									className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors disabled:opacity-50"
+								>
+									<CornerDownRightIcon className="size-3" />
+									立即引导
+								</button>
+								<button
+									type="button"
+									disabled={blocked || connected !== true}
+									onClick={() => void sendWithAttachments(text, "followUp")}
+									title="排队跟进，当前回复结束后执行"
+									className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors disabled:opacity-50"
+								>
+									排队跟进
+								</button>
+							</>
 						)}
 						{(() => {
 							const hasContent = Boolean(text.trim() || attachments.length);
@@ -399,9 +421,7 @@ function ComposerForm({
 							}
 							const tip =
 								action === "steer"
-									? busyDelivery === "followUp"
-										? "排队跟进（Follow-up）"
-										: "发送并引导当前运行（Steer）"
+									? "发送并引导当前运行（或点上方「排队跟进」）"
 									: "发送（Enter）";
 							return (
 								<Tooltip>
@@ -410,7 +430,7 @@ function ComposerForm({
 											type="submit"
 											size="icon"
 											className="size-8 rounded-full"
-											disabled={blocked || action === "disabled"}
+											disabled={blocked || connected !== true || action === "disabled"}
 											aria-label={action === "steer" ? "追加指令" : "发送"}
 											title={tip}
 										>
@@ -460,6 +480,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.streaming === b.streaming &&
 		a.working === b.working &&
 		a.disabled === b.disabled &&
+		a.connected === b.connected &&
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
 		a.completion === b.completion &&
@@ -474,7 +495,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 }
 
 export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
-	const blocked = props.disabled || props.capabilities?.canCompose === false;
+	const blocked = props.disabled || props.capabilities?.canCompose === false || props.connected !== true;
 	return (
 		<div className="shrink-0 border-t pt-2">
 			{blocked ? (
@@ -487,6 +508,8 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在启动或连接会话…
 						</>
+					) : props.connected !== true ? (
+						"连接已断开，消息未发送；待重连后重试。"
 					) : (
 						"此实例不支持发送消息。"
 					)}

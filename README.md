@@ -12,22 +12,20 @@ Flat Steward workflow, lazy-prefix asynchronous QA sub-sessions, and a DeerFlow-
 - **Atomic Synchronous Sibling Switch (`break({ report, next })`)**: From any synchronous scope, passing `next: { role, task }` on `break` exits the current scope and enters the next synchronous scope (including per-role model switching) in one call without an extra outer dispatch turn. If asynchronous worker reports are already waiting in `readyQueue`, `next` is safely ignored without error and execution returns to outer Steward with the settled reports injected.
 - **Two Orthogonal Extensions in One Clean Layout**:
   - `./src/host/main.mjs` + `src/core/**`: Orchestration engine (`todo`, `break`, `relax`, `js`, lazy prefix inheritance, compaction-window tool freeze, heterogeneous role routing).
-  - `./src/ui/main.mjs` + `src/ui/**`: Machine-wide fixed-port Web manager, TUI fence, and real-time bridge subscribing orthogonally over `pi.events`. Zero cross-imports between `src/core`/`src/host` and `src/ui`.
+  - `./src/ui/main.mjs` + `src/ui/**`: Machine-wide fixed-port Web manager and real-time bridge subscribing orthogonally over `pi.events`. Zero cross-imports between `src/core`/`src/host` and `src/ui`.
   - `src/shared/**`: Pure isomorphic tool-view and turn-grouping primitives shared by Node and Web.
   - `web/**`: Same-origin React 19 SPA reusing unmodified `vendor/deer-flow` UI components (`ai-elements/*`, `ui/*`, `workspace/*`) via `web/deerflow/`.
 - **Ticket Station Method (`AGENTS.md`)**: Pure synchronous `domain/` modules and decoupled `StewardStation` / `WorkerStation` / `UiBridgeStation` / `ManagerStation` aggregate roots (zero `async`/`await`, zero disk/network I/O, zero `@oh-my-pi/*` imports), enforced by ESLint and architectural ratchet tests.
 
 ## Web Workbench UX
 
-- **Resizable Four-in-One Docked Right Workbench (`⌘.`)**:
-  - Desktop left-edge drag handle with `localStorage` width persistence and double-click reset to default.
-  - **Artifacts**: DeerFlow `Artifact` viewer updated live on every `tool_execution_end` (`artifact.update`), with `All` / `Changed` / `Read` filter pills, real-time path search, syntax-highlighted source preview, and large-screen line-by-line diff linked directly from `read`/`write`/`edit` tool cards.
-  - **Workers**: Live telemetry strip (model badge, tool count, real accumulated tokens, recent tools, duration) and rich inspector for concurrent and historical async QA sub-sessions (`discoverSessionSubagents`), rendering full `ToolStepCard` / `DiffView` / `TerminalView` / `JsStudioCard` blocks, collapsible thinking sections, copyable final reports, lazy-prefix fork indicators, and throttled 2.5s auto-refresh while running.
-  - **Diagnostics**: Live **Prefix-Cache Radar** (`herd:telemetry:prefix` showing hit vs break counters, changed fields, and exact `firstDifference` index) paired with a **Multi-Model Cost Ledger** (`herd:telemetry:ledger` comparing root vs heterogeneous QA spend and cache hit rates), plus a clickable top-header break badge when prefix drift occurs.
-  - **TUI Surface**: On-demand mirror for structured `Tsp` overlays and raw keyboard passthrough.
-- **Floating Conversation Outline**: DeerFlow-inspired tick rail on the right edge of multi-turn conversations with chapter jump menu, step/tool counters, and active-section tracking.
-- **Command Palette (`⌘K`) & Collapsible Sidebar (`⌘B`)**: Machine-wide session switcher (filtering child sub-sessions out of the top-level list while surfacing `subagentCount` badges on parent sessions), per-project directory filter pills, multi-cwd new session picker, model/mode switching, and theme/width toggles.
-- **Editorial Reading & Composer Ergonomics**: Refined Kami Paper/Ink light and Warm Obsidian dark themes, distinct collapsible Thinking blocks, step-level tool distribution summaries, one-click Markdown copy on assistant replies, clipboard image paste (`Ctrl+V`), drag-and-drop file upload, and live `Steer` / `Follow-up` toggle while streaming.
+三面，单链任务：找会话 → 读回复 → 发下一步（答问/引导/排队）→ 看改动。
+
+- **会话列表**：本机 omp 会话（live/启动中/最近），过期目录横幅提示刷新；新建在当前项目。
+- **对话面**：正文常显、思考与工具过程折叠；agent 提问在对话流尾内联等待卡；生成中发送分「立即引导」/「排队跟进」双动作；断线明确拒绝发送不假成功。
+- **改动面**：只列 changed 文件点看 diff，子代理运行中/完成摘要与报告入口。
+
+遥测成本账、TUI 镜面、命令面板、浮动大纲等展示型功能已 clean-break 删除（后端帧到达前端安全丢弃）。
 
 ## Commands
 

@@ -5,62 +5,47 @@ export interface StepSummary {
 	total: number;
 	thinking: number;
 	tools: number;
-	byKind: Record<string, number>;
 	label: string;
 }
 
-const KIND_LABELS: Array<[string, string]> = [
-	["read", "读"],
-	["edit", "改"],
-	["write", "写"],
-	["bash", "终端"],
-	["search", "搜"],
-	["workflow", "工作流"],
-	["eval", "脚本"],
-	["task", "子任务"],
-	["web", "联网"],
-];
+const KIND_LABEL: Record<string, string> = {
+	read: "读",
+	write: "写",
+	edit: "改",
+	bash: "命令",
+	eval: "执行",
+	search: "搜",
+	web: "网",
+	workflow: "工作流",
+	todo: "待办",
+	task: "子任务",
+	ask: "询问",
+	generic: "工具",
+};
 
-/**
- * Compress a turn's processing segments into a compact editorial summary,
- * e.g. `6 步 · 2 读 · 1 改 · 1 终端 · 2 工作流`.
- */
+/** 过程折叠头的一行摘要：总数 + 思考数 + 按工具kind计数。纯函数。 */
 export function summarizeSteps(segments: readonly StepSegment[]): StepSummary {
 	let total = 0;
 	let thinking = 0;
 	let tools = 0;
-	const byKind: Record<string, number> = {};
-
-	for (const segment of segments ?? []) {
-		for (const step of segment.steps ?? []) {
-			total += 1;
+	const counts = new Map<string, number>();
+	for (const segment of segments) {
+		for (const step of segment.steps) {
+			total++;
 			if (step.kind === "thinking") {
-				thinking += 1;
-			} else if (step.kind === "tool") {
-				tools += 1;
+				thinking++;
+				continue;
+			}
+			if (step.kind === "tool") {
+				tools++;
 				const view = describeTool(step.tool);
-				byKind[view.kind] = (byKind[view.kind] ?? 0) + 1;
+				const label = KIND_LABEL[view.kind] ?? "工具";
+				counts.set(label, (counts.get(label) ?? 0) + 1);
 			}
 		}
 	}
-
-	if (total === 0) {
-		return { total: 0, thinking: 0, tools: 0, byKind, label: "" };
-	}
-
-	const parts: string[] = [];
+	const parts: string[] = [`${total} 步`];
 	if (thinking > 0) parts.push(`${thinking} 思考`);
-	for (const [kind, name] of KIND_LABELS) {
-		const count = byKind[kind];
-		if (count && count > 0) parts.push(`${count} ${name}`);
-	}
-
-	const suffix = parts.length > 0 ? ` · ${parts.slice(0, 4).join(" · ")}` : "";
-	return {
-		total,
-		thinking,
-		tools,
-		byKind,
-		label: `${total} 步${suffix}`,
-	};
+	for (const [label, count] of counts) parts.push(`${count} ${label}`);
+	return { total, thinking, tools, label: total ? parts.join(" · ") : "" };
 }

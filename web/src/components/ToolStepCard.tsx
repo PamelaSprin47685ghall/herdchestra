@@ -27,7 +27,6 @@ import {
 } from "@herd/deer-flow-ui/ui/collapsible";
 import { FileTypeIcon } from "@herd/deer-flow-ui/workspace/file-type-icon";
 import { DiffView } from "./tool/DiffView";
-import { JsStudioCard } from "./tool/JsStudioCard";
 import { TerminalView } from "./tool/TerminalView";
 import { externalLinkAttributes } from "../lib/safe-links";
 import type { ToolExecution } from "../protocol/types";
@@ -125,7 +124,7 @@ function ToolBody({
 								onClick={() => onInspectArtifact(view.path!)}
 								className="text-brand ml-auto inline-flex items-center gap-1 text-[11px] hover:underline"
 							>
-								<PanelRightOpenIcon className="size-3" /> 在工作台预览
+								<PanelRightOpenIcon className="size-3" /> 在改动面预览
 							</button>
 						)}
 					</div>
@@ -146,7 +145,7 @@ function ToolBody({
 								onClick={() => onInspectArtifact(view.path!)}
 								className="text-brand ml-auto inline-flex items-center gap-1 text-[11px] hover:underline"
 							>
-								<PanelRightOpenIcon className="size-3" /> 在工作台预览
+								<PanelRightOpenIcon className="size-3" /> 在改动面预览
 							</button>
 						)}
 					</div>
@@ -163,7 +162,7 @@ function ToolBody({
 								onClick={() => onInspectArtifact(view.path!)}
 								className="text-brand inline-flex items-center gap-1 text-[11px] hover:underline"
 							>
-								<PanelRightOpenIcon className="size-3" /> 大屏 Diff 对比
+								<PanelRightOpenIcon className="size-3" /> 在改动面看 Diff
 							</button>
 						</div>
 					)}
@@ -174,16 +173,29 @@ function ToolBody({
 			return <TerminalView output={view.rawOutput ?? view.output} truncated={view.truncated} />;
 		case "eval":
 			return (
-				<JsStudioCard
-					view={view}
-					renderInnerBody={(child) => (
-						<ToolBody
-							view={child}
-							onInspectArtifact={onInspectArtifact}
-							onInspectSubagent={onInspectSubagent}
-						/>
-					)}
-				/>
+				<div className="space-y-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="tool-chip" data-tone="accent">{view.name === "js" ? "JS" : view.language}</span>
+						{view.children && view.children.length > 0 && (
+							<span className="tool-chip">{view.children.length} 次 API 调用</span>
+						)}
+						{view.innerErrorCount ? <span className="tool-chip" data-tone="err">{view.innerErrorCount} 失败</span> : null}
+						{view.code ? <span className="tool-chip">{view.code.split("\n").length} 行代码</span> : null}
+					</div>
+					{view.children && view.children.length > 0 ? (
+						<ol className="ml-2 space-y-2 border-l border-dashed pl-4">
+							{view.children.map((child, index) => (
+								<li key={`${child.id}-${index}`}>
+									<ToolBody view={child} onInspectArtifact={onInspectArtifact} onInspectSubagent={onInspectSubagent} />
+								</li>
+							))}
+						</ol>
+					) : null}
+					{(view.rawOutput ?? view.output) ? (
+						<TerminalView output={view.rawOutput ?? view.output} truncated={false} />
+					) : null}
+					{view.code ? <Code code={view.code} lang={view.language || "text"} /> : null}
+				</div>
 			);
 		case "search":
 			return (

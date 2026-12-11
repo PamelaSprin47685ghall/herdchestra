@@ -1,15 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CommandIcon, FileIcon, GitForkIcon, LayersIcon, SparklesIcon } from "lucide-react";
+import { FileDiffIcon, FileIcon, SparklesIcon } from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
 import { Message, MessageContent } from "@herd/deer-flow-ui/ai-elements/message";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
 import { StreamingIndicator } from "@herd/deer-flow-ui/workspace/streaming-indicator";
 import { IncremarkMessage } from "./IncremarkMessage";
-import { ConversationOutline } from "./ConversationOutline";
 import { WindowedScroll } from "./WindowedScroll";
 import type { UiMessage, WebState } from "../protocol/types";
 import { renderIndexes } from "../protocol/store";
-import { buildConversationChapters } from "../lib/conversation-outline";
 import {
 	buildTurnGroupsResumable,
 	canReuseGroups,
@@ -39,7 +37,6 @@ function ConversationViewInner({
 	onLoadHistory,
 	onInspectArtifact,
 	onInspectSubagent,
-	onOpenPalette,
 	onOpenWorkbench,
 	hasMoreHistory = false,
 	historyOldestId = null,
@@ -53,7 +50,6 @@ function ConversationViewInner({
 	onLoadHistory?: (before: string) => Promise<boolean>;
 	onInspectArtifact?: (path: string) => void;
 	onInspectSubagent?: (scopeId: string) => void;
-	onOpenPalette?: () => void;
 	onOpenWorkbench?: () => void;
 	hasMoreHistory?: boolean;
 	historyOldestId?: string | null;
@@ -85,7 +81,6 @@ function ConversationViewInner({
 	const groupsRef = useRef(groups);
 	if (groups.length > 0) groupsRef.current = groups;
 	const displayGroups = groups.length > 0 ? groups : groupsRef.current;
-	const chapters = useMemo(() => buildConversationChapters(displayGroups), [displayGroups]);
 	const lastGroupId = displayGroups[displayGroups.length - 1]?.id;
 	const isEmpty = messages.length === 0;
 
@@ -204,7 +199,6 @@ function ConversationViewInner({
 			page={100000}
 			autoFollow
 			canLoadEarlier={Boolean(hasMoreHistory)}
-			overlay={<ConversationOutline chapters={chapters} />}
 			empty={
 				isEmpty ? (
 					<ConversationEmptyState
@@ -220,36 +214,20 @@ function ConversationViewInner({
 						description={
 							cwd
 								? `当前项目：${cwd}`
-								: "借力 DeerFlow 组件体系构建的实时工作台。Enter 发送，Shift+Enter 换行，支持粘贴截图。"
+								: "Enter 发送，Shift+Enter 换行，支持粘贴截图。"
 						}
 					>
 						<div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
-							{onOpenPalette && (
-								<button
-									type="button"
-									onClick={onOpenPalette}
-									className="bg-card hover:bg-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 transition-colors"
-								>
-									<CommandIcon className="text-brand size-3.5" />
-									<span>命令面板</span>
-									<kbd className="text-muted-foreground font-mono text-[10px]">⌘K</kbd>
-								</button>
-							)}
 							{onOpenWorkbench && (
 								<button
 									type="button"
 									onClick={onOpenWorkbench}
 									className="bg-card hover:bg-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 transition-colors"
 								>
-									<LayersIcon className="text-brand size-3.5" />
-									<span>产物与子会话工作台</span>
-									<kbd className="text-muted-foreground font-mono text-[10px]">⌘.</kbd>
+									<FileDiffIcon className="text-brand size-3.5" />
+									<span>查看改动</span>
 								</button>
 							)}
-							<span className="bg-muted/60 text-muted-foreground inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5">
-								<GitForkIcon className="size-3.5" />
-								<span>支持异步 QA 独立子会话实时检视</span>
-							</span>
 						</div>
 					</ConversationEmptyState>
 				) : displayGroups.length === 0 ? (
@@ -289,7 +267,6 @@ export const ConversationView = memo(
 		previous.onLoadHistory === next.onLoadHistory &&
 		previous.onInspectArtifact === next.onInspectArtifact &&
 		previous.onInspectSubagent === next.onInspectSubagent &&
-		previous.onOpenPalette === next.onOpenPalette &&
 		previous.onOpenWorkbench === next.onOpenWorkbench &&
 		previous.hasMoreHistory === next.hasMoreHistory &&
 		previous.historyOldestId === next.historyOldestId,

@@ -17,11 +17,6 @@ import {
 	createStatusRuntime,
 } from "../../src/host/status.mjs";
 import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
-import {
-	createInitialWorkbenchState,
-	deriveWorkbenchBadges,
-	openTelemetryInWorkbench,
-} from "../../web/src/lib/workbench";
 
 function makeEventBus() {
 	const listeners = new Map();
@@ -252,25 +247,13 @@ describe("Slice 5 — Orthogonal pi.events bridge: host emitters -> UI hooks -> 
 		expect(web.telemetry.prefix.breakCount).toBe(1);
 		expect(web.telemetry.ledger.buckets).toHaveLength(2);
 
-		// Foreign session telemetry frame is ignored.
+		// 外来 session 的遥测帧被隔离（前端已删遥测面，此处只验隔离不污染）。
 		const ignored = reduceWebState(web, {
 			type: "telemetry.update",
 			sessionId: "sess-other",
 			telemetry: createTelemetryState(),
 		});
 		expect(ignored.telemetry.prefix.breakCount).toBe(1);
-
-		const badges = deriveWorkbenchBadges({
-			artifacts: web.artifacts,
-			subagents: web.subagents,
-			overlays: web.overlays,
-			telemetry: web.telemetry,
-		});
-		expect(badges.prefixBreaks).toBe(1);
-
-		const wb = openTelemetryInWorkbench(createInitialWorkbenchState());
-		expect(wb.open).toBe(true);
-		expect(wb.tab).toBe("telemetry");
 
 		// Session switch clears telemetry on BridgeStation and WebState.
 		bridge.onSessionSwitch({ sessionManager: { getSessionId: () => "sess-2", getBranch: () => [] } });

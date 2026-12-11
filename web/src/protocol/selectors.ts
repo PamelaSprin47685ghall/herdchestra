@@ -3,10 +3,8 @@ import type {
   ModelRef,
   UsageState,
   WebState,
-  WidgetEntry,
 } from "./types";
 import { asNumber, isRecord } from "./guards";
-import { normalizeWidgetEntries } from "./reducers/widgets";
 
 export function selectDisplayGroups(state: WebState): DisplayGroup[] {
   const groups: DisplayGroup[] = [];
@@ -126,6 +124,3 @@ export function selectWorkingText(state: WebState): string | null {
   return typeof status === "string" && status.trim() ? status.trim() : null;
 }
 
-export function selectWidgetList(state: WebState): WidgetEntry[] {
-  return normalizeWidgetEntries(state.widgets);
-}

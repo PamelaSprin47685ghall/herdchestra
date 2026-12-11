@@ -12,7 +12,6 @@ export {
 	selectModelKey,
 	selectModeStatus,
 	selectWorkingText,
-	selectWidgetList,
 } from "./selectors";
 export type { UsageView } from "./selectors";
 import {
@@ -154,32 +153,9 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 			return { ...state, draft: normalizeDraft(frame, state.draft) };
 		}
 
-		case "surface.frame": {
-			const nextSf = typeof frame.sf === "string" ? frame.sf : state.surface.sf;
-			const nextS = asNumber(frame.s);
-			if (
-				nextS !== undefined &&
-				(nextSf ?? null) === (state.surface.sf ?? null) &&
-				nextS <= (state.surface.seq ?? 0)
-			) {
-				return state;
-			}
-			const ops = Array.isArray(frame.ops)
-				? frame.ops
-				: isRecord(frame.surface) && Array.isArray(frame.surface.ops)
-					? frame.surface.ops
-					: [];
-			const surface = applySurfaceOps(state.surface, ops);
-			const nextSurface: SurfaceDocument = {
-				...surface,
-				sf: typeof frame.sf === "string" ? frame.sf : surface.sf,
-				seq: asNumber(frame.s) ?? surface.seq,
-			};
-			const overlays = normalizeOverlays(frame.overlays);
-			const derived = overlays.length ? overlays : overlaysFromDocument(nextSurface);
-			return { ...state, ...surfacePatch(nextSurface, derived) };
-		}
-
+		case "surface.frame":
+			// 前端已删 TUI 镜面：安全丢弃，不改核心状态。
+			return state;
 		case "session.switched": {
 			if (isRecord(frame.snapshot)) {
 				const fresh = createInitialWebState();

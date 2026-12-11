@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-	CommandIcon,
-	FolderIcon,
 	GitForkIcon,
 	Loader2Icon,
 	PanelLeftCloseIcon,
@@ -11,13 +9,6 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Button } from "@herd/deer-flow-ui/ui/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuTrigger,
-} from "@herd/deer-flow-ui/ui/dropdown-menu";
 import { Input } from "@herd/deer-flow-ui/ui/input";
 import {
 	Sheet,
@@ -31,38 +22,62 @@ import type { SessionSummary, WebState } from "../protocol/types";
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 
 function CloseInstanceButton({ sessionId }: { sessionId: string }) {
+	const [confirming, setConfirming] = useState(false);
 	const [closing, setClosing] = useState(false);
 	const close = () => {
 		if (closing) return;
 		setClosing(true);
 		window.dispatchEvent(new CustomEvent("omp-ui:close-instance", { detail: sessionId }));
-		window.setTimeout(() => setClosing(false), 8000);
+		window.setTimeout(() => {
+			setClosing(false);
+			setConfirming(false);
+		}, 8000);
 	};
+	if (closing) {
+		return (
+			<span className="text-muted-foreground ml-1 inline-flex shrink-0 items-center gap-1 text-[10px]" role="status">
+				<Loader2Icon className="size-3 animate-spin" /> 关闭中…
+			</span>
+		);
+	}
+	if (!confirming) {
+		return (
+			<button
+				type="button"
+				aria-label="关闭此实例"
+				title="关闭此实例（最后一个实例会自动保活）"
+				onClick={(event) => {
+					event.stopPropagation();
+					setConfirming(true);
+				}}
+				className="text-muted-foreground/80 hover:text-destructive hover:bg-destructive/10 ml-1 inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[10px]"
+			>
+				关闭实例
+			</button>
+		);
+	}
 	return (
-		<span
-			role="button"
-			tabIndex={0}
-			aria-label="关闭此 Herdchestra 实例"
-			title="退出此 Herdchestra 实例（关闭最后一个时会自动保活）"
-			onClick={(event) => {
-				event.stopPropagation();
-				close();
-			}}
-			onKeyDown={(event) => {
-				if (event.key !== "Enter" && event.key !== " ") return;
-				event.preventDefault();
-				event.stopPropagation();
-				close();
-			}}
-			className="text-muted-foreground/70 hover:text-destructive hover:bg-destructive/10 group-hover:opacity-100 focus-visible:opacity-100 ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md opacity-0 transition-opacity"
-		>
-			{closing ? (
-				<Loader2Icon className="size-3 animate-spin" />
-			) : (
-				<span aria-hidden className="text-sm leading-none">
-					×
-				</span>
-			)}
+		<span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[10px]" role="group" aria-label="确认关闭实例">
+			<button
+				type="button"
+				onClick={(event) => {
+					event.stopPropagation();
+					close();
+				}}
+				className="text-destructive hover:bg-destructive/10 rounded-md px-1.5 py-0.5 font-medium"
+			>
+				确认关闭
+			</button>
+			<button
+				type="button"
+				onClick={(event) => {
+					event.stopPropagation();
+					setConfirming(false);
+				}}
+				className="text-muted-foreground hover:text-foreground rounded-md px-1.5 py-0.5"
+			>
+				取消
+			</button>
 		</span>
 	);
 }
@@ -108,7 +123,6 @@ type SidebarProps = {
 	onRefresh?: () => void;
 	onClose?: () => void;
 	onCollapse?: () => void;
-	onOpenPalette?: () => void;
 	refreshing?: boolean;
 	catalogStale?: boolean;
 };
@@ -120,7 +134,6 @@ export function SessionSidebarContent({
 	onNew,
 	onClose,
 	onCollapse,
-	onOpenPalette,
 	refreshing,
 	catalogStale,
 	liveIds = [],
@@ -128,7 +141,6 @@ export function SessionSidebarContent({
 	availableCwds = [],
 }: SidebarProps) {
 	const [query, setQuery] = useState("");
-	const [projectFilter, setProjectFilter] = useState<string>("__all__");
 	const liveId = state.liveSession.session?.id ?? null;
 
 	const sessions = useMemo(() => {
@@ -147,21 +159,8 @@ export function SessionSidebarContent({
 		return list;
 	}, [state.liveSession.session, state.sessions]);
 
-	const projects = useMemo(() => {
-		const counts = new Map<string, number>();
-		for (const session of sessions) {
-			if (!session.cwd) continue;
-			counts.set(session.cwd, (counts.get(session.cwd) ?? 0) + 1);
-		}
-		return [...counts.entries()]
-			.sort((a, b) => b[1] - a[1])
-			.slice(0, 8)
-			.map(([cwd, count]) => ({ cwd, label: dirLabel(cwd), count }));
-	}, [sessions]);
-
 	const q = query.trim().toLowerCase();
 	const matches = (title?: string | null, id?: string, cwd?: string | null) => {
-		if (projectFilter !== "__all__" && cwd !== projectFilter) return false;
 		if (!q) return true;
 		return `${title ?? ""} ${id ?? ""} ${cwd ?? ""}`.toLowerCase().includes(q);
 	};
@@ -178,44 +177,18 @@ export function SessionSidebarContent({
 					<span className="truncate text-sm font-semibold tracking-tight">Herdchestra</span>
 					{state.streaming && <Loader2Icon className="text-brand size-3 animate-spin" />}
 				</div>
-				{onNew &&
-					(uniqueCwds.length > 1 ? (
-						<DropdownMenu>
-							<DropdownMenuTrigger asChild>
-								<Button
-									variant="ghost"
-									size="icon"
-									className="size-7"
-									aria-label="新建会话"
-									title="选择工作目录新建会话"
-								>
-									<PlusIcon className="size-3.5" />
-								</Button>
-							</DropdownMenuTrigger>
-							<DropdownMenuContent align="end" className="w-60">
-								<DropdownMenuLabel className="text-xs">选择工作目录新建</DropdownMenuLabel>
-								{uniqueCwds.map((cwd) => (
-									<DropdownMenuItem key={cwd} onClick={() => onNew(cwd)} className="text-xs">
-										<FolderIcon className="text-muted-foreground size-3.5 shrink-0" />
-										<span className="truncate font-mono" title={cwd}>
-											{dirLabel(cwd)}
-										</span>
-									</DropdownMenuItem>
-								))}
-							</DropdownMenuContent>
-						</DropdownMenu>
-					) : (
-						<Button
-							variant="ghost"
-							size="icon"
-							className="size-7"
-							onClick={() => onNew(uniqueCwds[0])}
-							aria-label="新建会话"
-							title="新建会话"
-						>
-							<PlusIcon className="size-3.5" />
-						</Button>
-					))}
+				{onNew && (
+					<Button
+						variant="ghost"
+						size="icon"
+						className="size-7"
+						onClick={() => onNew(uniqueCwds[0])}
+						aria-label="新建会话"
+						title="在当前项目新建会话"
+					>
+						<PlusIcon className="size-3.5" />
+					</Button>
+				)}
 				{onRefresh && (
 					<Button
 						variant="ghost"
@@ -240,7 +213,7 @@ export function SessionSidebarContent({
 						className="size-7"
 						onClick={onCollapse}
 						aria-label="收起侧边栏"
-						title="收起侧边栏 (⌘B)"
+						title="收起侧边栏"
 					>
 						<PanelLeftCloseIcon className="size-3.5" />
 					</Button>
@@ -268,47 +241,12 @@ export function SessionSidebarContent({
 				/>
 			</div>
 
-			{projects.length >= 2 && (
-				<div className="flex gap-1 overflow-x-auto px-3 pb-2">
-					<button
-						type="button"
-						onClick={() => setProjectFilter("__all__")}
-						className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
-							projectFilter === "__all__"
-								? "border-brand bg-accent text-accent-foreground font-medium"
-								: "border-border text-muted-foreground hover:bg-muted"
-						}`}
-					>
-						全部
-					</button>
-					{projects.map((project) => (
-						<button
-							key={project.cwd}
-							type="button"
-							title={project.cwd}
-							onClick={() =>
-								setProjectFilter((current) =>
-									current === project.cwd ? "__all__" : project.cwd,
-								)
-							}
-							className={`max-w-[8rem] shrink-0 truncate rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
-								projectFilter === project.cwd
-									? "border-brand bg-accent text-accent-foreground font-medium"
-									: "border-border text-muted-foreground hover:bg-muted"
-							}`}
-						>
-							{project.label}
-						</button>
-					))}
-				</div>
-			)}
-
 			{catalogStale && (
 				<div
 					role="status"
 					className="text-destructive flex items-center justify-between gap-2 px-3 pb-2 text-xs"
 				>
-					<span className="min-w-0 truncate">历史列表加载失败</span>
+					<span className="min-w-0 truncate">目录已过期，列表可能不是最新</span>
 					{onRefresh && (
 						<button
 							type="button"
@@ -441,21 +379,6 @@ export function SessionSidebarContent({
 				})()}
 			</div>
 
-			{onOpenPalette && (
-				<div className="border-t p-2.5">
-					<button
-						type="button"
-						onClick={onOpenPalette}
-						className="text-muted-foreground hover:bg-sidebar-accent hover:text-foreground flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors"
-					>
-						<CommandIcon className="size-3.5" />
-						<span>命令与快速跳转</span>
-						<kbd className="bg-muted ml-auto rounded px-1.5 py-0.5 font-mono text-[10px]">
-							⌘K
-						</kbd>
-					</button>
-				</div>
-			)}
 		</div>
 	);
 }

@@ -1,15 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createInitialWebState, reduceWebState, selectModeStatus } from "../../web/src/protocol/store";
 import { ansiSegments, describeTool, lineDiff, mergeToolBlock } from "../../web/src/protocol/tool-view";
-import {
-	createInitialWorkbenchState,
-	deriveWorkbenchBadges,
-	openArtifactInWorkbench,
-	openSubagentInWorkbench,
-	openSurfaceInWorkbench,
-	reconcileWorkbenchOnSessionSwitch,
-} from "../../web/src/lib/workbench";
-import { matchShortcut } from "../../web/src/lib/shortcuts";
 import { summarizeSteps } from "../../web/src/lib/step-summary";
 import { externalLinkAttributes, sanitizeExternalUrl } from "../../web/src/lib/safe-links";
 import {
@@ -186,54 +177,7 @@ describe("web/src/protocol/tool-view modern workflow, diff, ANSI & mergeToolBloc
 	});
 });
 
-describe("web/src/lib UX helpers (workbench, shortcuts, step-summary, safe-links, capabilities)", () => {
-	test("workbench state transitions and badge derivations", () => {
-		let wb = createInitialWorkbenchState();
-		expect(wb.open).toBe(false);
-
-		wb = openArtifactInWorkbench(wb, "src/server.mjs");
-		expect(wb).toMatchObject({ open: true, tab: "artifacts", selectedArtifactPath: "src/server.mjs" });
-
-		wb = openSubagentInWorkbench(wb, "qa-auth");
-		expect(wb).toMatchObject({ open: true, tab: "workers", selectedSubagentId: "qa-auth" });
-
-		wb = openSurfaceInWorkbench(wb);
-		expect(wb.tab).toBe("surface");
-
-		wb = reconcileWorkbenchOnSessionSwitch(wb);
-		expect(wb.selectedArtifactPath).toBeNull();
-		expect(wb.selectedSubagentId).toBeNull();
-
-		const badges = deriveWorkbenchBadges({
-			artifacts: [{ id: "1" }, { id: "2" }],
-			subagents: [
-				{ id: "a", agent: "qa", description: "", task: "", status: "running", toolCount: 0, tokens: 0, durationMs: 0, startedAt: 0, updatedAt: 0 },
-				{ id: "b", agent: "qa", description: "", task: "", status: "completed", toolCount: 0, tokens: 0, durationMs: 0, startedAt: 0, updatedAt: 0 },
-			],
-			overlays: [{ id: "ov1" }],
-		});
-		expect(badges).toEqual({
-			artifactCount: 2,
-			runningWorkers: 1,
-			totalWorkers: 2,
-			overlayCount: 1,
-			prefixBreaks: 0,
-			totalActive: 5,
-		});
-	});
-
-	test("matchShortcut respects IME composition, editable focus guard for Cmd+B, and altKey rejection", () => {
-		expect(matchShortcut({ key: "k", metaKey: true })).toBe("command-palette");
-		expect(matchShortcut({ key: "K", ctrlKey: true, target: { tagName: "TEXTAREA" } })).toBe("command-palette");
-		expect(matchShortcut({ key: "k", metaKey: true, isComposing: true })).toBeNull();
-		expect(matchShortcut({ key: "k", metaKey: true, altKey: true })).toBeNull();
-		expect(matchShortcut({ key: "b", metaKey: true })).toBe("toggle-sidebar");
-		expect(matchShortcut({ key: "b", metaKey: true, target: { tagName: "INPUT" } })).toBeNull();
-		expect(matchShortcut({ key: "b", metaKey: true, target: { isContentEditable: true } })).toBeNull();
-		expect(matchShortcut({ key: ".", ctrlKey: true })).toBe("toggle-workbench");
-		expect(matchShortcut({ key: "Escape" })).toBe("close-panel");
-	});
-
+describe("web/src/lib UX helpers (step-summary, safe-links, capabilities)", () => {
 	test("summarizeSteps aggregates thinking & tool kinds into compact Chinese editorial label", () => {
 		expect(summarizeSteps([]).label).toBe("");
 		const summary = summarizeSteps([

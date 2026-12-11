@@ -100,9 +100,6 @@
 :root {
   --chat-max-w: min(100%, 92rem);
 }
-[data-wide="false"] {
-  --chat-max-w: 50rem;
-}
 
 @media (prefers-reduced-motion: reduce) {
   *,
