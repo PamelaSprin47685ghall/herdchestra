@@ -196,6 +196,19 @@ export function wireUiExtension(pi, env = {}) {
 		},
 	});
 
+	// Context usage moves every turn, so the one-shot hydrate is not enough:
+	// re-read the provider record when a turn settles and push it to the station.
+	pi.on("agent_end", () => {
+		const current = runtime;
+		if (!current?.adapter || current.disposed || !current.station) return;
+		try {
+			const usage = current.adapter.contextUsage();
+			if (usage) current.station.onUsageUpdate?.(usage);
+		} catch (error) {
+			record("usage-refresh", error);
+		}
+	});
+
 	wireCommands({
 		pi,
 		getStatus: status,

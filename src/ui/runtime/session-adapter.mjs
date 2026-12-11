@@ -1,6 +1,8 @@
 // Read/write adapter over the official omp session. Every host accessor is
 // guarded: the web surface is optional, and a missing capability must degrade
 // to null instead of rejecting into the extension host.
+import { deriveContextUsage } from "../domain/context-usage.mjs";
+
 function safe(fn, fallback = undefined) {
 	try {
 		const value = fn();
@@ -8,6 +10,10 @@ function safe(fn, fallback = undefined) {
 	} catch {
 		return fallback;
 	}
+}
+
+function positiveNumber(value) {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 export function createSessionAdapter({ ctx, pi } = {}) {
@@ -62,7 +68,20 @@ export function createSessionAdapter({ ctx, pi } = {}) {
 			};
 		},
 		contextUsage() {
-			return safe(() => ctx?.getContextUsage?.(), null);
+			const reported = safe(() => ctx?.getContextUsage?.(), null) ?? {};
+			const model = safe(() => ctx?.models?.current?.(), null);
+			// The host resolves the window; the estimate can be missing it and a
+			// missing denominator would erase the percentage entirely.
+			const window =
+				positiveNumber(reported.contextWindow) ||
+				positiveNumber(model?.contextWindow) ||
+				positiveNumber(model?.limits?.contextWindow);
+			// The provider's own record of the last request beats the mirror's
+			// estimate: on a long session the estimate drops the message part and
+			// reports single digits while the terminal footer reports the truth.
+			const derived = deriveContextUsage(safe(() => sessionManager?.getBranch?.(), []) ?? [], window);
+			if (derived) return { ...reported, ...derived };
+			return Object.keys(reported).length > 0 ? reported : null;
 		},
 		modes() {
 			return safe(() => ctx?.sessionModes?.getState?.(), null);
