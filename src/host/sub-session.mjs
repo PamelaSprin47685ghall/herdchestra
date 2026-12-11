@@ -59,81 +59,281 @@ function modelLabelOf(model) {
 	return isNonEmptyString(model.provider) ? `${model.provider}/${model.id}` : model.id;
 }
 
+const ROLE_ENV_KEYS = Object.freeze({
+	smol: "PI_SMOL_MODEL",
+	slow: "PI_SLOW_MODEL",
+	plan: "PI_PLAN_MODEL",
+});
+
+function providerMatches(actual, expected) {
+	if (!expected) return true;
+	return isNonEmptyString(actual) && actual.toLowerCase() === expected.toLowerCase();
+}
+
+function isAuthenticatedModel(registry, model) {
+	if (!isModelObject(model)) return false;
+	if (typeof registry?.hasConfiguredAuth !== "function") return true;
+	try {
+		return registry.hasConfiguredAuth(model) !== false;
+	} catch {
+		return true;
+	}
+}
+
+function findInModelList(list, provider, modelId, registry = null) {
+	if (!Array.isArray(list)) return null;
+	const lowerId = modelId.toLowerCase();
+	let ciHit = null;
+	for (const item of list) {
+		if (!isModelObject(item) || !providerMatches(item.provider, provider)) continue;
+		if (!isAuthenticatedModel(registry, item)) continue;
+		if (item.id === modelId) return item;
+		if (!ciHit && item.id.toLowerCase() === lowerId) ciHit = item;
+	}
+	return ciHit;
+}
+
 function lookupExplicitModel({ ownerSession, ownerCtx, provider, modelId }) {
-	const candidates = provider ? [`${provider}/${modelId}`, modelId] : [modelId];
+	const fullSpec = provider ? `${provider}/${modelId}` : modelId;
+	const lowerFull = fullSpec.toLowerCase();
+	const candidates = provider ? [fullSpec, modelId] : [modelId];
 	const ctxModels = safeRead(ownerCtx, "models");
 	if (typeof ctxModels?.resolve === "function") {
 		for (const spec of candidates) {
 			try {
 				const found = ctxModels.resolve(spec);
-				if (isModelObject(found) && (!provider || found.provider === provider)) return found;
+				if (
+					isModelObject(found) &&
+					(providerMatches(found.provider, provider) ||
+						(provider && found.id.toLowerCase() === lowerFull))
+				) {
+					return found;
+				}
 			} catch {
 				// Try next lookup path.
 			}
 		}
 	}
+	const registry = safeRead(ownerSession, "modelRegistry") ?? safeRead(ownerCtx, "modelRegistry");
+	const lists = [];
 	if (typeof ctxModels?.list === "function") {
 		try {
-			const list = ctxModels.list();
-			if (Array.isArray(list)) {
-				const hit = list.find(
-					(item) =>
-						isModelObject(item) &&
-						item.id === modelId &&
-						(!provider || item.provider === provider),
-				);
-				if (hit) return hit;
-			}
+			const listed = ctxModels.list();
+			if (Array.isArray(listed)) lists.push(listed);
 		} catch {
 			// Fall through to modelRegistry.
 		}
 	}
-	const registry = safeRead(ownerSession, "modelRegistry");
+	const available = callZero(registry, "getAvailable");
+	if (Array.isArray(available)) lists.push(available);
+
+	for (const list of lists) {
+		const hit = findInModelList(list, provider, modelId, registry);
+		if (hit) return hit;
+	}
 	if (typeof registry?.find === "function") {
 		try {
 			const found = provider ? registry.find(provider, modelId) : registry.find(modelId);
-			if (isModelObject(found)) return found;
+			if (isModelObject(found) && providerMatches(found.provider, provider) && isAuthenticatedModel(registry, found)) {
+				return found;
+			}
 		} catch {
 			// Fall through to registry list.
 		}
 	}
-	for (const method of ["getAll", "list", "getAvailable"]) {
+	const fallbackLists = [];
+	for (const method of ["list", "getAll"]) {
 		const list = callZero(registry, method);
-		if (!Array.isArray(list)) continue;
-		const hit = list.find(
-			(item) =>
-				isModelObject(item) &&
-				item.id === modelId &&
-				(!provider || item.provider === provider),
-		);
+		if (Array.isArray(list)) fallbackLists.push(list);
+	}
+	for (const list of fallbackLists) {
+		const hit = findInModelList(list, provider, modelId, registry);
 		if (hit) return hit;
+	}
+	// Support bare slash-containing model IDs (e.g. `muse-code/muse-ember-1.1` under provider `kw92`,
+	// or `anthropic/claude-sonnet-4` under `openrouter`) when no provider named `provider` matched.
+	if (provider) {
+		for (const list of [...lists, ...fallbackLists]) {
+			const hit = findInModelList(list, null, fullSpec, registry);
+			if (hit) return hit;
+		}
 	}
 	return null;
 }
 
-function readSmolHint(ownerSession, env = process.env) {
-	const direct = safeRead(ownerSession, "smolModel");
-	if (isModelObject(direct) || isNonEmptyString(direct)) return direct;
+function readRoleHint(ownerSession, roleName, env = process.env) {
+	const role = isNonEmptyString(roleName) ? roleName.trim().toLowerCase() : "smol";
+	if (role === "smol") {
+		const direct = safeRead(ownerSession, "smolModel");
+		if (isModelObject(direct) || isNonEmptyString(direct)) return direct;
+	}
 	const settings = safeRead(ownerSession, "settings");
+	if (typeof settings?.getModelRole === "function") {
+		try {
+			const value = settings.getModelRole(role);
+			if (isModelObject(value) || isNonEmptyString(value)) return value;
+		} catch {
+			// Continue probing setting accessors.
+		}
+	}
 	if (typeof settings?.get === "function") {
-		for (const key of ["models.smol", "modelRoles.smol", "smolModel", "smol"]) {
-			try {
-				const value = settings.get(key);
-				if (isModelObject(value) || isNonEmptyString(value)) return value;
-			} catch {
-				// Continue probing setting keys.
+		try {
+			const rolesRecord = settings.get("modelRoles");
+			const mapped = rolesRecord && typeof rolesRecord === "object" ? rolesRecord[role] : undefined;
+			if (isModelObject(mapped) || isNonEmptyString(mapped)) return mapped;
+		} catch {
+			// Continue probing legacy setting keys.
+		}
+		if (role === "smol") {
+			for (const key of ["models.smol", "smolModel", "smol"]) {
+				try {
+					const value = settings.get(key);
+					if (isModelObject(value) || isNonEmptyString(value)) return value;
+				} catch {
+					// Continue probing setting keys.
+				}
 			}
 		}
 	}
-	const envSmol = env?.PI_SMOL_MODEL;
-	return isNonEmptyString(envSmol) ? envSmol.trim() : null;
+	const envKey = Object.hasOwn(ROLE_ENV_KEYS, role) ? ROLE_ENV_KEYS[role] : null;
+	const envValue = envKey ? env?.[envKey] : null;
+	return isNonEmptyString(envValue) ? envValue.trim() : null;
+}
+
+function resolveHintPatternList(hint, { ownerSession, ownerCtx, env, visitedRoles }) {
+	const entries = String(hint)
+		.split(",")
+		.map((part) => part.trim())
+		.filter(Boolean);
+	const ctxModels = safeRead(ownerCtx, "models");
+	for (const entry of entries) {
+		const entryParsed = parseModelSpec(entry);
+		const entryThinking = entryParsed.ok ? entryParsed.thinking : null;
+		if (entryParsed.ok && (entryParsed.kind === "smol" || entryParsed.kind === "role")) {
+			const nestedRole = entryParsed.kind === "smol" ? "smol" : entryParsed.roleAlias;
+			const nested = resolveOmpRoleModel({
+				ownerSession,
+				ownerCtx,
+				roleName: nestedRole,
+				env,
+				visitedRoles,
+			});
+			if (isModelObject(nested.model)) {
+				return {
+					model: nested.model,
+					thinkingLevel: entryThinking ?? nested.thinkingLevel,
+				};
+			}
+			continue;
+		}
+		if (typeof ctxModels?.resolve === "function") {
+			try {
+				const found = ctxModels.resolve(entry);
+				if (isModelObject(found)) {
+					return { model: found, thinkingLevel: entryThinking };
+				}
+			} catch {
+				// Fall through to explicit lookup.
+			}
+		}
+		if (entryParsed.ok && entryParsed.kind === "explicit") {
+			const found = lookupExplicitModel({
+				ownerSession,
+				ownerCtx,
+				provider: entryParsed.provider,
+				modelId: entryParsed.modelId,
+			});
+			if (isModelObject(found)) {
+				return { model: found, thinkingLevel: entryThinking };
+			}
+		}
+	}
+	return { model: null, thinkingLevel: null };
+}
+
+function resolveOmpRoleModel({
+	ownerSession,
+	ownerCtx = null,
+	roleName,
+	env = process.env,
+	visitedRoles = new Set(),
+	configuredOnly = false,
+}) {
+	const role = isNonEmptyString(roleName) ? roleName.trim().toLowerCase() : "";
+	if (!role || visitedRoles.has(role)) return { model: null, thinkingLevel: null };
+	const nextVisited = new Set(visitedRoles);
+	nextVisited.add(role);
+
+	// 1. Authoritative omp AgentSession role resolver (preserves configured :thinking).
+	if (typeof ownerSession?.resolveRoleModelWithThinking === "function") {
+		try {
+			const resolved = ownerSession.resolveRoleModelWithThinking(role);
+			if (isModelObject(resolved?.model)) {
+				const thinkingLevel =
+					resolved.explicitThinkingLevel === true && isNonEmptyString(resolved.thinkingLevel)
+						? resolved.thinkingLevel.trim().toLowerCase()
+						: null;
+				return { model: resolved.model, thinkingLevel };
+			}
+		} catch {
+			// Fall through to secondary role lookup paths.
+		}
+	}
+	if (typeof ownerSession?.resolveRoleModel === "function") {
+		try {
+			const direct = ownerSession.resolveRoleModel(role);
+			if (isModelObject(direct)) return { model: direct, thinkingLevel: null };
+		} catch {
+			// Fall through to settings/env lookup.
+		}
+	}
+
+	// 2. Explicit settings.getModelRole / settings.get("modelRoles") / PI_*_MODEL env hints.
+	const hint = readRoleHint(ownerSession, role, env);
+	if (isModelObject(hint)) return { model: hint, thinkingLevel: null };
+	if (isNonEmptyString(hint)) {
+		const fromHint = resolveHintPatternList(hint, {
+			ownerSession,
+			ownerCtx,
+			env,
+			visitedRoles: nextVisited,
+		});
+		if (isModelObject(fromHint.model)) return fromHint;
+	}
+
+	if (configuredOnly) return { model: null, thinkingLevel: null };
+
+	// 3. omp `ctx.models.resolve` requires `@<role>` or `pi/<role>` (bare `"smol"` does not expand roles).
+	const ctxModels = safeRead(ownerCtx, "models");
+	if (typeof ctxModels?.resolve === "function") {
+		for (const alias of [`@${role}`, `pi/${role}`]) {
+			try {
+				const direct = ctxModels.resolve(alias);
+				if (isModelObject(direct)) return { model: direct, thinkingLevel: null };
+			} catch {
+				// Try next alias syntax.
+			}
+		}
+	}
+
+	return { model: null, thinkingLevel: null };
+}
+
+function readCurrentModel(ownerSession, ownerCtx = null) {
+	return (
+		safeRead(ownerSession, "model") ??
+		safeRead(ownerCtx, "model") ??
+		callZero(safeRead(ownerCtx, "models"), "current") ??
+		null
+	);
 }
 
 /**
  * Resolve a role's model & thinking level from user-configured spec
- * (`inherit`, `smol[:thinking]`, or `[provider/]model[:thinking]`), reusing
- * omp's `ctx.models` / `ownerSession.modelRegistry` / `--smol` role.
- * Unresolvable specs fall back safely to `ownerSession.model`.
+ * (`inherit`, `smol[:thinking]`, `@role[:thinking]`, `pi/role[:thinking]`, or
+ * `[provider/]model[:thinking]`), reusing omp's native role resolver,
+ * `ctx.models`, `modelRegistry`, and `--smol` / `PI_SMOL_MODEL`.
+ * Unresolvable specs fall back safely to the owner model.
  */
 export function resolveWorkerModelSelection({
 	ownerSession,
@@ -145,8 +345,9 @@ export function resolveWorkerModelSelection({
 	qaThinking = null,
 	role = "qa",
 	env = process.env,
+	recordFallback = true,
 } = {}) {
-	const ownerModel = ownerModelOverride ?? safeRead(ownerSession, "model") ?? null;
+	const ownerModel = ownerModelOverride ?? readCurrentModel(ownerSession, ownerCtx);
 	const rawSpec = workerModel ?? qaModel ?? "inherit";
 	const rawThinking = workerThinking ?? qaThinking ?? null;
 	const parsed = parseModelSpec(typeof rawSpec === "string" ? rawSpec : "inherit");
@@ -168,32 +369,12 @@ export function resolveWorkerModelSelection({
 	}
 
 	let resolved = null;
-	if (parsed.kind === "smol") {
-		const ctxModels = safeRead(ownerCtx, "models");
-		if (typeof ctxModels?.resolve === "function") {
-			try {
-				const direct = ctxModels.resolve("smol");
-				if (isModelObject(direct)) resolved = direct;
-			} catch {
-				// Fall through to settings/env smol lookup.
-			}
-		}
-		if (!resolved) {
-			const hint = readSmolHint(ownerSession, env);
-			if (isModelObject(hint)) {
-				resolved = hint;
-			} else if (isNonEmptyString(hint)) {
-				const hintParsed = parseModelSpec(hint);
-				if (hintParsed.ok && hintParsed.kind === "explicit") {
-					resolved = lookupExplicitModel({
-						ownerSession,
-						ownerCtx,
-						provider: hintParsed.provider,
-						modelId: hintParsed.modelId,
-					});
-				}
-			}
-		}
+	let roleThinking = null;
+	if (parsed.kind === "smol" || parsed.kind === "role") {
+		const roleName = parsed.kind === "smol" ? "smol" : parsed.roleAlias;
+		const roleResult = resolveOmpRoleModel({ ownerSession, ownerCtx, roleName, env });
+		resolved = roleResult.model;
+		roleThinking = roleResult.thinkingLevel;
 	} else if (parsed.kind === "explicit") {
 		resolved = lookupExplicitModel({
 			ownerSession,
@@ -201,10 +382,23 @@ export function resolveWorkerModelSelection({
 			provider: parsed.provider,
 			modelId: parsed.modelId,
 		});
+		if (!isModelObject(resolved) && !parsed.provider) {
+			const configuredRole = resolveOmpRoleModel({
+				ownerSession,
+				ownerCtx,
+				roleName: parsed.modelId,
+				env,
+				configuredOnly: true,
+			});
+			resolved = configuredRole.model;
+			roleThinking = configuredRole.thinkingLevel;
+		}
 	}
 
 	if (!isModelObject(resolved)) {
-		record(normalizeRole(role), `Model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
+		if (recordFallback !== false) {
+			record(normalizeRole(role), `Model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
+		}
 		return {
 			model: ownerModel,
 			thinkingLevel: requestedThinking,
@@ -216,7 +410,7 @@ export function resolveWorkerModelSelection({
 
 	return {
 		model: resolved,
-		thinkingLevel: requestedThinking,
+		thinkingLevel: requestedThinking ?? roleThinking,
 		heterogeneous: !sameModelIdentity(ownerModel, resolved),
 		fallback: false,
 		spec: parsed.normalized,
@@ -225,7 +419,39 @@ export function resolveWorkerModelSelection({
 
 export const resolveQaModelSelection = resolveWorkerModelSelection;
 
+export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx = null, env = process.env } = {}) {
+	if (!result || typeof result.message !== "string") return null;
+	if (result.ok === false) return { message: result.message, level: "error" };
+	if (!result.role || (result.kind !== "set" && result.kind !== "show")) {
+		return { message: result.message, level: "info" };
+	}
+	const parsed = parseModelSpec(typeof result.state === "string" ? result.state : "inherit");
+	if (!parsed.ok || parsed.kind === "inherit") {
+		return { message: result.message, level: "info" };
+	}
+	const selection = resolveWorkerModelSelection({
+		ownerSession,
+		ownerCtx,
+		workerModel: result.state,
+		role: result.role,
+		env,
+		recordFallback: false,
+	});
+	if (selection.fallback) {
+		return {
+			message: `${result.message} (unresolved; will fall back to main model)`,
+			level: "warning",
+		};
+	}
+	const resolvedLabel = modelLabelOf(selection.model);
+	if (!resolvedLabel) return { message: result.message, level: "info" };
+	const target = selection.thinkingLevel ? `${resolvedLabel}:${selection.thinkingLevel}` : resolvedLabel;
+	return { message: `${result.message} → ${target}`, level: "info" };
+}
+
 function readSessionThinking(pi, ownerSession, ownerCtx) {
+	const configured = callZero(ownerSession, "configuredThinkingLevel");
+	if (isNonEmptyString(configured)) return configured.trim();
 	try {
 		const fromPi = pi?.getThinkingLevel?.();
 		if (isNonEmptyString(fromPi)) return fromPi.trim();
@@ -233,7 +459,6 @@ function readSessionThinking(pi, ownerSession, ownerCtx) {
 		// Fall through to session/context fields.
 	}
 	const fromSession =
-		callZero(ownerSession, "configuredThinkingLevel") ??
 		safeRead(ownerSession, "thinkingLevel") ??
 		safeRead(safeRead(ownerSession, "agent"), "thinkingLevel") ??
 		safeRead(ownerCtx, "thinkingLevel");
@@ -241,22 +466,27 @@ function readSessionThinking(pi, ownerSession, ownerCtx) {
 }
 
 /**
- * Switch the live session model/thinking when entering a synchronous qa/devops
- * scope configured with `/herd model <role> <spec>`, and restore the Steward's
- * original model/thinking cleanly upon `break` or abort.
+ * Switch the live session model/thinking when entering a synchronous
+ * steward/qa/devops scope configured with `/herd model <role> <spec>`, and
+ * restore the main model/thinking cleanly upon `break` or abort.
  */
 export function createSyncModelController(pi) {
 	const savedBySession = new WeakMap();
 
-	async function exit({ ownerSession } = {}) {
-		if (!ownerSession || !savedBySession.has(ownerSession)) {
+	function sessionKey(ownerSession, ownerCtx) {
+		return ownerSession ?? safeRead(ownerCtx, "sessionManager") ?? ownerCtx ?? null;
+	}
+
+	async function exit({ ownerSession = null, ownerCtx = null } = {}) {
+		const key = sessionKey(ownerSession, ownerCtx);
+		if (!key || !savedBySession.has(key)) {
 			return { restored: false };
 		}
-		const saved = savedBySession.get(ownerSession);
-		savedBySession.delete(ownerSession);
+		const saved = savedBySession.get(key);
+		savedBySession.delete(key);
 
 		let restored = false;
-		const currentModel = safeRead(ownerSession, "model") ?? null;
+		const currentModel = readCurrentModel(ownerSession, ownerCtx);
 		if (
 			isModelObject(saved.model) &&
 			!sameModelIdentity(currentModel, saved.model) &&
@@ -270,7 +500,7 @@ export function createSyncModelController(pi) {
 			}
 		}
 
-		const currentThinking = readSessionThinking(pi, ownerSession, null);
+		const currentThinking = readSessionThinking(pi, ownerSession, ownerCtx);
 		if (
 			isNonEmptyString(saved.thinkingLevel) &&
 			saved.thinkingLevel !== currentThinking &&
@@ -286,12 +516,13 @@ export function createSyncModelController(pi) {
 		return { restored };
 	}
 
-	async function enter({ ownerSession, ownerCtx = null, role, modelSpec = "inherit", env = process.env } = {}) {
-		if (!ownerSession || !isValidRole(role)) {
+	async function enter({ ownerSession = null, ownerCtx = null, role, modelSpec = "inherit", env = process.env } = {}) {
+		const key = sessionKey(ownerSession, ownerCtx);
+		if (!key || !isValidRole(role)) {
 			return { switched: false };
 		}
-		const baseline = savedBySession.get(ownerSession) ?? {
-			model: safeRead(ownerSession, "model") ?? null,
+		const baseline = savedBySession.get(key) ?? {
+			model: readCurrentModel(ownerSession, ownerCtx),
 			thinkingLevel: readSessionThinking(pi, ownerSession, ownerCtx),
 		};
 
@@ -300,8 +531,8 @@ export function createSyncModelController(pi) {
 
 		// Returning to pure `inherit` while inside a switched sync scope restores baseline.
 		if (parsed.kind === "inherit" && !parsed.thinking) {
-			if (savedBySession.has(ownerSession)) {
-				await exit({ ownerSession });
+			if (savedBySession.has(key)) {
+				await exit({ ownerSession, ownerCtx });
 			}
 			return { switched: false };
 		}
@@ -309,14 +540,14 @@ export function createSyncModelController(pi) {
 		const selection = resolveWorkerModelSelection({
 			ownerSession,
 			ownerCtx,
-			ownerModel: baseline.model ?? safeRead(ownerSession, "model"),
+			ownerModel: baseline.model ?? readCurrentModel(ownerSession, ownerCtx),
 			workerModel: parsed.normalized,
 			role,
 			env,
 		});
 
-		const currentModel = safeRead(ownerSession, "model") ?? null;
-		const currentThinking = readSessionThinking(pi, ownerSession, ownerCtx);
+		const currentModel = readCurrentModel(ownerSession, ownerCtx);
+		const currentThinkingBefore = readSessionThinking(pi, ownerSession, ownerCtx);
 		const targetModel = isModelObject(selection.model) ? selection.model : baseline.model;
 		const targetThinking = selection.thinkingLevel ?? baseline.thinkingLevel;
 
@@ -324,17 +555,17 @@ export function createSyncModelController(pi) {
 			isModelObject(targetModel) &&
 			!sameModelIdentity(currentModel, targetModel) &&
 			typeof pi?.setModel === "function";
-		const needThinkingSwitch =
+		const needThinkingBefore =
 			isNonEmptyString(targetThinking) &&
-			targetThinking !== currentThinking &&
+			targetThinking !== currentThinkingBefore &&
 			typeof pi?.setThinkingLevel === "function";
 
-		if (!needModelSwitch && !needThinkingSwitch) {
+		if (!needModelSwitch && !needThinkingBefore) {
 			return { switched: false };
 		}
 
-		const hadSaved = savedBySession.has(ownerSession);
-		if (!hadSaved) savedBySession.set(ownerSession, baseline);
+		const hadSaved = savedBySession.has(key);
+		if (!hadSaved) savedBySession.set(key, baseline);
 
 		let switched = false;
 		if (needModelSwitch) {
@@ -346,7 +577,14 @@ export function createSyncModelController(pi) {
 				record("model", error, { phase: "sync-enter-model", role });
 			}
 		}
-		if (needThinkingSwitch) {
+		// Re-read thinking AFTER setModel because omp's setModel reapplies the
+		// newly selected model's defaultLevel, which can clobber an explicit target.
+		const currentThinkingAfter = readSessionThinking(pi, ownerSession, ownerCtx);
+		if (
+			isNonEmptyString(targetThinking) &&
+			targetThinking !== currentThinkingAfter &&
+			typeof pi?.setThinkingLevel === "function"
+		) {
 			try {
 				pi.setThinkingLevel(targetThinking);
 				switched = true;
@@ -355,13 +593,14 @@ export function createSyncModelController(pi) {
 			}
 		}
 		if (!switched && !hadSaved) {
-			savedBySession.delete(ownerSession);
+			savedBySession.delete(key);
 		}
 		return { switched, model: targetModel, thinkingLevel: targetThinking };
 	}
 
-	function clear(ownerSession) {
-		if (ownerSession) savedBySession.delete(ownerSession);
+	function clear(ownerSession, ownerCtx = null) {
+		const key = sessionKey(ownerSession, ownerCtx);
+		if (key) savedBySession.delete(key);
 	}
 
 	return { enter, exit, clear };

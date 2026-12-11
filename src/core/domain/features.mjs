@@ -79,6 +79,25 @@ export function parseModelSpec(raw) {
 			normalized: thinking ? `smol:${thinking}` : "smol",
 		});
 	}
+	if (target.startsWith("@")) {
+		const roleAlias = target.slice(1).toLowerCase();
+		if (roleAlias === "" || roleAlias.includes("/")) {
+			return {
+				ok: false,
+				code: "INVALID_MODEL_SPEC",
+				message: `Invalid role alias in model spec "${trimmed}".`,
+			};
+		}
+		return Object.freeze({
+			ok: true,
+			kind: "role",
+			roleAlias,
+			provider: null,
+			modelId: null,
+			thinking,
+			normalized: thinking ? `@${roleAlias}:${thinking}` : `@${roleAlias}`,
+		});
+	}
 
 	const slash = target.indexOf("/");
 	if (slash >= 0) {
@@ -90,6 +109,18 @@ export function parseModelSpec(raw) {
 				code: "INVALID_MODEL_SPEC",
 				message: `Invalid provider/model in model spec "${trimmed}".`,
 			};
+		}
+		if (provider.toLowerCase() === "pi" && !modelId.includes("/")) {
+			const roleAlias = modelId.toLowerCase();
+			return Object.freeze({
+				ok: true,
+				kind: "role",
+				roleAlias,
+				provider: null,
+				modelId: null,
+				thinking,
+				normalized: thinking ? `pi/${roleAlias}:${thinking}` : `pi/${roleAlias}`,
+			});
 		}
 		return Object.freeze({
 			ok: true,

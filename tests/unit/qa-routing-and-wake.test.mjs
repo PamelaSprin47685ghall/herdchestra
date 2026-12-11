@@ -35,6 +35,7 @@ import { createEngine } from "../../src/core/engine.mjs";
 import {
 	createSyncModelController,
 	deriveSubSessionConfig,
+	formatModelCommandNotice,
 	resolveWorkerModelSelection,
 } from "../../src/host/sub-session.mjs";
 import { createStatusRuntime } from "../../src/host/status.mjs";
@@ -145,17 +146,20 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 		expect(Object.keys(breakProps.next.properties).sort()).toEqual(["role", "task"]);
 	});
 
-	test("parseModelSpec handles inherit, smol, provider/model, thinking suffix, and rejects malformed specs", () => {
+	test("parseModelSpec handles inherit, smol, @role / pi/role aliases, provider/model, thinking suffix, and rejects malformed specs", () => {
 		const validCases = [
 			["inherit", { kind: "inherit", provider: null, modelId: null, thinking: null, normalized: "inherit" }],
 			["smol:low", { kind: "smol", provider: null, modelId: null, thinking: "low", normalized: "smol:low" }],
+			["@smol", { kind: "role", roleAlias: "smol", provider: null, modelId: null, thinking: null, normalized: "@smol" }],
+			["@slow:high", { kind: "role", roleAlias: "slow", provider: null, modelId: null, thinking: "high", normalized: "@slow:high" }],
+			["pi/smol:low", { kind: "role", roleAlias: "smol", provider: null, modelId: null, thinking: "low", normalized: "pi/smol:low" }],
 			["openai/gpt-5-mini:medium", { kind: "explicit", provider: "openai", modelId: "gpt-5-mini", thinking: "medium", normalized: "openai/gpt-5-mini:medium" }],
 			["kw92/google-antigravity/gemini-3.5-flash-lite:low", { kind: "explicit", provider: "kw92", modelId: "google-antigravity/gemini-3.5-flash-lite", thinking: "low", normalized: "kw92/google-antigravity/gemini-3.5-flash-lite:low" }],
 		];
 		for (const [input, expected] of validCases) {
 			expect(parseModelSpec(input)).toEqual({ ok: true, ...expected });
 		}
-		for (const bad of ["", "   ", "openai/", "/gpt-5", "smol:turbo", "a b", ":low"]) {
+		for (const bad of ["", "   ", "openai/", "/gpt-5", "smol:turbo", "a b", ":low", "@", "@a/b", "pi/"]) {
 			expect(parseModelSpec(bad).ok).toBe(false);
 		}
 	});
@@ -382,6 +386,220 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		const missingSel = resolveWorkerModelSelection({ ownerSession, workerModel: "anthropic/non-existent", role: "steward" });
 		expect(missingSel.model).toBe(opus);
 		expect(missingSel.fallback).toBe(true);
+	});
+
+	test("resolveWorkerModelSelection matches real omp Settings, resolveRoleModelWithThinking, @role/pi/role, auth filtering, and sync thinking preservation", async () => {
+		const mainModel = { provider: "kw92", id: "lazy/deepseek", api: "openai-completions" };
+		const smolModel = { provider: "kw92", id: "muse-code/muse-ember-1.1", api: "openai-completions" };
+		const slowModel = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
+		const unauthDuplicate = { provider: "openrouter", id: "muse-code/muse-ember-1.1", api: "openai-completions" };
+
+		// Real omp Settings throws on unknown dotted keys like "models.smol" / "modelRoles.smol"
+		// and exposes role configs via settings.getModelRole(role) and settings.get("modelRoles").
+		const realOmpSettings = {
+			get(key) {
+				if (key === "modelRoles") {
+					return {
+						smol: "kw92/muse-code/muse-ember-1.1:max",
+						slow: "anthropic/claude-opus-4-6:xhigh",
+					};
+				}
+				throw new TypeError(`undefined is not an object (evaluating 'segment of segments') for ${key}`);
+			},
+			getModelRole(role) {
+				if (role === "smol") return "kw92/muse-code/muse-ember-1.1:max";
+				if (role === "slow") return "anthropic/claude-opus-4-6:xhigh";
+				return undefined;
+			},
+		};
+
+		// Real omp ctx.models.resolve requires "@smol" / "pi/smol" — bare "smol" returns undefined!
+		const realOmpCtx = {
+			model: mainModel,
+			models: {
+				current: () => mainModel,
+				list: () => [mainModel, smolModel, slowModel],
+				resolve(spec) {
+					if (spec === "@smol" || spec === "pi/smol") return smolModel;
+					if (spec === "@slow" || spec === "pi/slow") return slowModel;
+					if (spec.toLowerCase() === "kw92/muse-code/muse-ember-1.1") return smolModel;
+					if (spec.toLowerCase() === "anthropic/claude-opus-4-6") return slowModel;
+					return undefined;
+				},
+			},
+			modelRegistry: {
+				hasConfiguredAuth: (m) => m !== unauthDuplicate,
+				getAvailable: () => [mainModel, smolModel, slowModel],
+				getAll: () => [unauthDuplicate, mainModel, smolModel, slowModel],
+				find: (p, id) => [unauthDuplicate, mainModel, smolModel, slowModel].find((m) => m.provider === p && m.id === id),
+			},
+		};
+
+		const realOmpSession = {
+			_model: mainModel,
+			_configuredThinking: "auto",
+			_effectiveThinking: "medium",
+			get model() {
+				return this._model;
+			},
+			get thinkingLevel() {
+				return this._effectiveThinking;
+			},
+			configuredThinkingLevel() {
+				return this._configuredThinking;
+			},
+			settings: realOmpSettings,
+			modelRegistry: realOmpCtx.modelRegistry,
+			resolveRoleModel(role) {
+				return this.resolveRoleModelWithThinking(role).model;
+			},
+			resolveRoleModelWithThinking(role) {
+				if (role === "smol") {
+					return { model: smolModel, thinkingLevel: "max", explicitThinkingLevel: true };
+				}
+				if (role === "slow") {
+					return { model: slowModel, thinkingLevel: "xhigh", explicitThinkingLevel: true };
+				}
+				return { model: undefined, thinkingLevel: undefined, explicitThinkingLevel: false };
+			},
+		};
+
+		// 1. Bare `smol` resolves via omp's native role resolver AND inherits role's `:max` thinking
+		const smolDefault = resolveWorkerModelSelection({
+			ownerSession: realOmpSession,
+			ownerCtx: realOmpCtx,
+			workerModel: "smol",
+			role: "qa",
+		});
+		expect(smolDefault.fallback).toBe(false);
+		expect(smolDefault.heterogeneous).toBe(true);
+		expect(smolDefault.model).toBe(smolModel);
+		expect(smolDefault.thinkingLevel).toBe("max");
+
+		// 2. Explicit `:low` overrides role's configured `:max`
+		const smolOverride = resolveWorkerModelSelection({
+			ownerSession: realOmpSession,
+			ownerCtx: realOmpCtx,
+			workerModel: "smol:low",
+			role: "devops",
+		});
+		expect(smolOverride.fallback).toBe(false);
+		expect(smolOverride.model).toBe(smolModel);
+		expect(smolOverride.thinkingLevel).toBe("low");
+
+		// 3. `@smol`, `pi/smol`, `@slow`, bare configured `slow`, and case-insensitive explicit provider/model all resolve
+		for (const [spec, expectedModel, expectedThinking] of [
+			["@smol", smolModel, "max"],
+			["@smol:minimal", smolModel, "minimal"],
+			["pi/smol", smolModel, "max"],
+			["pi/smol:low", smolModel, "low"],
+			["@slow", slowModel, "xhigh"],
+			["slow", slowModel, "xhigh"],
+			["KW92/muse-code/muse-ember-1.1:medium", smolModel, "medium"],
+		]) {
+			const sel = resolveWorkerModelSelection({
+				ownerSession: realOmpSession,
+				ownerCtx: realOmpCtx,
+				workerModel: spec,
+				role: "steward",
+			});
+			expect(sel.fallback, `spec ${spec} fell back`).toBe(false);
+			expect(sel.model, `spec ${spec} wrong model`).toBe(expectedModel);
+			expect(sel.thinkingLevel, `spec ${spec} wrong thinking`).toBe(expectedThinking);
+		}
+
+		// 4. Settings-only fallback (no resolveRoleModelWithThinking, no ctx.models) still resolves settings.getModelRole("smol")
+		const settingsOnlySession = {
+			model: mainModel,
+			settings: realOmpSettings,
+			modelRegistry: realOmpCtx.modelRegistry,
+		};
+		const fromSettingsOnly = resolveWorkerModelSelection({
+			ownerSession: settingsOnlySession,
+			workerModel: "smol",
+			role: "qa",
+		});
+		expect(fromSettingsOnly.fallback).toBe(false);
+		expect(fromSettingsOnly.model).toBe(smolModel);
+		expect(fromSettingsOnly.thinkingLevel).toBe("max");
+
+		// 5. Comma-separated PI_SMOL_MODEL fallback chain + authenticated-model preference over unauthenticated getAll()
+		const envChainSession = {
+			model: mainModel,
+			settings: { get: () => { throw new TypeError("unknown"); }, getModelRole: () => undefined },
+			modelRegistry: realOmpCtx.modelRegistry,
+		};
+		const fromEnvChain = resolveWorkerModelSelection({
+			ownerSession: envChainSession,
+			workerModel: "smol",
+			role: "qa",
+			env: { PI_SMOL_MODEL: "missing/nope, muse-code/muse-ember-1.1:low" },
+		});
+		expect(fromEnvChain.fallback).toBe(false);
+		expect(fromEnvChain.model).toBe(smolModel);
+		expect(fromEnvChain.thinkingLevel).toBe("low");
+
+		// 6. ctx-only `@smol` works even when ownerSession is null
+		const ctxOnlySmol = resolveWorkerModelSelection({
+			ownerSession: null,
+			ownerCtx: realOmpCtx,
+			workerModel: "smol:low",
+			role: "steward",
+		});
+		expect(ctxOnlySmol.fallback).toBe(false);
+		expect(ctxOnlySmol.model).toBe(smolModel);
+		expect(ctxOnlySmol.thinkingLevel).toBe("low");
+
+		// 7. formatModelCommandNotice previews resolved target and warns on unresolved specs
+		const resolvedNotice = formatModelCommandNotice(
+			{ ok: true, kind: "set", role: "qa", state: "smol", message: "model.qa=smol" },
+			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
+		);
+		expect(resolvedNotice).toEqual({
+			message: "model.qa=smol → kw92/muse-code/muse-ember-1.1:max",
+			level: "info",
+		});
+		const unresolvedNotice = formatModelCommandNotice(
+			{ ok: true, kind: "set", role: "qa", state: "nope/missing", message: "model.qa=nope/missing" },
+			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
+		);
+		expect(unresolvedNotice).toEqual({
+			message: "model.qa=nope/missing (unresolved; will fall back to main model)",
+			level: "warning",
+		});
+
+		// 8. createSyncModelController preserves `auto` thinking AND re-applies target thinking after omp setModel resets to defaultLevel
+		const fakePi = {
+			setModel: async (model) => {
+				realOmpSession._model = model;
+				// Simulate omp ModelControls.setModel reapplying model.thinking.defaultLevel ("medium")
+				realOmpSession._configuredThinking = "medium";
+				realOmpSession._effectiveThinking = "medium";
+				return true;
+			},
+			getThinkingLevel: () => realOmpSession._effectiveThinking,
+			setThinkingLevel: (level) => {
+				realOmpSession._configuredThinking = level;
+				realOmpSession._effectiveThinking = level === "auto" ? "medium" : level;
+			},
+		};
+		const controller = createSyncModelController(fakePi);
+		const entered = await controller.enter({
+			ownerSession: realOmpSession,
+			ownerCtx: realOmpCtx,
+			role: "steward",
+			modelSpec: "smol",
+		});
+		expect(entered.switched).toBe(true);
+		expect(realOmpSession.model).toBe(smolModel);
+		// Must apply role's `:max` even though setModel reset thinking to `"medium"`!
+		expect(realOmpSession.configuredThinkingLevel()).toBe("max");
+
+		const exited = await controller.exit({ ownerSession: realOmpSession, ownerCtx: realOmpCtx });
+		expect(exited.restored).toBe(true);
+		expect(realOmpSession.model).toBe(mainModel);
+		// Must restore `"auto"`, NOT the concrete `"medium"` that pi.getThinkingLevel() returned!
+		expect(realOmpSession.configuredThinkingLevel()).toBe("auto");
 	});
 
 	test("out-of-scope always follows main model; sync steward/qa/devops switch to configured role model and restore main model on break/abort", async () => {

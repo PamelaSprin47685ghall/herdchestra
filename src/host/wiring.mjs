@@ -34,6 +34,7 @@ import {
 	createSyncModelController,
 	createWorkerSubSession,
 	disposeSubSession,
+	formatModelCommandNotice,
 	registerOwnerUI,
 	stopAfterBreak,
 } from "./sub-session.mjs";
@@ -227,8 +228,9 @@ export function wireExtension(pi, env = process.env) {
 		exitSyncScope: (_verdict, ctx) =>
 			syncModels.exit({
 				ownerSession: dispatchSession(ctx),
+				ownerCtx: ctx,
 			}),
-		clearSyncScope: (ctx) => syncModels.clear(dispatchSession(ctx)),
+		clearSyncScope: (ctx) => syncModels.clear(dispatchSession(ctx), ctx),
 		abortSubSession,
 		disposeSubSession,
 	};
@@ -401,8 +403,13 @@ export function wireExtension(pi, env = process.env) {
 
 	// Commands (`/herd` and `/herd-diag`).
 	const notify = (ctx, result) => {
-		if (typeof result?.message === "string") {
-			ctx?.ui?.notify?.(result.message, result.ok === false ? "error" : "info");
+		const formatted = formatModelCommandNotice(result, {
+			ownerSession: dispatchSession(ctx),
+			ownerCtx: ctx,
+			env,
+		});
+		if (formatted) {
+			ctx?.ui?.notify?.(formatted.message, formatted.level);
 		}
 		return result;
 	};
