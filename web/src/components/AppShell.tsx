@@ -40,7 +40,16 @@ import {
 	type ChangesState,
 } from "../lib/changes";
 
+const THEME_KEY = "herd.omp-ui.theme";
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
+
+function readTheme(): "dark" | "light" {
+	try {
+		return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+	} catch {
+		return "dark";
+	}
+}
 
 function readSidebarOpen(): boolean {
 	try {
@@ -64,6 +73,7 @@ export function AppShell() {
 	const [changes, setChanges] = useState<ChangesState>(createInitialChangesState);
 	const [tokenDraft, setTokenDraft] = useState("");
 	const [tokenError, setTokenError] = useState<string | null>(null);
+	const [theme, setTheme] = useState<"dark" | "light">(readTheme);
 	const [refreshing, setRefreshing] = useState(false);
 	const [catalogStale, setCatalogStale] = useState(false);
 	const [instances, setInstances] = useState<ManagerInstance[]>([]);
@@ -78,9 +88,13 @@ export function AppShell() {
 	const socketHydrated = useRef(false);
 
 	useEffect(() => {
-		// 固定深色语义主题（clean break：删主题/宽窄切换自恋项）。
-		document.documentElement.classList.toggle("dark", true);
-	}, []);
+		document.documentElement.classList.toggle("dark", theme === "dark");
+		try {
+			localStorage.setItem(THEME_KEY, theme);
+		} catch {
+			// Ignore storage refusal in private browsing.
+		}
+	}, [theme]);
 
 	useEffect(() => {
 		try {
@@ -482,11 +496,13 @@ export function AppShell() {
 					<TopHeader
 						state={state}
 						connection={connection}
+						theme={theme}
 						sidebarOpen={sidebarOpen}
 						changesOpen={changes.open}
 						changedCount={changedCount}
 						runningSubagents={subSummary.runningCount}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
+						onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
 						onMenu={() => setMobileSidebar(true)}
 						onToggleChanges={() =>
 							setChanges((current) => (current.open ? closeChangesPanel(current) : openChangesPanel(current)))
@@ -570,7 +586,7 @@ export function AppShell() {
 				/>
 			</div>
 
-			<Toaster theme="dark" position="top-right" richColors />
+			<Toaster theme={theme} position="top-right" richColors />
 		</TooltipProvider>
 	);
 }

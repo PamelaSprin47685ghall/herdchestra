@@ -1,8 +1,10 @@
 import {
 	FileDiffIcon,
 	GitForkIcon,
+	MoonIcon,
 	PanelLeftIcon,
 	PanelLeftOpenIcon,
+	SunIcon,
 } from "lucide-react";
 import { Badge } from "@herd/deer-flow-ui/ui/badge";
 import { Button } from "@herd/deer-flow-ui/ui/button";
@@ -22,22 +24,26 @@ const CONNECTION_LABEL: Record<ConnectionState, string> = {
 export function TopHeader({
 	state,
 	connection,
+	theme,
 	sidebarOpen,
 	changesOpen,
 	changedCount,
 	runningSubagents,
 	onMenu,
 	onToggleSidebar,
+	onToggleTheme,
 	onToggleChanges,
 }: {
 	state: WebState;
 	connection: ConnectionState;
+	theme: "dark" | "light";
 	sidebarOpen: boolean;
 	changesOpen: boolean;
 	changedCount: number;
 	runningSubagents: number;
 	onMenu: () => void;
 	onToggleSidebar: () => void;
+	onToggleTheme: () => void;
 	onToggleChanges: () => void;
 }) {
 	const usage = selectUsage(state);
@@ -56,6 +62,7 @@ export function TopHeader({
 				? "bg-amber-500"
 				: "bg-rose-500";
 	const fill = Math.max(2, usage.percent);
+	const percentOnFill = fill > 50;
 
 	return (
 		<header className="bg-background/85 flex shrink-0 items-center gap-1.5 border-b px-3 py-2 backdrop-blur md:px-4">
@@ -119,7 +126,16 @@ export function TopHeader({
 								className={`h-full rounded-full transition-all ${usage.percent > 85 ? "bg-destructive" : usage.percent > 65 ? "bg-amber-500" : "bg-primary"}`}
 								style={{ width: `${fill}%` }}
 							/>
-							<span className="text-primary-foreground absolute top-1/2 left-2 -translate-y-1/2 text-[10px] font-medium tabular-nums">
+							<span
+								className={`absolute top-1/2 -translate-y-1/2 text-[10px] font-medium tabular-nums ${
+									percentOnFill ? "text-primary-foreground" : "text-muted-foreground"
+								}`}
+								style={
+									percentOnFill
+										? { right: `calc(${100 - Math.min(fill, 100)}% + 5px)` }
+										: { left: `min(calc(${fill}% + 5px), calc(100% - 1.5rem))` }
+								}
+							>
 								{usage.percent}%
 							</span>
 						</div>
@@ -128,6 +144,24 @@ export function TopHeader({
 				<TooltipContent>
 					<div className="text-xs">上下文已用 {usage.percent}%</div>
 				</TooltipContent>
+			</Tooltip>
+			<Tooltip>
+				<TooltipTrigger asChild>
+					<Button
+						variant="ghost"
+						size="icon"
+						className="size-8"
+						onClick={onToggleTheme}
+						aria-label="切换主题"
+					>
+						{theme === "dark" ? (
+							<SunIcon className="size-4" />
+						) : (
+							<MoonIcon className="size-4" />
+						)}
+					</Button>
+				</TooltipTrigger>
+				<TooltipContent>切换主题</TooltipContent>
 			</Tooltip>
 			<Button
 				variant={changesOpen ? "secondary" : "ghost"}
