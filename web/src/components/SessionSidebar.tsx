@@ -8,7 +8,6 @@ import {
 	SearchIcon,
 	XIcon,
 } from "lucide-react";
-import { Button } from "@herd/deer-flow-ui/ui/button";
 import { Input } from "@herd/deer-flow-ui/ui/input";
 import {
 	Sheet,
@@ -174,7 +173,7 @@ export function SessionSidebarContent({
 
 	return (
 		<div className="bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col">
-			<div className="flex items-center gap-1 px-3 pt-3">
+			<div className="clearlooks-chrome border-border flex items-center gap-1 border-b px-3 py-2">
 				<div className="flex min-w-0 flex-1 items-center gap-1.5">
 					<span aria-hidden className="shrink-0 text-sm leading-none">
 						🐘
@@ -183,22 +182,20 @@ export function SessionSidebarContent({
 					{state.streaming && <Loader2Icon className="text-brand size-3 animate-spin" />}
 				</div>
 				{onNew && (
-					<Button
-						variant="ghost"
-						size="icon"
-						className="size-7"
+					<button
+						type="button"
+						className="clearlooks-btn inline-flex size-7 items-center justify-center"
 						onClick={() => onNew(uniqueCwds[0])}
 						aria-label="新建会话"
 						title="在当前项目新建会话"
 					>
 						<PlusIcon className="size-3.5" />
-					</Button>
+					</button>
 				)}
 				{onRefresh && (
-					<Button
-						variant="ghost"
-						size="icon"
-						className="size-7"
+					<button
+						type="button"
+						className="clearlooks-btn inline-flex size-7 items-center justify-center disabled:opacity-50"
 						onClick={onRefresh}
 						disabled={refreshing}
 						aria-label="刷新会话"
@@ -209,40 +206,38 @@ export function SessionSidebarContent({
 						) : (
 							<RefreshCwIcon className="size-3.5" />
 						)}
-					</Button>
+					</button>
 				)}
 				{onCollapse && (
-					<Button
-						variant="ghost"
-						size="icon"
-						className="size-7"
+					<button
+						type="button"
+						className="clearlooks-btn inline-flex size-7 items-center justify-center"
 						onClick={onCollapse}
 						aria-label="收起侧边栏"
 						title="收起侧边栏"
 					>
 						<PanelLeftCloseIcon className="size-3.5" />
-					</Button>
+					</button>
 				)}
 				{onClose && (
-					<Button
-						variant="ghost"
-						size="icon"
-						className="size-7"
+					<button
+						type="button"
+						className="clearlooks-btn inline-flex size-7 items-center justify-center"
 						onClick={onClose}
 						aria-label="关闭会话列表"
 					>
-						<XIcon className="size-4" />
-					</Button>
+						<XIcon className="size-3.5" />
+					</button>
 				)}
 			</div>
 
-			<div className="relative px-3 py-2">
+			<div className="relative px-2.5 py-2">
 				<SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-1/2" />
 				<Input
 					value={query}
 					onChange={(event) => setQuery(event.target.value)}
 					placeholder="过滤会话或目录…"
-					className="h-8 pl-8 text-xs"
+					className="clearlooks-input h-8 pl-8 text-xs shadow-none"
 				/>
 			</div>
 
@@ -250,14 +245,14 @@ export function SessionSidebarContent({
 				<div
 					role="status"
 					data-tone="red"
-					className="bot-surface mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+					className="clearlooks-subframe bot-surface mx-2.5 mb-2 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
 				>
 					<span className="min-w-0 truncate">目录已过期，列表可能不是最新</span>
 					{onRefresh && (
 						<button
 							type="button"
 							onClick={onRefresh}
-							className="shrink-0 font-medium underline underline-offset-2"
+							className="clearlooks-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
 						>
 							重试
 						</button>
@@ -320,9 +315,9 @@ export function SessionSidebarContent({
 									onOpen(session.id);
 								}}
 								title={`${session.title || "未命名会话"}\n${stamp}${session.cwd ? ` · ${session.cwd}` : ""}`}
-								className={`bot-surface group flex w-full cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-left ${
+								className={`clearlooks-subframe bot-surface group flex w-full cursor-pointer items-start gap-2 px-3 py-2 text-left ${
 									active
-										? "ring-brand/35 shadow-xs ring-1"
+										? "ring-brand/45 ring-2"
 										: "opacity-92 hover:opacity-100"
 								}`}
 							>
@@ -389,7 +384,7 @@ export function SessionSidebarContent({
 										key={instance.instanceId}
 										data-session-tone="orange"
 										data-tone="orange"
-										className="bot-surface flex items-center gap-2 rounded-lg border px-3 py-2 text-[13px]"
+										className="clearlooks-subframe bot-surface flex items-center gap-2 px-3 py-2 text-[13px]"
 										aria-disabled="true"
 									>
 										<Loader2Icon className="size-3.5 shrink-0 animate-spin" />

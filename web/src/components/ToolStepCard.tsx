@@ -503,7 +503,7 @@ export const ToolStepCard = memo(
 					)}
 				</div>
 				<CollapsibleContent>
-					<div className="border-t px-3 py-3" style={{ borderColor: "var(--tool-rule)" }}>
+					<div className="clearlooks-well border-t px-3 py-3" style={{ borderColor: "var(--tool-rule)" }}>
 						<ToolBody
 							view={view}
 							onInspectArtifact={onInspectArtifact}

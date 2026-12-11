@@ -7,7 +7,6 @@ import {
 	SunIcon,
 } from "lucide-react";
 import { Badge } from "@herd/deer-flow-ui/ui/badge";
-import { Button } from "@herd/deer-flow-ui/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@herd/deer-flow-ui/ui/tooltip";
 import type { ConnectionState } from "../protocol/client";
 import { selectModeStatus, selectUsage } from "../protocol/store";
@@ -65,16 +64,26 @@ export function TopHeader({
 	const percentOnFill = fill > 50;
 
 	return (
-		<header className="bg-background/90 flex shrink-0 items-center gap-1.5 border-b px-3 py-2 backdrop-blur md:px-4">
-			<Button variant="ghost" size="icon" className="size-8 md:hidden" onClick={onMenu} aria-label="打开会话列表">
+		<header className="clearlooks-chrome bg-background/95 flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5 md:px-4">
+			<button
+				type="button"
+				className="clearlooks-btn inline-flex size-7 items-center justify-center md:hidden"
+				onClick={onMenu}
+				aria-label="打开会话列表"
+			>
 				<PanelLeftIcon className="size-4" />
-			</Button>
+			</button>
 			{!sidebarOpen && (
 				<Tooltip>
 					<TooltipTrigger asChild>
-						<Button variant="ghost" size="icon" className="hidden size-8 md:inline-flex" onClick={onToggleSidebar} aria-label="展开侧边栏">
+						<button
+							type="button"
+							className="clearlooks-btn hidden size-7 items-center justify-center md:inline-flex"
+							onClick={onToggleSidebar}
+							aria-label="展开侧边栏"
+						>
 							<PanelLeftOpenIcon className="size-4" />
-						</Button>
+						</button>
 					</TooltipTrigger>
 					<TooltipContent>展开侧边栏</TooltipContent>
 				</Tooltip>
@@ -93,15 +102,15 @@ export function TopHeader({
 			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={cwd || undefined}>
 				{base && <span className="min-w-0 truncate font-mono text-xs font-medium">{base}</span>}
 				{plan === "active" && (
-					<Badge variant="secondary" className="shrink-0 text-[10px]">Plan</Badge>
+					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">Plan</Badge>
 				)}
 				{goal !== "inactive" && (
-					<Badge variant="secondary" className="shrink-0 text-[10px]">
+					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">
 						{goal === "active" ? "Goal" : `Goal · ${goal}`}
 					</Badge>
 				)}
 				{loop !== "inactive" && (
-					<Badge variant="secondary" className="shrink-0 text-[10px]">
+					<Badge variant="secondary" className="clearlooks-bar shrink-0 rounded border px-1.5 text-[10px]">
 						{loop === "active" ? "Loop" : `Loop · ${loop}`}
 					</Badge>
 				)}
@@ -112,7 +121,7 @@ export function TopHeader({
 					onClick={onToggleChanges}
 					data-tone="green"
 					data-interactive="true"
-					className="bot-surface inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+					className="clearlooks-btn bot-surface inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium"
 					title="查看子代理状态与改动"
 				>
 					<GitForkIcon className="size-3 animate-pulse" />
@@ -123,9 +132,9 @@ export function TopHeader({
 				<TooltipTrigger asChild>
 					<div className="hidden cursor-default items-center gap-1.5 sm:flex">
 						<span className="text-muted-foreground shrink-0 text-[10px]">上下文</span>
-						<div className="bg-muted relative h-4 w-20 overflow-hidden rounded-full xl:w-24">
+						<div className="clearlooks-progress relative h-4 w-20 overflow-hidden xl:w-24">
 							<div
-								className={`h-full rounded-full transition-all ${usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
+								className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
 								style={{ width: `${fill}%` }}
 							/>
 							<span
@@ -149,35 +158,34 @@ export function TopHeader({
 			</Tooltip>
 			<Tooltip>
 				<TooltipTrigger asChild>
-					<Button
-						variant="ghost"
-						size="icon"
-						className="size-8"
+					<button
+						type="button"
+						className="clearlooks-btn inline-flex size-7 items-center justify-center"
 						onClick={onToggleTheme}
 						aria-label="切换主题"
 					>
 						{theme === "dark" ? (
-							<SunIcon className="size-4" />
+							<SunIcon className="size-3.5" />
 						) : (
-							<MoonIcon className="size-4" />
+							<MoonIcon className="size-3.5" />
 						)}
-					</Button>
+					</button>
 				</TooltipTrigger>
 				<TooltipContent>切换主题</TooltipContent>
 			</Tooltip>
-			<Button
-				variant={changesOpen ? "secondary" : "ghost"}
-				size="sm"
-				className="h-8 gap-1.5 px-2 text-xs"
+			<button
+				type="button"
+				data-active={changesOpen ? "true" : undefined}
+				className="clearlooks-btn inline-flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium"
 				onClick={onToggleChanges}
 				aria-label="切换改动面"
 			>
 				<FileDiffIcon className="size-3.5" />
 				<span className="hidden md:inline">改动</span>
 				{changedCount > 0 && (
-					<Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">{changedCount}</Badge>
+					<span className="tool-chip font-mono text-[10px]">{changedCount}</span>
 				)}
-			</Button>
+			</button>
 		</header>
 	);
 }

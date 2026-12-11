@@ -76,12 +76,12 @@ export function InteractionInline({
 					<section
 						key={item.id}
 						data-tone={tone}
-						className="bg-card overflow-hidden rounded-xl border border-[var(--bot-orange-border)] shadow-sm data-[tone=red]:border-[var(--bot-red-border)]"
+						className="clearlooks-frame overflow-hidden border-[var(--bot-orange-border)] data-[tone=red]:border-[var(--bot-red-border)]"
 						aria-label="等待你的回答"
 					>
 						<div
 							data-tone={tone}
-							className="bot-surface flex items-center gap-2 border-b px-3 py-1.5 text-xs"
+							className="clearlooks-bar bot-surface flex items-center gap-2 border-b px-3 py-2 text-xs"
 						>
 							<KindIcon kind={item.kind} />
 							<span className="font-medium">{KIND_LABEL[item.kind] ?? item.kind}</span>
@@ -90,7 +90,7 @@ export function InteractionInline({
 								{connected === false ? "未连接 · 待重连后作答" : "等待你的回答"}
 							</Badge>
 						</div>
-						<div className="p-3">
+						<div className="clearlooks-well p-3">
 							{error && item.kind !== "formDialog" && (
 								<p
 									data-tone="red"

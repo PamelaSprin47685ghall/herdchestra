@@ -17,7 +17,6 @@ import {
 	PromptInputTools,
 	usePromptInputController,
 } from "@herd/deer-flow-ui/ai-elements/prompt-input";
-import { Button } from "@herd/deer-flow-ui/ui/button";
 import {
 	Tooltip,
 	TooltipContent,
@@ -268,7 +267,7 @@ function ComposerForm({
 				onSubmit={({ text: submitted }) => sendWithAttachments(submitted, "default")}
 				onCompositionStart={() => setComposing(true)}
 				onCompositionEnd={() => setComposing(false)}
-				className={`[&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:bg-card [&_[data-slot=input-group]]:shadow-sm ${
+				className={`[&_[data-slot=input-group]]:clearlooks-input [&_[data-slot=input-group]]:rounded-[8px] [&_[data-slot=input-group]]:bg-card ${
 					dragging ? "[&_[data-slot=input-group]]:border-brand [&_[data-slot=input-group]]:ring-brand/30 [&_[data-slot=input-group]]:ring-2" : ""
 				}`}
 			>
@@ -343,10 +342,10 @@ function ComposerForm({
 						}}
 					/>
 				</PromptInputBody>
-				<PromptInputFooter className="flex-nowrap gap-1.5 px-2 pb-2">
-					<PromptInputTools className="min-w-0 flex-1 flex-wrap gap-y-1 sm:flex-nowrap sm:gap-y-0">
+				<PromptInputFooter className="clearlooks-chrome border-border/75 flex-nowrap gap-1.5 border-t px-2 py-1.5">
+					<PromptInputTools className="min-w-0 flex-1 flex-wrap gap-1 sm:flex-nowrap">
 						<label
-							className={`hover:bg-accent/60 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs sm:px-2 ${blocked || noAttachments ? "pointer-events-none opacity-50" : ""}`}
+							className={`clearlooks-btn text-foreground inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 px-2 text-xs font-medium ${blocked || noAttachments ? "pointer-events-none opacity-50" : ""}`}
 							aria-label="添加附件"
 							title={noAttachments ? "此实例不支持附件" : "添加附件（支持粘贴图片与拖拽）"}
 						>
@@ -377,7 +376,7 @@ function ComposerForm({
 							onMode={onMode}
 						/>
 					</PromptInputTools>
-					<PromptInputTools className="ml-auto flex-none items-center gap-1 [order:4]">
+					<PromptInputTools className="ml-auto flex-none items-center gap-1.5 [order:4]">
 						{busy && Boolean(text.trim() || attachments.length) && (
 							<>
 								<button
@@ -385,7 +384,8 @@ function ComposerForm({
 									disabled={blocked || connected !== true}
 									onClick={() => void sendWithAttachments(text, "steer")}
 									title="立即引导当前运行"
-									className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors disabled:opacity-50"
+									data-tone="orange"
+									className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
 								>
 									<CornerDownRightIcon className="size-3" />
 									立即引导
@@ -395,7 +395,8 @@ function ComposerForm({
 									disabled={blocked || connected !== true}
 									onClick={() => void sendWithAttachments(text, "followUp")}
 									title="排队跟进，当前回复结束后执行"
-									className="border-border bg-muted/60 hover:bg-accent inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors disabled:opacity-50"
+									data-tone="yellow"
+									className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
 								>
 									排队跟进
 								</button>
@@ -411,16 +412,16 @@ function ComposerForm({
 								return (
 									<Tooltip>
 										<TooltipTrigger asChild>
-											<Button
+											<button
 												type="button"
-												size="icon"
-												className="size-8 rounded-full"
+												data-tone="red"
+												className="clearlooks-btn bot-surface inline-flex size-7 items-center justify-center"
 												aria-label="停止生成"
 												title="停止生成"
 												onClick={onAbort}
 											>
 												<CircleStopIcon className="size-4" />
-											</Button>
+											</button>
 										</TooltipTrigger>
 										<TooltipContent>停止生成（Enter）</TooltipContent>
 									</Tooltip>
@@ -433,20 +434,20 @@ function ComposerForm({
 							return (
 								<Tooltip>
 									<TooltipTrigger asChild>
-										<Button
+										<button
 											type="submit"
-											size="icon"
-											className="size-8 rounded-full"
+											data-primary="true"
+											className="clearlooks-btn inline-flex size-7 items-center justify-center disabled:opacity-45"
 											disabled={blocked || connected !== true || action === "disabled"}
 											aria-label={action === "steer" ? "追加指令" : "发送"}
 											title={tip}
 										>
 											{action === "steer" ? (
-												<ArrowUpIcon className="size-4" />
+												<ArrowUpIcon className="size-3.5" />
 											) : (
-												<SendIcon className="size-4" />
+												<SendIcon className="size-3.5" />
 											)}
-										</Button>
+										</button>
 									</TooltipTrigger>
 									<TooltipContent>{tip}</TooltipContent>
 								</Tooltip>
@@ -518,7 +519,7 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 		<div
 			data-slot="composer-dock"
 			data-tone={dockTone}
-			className="bot-bar shrink-0 border-t pt-2 transition-colors"
+			className="clearlooks-chrome bot-bar shrink-0 border-t pt-2 transition-colors"
 		>
 			{blocked ? (
 				<div

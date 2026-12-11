@@ -30,12 +30,14 @@ function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolea
 				userTouched.current = true;
 				setOpen(next);
 			}}
-			className="border-t border-border/70 first:border-t-0"
+			className="clearlooks-subframe overflow-hidden"
 		>
 			<CollapsibleTrigger asChild>
 				<button
 					type="button"
-					className="text-muted-foreground hover:text-foreground clearlooks-header flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors"
+					className={`clearlooks-bar text-muted-foreground hover:text-foreground flex w-full items-center gap-2 px-3 py-2 text-left text-xs ${
+						open ? "border-b border-border/80" : ""
+					}`}
 				>
 					<BrainIcon className="text-brand size-3.5 shrink-0" />
 					<span className={streaming ? "herd-shimmer font-medium" : "font-medium"}>
@@ -52,7 +54,7 @@ function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolea
 				</button>
 			</CollapsibleTrigger>
 			<CollapsibleContent>
-				<div className="text-muted-foreground mt-2 border-l-2 border-brand/30 pl-3 text-[13px]">
+				<div className="clearlooks-well text-muted-foreground px-3.5 py-2.5 text-[13px]">
 					<IncremarkMessage streaming={streaming}>{text}</IncremarkMessage>
 				</div>
 			</CollapsibleContent>
@@ -93,37 +95,32 @@ export function ProcessingSteps({
 	const [everOpened, setEverOpened] = useState(currentOpen);
 	const userOpen = useRef<boolean | null>(null);
 	const wasRunning = useRef(running);
-	const wasControlledOpen = useRef(open);
 
 	useEffect(() => {
-		if (open !== undefined && wasControlledOpen.current !== open) {
-			wasControlledOpen.current = open;
-			if (open === true) {
-				userOpen.current = null;
-				setInternalOpen(true);
-			}
-			return;
-		}
+		if (isControlled) return;
 		if (wasRunning.current === running) return;
 		wasRunning.current = running;
-		if (isControlled) return;
 		if (userOpen.current !== null) {
 			setInternalOpen(userOpen.current);
 			return;
 		}
 		setInternalOpen(running);
-	}, [running, isControlled, open]);
+	}, [running, isControlled]);
 
 	useEffect(() => {
 		if (currentOpen) setEverOpened(true);
-		onOpenChange?.(currentOpen);
-	}, [currentOpen, onOpenChange]);
+	}, [currentOpen]);
 
-	const setOpen = useCallback((next: boolean) => {
-		userOpen.current = next;
-		setInternalOpen(next);
-		onOpenChange?.(next);
-	}, [onOpenChange]);
+	const setOpen = useCallback(
+		(next: boolean) => {
+			if (!isControlled) {
+				userOpen.current = next;
+				setInternalOpen(next);
+			}
+			onOpenChange?.(next);
+		},
+		[isControlled, onOpenChange],
+	);
 
 	const windowed = useWindowedScroll({
 		total: totalSteps,
@@ -188,15 +185,17 @@ export function ProcessingSteps({
 			data-slot="processing-steps"
 			className={
 				currentOpen
-					? `flex min-h-0 w-full flex-col overflow-hidden ${openClassName}`
-					: "w-full shrink-0 overflow-hidden"
+					? `clearlooks-frame flex min-h-0 w-full flex-col overflow-hidden ${openClassName}`
+					: "clearlooks-frame w-full shrink-0 overflow-hidden"
 			}
 		>
 			<CollapsibleTrigger asChild>
 				<button
 					type="button"
 					data-tone={stepsTone}
-					className="clearlooks-header bot-surface mx-3 mt-2 flex w-auto shrink-0 items-center gap-2 px-3 py-2 text-left text-sm"
+					className={`clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-sm ${
+						currentOpen ? "border-b" : ""
+					}`}
 				>
 					<BrainIcon className="size-4 shrink-0 opacity-85" />
 					<span className="inline-flex min-w-0 flex-1 items-center gap-2">
@@ -219,13 +218,19 @@ export function ProcessingSteps({
 				</button>
 			</CollapsibleTrigger>
 			{everOpened && (
-				<CollapsibleContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
+				<CollapsibleContent
+					className={
+						currentOpen
+							? "clearlooks-well flex min-h-0 flex-1 flex-col overflow-hidden"
+							: "hidden"
+					}
+				>
 					<div
 						ref={windowed.scrollRef}
 						data-slot="processing-steps-scroll"
 						className={
 							currentOpen
-								? "min-h-0 flex-1 space-y-0 overflow-y-auto overscroll-contain px-3 pb-3 pt-1"
+								? "min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2.5"
 								: "hidden"
 						}
 						onWheelCapture={(event) => {
@@ -253,7 +258,7 @@ export function ProcessingSteps({
 								加载更早的 {Math.min(30, window.start)} 个步骤
 							</button>
 						)}
-						<div ref={windowed.contentRef} className="space-y-0">
+						<div ref={windowed.contentRef} className="space-y-2">
 							{visibleSteps.map((step) =>
 								step.kind === "tool" ? (
 									<ToolStepCard

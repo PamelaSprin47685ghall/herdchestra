@@ -35,9 +35,27 @@ export interface PageLayout {
  * Which of the two lower panes owns the expanded slot in a 3-pane page.
  * `null` when the page is not 3-pane. `steps` = 用户提问 + 正在工作(展开) +
  * 最终输出(合拢); `body` = 用户提问 + 正在工作(合拢) + 最终输出(展开, 默认).
- * `stepsOpen` is the effective steps-open state (manual choice or run-derived).
  */
 export type ThreePaneFocus = "steps" | "body" | null;
+
+/**
+ * Single user-initiated override per page (updated ONLY on explicit user click,
+ * never from mount/render effects):
+ * - `"steps"`: user expanded steps (in 3-pane this collapses final output)
+ * - `"body"`: user expanded final output / collapsed steps in 3-pane
+ * - `"steps-closed"`: user collapsed running steps in 2-pane
+ * - `null`: automatic default driven by live run state
+ */
+export type PageUserOverride = "steps" | "body" | "steps-closed" | null;
+
+export interface PagePaneState {
+	panes: 1 | 2 | 3;
+	mode: PageLayoutMode;
+	isThreePane: boolean;
+	stepsExpanded: boolean;
+	bodyExpanded: boolean;
+	focus: ThreePaneFocus;
+}
 
 export function computeThreePaneFocus({
 	hasSteps,
@@ -50,6 +68,94 @@ export function computeThreePaneFocus({
 }): ThreePaneFocus {
 	if (!hasSteps || !hasBody) return null;
 	return stepsOpen ? "steps" : "body";
+}
+
+/**
+ * Single authoritative pure resolver for vertical 1 / 2 / 3-pane expansion.
+ * Eliminates competing React state maps and guarantees that in 3-pane mode
+ * exactly one of `{steps, output}` owns the expanded slot while the other sits
+ * collapsed as a header bar.
+ */
+export function resolvePagePaneState({
+	hasSteps,
+	hasOutput,
+	stepRunning,
+	override = null,
+}: {
+	hasSteps: boolean;
+	hasOutput: boolean;
+	stepRunning: boolean;
+	override?: PageUserOverride;
+}): PagePaneState {
+	if (!hasSteps && !hasOutput) {
+		return {
+			panes: 1,
+			mode: "1-pane",
+			isThreePane: false,
+			stepsExpanded: false,
+			bodyExpanded: false,
+			focus: null,
+		};
+	}
+	if (!hasSteps && hasOutput) {
+		return {
+			panes: 2,
+			mode: "2-pane-body",
+			isThreePane: false,
+			stepsExpanded: false,
+			bodyExpanded: true,
+			focus: null,
+		};
+	}
+	if (hasSteps && !hasOutput) {
+		const stepsExpanded =
+			override === "steps"
+				? true
+				: override === "steps-closed" || override === "body"
+					? false
+					: stepRunning;
+		return {
+			panes: 2,
+			mode: stepsExpanded ? "2-pane-steps" : "2-pane-steps-collapsed",
+			isThreePane: false,
+			stepsExpanded,
+			bodyExpanded: false,
+			focus: null,
+		};
+	}
+	// 3-pane: both steps and output exist. Strictly mutually exclusive!
+	const stepsExpanded =
+		override === "steps"
+			? true
+			: override === "body" || override === "steps-closed"
+				? false
+				: stepRunning;
+	return {
+		panes: 3,
+		mode: stepsExpanded ? "3-pane-expanded" : "3-pane-collapsed",
+		isThreePane: true,
+		stepsExpanded,
+		bodyExpanded: !stepsExpanded,
+		focus: stepsExpanded ? "steps" : "body",
+	};
+}
+
+/** Pure transition for manual clicks on the Steps or Final Output header bar. */
+export function nextPageOverride({
+	target,
+	nextOpen,
+	hasOutput,
+}: {
+	target: "steps" | "body";
+	nextOpen: boolean;
+	hasOutput: boolean;
+}): PageUserOverride {
+	if (target === "steps") {
+		if (hasOutput) return nextOpen ? "steps" : "body";
+		return nextOpen ? "steps" : "steps-closed";
+	}
+	// Clicking Final Output bar in 3-pane toggles mutual focus with Steps.
+	return nextOpen ? "body" : "steps";
 }
 
 function textPreviewOf(group: TurnGroup | null): string {
@@ -155,7 +261,7 @@ export function selectPageTarget(
  * - 1 栏: 仅用户提问
  * - 2 栏: 用户提问 + 正在工作(展开/合拢)，或无步骤时的 用户提问 + 最终输出
  * - 3 栏(默认): 用户提问 + 正在工作(合拢) + 最终输出(展开)
- * - 3 栏(手动点开已执行): 用户提问 + 正在工作(展开) + 最终输出(合拢)
+ * - 3 栏(手动点开正在工作): 用户提问 + 正在工作(展开) + 最终输出(合拢)
  */
 export function computePageLayout({
 	hasSteps,

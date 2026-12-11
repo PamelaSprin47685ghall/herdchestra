@@ -1,8 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent, WheelEvent } from "react";
-import { ChevronDownIcon, ChevronUpIcon, FileDiffIcon, FileIcon, SparklesIcon } from "lucide-react";
+import { ChevronDownIcon, FileDiffIcon, FileIcon, MessageSquareTextIcon, SparklesIcon } from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
-import { Message, MessageContent } from "@herd/deer-flow-ui/ai-elements/message";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
 import { StreamingIndicator } from "@herd/deer-flow-ui/workspace/streaming-indicator";
 import { IncremarkMessage } from "./IncremarkMessage";
@@ -14,16 +13,16 @@ import {
 	countRunningTools,
 	isStepGroupActive,
 	resolveHistoryCursor,
-	type TurnGroup,
 	type TurnGroupCache,
 } from "../lib/build-steps";
 import {
 	buildTurnPages,
-	computePageLayout,
-	computeThreePaneFocus,
+	nextPageOverride,
 	resolveActivePageIndex,
+	resolvePagePaneState,
 	selectPageTarget,
 	type ExtraTurnGroup,
+	type PageUserOverride,
 } from "../lib/turn-pages";
 import { ProcessingSteps } from "./conversation/steps";
 import { TurnPager } from "./conversation/TurnPager";
@@ -91,10 +90,9 @@ function ConversationViewInner({
 }) {
 	const [pinnedPageId, setPinnedPageId] = useState<string | null>(null);
 	const [loadingEarlier, setLoadingEarlier] = useState(false);
-	const [stepsOpenByPage, setStepsOpenByPage] = useState<Record<string, boolean>>({});
-	/** Explicit 3-pane focus choice (true = expand steps); absent = derive from run state. */
-	const [stepsFocusByPage, setStepsFocusByPage] = useState<Record<string, boolean>>({});
-	const [bodyOpenByPage, setBodyOpenByPage] = useState<Record<string, boolean>>({});
+	/** Single source of truth for explicit manual pane toggles per page. */
+	const [overrideByPage, setOverrideByPage] = useState<Record<string, PageUserOverride>>({});
+	const hadOutputByPageRef = useRef<Record<string, boolean>>({});
 	const wheelCooldownRef = useRef(0);
 	const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -126,6 +124,26 @@ function ConversationViewInner({
 	const activeIndex = resolveActivePageIndex(pages, pinnedPageId);
 	const activePage = activeIndex >= 0 ? pages[activeIndex] : null;
 	const isEmpty = messages.length === 0;
+
+	const activePageHasOutput = Boolean(
+		activePage && (Boolean(activePage.processing?.body) || activePage.extras.length > 0),
+	);
+	const activePageId = activePage?.id ?? null;
+
+	// When final output first arrives on a live page that previously had no output,
+	// clear any stale 2-pane collapse override so the new 3-pane opens with final output expanded.
+	useEffect(() => {
+		if (!activePageId) return;
+		const hadBefore = hadOutputByPageRef.current[activePageId] === true;
+		hadOutputByPageRef.current[activePageId] = activePageHasOutput;
+		if (!hadBefore && activePageHasOutput) {
+			setOverrideByPage((previous) =>
+				previous[activePageId] === "steps-closed"
+					? { ...previous, [activePageId]: null }
+					: previous,
+			);
+		}
+	}, [activePageId, activePageHasOutput]);
 
 	const runningPageIds = useMemo(() => {
 		const active = new Set<string>();
@@ -259,9 +277,7 @@ function ConversationViewInner({
 				return (
 					<div className="text-muted-foreground flex items-center gap-1.5 text-xs" title={path}>
 						<FileIcon className="size-3.5 shrink-0" />
-						<span className="bg-muted max-w-[28rem] truncate rounded px-1.5 py-0.5 font-mono">
-							{name}
-						</span>
+						<span className="tool-chip max-w-[28rem] truncate font-mono">{name}</span>
 						<span className="shrink-0">文件引用</span>
 					</div>
 				);
@@ -280,93 +296,44 @@ function ConversationViewInner({
 		[renderOther],
 	);
 
-	const handleStepsOpenChange = useCallback(
-		(open: boolean) => {
-			if (!activePage) return;
-			setStepsOpenByPage((previous) =>
-				previous[activePage.id] === open ? previous : { ...previous, [activePage.id]: open },
-			);
-		},
-		[activePage],
-	);
-
-	/**
-	 * Manual 3-pane toggle: clicking either pane header hands the expanded
-	 * slot to that pane and collapses the sibling (用户提问 + 一栏展开 + 一栏合拢).
-	 */
 	const handleStepsToggle = useCallback(
 		(nextOpen: boolean) => {
-			if (!activePage) return;
-			setStepsFocusByPage((previous) =>
-				previous[activePage.id] === nextOpen
-					? previous
-					: { ...previous, [activePage.id]: nextOpen },
+			if (!activePageId) return;
+			const next = nextPageOverride({
+				target: "steps",
+				nextOpen,
+				hasOutput: activePageHasOutput,
+			});
+			setOverrideByPage((previous) =>
+				previous[activePageId] === next ? previous : { ...previous, [activePageId]: next },
 			);
-			setStepsOpenByPage((previous) =>
-				previous[activePage.id] === nextOpen
-					? previous
-					: { ...previous, [activePage.id]: nextOpen },
-			);
-			if (nextOpen) {
-				setBodyOpenByPage((previous) =>
-					previous[activePage.id] === false
-						? previous
-						: { ...previous, [activePage.id]: false },
-				);
-			} else {
-				// Collapsing steps hands the expanded slot back to the final output.
-				setBodyOpenByPage((previous) =>
-					previous[activePage.id] === true
-						? previous
-						: { ...previous, [activePage.id]: true },
-				);
-			}
 		},
-		[activePage],
+		[activePageId, activePageHasOutput],
 	);
 
-	const handleBodyOpenChange = useCallback(
-		(open: boolean) => {
-			if (!activePage) return;
-			setBodyOpenByPage((previous) =>
-				previous[activePage.id] === open ? previous : { ...previous, [activePage.id]: open },
+	const handleBodyToggle = useCallback(
+		(nextOpen: boolean) => {
+			if (!activePageId) return;
+			const next = nextPageOverride({
+				target: "body",
+				nextOpen,
+				hasOutput: activePageHasOutput,
+			});
+			setOverrideByPage((previous) =>
+				previous[activePageId] === next ? previous : { ...previous, [activePageId]: next },
 			);
-			if (open) {
-				setStepsOpenByPage((previous) =>
-					previous[activePage.id] === false
-						? previous
-						: { ...previous, [activePage.id]: false },
-				);
-				setStepsFocusByPage((previous) =>
-					previous[activePage.id] === false
-						? previous
-						: { ...previous, [activePage.id]: false },
-				);
-			} else {
-				// Collapsing the final output hands the expanded slot to steps.
-				setStepsOpenByPage((previous) =>
-					previous[activePage.id] === true
-						? previous
-						: { ...previous, [activePage.id]: true },
-				);
-				setStepsFocusByPage((previous) =>
-					previous[activePage.id] === true
-						? previous
-						: { ...previous, [activePage.id]: true },
-				);
-			}
 		},
-		[activePage],
+		[activePageId, activePageHasOutput],
 	);
 
 	if (isEmpty) {
 		return (
-			<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4">
+			<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-4">
 				<ConversationEmptyState
 					icon={
 						<span
 							aria-hidden
-							className="bg-card flex size-14 items-center justify-center rounded-2xl border text-3xl shadow-xs"
+							className="clearlooks-frame flex size-14 items-center justify-center text-3xl"
 						>
 							🐘
 						</span>
@@ -381,7 +348,7 @@ function ConversationViewInner({
 							<button
 								type="button"
 								onClick={onOpenWorkbench}
-								className="bg-card hover:bg-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 transition-colors"
+								className="clearlooks-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
 							>
 								<FileDiffIcon className="text-brand size-3.5" />
 								<span>查看改动</span>
@@ -417,7 +384,6 @@ function ConversationViewInner({
 		: false;
 	const hasSteps = Boolean(proc && proc.totalSteps > 0);
 	const stepRunning = turnStreaming || liveHasStreamingStep || liveRunningTools > 0;
-	const stepsOpen = stepsOpenByPage[activePage.id] ?? stepRunning;
 	const hasBody = Boolean(proc?.body);
 	const hasOutputPane = hasBody || activePage.extras.length > 0;
 	const waiting =
@@ -426,25 +392,20 @@ function ConversationViewInner({
 		!hasSteps &&
 		!hasBody &&
 		(proc === null || proc.streaming);
-	const isThreePane = hasSteps && hasOutputPane;
-	const manualStepsFocus = stepsFocusByPage[activePage.id];
-	const derivedStepsOpen = manualStepsFocus ?? stepsOpen;
-	const bodyOpen = hasBody ? (bodyOpenByPage[activePage.id] ?? true) : true;
-	// 默认 (无人手动点开已执行): 用户提问 + 正在工作(合拢) + 最终输出(展开)。
-	const threePaneFocus = computeThreePaneFocus({
+	const pane = resolvePagePaneState({
 		hasSteps,
-		hasBody: hasOutputPane,
-		// Focus must not gate on bodyOpen: handleStepsToggle sets bodyOpen=false
-		// in the same batch as stepsFocus=true; AND-ing them would flip back to body.
-		stepsOpen: derivedStepsOpen,
+		hasOutput: hasOutputPane,
+		stepRunning,
+		override: overrideByPage[activePage.id] ?? null,
 	});
-	const stepsExpanded = isThreePane ? threePaneFocus === "steps" : stepsOpen;
-	const bodyExpanded = isThreePane ? threePaneFocus === "body" : bodyOpen;
-	const layout = computePageLayout({
-		hasSteps,
-		stepsOpen: stepsExpanded,
-		hasBody: hasOutputPane,
-	});
+	const outputPreview = proc?.body
+		? proc.body
+				.replace(/```[\s\S]*?```/g, " ")
+				.replace(/[#*`>_~[\]]+/g, "")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 72)
+		: "";
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -463,39 +424,43 @@ function ConversationViewInner({
 				data-page-id={activePage.id}
 				data-page-number={activePage.number}
 				data-page-steer={activePage.isSteer ? "true" : "false"}
-				data-pane-count={layout.panes}
-				data-layout-mode={layout.mode}
+				data-pane-count={pane.panes}
+				data-layout-mode={pane.mode}
 				onWheel={handleStageWheel}
 				onTouchStart={handleTouchStart}
 				onTouchEnd={handleTouchEnd}
-				className="min-h-0 flex-1 overflow-hidden"
+				className="min-h-0 flex-1 overflow-hidden p-3"
 			>
 				<div
 					key={activePage.id}
-					className="clearlooks-panel mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col overflow-hidden px-3 [margin-block:0.75rem]"
+					className="mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col gap-2.5 overflow-hidden"
 				>
 					{activePage.user && (
 						<section
 							data-slot="turn-page-section-user"
 							className={
-								layout.mode === "1-pane"
-									? "flex min-h-0 flex-1 flex-col overflow-hidden border-b border-border/70 py-3"
-									: "shrink-0 border-b border-border/70 py-3"
+								pane.mode === "1-pane"
+									? "clearlooks-frame flex min-h-0 flex-1 flex-col overflow-hidden"
+									: "clearlooks-frame flex max-h-[26%] shrink-0 flex-col overflow-hidden"
 							}
 						>
 							<div
 								data-slot="turn-page-user"
-								className={
-									layout.mode === "1-pane"
-										? "min-h-0 flex-1 overflow-y-auto overscroll-contain"
-										: "max-h-[26%] overflow-y-auto overscroll-contain"
-								}
+								className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-2.5"
 							>
 								<div className="flex items-start gap-2.5">
-									<span className="text-muted-foreground mt-0.5 shrink-0 text-xs font-medium">你</span>
+									<span
+										data-tone="green"
+										className="clearlooks-bar bot-surface mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-medium"
+									>
+										你
+									</span>
 									<div className="min-w-0 flex-1 text-[15px] leading-relaxed">
 										{activePage.isSteer && (
-											<span className="bg-brand/12 text-brand mb-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium">
+											<span
+												data-tone="orange"
+												className="bot-surface mr-1.5 inline-flex rounded border px-1.5 py-0.5 align-middle text-[10px] font-medium"
+											>
 												插话
 											</span>
 										)}
@@ -516,7 +481,7 @@ function ConversationViewInner({
 					)}
 
 					{!activePage.user && waiting && (
-						<div className="text-muted-foreground flex shrink-0 items-center gap-2.5 text-sm">
+						<div className="clearlooks-frame text-muted-foreground flex shrink-0 items-center gap-2.5 px-3.5 py-2.5 text-sm">
 							<SparklesIcon className="text-brand size-4 animate-pulse" />
 							<span className="herd-shimmer">正在思考与规划…</span>
 							<StreamingIndicator size="sm" />
@@ -532,56 +497,61 @@ function ConversationViewInner({
 							runningTools={liveRunningTools}
 							turnStreaming={turnStreaming}
 							tools={toolExecutions}
-							open={stepsExpanded}
-							openClassName={layout.mode === "3-pane-expanded" ? "flex-[3]" : "flex-1"}
-							onOpenChange={(nextOpen) => {
-								if (isThreePane) handleStepsToggle(nextOpen);
-								else handleStepsOpenChange(nextOpen);
-							}}
+							open={pane.stepsExpanded}
+							openClassName="flex-1"
+							onOpenChange={handleStepsToggle}
 							onInspectArtifact={onInspectArtifact}
 							onInspectSubagent={onInspectSubagent}
 						/>
 					)}
 
-					{hasOutputPane && isThreePane && hasBody && (
+					{hasOutputPane && pane.isThreePane && (
 						<section
 							data-slot="turn-page-section-body"
 							className={
-								bodyExpanded
-									? "flex min-h-0 flex-[2] flex-col overflow-hidden border-t border-border/70"
-									: "shrink-0 overflow-hidden border-t border-border/70"
+								pane.bodyExpanded
+									? "clearlooks-frame flex min-h-0 flex-1 flex-col overflow-hidden"
+									: "clearlooks-frame shrink-0 overflow-hidden"
 							}
 						>
 							<div
 								data-slot="turn-page-body"
-								data-body-open={bodyExpanded ? "true" : "false"}
+								data-body-open={pane.bodyExpanded ? "true" : "false"}
 								className="contents"
 							>
 								<button
 									type="button"
-									aria-expanded={bodyExpanded}
-									onClick={() => handleBodyOpenChange(!bodyExpanded)}
-									className="clearlooks-header text-muted-foreground hover:text-foreground mx-3 mt-2 flex shrink-0 items-center gap-2 px-3 py-2 text-left text-sm transition-colors"
-									data-body-open={bodyExpanded ? "true" : "false"}
+									aria-expanded={pane.bodyExpanded}
+									onClick={() => handleBodyToggle(!pane.bodyExpanded)}
+									className={`clearlooks-bar text-foreground flex w-full shrink-0 items-center gap-2 px-3.5 py-2 text-left text-sm ${
+										pane.bodyExpanded ? "border-b border-border/80" : ""
+									}`}
+									data-body-open={pane.bodyExpanded ? "true" : "false"}
 								>
-									<span className="truncate font-medium">最终输出</span>
-									<span className="ml-auto shrink-0">
-										{bodyExpanded ? (
-											<ChevronUpIcon className="size-4 -rotate-180" />
-										) : (
-											<ChevronDownIcon className="size-4" />
-										)}
-									</span>
+									<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
+									<span className="shrink-0 font-medium">最终输出</span>
+									{!pane.bodyExpanded && outputPreview && (
+										<span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+											{outputPreview}
+										</span>
+									)}
+									<ChevronDownIcon
+										className={`ml-auto size-4 shrink-0 transition-transform ${
+											pane.bodyExpanded ? "rotate-180" : "rotate-0"
+										}`}
+									/>
 								</button>
-								{bodyExpanded && proc && (
-									<div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3">
-										<div className="max-w-none">
-											<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
-												{proc.body}
-											</IncremarkMessage>
-										</div>
-										{(!streaming || proc.bodyFinished) && (
-											<div className="flex items-center gap-1 opacity-0 transition-opacity hover:opacity-100 focus-within:opacity-100">
+								{pane.bodyExpanded && (
+									<div className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5">
+										{proc && hasBody && (
+											<div className="max-w-none">
+												<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
+													{proc.body}
+												</IncremarkMessage>
+											</div>
+										)}
+										{proc && hasBody && (!streaming || proc.bodyFinished) && (
+											<div className="flex items-center gap-1 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100">
 												<CopyButton clipboardData={proc.body} className="text-muted-foreground size-7" />
 											</div>
 										)}
@@ -592,14 +562,15 @@ function ConversationViewInner({
 						</section>
 					)}
 
-					{hasOutputPane && !isThreePane && (
+					{hasOutputPane && !pane.isThreePane && (
 						<section
 							data-slot="turn-page-section-body"
-							className="min-h-0 flex-1 overflow-hidden"
+							className="clearlooks-frame flex min-h-0 flex-1 flex-col overflow-hidden"
 						>
 							<div
 								data-slot="turn-page-body"
-								className="h-full min-h-0 space-y-3 overflow-y-auto overscroll-contain px-3 py-3"
+								data-body-open="true"
+								className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5"
 							>
 								{proc && hasBody && (
 									<div className="max-w-none">
@@ -609,7 +580,7 @@ function ConversationViewInner({
 									</div>
 								)}
 								{proc && hasBody && (!streaming || proc.bodyFinished) && (
-									<div className="flex items-center gap-1 opacity-0 transition-opacity hover:opacity-100 focus-within:opacity-100">
+									<div className="flex items-center gap-1 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100">
 										<CopyButton clipboardData={proc.body} className="text-muted-foreground size-7" />
 									</div>
 								)}

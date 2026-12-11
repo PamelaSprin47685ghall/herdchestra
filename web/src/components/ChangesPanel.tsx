@@ -59,22 +59,22 @@ export function ChangesPanel({
 	};
 
 	return (
-		<aside className="bg-card flex w-[min(30rem,92vw)] shrink-0 flex-col border-l" aria-label="改动">
-			<div className="flex items-center gap-2 border-b px-3 py-2">
+		<aside className="bg-sidebar flex w-[min(30rem,92vw)] shrink-0 flex-col border-l" aria-label="改动">
+			<div className="clearlooks-chrome flex items-center gap-2 border-b px-3 py-2">
 				<span className="text-sm font-medium">改动</span>
-				<span className="text-muted-foreground text-xs">{changed.length} 个文件变更</span>
+				<span className="tool-chip">{changed.length} 个文件变更</span>
 				<button
 					type="button"
 					onClick={onClose}
-					className="text-muted-foreground hover:text-foreground ml-auto text-xs"
+					className="clearlooks-btn text-foreground ml-auto px-2 py-0.5 text-xs"
 					aria-label="关闭改动面"
 				>
 					关闭
 				</button>
 			</div>
-			<div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+			<div className="min-h-0 flex-1 overflow-y-auto p-3">
 				{changed.length === 0 ? (
-					<p className="text-muted-foreground py-6 text-center text-xs">暂无文件改动</p>
+					<p className="clearlooks-well text-muted-foreground rounded-md border py-6 text-center text-xs">暂无文件改动</p>
 				) : (
 					<>
 						<ul className="space-y-1">
@@ -83,7 +83,8 @@ export function ChangesPanel({
 									<button
 										type="button"
 										onClick={() => onSelectPath?.(item.path ?? item.id)}
-										className="hover:bg-muted flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs"
+										data-active={selected?.id === item.id ? "true" : undefined}
+										className="clearlooks-btn flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs"
 										title={item.path ?? item.name ?? item.id}
 									>
 										<span className="min-w-0 flex-1 truncate font-mono">{item.path ?? item.name ?? item.id}</span>
@@ -93,21 +94,24 @@ export function ChangesPanel({
 							))}
 						</ul>
 						{selected && (
-							<div className="mt-3">
+							<div className="clearlooks-frame mt-3 p-2.5">
 								<ArtifactDiff artifact={selected} toolExecutions={toolExecutions} />
 							</div>
 						)}
 					</>
 				)}
-				<div className="mt-4 border-t pt-3">
-					<p className="text-xs font-medium">子代理</p>
-					<p className="text-muted-foreground mt-1 text-xs">
-						运行中 {summary.runningCount} · 已完成 {summary.completedCount} · 失败 {summary.failedCount}
-					</p>
+				<div className="clearlooks-frame mt-4 overflow-hidden">
+					<div className="clearlooks-bar flex items-center justify-between border-b px-3 py-1.5">
+						<p className="text-xs font-medium">子代理</p>
+						<p className="text-muted-foreground text-[11px]">
+							运行中 {summary.runningCount} · 已完成 {summary.completedCount} · 失败 {summary.failedCount}
+						</p>
+					</div>
+					<div className="clearlooks-well p-2.5">
 					{subagents.length > 0 && (
-						<ul className="mt-2 space-y-1">
+						<ul className="space-y-1.5">
 							{subagents.slice(0, 8).map((run) => (
-								<li key={run.id} className="flex items-center gap-2 text-xs">
+								<li key={run.id} className="clearlooks-subframe bg-card flex items-center gap-2 px-2.5 py-1.5 text-xs">
 									<span
 										data-tone={
 											run.status === "running" || run.status === "completed"
@@ -130,7 +134,7 @@ export function ChangesPanel({
 										<button
 											type="button"
 											onClick={() => void openReport(run)}
-											className="text-brand shrink-0 hover:underline"
+											className="clearlooks-btn text-brand shrink-0 px-2 py-0.5 text-[11px]"
 										>
 											查看报告
 										</button>
@@ -139,12 +143,16 @@ export function ChangesPanel({
 							))}
 						</ul>
 					)}
+					{subagents.length === 0 && (
+						<p className="text-muted-foreground py-2 text-center text-xs">暂无子代理记录</p>
+					)}
 					{reportLoading && <p className="text-muted-foreground mt-2 text-xs">加载报告…</p>}
 					{report && (
-						<pre className="bg-muted/40 mt-2 max-h-64 overflow-auto rounded border p-2 font-mono text-[11px] whitespace-pre-wrap">
+						<pre className="tool-terminal mt-2 max-h-64 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
 							{report}
 						</pre>
 					)}
+					</div>
 				</div>
 			</div>
 		</aside>

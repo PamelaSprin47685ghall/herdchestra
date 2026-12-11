@@ -49,12 +49,12 @@ export function CompletionMenu({
     return null;
   }
   return (
-    <div className="mb-1.5 overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-      <div className="text-muted-foreground flex items-center justify-between border-b px-3 py-1 text-[10px]">
+    <div className="clearlooks-frame mb-1.5 overflow-hidden">
+      <div className="clearlooks-bar text-muted-foreground flex items-center justify-between border-b px-3 py-1 text-[10px]">
         <span>斜杠补全 · TUI 状态镜像</span>
         <span className="font-mono">{completion.prefix}</span>
       </div>
-      <div className="max-h-[13rem] overflow-y-auto py-1">
+      <div className="clearlooks-well max-h-[13rem] overflow-y-auto py-1">
         {completion.items.map((item, index) => (
           <button
             key={`${item.value}-${index}`}

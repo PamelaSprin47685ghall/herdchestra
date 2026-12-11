@@ -40,14 +40,14 @@ export function TurnPager({
 	return (
 		<nav
 			aria-label="回合翻页导航"
-			className="border-border/70 bg-background/90 flex shrink-0 items-center gap-2 border-b px-3 py-2 backdrop-blur-sm md:px-4"
+			className="clearlooks-chrome bg-background/95 border-border flex shrink-0 items-center gap-2 border-b px-3 py-1.5 md:px-4"
 		>
 			{hasMoreHistory && onLoadEarlier && (
 				<button
 					type="button"
 					disabled={loadingEarlier}
 					onClick={onLoadEarlier}
-					className="text-muted-foreground hover:text-foreground hover:bg-accent inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-border/80 px-2.5 text-xs transition-colors disabled:opacity-50"
+					className="clearlooks-btn text-foreground inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-xs font-medium disabled:opacity-50"
 					title="加载更早的对话回合"
 				>
 					{loadingEarlier ? (
@@ -67,7 +67,7 @@ export function TurnPager({
 					if (!isFirst) onSelectIndex(safeIndex - 1);
 					else if (hasMoreHistory && onLoadEarlier && !loadingEarlier) onLoadEarlier();
 				}}
-				className="text-muted-foreground hover:text-foreground hover:bg-accent inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-border/80 transition-colors disabled:pointer-events-none disabled:opacity-35"
+				className="clearlooks-btn text-foreground inline-flex size-7 shrink-0 items-center justify-center disabled:pointer-events-none disabled:opacity-40"
 			>
 				<ChevronLeftIcon className="size-4" />
 			</button>
@@ -86,7 +86,7 @@ export function TurnPager({
 								{index > 0 && (
 									<span
 										aria-hidden
-										className={`h-px w-3.5 shrink-0 transition-colors sm:w-5 ${
+										className={`h-[2px] w-3.5 shrink-0 rounded-full transition-colors sm:w-5 ${
 											index <= safeIndex ? "bg-brand/45" : "bg-border"
 										}`}
 									/>
@@ -100,12 +100,11 @@ export function TurnPager({
 									data-page-number={page.number}
 									data-page-active={active ? "true" : "false"}
 									data-page-running={running ? "true" : "false"}
+									data-primary={active ? "true" : undefined}
 									title={`第 ${page.number} 页${page.isSteer ? "（插话）" : ""}：${page.preview}`}
 									onClick={() => onSelectIndex(index)}
-									className={`relative inline-flex size-7 shrink-0 items-center justify-center rounded-full font-mono text-xs transition-all ${
-										active
-											? "bg-brand text-brand-foreground font-semibold shadow-xs ring-2 ring-brand/25"
-											: "border-border bg-card text-muted-foreground hover:border-brand/50 hover:text-foreground border"
+									className={`clearlooks-btn relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center px-1.5 font-mono text-xs ${
+										active ? "font-semibold" : "text-muted-foreground hover:text-foreground"
 									}`}
 								>
 									<span>{page.number}</span>
@@ -115,7 +114,7 @@ export function TurnPager({
 											className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ${
 												active
 													? "bg-[var(--bot-yellow-dot)] ring-2 ring-brand animate-pulse"
-													: "bg-brand ring-2 ring-background animate-pulse"
+													: "bg-[var(--bot-green-dot)] ring-2 ring-background animate-pulse"
 											}`}
 										/>
 									)}
@@ -131,27 +130,24 @@ export function TurnPager({
 				aria-label="下一页"
 				disabled={isLast}
 				onClick={() => onSelectIndex(safeIndex + 1)}
-				className="text-muted-foreground hover:text-foreground hover:bg-accent inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-border/80 transition-colors disabled:pointer-events-none disabled:opacity-35"
+				className="clearlooks-btn text-foreground inline-flex size-7 shrink-0 items-center justify-center disabled:pointer-events-none disabled:opacity-40"
 			>
 				<ChevronRightIcon className="size-4" />
 			</button>
 
 			<div className="flex shrink-0 items-center gap-1.5">
-				<span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+				<span className="clearlooks-input text-muted-foreground inline-flex h-7 items-center px-2 font-mono text-[11px] tabular-nums">
 					{safeIndex + 1} / {pages.length}
 				</span>
 				{!isLast && (
 					<button
 						type="button"
 						onClick={() => onSelectIndex(pages.length - 1)}
-						className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors ${
-							latestRunning
-								? "bg-brand/15 text-brand hover:bg-brand/25"
-								: "bg-muted text-muted-foreground hover:text-foreground"
-						}`}
+						data-tone={latestRunning ? "green" : "yellow"}
+						className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium"
 						title="回到最新回合"
 					>
-						{latestRunning && <span className="bg-brand size-1.5 rounded-full animate-pulse" />}
+						{latestRunning && <span className="bot-dot size-1.5 rounded-full animate-pulse" data-tone="green" />}
 						<span>最新</span>
 					</button>
 				)}

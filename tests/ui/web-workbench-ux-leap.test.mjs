@@ -11,7 +11,9 @@ import {
 	buildTurnPages,
 	computePageLayout,
 	computeThreePaneFocus,
+	nextPageOverride,
 	resolveActivePageIndex,
+	resolvePagePaneState,
 	selectPageTarget,
 } from "../../web/src/lib/turn-pages";
 import {
@@ -677,43 +679,99 @@ describe("Horizontal turn-paged conversation (buildTurnPages, user steer page-br
 	});
 });
 
-describe("ConversationView manual 3-pane switch (source contract)", () => {
-	test("clicking 已执行 expands steps and collapses final output; clicking 最终输出 reverses it", () => {
-		const source = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
-		expect(source).toContain("data-slot=\"turn-page-body\"");
-		expect(source).toContain("data-body-open=");
-		expect(source).toContain("handleBodyOpenChange");
-		expect(source).toContain("handleStepsToggle");
-		expect(source).toContain("open={stepsExpanded}");
-		expect(source).toContain("最终输出");
+describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep", () => {
+	test("resolvePagePaneState + nextPageOverride truth table guarantees strict 3-pane mutual exclusion and clean 2->3 auto-collapse", () => {
+		// 1 栏：仅用户提问
+		expect(resolvePagePaneState({ hasSteps: false, hasOutput: false, stepRunning: false })).toEqual({
+			panes: 1, mode: "1-pane", isThreePane: false, stepsExpanded: false, bodyExpanded: false, focus: null,
+		});
+		// 2 栏：无步骤仅输出
+		expect(resolvePagePaneState({ hasSteps: false, hasOutput: true, stepRunning: false })).toEqual({
+			panes: 2, mode: "2-pane-body", isThreePane: false, stepsExpanded: false, bodyExpanded: true, focus: null,
+		});
+		// 2 栏：运行中步骤（默认展开）
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: true })).toEqual({
+			panes: 2, mode: "2-pane-steps", isThreePane: false, stepsExpanded: true, bodyExpanded: false, focus: null,
+		});
+		// 2 栏：用户手动合拢运行中步骤
+		const collapsedRun = nextPageOverride({ target: "steps", nextOpen: false, hasOutput: false });
+		expect(collapsedRun).toBe("steps-closed");
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: true, override: collapsedRun })).toEqual({
+			panes: 2, mode: "2-pane-steps-collapsed", isThreePane: false, stepsExpanded: false, bodyExpanded: false, focus: null,
+		});
+		// 2 栏：纯步骤结束态默认合拢，点开后展开
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false }).stepsExpanded).toBe(false);
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false, override: "steps" }).stepsExpanded).toBe(true);
+		// 3 栏：最终输出到达（override=null, stepRunning=false）-> 步骤自动合拢、最终输出展开
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false })).toEqual({
+			panes: 3, mode: "3-pane-collapsed", isThreePane: true, stepsExpanded: false, bodyExpanded: true, focus: "body",
+		});
+		// 3 栏：用户人工点开「已执行」-> 步骤展开 + 最终输出合拢（互斥！）
+		const openSteps = nextPageOverride({ target: "steps", nextOpen: true, hasOutput: true });
+		expect(openSteps).toBe("steps");
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false, override: openSteps })).toEqual({
+			panes: 3, mode: "3-pane-expanded", isThreePane: true, stepsExpanded: true, bodyExpanded: false, focus: "steps",
+		});
+		// 3 栏：用户再点「已执行」合拢 OR 点「最终输出」展开 -> 两者均切回 最终输出展开 + 步骤合拢
+		expect(nextPageOverride({ target: "steps", nextOpen: false, hasOutput: true })).toBe("body");
+		expect(nextPageOverride({ target: "body", nextOpen: true, hasOutput: true })).toBe("body");
+		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false, override: "body" })).toEqual({
+			panes: 3, mode: "3-pane-collapsed", isThreePane: true, stepsExpanded: false, bodyExpanded: true, focus: "body",
+		});
+		// 3 栏：用户点「最终输出」合拢 -> 自动把展开位交回步骤（绝不出现两栏同时合拢留白洞）
+		expect(nextPageOverride({ target: "body", nextOpen: false, hasOutput: true })).toBe("steps");
 	});
 
-	test("ProcessingSteps accepts a controlled open prop so the parent owns the 3-pane focus", () => {
+	test("ProcessingSteps controlled mode never fires onOpenChange from mount/render effects", () => {
 		const source = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
 		expect(source).toContain("currentOpen");
 		expect(source).toContain("open?: boolean");
+		// Only setOpen (user trigger) calls onOpenChange; no effect calls onOpenChange!
+		const effectBlocks = source.match(/useEffect\([\s\S]*?\}, \[[^\]]*\]\);/g) ?? [];
+		for (const block of effectBlocks) {
+			expect(block.includes("onOpenChange")).toBe(false);
+		}
 	});
 
-	test("Clearlooks flat sections: one glossy panel, divider rows, no card-in-card chrome", () => {
+	test("Clearlooks carpet-sweep covers chrome, frames, bars, wells, buttons, progress, and framed tool sub-boxes with zero Android hairlines", () => {
 		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
-		expect(css).toContain(".clearlooks-panel");
-		expect(css).toContain(".clearlooks-header");
-		expect(css).toContain(".tool-icon-plate");
-		expect(css).toMatch(/\.clearlooks-panel\s*\{[^}]*border-radius:\s*12px;/s);
-		expect(css).toMatch(/\.tool-card\s*\{[^}]*border:\s*0;/s);
-		expect(css).toMatch(/\.tool-card::before\s*\{\s*content:\s*none;/s);
+		for (const cls of [
+			".clearlooks-chrome",
+			".clearlooks-frame",
+			".clearlooks-bar",
+			".clearlooks-well",
+			".clearlooks-input",
+			".clearlooks-btn",
+			".clearlooks-progress",
+			".clearlooks-subframe",
+			".tool-icon-plate",
+		]) {
+			expect(css, `missing ${cls}`).toContain(cls);
+		}
+		expect(css).toMatch(/\.tool-card\s*\{[^}]*border:\s*1px solid/s);
+		expect(css).toMatch(/\.tool-card\s*\{[^}]*border-radius:\s*7px/s);
 		const view = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
-		expect(view).toContain("clearlooks-panel");
-		expect(view).toContain('data-slot="turn-page-section-user"');
-		expect(view).toContain('data-slot="turn-page-section-body"');
-		expect(view).not.toContain("rounded-2xl rounded-br-sm border border-brand/20");
-		expect(view).not.toContain("rounded-2xl rounded-bl-sm border");
-		const steps = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
-		expect(steps).toContain('data-slot="processing-steps"');
-		expect(steps).toContain("clearlooks-header");
-		expect(steps).not.toContain("rounded-xl border");
-		const tool = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
-		expect(tool).toContain("tool-icon-plate");
+		expect(view).toContain("resolvePagePaneState");
+		expect(view).toContain("clearlooks-frame");
+		expect(view).toContain("clearlooks-bar");
+		expect(view).toContain("clearlooks-well");
+		expect(view).toContain('data-slot="turn-page-body"');
+		expect(view).toContain("data-body-open=");
+		expect(view).not.toContain("border-b border-border/70");
+		expect(view).not.toContain("border-t border-border/70");
+		for (const [rel, expectedClass] of [
+			["../../web/src/components/TopHeader.tsx", "clearlooks-chrome"],
+			["../../web/src/components/conversation/TurnPager.tsx", "clearlooks-chrome"],
+			["../../web/src/components/SessionSidebar.tsx", "clearlooks-subframe"],
+			["../../web/src/components/ComposerDock.tsx", "clearlooks-chrome"],
+			["../../web/src/components/composer/model-controls.tsx", "clearlooks-btn"],
+			["../../web/src/components/InteractionInline.tsx", "clearlooks-frame"],
+			["../../web/src/components/ChangesPanel.tsx", "clearlooks-chrome"],
+			["../../web/src/components/ToolStepCard.tsx", "tool-icon-plate"],
+		]) {
+			const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+			expect(src, `${rel} missing ${expectedClass}`).toContain(expectedClass);
+		}
 	});
 });
 

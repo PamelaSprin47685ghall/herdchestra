@@ -101,7 +101,7 @@ export function BoundarySummary({ message }: { message: UiMessage }) {
           </button>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <div className="text-muted-foreground mt-2 border-t border-border/70 px-1 py-2 text-sm">
+          <div className="clearlooks-subframe text-muted-foreground mt-2 px-3 py-2 text-sm">
             {summary || "（无摘要）"}
           </div>
         </CollapsibleContent>
@@ -117,7 +117,7 @@ export function NeutralMessage({ message }: { message: UiMessage }) {
     (message.role === "compactionSummary" ? "compaction" : message.role);
   const body = message.summary || textBlocks(message, "text") || message.text || "";
   return (
-    <div className="bg-transparent px-1 py-2 text-sm">
+    <div className="clearlooks-subframe px-3 py-2 text-sm">
       <div className="text-muted-foreground mb-1 flex items-center gap-2 text-xs">
         <FileIcon className="size-3.5" />
         <Badge variant="outline" className="text-[10px]">
