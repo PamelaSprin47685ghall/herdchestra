@@ -35,8 +35,8 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 	};
 	if (closing) {
 		return (
-			<span className="text-muted-foreground ml-1 inline-flex shrink-0 items-center gap-1 text-[10px]" role="status">
-				<Loader2Icon className="size-3 animate-spin" /> 关闭中…
+			<span className="text-destructive ml-1 inline-flex size-6 shrink-0 items-center justify-center" role="status" aria-label="关闭中">
+				<Loader2Icon className="size-3.5 animate-spin" />
 			</span>
 		);
 	}
@@ -50,9 +50,9 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 					event.stopPropagation();
 					setConfirming(true);
 				}}
-				className="text-muted-foreground/80 hover:text-destructive hover:bg-destructive/10 ml-1 inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[10px]"
+				className="text-destructive hover:bg-destructive/10 ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md"
 			>
-				关闭实例
+				<XIcon className="size-3.5" />
 			</button>
 		);
 	}
@@ -60,16 +60,20 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 		<span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[10px]" role="group" aria-label="确认关闭实例">
 			<button
 				type="button"
+				aria-label="确认关闭"
+				title="确认关闭"
 				onClick={(event) => {
 					event.stopPropagation();
 					close();
 				}}
-				className="text-destructive hover:bg-destructive/10 rounded-md px-1.5 py-0.5 font-medium"
+				className="text-destructive hover:bg-destructive/10 inline-flex size-6 items-center justify-center rounded-md"
 			>
-				确认关闭
+				<XIcon className="size-3.5" />
 			</button>
 			<button
 				type="button"
+				aria-label="取消关闭"
+				title="取消"
 				onClick={(event) => {
 					event.stopPropagation();
 					setConfirming(false);
