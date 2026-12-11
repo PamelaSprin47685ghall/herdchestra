@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useState } from "react";
 import {
 	CheckCircle2Icon,
 	CircleDotIcon,
@@ -28,6 +28,7 @@ import { DiffView } from "./tool/DiffView";
 import { TerminalView } from "./tool/TerminalView";
 import { externalLinkAttributes } from "../lib/safe-links";
 import { resolveToolTone } from "../lib/botanical-tone";
+import { toolHasResult } from "../lib/tool-accordion";
 import type { ToolExecution } from "../protocol/types";
 import { basename, describeTool, type ToolView } from "../protocol/tool-view";
 
@@ -301,25 +302,28 @@ function ToolBody({
 export const ToolStepCard = memo(
 	function ToolStepCard({
 		tool,
+		open,
+		stepKey,
+		onToggle,
 		onInspectArtifact,
 		onInspectSubagent,
 	}: {
 		tool: ToolExecution;
+		/** Controlled open state from the single-open accordion parent. */
+		open?: boolean;
+		stepKey?: string;
+		onToggle?: (key: string, nextOpen: boolean) => void;
 		onInspectArtifact?: (path: string) => void;
 		onInspectSubagent?: (scopeId: string) => void;
 	}) {
 		const view = describeTool(tool);
-		const [open, setOpen] = useState(
-			view.status === "running" || view.isError || view.kind === "edit",
-		);
-		const wasRunning = useRef(view.status === "running");
-		useEffect(() => {
-			const running = view.status === "running";
-			if (wasRunning.current && !running) {
-				setOpen(view.isError || view.kind === "edit");
-			}
-			wasRunning.current = running;
-		}, [view.status, view.isError, view.kind]);
+		const isControlled = open !== undefined;
+		const [internalOpen, setInternalOpen] = useState(() => toolHasResult(tool));
+		const currentOpen = isControlled ? open : internalOpen;
+		const handleOpenChange = (next: boolean) => {
+			if (!isControlled) setInternalOpen(next);
+			if (onToggle && stepKey !== undefined) onToggle(stepKey, next);
+		};
 
 		const isArtifactTool =
 			(view.kind === "read" || view.kind === "write" || view.kind === "edit") &&
@@ -332,8 +336,8 @@ export const ToolStepCard = memo(
 
 		return (
 			<Collapsible
-				open={open}
-				onOpenChange={setOpen}
+				open={currentOpen}
+				onOpenChange={handleOpenChange}
 				className="tool-card"
 				data-kind={view.kind}
 				data-bot-tone={botTone}
@@ -447,6 +451,9 @@ export const ToolStepCard = memo(
 		);
 	},
 	(previous, next) =>
+		previous.open === next.open &&
+		previous.stepKey === next.stepKey &&
+		previous.onToggle === next.onToggle &&
 		previous.tool.id === next.tool.id &&
 		previous.tool.name === next.tool.name &&
 		previous.tool.status === next.tool.status &&

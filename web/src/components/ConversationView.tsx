@@ -470,7 +470,7 @@ function ConversationViewInner({
 								<span className="truncate font-medium">
 									{activePage.isSteer ? "用户插话" : "用户提问"}
 								</span>
-								<span className="text-muted-foreground ml-auto shrink-0 font-mono text-[11px]">
+								<span className="text-muted-foreground ml-auto shrink-0 text-[11px] tabular-nums">
 									#{activePage.number}
 								</span>
 							</div>

@@ -99,7 +99,7 @@ export function TopHeader({
 				</TooltipContent>
 			</Tooltip>
 			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={cwd || undefined}>
-				{base && <span className="min-w-0 truncate font-mono text-xs font-medium">{base}</span>}
+				{base && <span className="min-w-0 truncate text-xs font-medium">{base}</span>}
 				{plan === "active" && (
 					<span className="tool-chip shrink-0">Plan</span>
 				)}
@@ -182,7 +182,7 @@ export function TopHeader({
 				<FileDiffIcon className="size-3.5" />
 				<span className="hidden md:inline">改动</span>
 				{changedCount > 0 && (
-					<span className="tool-chip font-mono text-[10px]">{changedCount}</span>
+					<span className="tool-chip font-serif text-[10px] tabular-nums">{changedCount}</span>
 				)}
 			</button>
 		</header>

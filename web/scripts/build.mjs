@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { prepareFonts } from "./prepare-fonts.mjs";
 
 const WEB_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(WEB_ROOT, "..");
@@ -134,4 +135,5 @@ if (css.status !== 0) process.exit(css.status ?? 1);
 
 copyFileSync(path.join(WEB_ROOT, "src/index.html"), path.join(DIST, "index.html"));
 copyFileSync(path.join(WEB_ROOT, "src/favicon.ico"), path.join(DIST, "favicon.ico"));
+await prepareFonts(DIST);
 console.log("CSS + html build ok");

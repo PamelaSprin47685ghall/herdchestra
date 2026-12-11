@@ -21,6 +21,7 @@ const MIME = {
 	".css": "text/css; charset=utf-8",
 	".svg": "image/svg+xml",
 	".woff2": "font/woff2",
+	".woff": "font/woff",
 	".png": "image/png",
 	".ico": "image/x-icon",
 };
@@ -274,6 +275,7 @@ export async function createManagerServer({
 				const ext = extname(file).toLowerCase();
 				const headers = { "content-type": MIME[ext] ?? "application/octet-stream" };
 				if (ext === ".html") headers["cache-control"] = "no-store";
+				else if (ext === ".woff2" || ext === ".woff") headers["cache-control"] = "public, max-age=31536000, immutable";
 				else headers["cache-control"] = "no-cache, must-revalidate";
 				return new Response(Bun.file(file), { headers });
 			} catch (error) {

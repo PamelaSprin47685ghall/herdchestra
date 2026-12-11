@@ -22,6 +22,12 @@ import {
 	resolveStepsTone,
 	resolveToolTone,
 } from "../../web/src/lib/botanical-tone";
+import {
+	INITIAL_TOOL_ACCORDION,
+	reduceToolAccordion,
+	resolveOpenToolKey,
+	toolHasResult,
+} from "../../web/src/lib/tool-accordion";
 import { createUiBridgeStation } from "../../src/ui/station/bridge-station.mjs";
 import { createHostTickets } from "../../src/ui/tickets/host-tickets.mjs";
 
@@ -888,6 +894,129 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 		expect(modelControls).toContain('aria-label="切换模型"');
 		expect(modelControls).toContain('aria-label="思考强度"');
 		expect(modelControls).toContain('aria-label="思考强度列表"');
+
+		// Global typography contract: Noto Serif CJK SC (proportional prose) with upright
+		// Noto Sans CJK SC as its italic face, Sarasa Term SC (monospace tools/code) + ligatures,
+		// and zero built-in or synthetic italic anywhere.
+		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
+		expect(css).toContain('"Noto Serif CJK SC"');
+		expect(css).toContain('"Noto Sans CJK SC"');
+		expect(css).toContain('"Sarasa Term SC"');
+		expect(css).toContain("font-synthesis-style: none");
+		expect(css).toContain('"calt" 1, "liga" 1, "dlig" 1');
+		expect(css).not.toContain("font-variant-ligatures: none");
+		expect(css).toMatch(/\.tool-card\s*\{[^}]*font-family:\s*var\(--font-mono\)/s);
+		expect(md).toContain("SHARED_TYPOGRAPHY");
+		expect(md).toContain("var(--font-serif)");
+		expect(md).toContain("var(--font-mono)");
+
+		const prepareFonts = readFileSync(new URL("../../web/scripts/prepare-fonts.mjs", import.meta.url), "utf8");
+		expect(prepareFonts).toContain('"Noto Serif CJK SC"');
+		expect(prepareFonts).toContain("font-style: italic;");
+		expect(prepareFonts).toContain("SARASA_LATIN_ITALIC_VARIANTS");
+		expect(prepareFonts).toContain("LATIN_ITALIC_SUBSET");
+		expect(prepareFonts).toContain("monoItalicCjkCss");
+
+		// Optional webfont dependencies declared in both root and web manifests.
+		const rootPkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+		const webPkg = JSON.parse(readFileSync(new URL("../../web/package.json", import.meta.url), "utf8"));
+		expect(rootPkg.optionalDependencies?.["@fontsource-variable/noto-serif-sc"]).toBeTruthy();
+		expect(rootPkg.optionalDependencies?.["@fontsource-variable/noto-sans-sc"]).toBeTruthy();
+		expect(rootPkg.optionalDependencies?.["cn-font-split"]).toBeTruthy();
+		expect(webPkg.optionalDependencies?.["@fontsource-variable/noto-serif-sc"]).toBeTruthy();
+		expect(webPkg.optionalDependencies?.["@fontsource-variable/noto-sans-sc"]).toBeTruthy();
+		expect(webPkg.optionalDependencies?.["cn-font-split"]).toBeTruthy();
+
+		// ThinkingStepCard is always expanded (zero collapse state) and uses logical italic.
+		const stepsSrc = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
+		const thinkingBlock = stepsSrc.match(/function ThinkingStepCard[\s\S]*?\n\}/)?.[0] ?? "";
+		expect(thinkingBlock).toContain('data-slot="thinking-step"');
+		expect(thinkingBlock).toContain("italic");
+		expect(thinkingBlock).not.toContain("Collapsible");
+		expect(thinkingBlock).not.toContain("ChevronDownIcon");
+
+		// Sidebar full-height right-flush diagonal close slice inflates on 1st click, closes on 2nd, deflates on click-away/Escape.
+		const sidebarSrc = readFileSync(new URL("../../web/src/components/SessionSidebar.tsx", import.meta.url), "utf8");
+		expect(sidebarSrc).toContain("clearlooks-close-wrap");
+		expect(sidebarSrc).toContain("clearlooks-close-slice");
+		expect(sidebarSrc).toContain("clearlooks-close-slash");
+		expect(sidebarSrc).toContain('data-confirming=');
+		expect(sidebarSrc).toContain("mousedown");
+		expect(sidebarSrc).toContain("Escape");
+	});
+
+	test("two-mode tool accordion (follow ⇄ review): follow tracks latest result; review ignores auto open/close; bottom-scroll or clicking latest resumes follow", () => {
+		expect(toolHasResult({ id: "t0", name: "bash", status: "running" })).toBe(false);
+		expect(toolHasResult({ id: "t0", name: "bash", status: "running", partialResult: "   " })).toBe(false);
+		expect(toolHasResult({ id: "t0", name: "bash", status: "running", partialResult: "line 1" })).toBe(true);
+		expect(toolHasResult({ id: "t0", name: "bash", status: "completed", result: "" })).toBe(true);
+		expect(toolHasResult({ id: "t0", name: "bash", status: "running", isError: true })).toBe(true);
+
+		let mode = INITIAL_TOOL_ACCORDION;
+		expect(mode).toEqual({ mode: "follow" });
+
+		// 1) Follow mode: newest running with no result -> 0 open; T0 finishes -> T0 open
+		expect(resolveOpenToolKey([{ key: "t0", hasResult: false }], mode)).toBeNull();
+		expect(resolveOpenToolKey([{ key: "t0", hasResult: true }], mode)).toBe("t0");
+
+		// 2) Follow mode: T1 starts without result -> 次新 T0 stays open, 最新 T1 stays collapsed
+		const step3 = [
+			{ key: "t0", hasResult: true },
+			{ key: "t1", hasResult: false },
+		];
+		expect(resolveOpenToolKey(step3, mode)).toBe("t0");
+
+		// 3) Follow mode: T1 gets result -> 次新 T0 collapses, 最新 T1 expands
+		const step4 = [
+			{ key: "t0", hasResult: true },
+			{ key: "t1", hasResult: true },
+		];
+		expect(resolveOpenToolKey(step4, mode)).toBe("t1");
+
+		// 4) User manually expands older T0 -> enters review mode, T1 collapses
+		const step5 = [
+			{ key: "t0", hasResult: true },
+			{ key: "t1", hasResult: true },
+			{ key: "t2", hasResult: false },
+		];
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t0", nextOpen: true, items: step5 });
+		expect(mode).toEqual({ mode: "review", pinnedKey: "t0" });
+		expect(resolveOpenToolKey(step5, mode)).toBe("t0");
+
+		// 5) Review mode IGNORES incoming tool completions (T2 finishes, T3 finishes -> T0 stays open!)
+		const step6 = [
+			{ key: "t0", hasResult: true },
+			{ key: "t1", hasResult: true },
+			{ key: "t2", hasResult: true },
+			{ key: "t3", hasResult: true },
+		];
+		expect(resolveOpenToolKey(step6, mode)).toBe("t0");
+
+		// 6) In review mode, manually collapsing T0 keeps ALL collapsed even as T4 completes!
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t0", nextOpen: false, items: step6 });
+		expect(mode).toEqual({ mode: "review", pinnedKey: null });
+		const step7 = [...step6, { key: "t4", hasResult: true }];
+		expect(resolveOpenToolKey(step7, mode)).toBeNull();
+
+		// 7) Clicking the latest tool (T4) restores follow mode!
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t4", nextOpen: true, items: step7 });
+		expect(mode).toEqual({ mode: "follow" });
+		expect(resolveOpenToolKey(step7, mode)).toBe("t4");
+
+		// 8) Enter review on T1, then manually scroll to bottom (`reach_bottom`) -> restores follow mode!
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t1", nextOpen: true, items: step7 });
+		expect(mode).toEqual({ mode: "review", pinnedKey: "t1" });
+		mode = reduceToolAccordion(mode, { type: "reach_bottom" });
+		expect(mode).toEqual({ mode: "follow" });
+		expect(resolveOpenToolKey(step7, mode)).toBe("t4");
+
+		// 9) In review mode while latest T5 has no result yet, clicking latest T5 also restores follow mode (opens 次新 T4)!
+		const step8 = [...step7, { key: "t5", hasResult: false }];
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t0", nextOpen: true, items: step8 });
+		expect(mode).toEqual({ mode: "review", pinnedKey: "t0" });
+		mode = reduceToolAccordion(mode, { type: "toggle", key: "t5", nextOpen: true, items: step8 });
+		expect(mode).toEqual({ mode: "follow" });
+		expect(resolveOpenToolKey(step8, mode)).toBe("t4");
 	});
 });
 

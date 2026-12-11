@@ -152,7 +152,7 @@ export function ModelControlsBar({
 										<span className="min-w-0 flex-1 truncate">
 											{modelNickname(model, models)}
 										</span>
-										<span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+										<span className="text-muted-foreground shrink-0 text-[10px]">
 											{active ? "当前" : model.provider}
 										</span>
 									</button>
@@ -212,7 +212,7 @@ export function ModelControlsBar({
 												{formatThinkingLabel(level)}
 											</span>
 											{active && (
-												<span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+												<span className="text-muted-foreground shrink-0 text-[10px]">
 													当前
 												</span>
 											)}

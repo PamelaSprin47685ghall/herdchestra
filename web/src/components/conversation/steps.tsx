@@ -14,51 +14,31 @@ import type { ToolExecution } from "../../protocol/types";
 import type { StepEntry, StepSegment } from "../../lib/build-steps";
 import { summarizeSteps } from "../../lib/step-summary";
 import { resolveStepsTone } from "../../lib/botanical-tone";
+import {
+	INITIAL_TOOL_ACCORDION,
+	reduceToolAccordion,
+	resolveOpenToolKey,
+	toolHasResult,
+	type ToolAccordionItem,
+	type ToolAccordionState,
+} from "../../lib/tool-accordion";
 
 function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolean }) {
-	const [open, setOpen] = useState(streaming);
-	const userTouched = useRef(false);
-	useEffect(() => {
-		if (!userTouched.current) setOpen(streaming);
-	}, [streaming]);
-	const preview = text.replace(/\s+/g, " ").trim().slice(0, 96);
-
 	return (
-		<Collapsible
-			open={open}
-			onOpenChange={(next) => {
-				userTouched.current = true;
-				setOpen(next);
-			}}
-			className="clearlooks-subframe overflow-hidden"
+		<section
+			data-slot="thinking-step"
+			className="clearlooks-subframe font-serif overflow-hidden"
 		>
-			<CollapsibleTrigger asChild>
-				<button
-					type="button"
-					className={`clearlooks-bar text-muted-foreground hover:text-foreground flex w-full items-center gap-2 px-3 py-2 text-left text-xs ${
-						open ? "border-b border-border/80" : ""
-					}`}
-				>
-					<BrainIcon className="text-brand size-3.5 shrink-0" />
-					<span className={streaming ? "herd-shimmer font-medium" : "font-medium"}>
-						{streaming ? "正在思考…" : "思考过程"}
-					</span>
-					{!open && preview && (
-						<span className="text-muted-foreground/75 min-w-0 flex-1 truncate text-[11px]">
-							{preview}
-						</span>
-					)}
-					<ChevronDownIcon
-						className={`ml-auto size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-					/>
-				</button>
-			</CollapsibleTrigger>
-			<CollapsibleContent>
-				<div className="clearlooks-well text-muted-foreground px-3.5 py-2.5 text-[13px]">
-					<IncremarkMessage streaming={streaming}>{text}</IncremarkMessage>
-				</div>
-			</CollapsibleContent>
-		</Collapsible>
+			<div className="clearlooks-bar text-muted-foreground border-border/80 flex w-full items-center gap-2 border-b px-3 py-1.5 text-xs">
+				<BrainIcon className="text-brand size-3.5 shrink-0" />
+				<span className={streaming ? "herd-shimmer font-medium" : "font-medium"}>
+					{streaming ? "正在思考…" : "思考过程"}
+				</span>
+			</div>
+			<div className="clearlooks-well text-muted-foreground px-3.5 py-2.5 text-[13px] leading-relaxed italic">
+				<IncremarkMessage streaming={streaming}>{text}</IncremarkMessage>
+			</div>
+		</section>
 	);
 }
 
@@ -93,6 +73,9 @@ export function ProcessingSteps({
 	const isControlled = open !== undefined;
 	const currentOpen = isControlled ? open : internalOpen;
 	const [everOpened, setEverOpened] = useState(currentOpen);
+	const [accordion, setAccordion] = useState<ToolAccordionState>(INITIAL_TOOL_ACCORDION);
+	const toolItemsRef = useRef<ToolAccordionItem[]>([]);
+	const lastScrollTopRef = useRef(0);
 	const userOpen = useRef<boolean | null>(null);
 	const wasRunning = useRef(running);
 
@@ -128,7 +111,7 @@ export function ProcessingSteps({
 		open: currentOpen,
 		page: 30,
 		runningTail: 12,
-		autoFollow: true,
+		autoFollow: accordion.mode === "follow",
 	});
 
 	const summary = useMemo(() => summarizeSteps(segments), [segments]);
@@ -148,6 +131,22 @@ export function ProcessingSteps({
 		}
 		return resolveStepsTone({ running, hasError, hasWaiting });
 	}, [segments, tools, running]);
+
+	const handleToolToggle = useCallback((clickedKey: string, nextOpen: boolean) => {
+		setAccordion((previous) =>
+			reduceToolAccordion(previous, {
+				type: "toggle",
+				key: clickedKey,
+				nextOpen,
+				items: toolItemsRef.current,
+			}),
+		);
+	}, []);
+
+	const resumeFollow = useCallback(() => {
+		setAccordion((previous) => reduceToolAccordion(previous, { type: "resume_follow" }));
+		windowed.scrollToEnd();
+	}, [windowed]);
 
 	if (!totalSteps) return null;
 	const window = windowed.range;
@@ -177,11 +176,22 @@ export function ProcessingSteps({
 				return out;
 			})();
 
+	// Enforce single-open tool accordion across all visible tool calls.
+	const toolAccordionItems: ToolAccordionItem[] = [];
+	for (const step of visibleSteps) {
+		if (step.kind === "tool") {
+			toolAccordionItems.push({ key: step.key, hasResult: toolHasResult(step.tool) });
+		}
+	}
+	toolItemsRef.current = toolAccordionItems;
+	const openToolKey = resolveOpenToolKey(toolAccordionItems, accordion);
+
 	return (
 		<Collapsible
 			open={currentOpen}
 			onOpenChange={setOpen}
 			data-steps-tone={stepsTone}
+			data-tool-mode={accordion.mode}
 			data-slot="processing-steps"
 			className={
 				currentOpen
@@ -189,34 +199,48 @@ export function ProcessingSteps({
 					: "clearlooks-frame w-full shrink-0 overflow-hidden"
 			}
 		>
-			<CollapsibleTrigger asChild>
-				<button
-					type="button"
-					data-tone={stepsTone}
-					className={`clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2 text-left text-sm ${
-						currentOpen ? "border-b" : ""
-					}`}
-				>
-					<BrainIcon className="size-4 shrink-0 opacity-85" />
-					<span className="inline-flex min-w-0 flex-1 items-center gap-2">
-						{running ? (
-							<>
-								<span className="herd-shimmer truncate font-medium">
-									正在执行 {summary.label || `${totalSteps} 个步骤`}…
+			<div
+				data-tone={stepsTone}
+				className={`clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-1.5 pr-2 ${
+					currentOpen ? "border-b" : ""
+				}`}
+			>
+				<CollapsibleTrigger asChild>
+					<button
+						type="button"
+						className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-left text-sm"
+					>
+						<BrainIcon className="size-4 shrink-0 opacity-85" />
+						<span className="inline-flex min-w-0 flex-1 items-center gap-2">
+							{running ? (
+								<>
+									<span className="herd-shimmer truncate font-medium">
+										正在执行 {totalSteps} 步{summary ? ` · ${summary}` : ""}
+									</span>
+									<StreamingIndicator size="sm" />
+								</>
+							) : (
+								<span className="truncate font-medium">
+									已执行 {totalSteps} 步{summary ? ` · ${summary}` : ""}
 								</span>
-								<StreamingIndicator size="sm" />
-							</>
-						) : (
-							<span className="truncate font-medium">
-								已执行 {summary.label || `${totalSteps} 个步骤`}
-							</span>
-						)}
-					</span>
-					<ChevronDownIcon
-						className={`ml-auto size-4 shrink-0 transition-transform ${currentOpen ? "rotate-180" : "rotate-0"}`}
-					/>
-				</button>
-			</CollapsibleTrigger>
+							)}
+						</span>
+						<ChevronDownIcon
+							className={`ml-auto size-4 shrink-0 transition-transform ${currentOpen ? "rotate-180" : "rotate-0"}`}
+						/>
+					</button>
+				</CollapsibleTrigger>
+				{currentOpen && accordion.mode === "review" && toolAccordionItems.length > 0 && (
+					<button
+						type="button"
+						onClick={resumeFollow}
+						className="clearlooks-btn h-6 shrink-0 px-2 text-[11px] font-medium"
+						title="回到自动跟踪最新工具"
+					>
+						恢复跟踪
+					</button>
+				)}
+			</div>
 			{everOpened && (
 				<CollapsibleContent
 					className={
@@ -238,6 +262,13 @@ export function ProcessingSteps({
 								event.stopPropagation();
 							}
 							windowed.onWheel(event);
+							// Pushing down at the bottom while in review mode signals intent to resume auto-follow.
+							if (event.deltaY > 0 && accordion.mode === "review") {
+								const el = windowed.scrollRef.current;
+								if (el && el.scrollHeight - el.scrollTop - el.clientHeight <= 12) {
+									setAccordion((prev) => reduceToolAccordion(prev, { type: "reach_bottom" }));
+								}
+							}
 						}}
 						onTouchMoveCapture={(event) => {
 							event.stopPropagation();
@@ -246,8 +277,24 @@ export function ProcessingSteps({
 						onKeyDownCapture={(event) => {
 							event.stopPropagation();
 							windowed.onKeyDown(event);
+							if (event.key === "End" && accordion.mode === "review") {
+								setAccordion((prev) => reduceToolAccordion(prev, { type: "reach_bottom" }));
+							}
 						}}
-						onScroll={windowed.onScroll}
+						onScroll={() => {
+							windowed.onScroll();
+							const el = windowed.scrollRef.current;
+							if (!el) return;
+							const movedDown = el.scrollTop > lastScrollTopRef.current + 1;
+							lastScrollTopRef.current = el.scrollTop;
+							if (
+								movedDown &&
+								accordion.mode === "review" &&
+								el.scrollHeight - el.scrollTop - el.clientHeight <= 12
+							) {
+								setAccordion((prev) => reduceToolAccordion(prev, { type: "reach_bottom" }));
+							}
+						}}
 					>
 						{currentOpen && window.start > 0 && (
 							<button
@@ -263,7 +310,10 @@ export function ProcessingSteps({
 								step.kind === "tool" ? (
 									<ToolStepCard
 										key={step.key}
+										stepKey={step.key}
 										tool={step.tool}
+										open={step.key === openToolKey}
+										onToggle={handleToolToggle}
 										onInspectArtifact={onInspectArtifact}
 										onInspectSubagent={onInspectSubagent}
 									/>
@@ -281,7 +331,7 @@ export function ProcessingSteps({
 										{stripAnsi(step.text)}
 									</pre>
 								) : (
-									<div key={step.key} className="clearlooks-subframe px-3.5 py-2.5 text-sm">
+									<div key={step.key} className="clearlooks-subframe font-serif px-3.5 py-2.5 text-sm">
 										<IncremarkMessage streaming={running && step.streaming}>
 											{step.text}
 										</IncremarkMessage>

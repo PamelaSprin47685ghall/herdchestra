@@ -103,7 +103,7 @@ export function TurnPager({
 									data-primary={active ? "true" : undefined}
 									title={`第 ${page.number} 页${page.isSteer ? "（插话）" : ""}：${page.preview}`}
 									onClick={() => onSelectIndex(index)}
-									className={`clearlooks-btn relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center px-1.5 font-mono text-xs ${
+									className={`clearlooks-btn relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center px-1.5 text-xs tabular-nums ${
 										active ? "font-semibold" : "text-muted-foreground hover:text-foreground"
 									}`}
 								>
@@ -136,7 +136,7 @@ export function TurnPager({
 			</button>
 
 			<div className="flex shrink-0 items-center gap-1.5">
-				<span className="clearlooks-input text-muted-foreground inline-flex h-7 items-center px-2 font-mono text-[11px] tabular-nums">
+				<span className="clearlooks-input text-muted-foreground inline-flex h-7 items-center px-2 text-[11px] tabular-nums">
 					{safeIndex + 1} / {pages.length}
 				</span>
 				{!isLast && (

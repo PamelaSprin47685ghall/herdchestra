@@ -6,8 +6,17 @@ import { CodeFrame, useIsDark } from "./tool/CodeFrame";
 
 // Orthogonal cool-accent content themes: blues, cyans, and violets live inside
 // Markdown prose/code/tables while the Kami-botanical shell stays warm & calm.
+const SHARED_TYPOGRAPHY = {
+  ...defaultTheme.typography,
+  fontFamily: {
+    base: "var(--font-serif)",
+    mono: "var(--font-mono)",
+  },
+};
+
 const lightTheme: DesignTokens = {
   ...defaultTheme,
+  typography: SHARED_TYPOGRAPHY,
   color: {
     ...defaultTheme.color,
     brand: {
@@ -48,6 +57,7 @@ const lightTheme: DesignTokens = {
 
 const darkTheme: DesignTokens = {
   ...incremarkDarkTheme,
+  typography: SHARED_TYPOGRAPHY,
   color: {
     ...incremarkDarkTheme.color,
     brand: {

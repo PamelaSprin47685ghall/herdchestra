@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	GitForkIcon,
 	Loader2Icon,
@@ -24,6 +24,29 @@ const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 	const [confirming, setConfirming] = useState(false);
 	const [closing, setClosing] = useState(false);
+	const wrapRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		if (!confirming) return;
+		const onPointerDown = (event: MouseEvent) => {
+			if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+				setConfirming(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setConfirming(false);
+		};
+		const onBlur = () => setConfirming(false);
+		window.addEventListener("mousedown", onPointerDown, true);
+		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("blur", onBlur);
+		return () => {
+			window.removeEventListener("mousedown", onPointerDown, true);
+			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("blur", onBlur);
+		};
+	}, [confirming]);
+
 	const close = () => {
 		if (closing) return;
 		setClosing(true);
@@ -33,58 +56,47 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 			setConfirming(false);
 		}, 8000);
 	};
-	if (closing) {
-		return (
-			<span className="text-destructive ml-1 inline-flex size-6 shrink-0 items-center justify-center" role="status" aria-label="关闭中">
-				<Loader2Icon className="size-3.5 animate-spin" />
-			</span>
-		);
-	}
-	if (!confirming) {
-		return (
-			<button
-				type="button"
-				aria-label="关闭此实例"
-				title="关闭此实例（最后一个实例会自动保活）"
-				onClick={(event) => {
-					event.stopPropagation();
-					setConfirming(true);
-				}}
-				className="clearlooks-btn bot-surface ml-1 inline-flex size-6 shrink-0 items-center justify-center"
-				data-tone="red"
-			>
-				<XIcon className="size-3.5" />
-			</button>
-		);
-	}
+
 	return (
-		<span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[10px]" role="group" aria-label="确认关闭实例">
+		<div
+			ref={wrapRef}
+			data-slot="sidebar-close-slice"
+			data-confirming={confirming ? "true" : "false"}
+			className="clearlooks-close-wrap"
+		>
 			<button
 				type="button"
-				aria-label="确认关闭"
-				title="确认关闭"
-				onClick={(event) => {
-					event.stopPropagation();
-					close();
-				}}
+				disabled={closing}
 				data-tone="red"
-				className="clearlooks-btn bot-surface inline-flex size-6 items-center justify-center"
-			>
-				<XIcon className="size-3.5" />
-			</button>
-			<button
-				type="button"
-				aria-label="取消关闭"
-				title="取消"
+				aria-label={closing ? "关闭中" : confirming ? "确认关闭此实例" : "关闭此实例"}
+				title={confirming ? "再次点击确认关闭（点别处取消）" : "关闭此实例（最后一个实例会自动保活）"}
 				onClick={(event) => {
 					event.stopPropagation();
-					setConfirming(false);
+					if (closing) return;
+					if (!confirming) {
+						setConfirming(true);
+					} else {
+						close();
+					}
 				}}
-				className="clearlooks-btn px-1.5 py-0.5 text-[10px]"
+				onKeyDown={(event) => {
+					event.stopPropagation();
+				}}
+				className="clearlooks-close-slice bot-surface"
 			>
-				取消
+				{closing ? (
+					<Loader2Icon className="size-3.5 animate-spin" />
+				) : confirming ? (
+					<span className="inline-flex items-center gap-1">
+						<XIcon className="size-3.5 shrink-0" />
+						<span>确认关闭</span>
+					</span>
+				) : (
+					<XIcon className="size-4 shrink-0" />
+				)}
 			</button>
-		</span>
+			<span aria-hidden="true" className="clearlooks-close-slash" />
+		</div>
 	);
 }
 
@@ -317,7 +329,9 @@ export function SessionSidebarContent({
 									onOpen(session.id);
 								}}
 								title={`${session.title || "未命名会话"}\n${stamp}${session.cwd ? ` · ${session.cwd}` : ""}`}
-								className={`clearlooks-subframe bot-surface group flex w-full cursor-pointer items-start gap-2 px-3 py-2 text-left ${
+								className={`clearlooks-subframe bot-surface group relative flex w-full cursor-pointer items-stretch overflow-hidden text-left ${
+									isLive ? "py-2 pr-11 pl-3" : "px-3 py-2"
+								} ${
 									active
 										? "ring-brand/45 ring-2"
 										: "opacity-92 hover:opacity-100"
@@ -345,7 +359,7 @@ export function SessionSidebarContent({
 										{typeof session.subagentCount === "number" && session.subagentCount > 0 && (
 											<span
 												title={`包含 ${session.subagentCount} 个独立子会话`}
-												className="border-border bg-card/65 text-muted-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums"
+												className="border-border bg-card/65 text-muted-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px text-[9px] tabular-nums"
 											>
 												<GitForkIcon className="size-2.5" />
 												{session.subagentCount}
@@ -353,7 +367,7 @@ export function SessionSidebarContent({
 										)}
 										{modelLabel && (
 											<span
-												className={`inline-flex max-w-full shrink-0 items-center rounded-full border px-1.5 py-px font-mono text-[9px] ${modelTone(modelLabel)}`}
+												className={`inline-flex max-w-full shrink-0 items-center rounded-full border px-1.5 py-px text-[9px] ${modelTone(modelLabel)}`}
 											>
 												<span className="truncate">{modelLabel}</span>
 											</span>

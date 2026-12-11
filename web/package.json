@@ -7,6 +7,11 @@
     "build": "bun scripts/build.mjs",
     "typecheck": "bunx tsc --noEmit"
   },
+  "optionalDependencies": {
+    "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@fontsource-variable/noto-sans-sc": "^5.3.2",
+    "cn-font-split": "^8.0.0"
+  },
   "dependencies": {
     "@herd/deer-flow-ui": "file:./deerflow/bridge",
     "@incremark/react": "1.0.2",
