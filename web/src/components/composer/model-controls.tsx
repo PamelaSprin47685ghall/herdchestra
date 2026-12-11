@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ChevronDownIcon, GitBranchIcon, ZapIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BrainIcon, ChevronDownIcon, GitBranchIcon, ZapIcon } from "lucide-react";
 import { selectModeStatus, selectModelKey } from "../../protocol/store";
 import { formatThinkingLabel, modelNickname } from "../../lib/model-display";
 import type { ModelRef, WebState } from "../../protocol/types";
@@ -15,6 +15,8 @@ type ModelControlsProps = {
 	onThinking: (level: string) => void;
 	onMode: (mode: "plan" | "vibe", action: "enter" | "exit") => void;
 };
+
+type MenuId = "model" | "thinking" | null;
 
 function synthesizeModel(key: string): ModelRef {
 	const parts = key.split("/");
@@ -36,7 +38,8 @@ export function ModelControlsBar({
 	onThinking,
 	onMode,
 }: ModelControlsProps) {
-	const [open, setOpen] = useState(false);
+	const [openMenu, setOpenMenu] = useState<MenuId>(null);
+	const menusRef = useRef<HTMLDivElement | null>(null);
 	const selectedKey = modelKey || "";
 	const knownModel = models.find((model) => selectModelKey(model) === selectedKey);
 	const selectedModel = knownModel ?? (selectedKey ? synthesizeModel(selectedKey) : null);
@@ -47,8 +50,27 @@ export function ModelControlsBar({
 		: thinkingLevel
 			? [thinkingLevel]
 			: [];
+	const currentThinking = thinkingLevel ?? levels[0] ?? null;
 	const plan = selectModeStatus(modes, "plan");
 	const vibe = selectModeStatus(modes, "vibe");
+
+	useEffect(() => {
+		if (!openMenu) return;
+		const onPointerDown = (event: MouseEvent) => {
+			if (menusRef.current && !menusRef.current.contains(event.target as Node)) {
+				setOpenMenu(null);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setOpenMenu(null);
+		};
+		window.addEventListener("mousedown", onPointerDown);
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			window.removeEventListener("mousedown", onPointerDown);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [openMenu]);
 
 	return (
 		<>
@@ -80,58 +102,126 @@ export function ModelControlsBar({
 				<ZapIcon className="size-3.5" />
 				<span className="hidden sm:inline">Vibe</span>
 			</button>
-			<div className="relative flex min-w-0 w-full items-center gap-1 sm:w-auto sm:flex-1">
-				<button
-					type="button"
-					data-active={open ? "true" : undefined}
-					className="clearlooks-btn text-foreground inline-flex h-7 max-w-[12rem] shrink-0 items-center gap-1 px-2 text-xs font-medium disabled:opacity-50"
-					disabled={disabled || modelOptions.length === 0}
-					onClick={() => setOpen((value) => !value)}
-					aria-label="切换模型"
-					title={selectedModel ? modelNickname(selectedModel, models) : "切换模型"}
-				>
-					<span className="truncate">{selectedModel ? modelNickname(selectedModel, models) : "模型"}</span>
-					<ChevronDownIcon className="size-3.5 shrink-0" />
-				</button>
-				{open && (
-					<div className="clearlooks-frame bg-popover absolute bottom-9 left-0 z-40 max-h-72 w-64 overflow-y-auto p-1 shadow-md">
-						{modelOptions.map((model) => {
-							const key = selectModelKey(model);
-							const active = key === selectedKey;
-							return (
-								<button
-									key={key}
-									type="button"
-									disabled={disabled}
-									onClick={() => {
-										onModel(model.provider, model.id);
-										setOpen(false);
-									}}
-									data-tone={active ? "green" : undefined}
-									className={`flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-xs transition-colors ${
-										active ? "bot-surface font-medium" : "hover:bg-muted"
-									}`}
-								>
-									<span className="min-w-0 flex-1 truncate">{modelNickname(model, models)}</span>
-									<span className="text-muted-foreground shrink-0 font-mono text-[10px]">{active ? "当前" : model.provider}</span>
-								</button>
-							);
-						})}
-					</div>
-				)}
-				{levels.length > 0 && (
-					<select
-						aria-label="思考强度"
-						value={thinkingLevel ?? levels[0]}
-						disabled={disabled || levels.length === 1}
-						onChange={(event) => onThinking(event.target.value)}
-						className="clearlooks-input text-foreground h-7 max-w-[7rem] shrink-0 truncate px-1.5 text-xs disabled:opacity-50"
-						title="思考强度"
+			<div ref={menusRef} className="flex min-w-0 w-full items-center gap-1 sm:w-auto sm:flex-1">
+				<div className="relative shrink-0">
+					<button
+						type="button"
+						data-active={openMenu === "model" ? "true" : undefined}
+						aria-expanded={openMenu === "model"}
+						aria-haspopup="listbox"
+						className="clearlooks-btn text-foreground inline-flex h-7 max-w-[12rem] shrink-0 items-center gap-1 px-2 text-xs font-medium disabled:opacity-50"
+						disabled={disabled || modelOptions.length === 0}
+						onClick={() => setOpenMenu((cur) => (cur === "model" ? null : "model"))}
+						aria-label="切换模型"
+						title={selectedModel ? modelNickname(selectedModel, models) : "切换模型"}
 					>
-						{levels.map((level) => (
-							<option key={level} value={level}>{formatThinkingLabel(level)}</option>
-						))}
-					</select>
+						<span className="truncate">
+							{selectedModel ? modelNickname(selectedModel, models) : "模型"}
+						</span>
+						<ChevronDownIcon
+							className={`size-3.5 shrink-0 transition-transform ${
+								openMenu === "model" ? "rotate-180" : "rotate-0"
+							}`}
+						/>
+					</button>
+					{openMenu === "model" && (
+						<div
+							role="listbox"
+							aria-label="模型列表"
+							className="clearlooks-frame bg-popover absolute bottom-9 left-0 z-40 max-h-72 w-64 overflow-y-auto p-1 shadow-md"
+						>
+							{modelOptions.map((model) => {
+								const key = selectModelKey(model);
+								const active = key === selectedKey;
+								return (
+									<button
+										key={key}
+										type="button"
+										role="option"
+										aria-selected={active}
+										disabled={disabled}
+										onClick={() => {
+											onModel(model.provider, model.id);
+											setOpenMenu(null);
+										}}
+										data-tone={active ? "green" : undefined}
+										className={`flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-xs transition-colors ${
+											active ? "bot-surface font-medium" : "hover:bg-muted"
+										}`}
+									>
+										<span className="min-w-0 flex-1 truncate">
+											{modelNickname(model, models)}
+										</span>
+										<span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+											{active ? "当前" : model.provider}
+										</span>
+									</button>
+								);
+							})}
+						</div>
+					)}
+				</div>
+				{levels.length > 0 && currentThinking && (
+					<div className="relative shrink-0">
+						<button
+							type="button"
+							data-active={openMenu === "thinking" ? "true" : undefined}
+							aria-expanded={openMenu === "thinking"}
+							aria-haspopup="listbox"
+							className="clearlooks-btn text-foreground inline-flex h-7 max-w-[8rem] shrink-0 items-center gap-1 px-2 text-xs font-medium disabled:opacity-50"
+							disabled={disabled || levels.length <= 1}
+							onClick={() =>
+								setOpenMenu((cur) => (cur === "thinking" ? null : "thinking"))
+							}
+							aria-label="思考强度"
+							title={`思考强度：${formatThinkingLabel(currentThinking)}`}
+						>
+							<BrainIcon className="size-3.5 shrink-0 opacity-80" />
+							<span className="truncate">{formatThinkingLabel(currentThinking)}</span>
+							<ChevronDownIcon
+								className={`size-3.5 shrink-0 transition-transform ${
+									openMenu === "thinking" ? "rotate-180" : "rotate-0"
+								}`}
+							/>
+						</button>
+						{openMenu === "thinking" && (
+							<div
+								role="listbox"
+								aria-label="思考强度列表"
+								className="clearlooks-frame bg-popover absolute bottom-9 left-0 z-40 max-h-64 w-40 overflow-y-auto p-1 shadow-md"
+							>
+								{levels.map((level) => {
+									const active = level === currentThinking;
+									return (
+										<button
+											key={level}
+											type="button"
+											role="option"
+											aria-selected={active}
+											disabled={disabled}
+											onClick={() => {
+												onThinking(level);
+												setOpenMenu(null);
+											}}
+											data-tone={active ? "green" : undefined}
+											className={`flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-xs transition-colors ${
+												active ? "bot-surface font-medium" : "hover:bg-muted"
+											}`}
+										>
+											<span className="min-w-0 flex-1 truncate">
+												{formatThinkingLabel(level)}
+											</span>
+											{active && (
+												<span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+													当前
+												</span>
+											)}
+										</button>
+									);
+								})}
+							</div>
+						)}
+					</div>
 				)}
 			</div>
 		</>

@@ -78,44 +78,38 @@ function KindIcon({ view }: { view: ToolView }) {
 	}
 }
 
-function Code({
-	code,
-	lang,
-	header,
-}: {
-	code: string;
-	lang: string;
-	header?: React.ReactNode;
-}) {
+function Code({ code, lang }: { code: string; lang: string }) {
 	if (!code) {
-		return <p className="text-muted-foreground px-2 py-2 text-xs">暂无内容</p>;
+		return <p className="text-muted-foreground px-3.5 py-2.5 text-xs">暂无内容</p>;
 	}
-	return <CodeFrame code={code} lang={lang} header={header} />;
+	return <CodeFrame code={code} lang={lang} embedded />;
 }
 
-function TitledTextBox({
+function FlatSection({
 	label,
 	text,
 	maxHeightClass = "max-h-64",
 	tone,
+	first = false,
 }: {
 	label: string;
 	text: string;
 	maxHeightClass?: string;
 	tone?: "red";
+	first?: boolean;
 }) {
 	return (
-		<div className="clearlooks-subframe overflow-hidden">
+		<div className={first ? "" : "border-border/60 border-t"}>
 			<div
 				data-tone={tone}
-				className={`clearlooks-bar border-border/80 flex items-center gap-2 border-b px-3 py-1 text-[11px] font-medium ${
-					tone ? "bot-surface" : "text-muted-foreground"
+				className={`px-3.5 pt-2 pb-1 text-[10px] font-medium tracking-wider uppercase ${
+					tone === "red" ? "text-[var(--bot-red-fg)]" : "text-muted-foreground"
 				}`}
 			>
-				<span>{label}</span>
+				{label}
 			</div>
 			<pre
-				className={`tool-terminal clearlooks-well border-0 rounded-none ${maxHeightClass} overflow-auto px-3.5 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words`}
+				className={`text-foreground ${maxHeightClass} m-0 overflow-auto px-3.5 pb-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words`}
 			>
 				{text}
 			</pre>
@@ -146,94 +140,30 @@ function ToolBody({
 }) {
 	switch (view.kind) {
 		case "read":
-			return (
-				<Code
-					code={view.preview}
-					lang={view.language}
-					header={
-						<>
-							<span className="truncate font-mono font-medium">{view.path ?? "read"}</span>
-							{view.range && <span className="tool-chip">行 {view.range}</span>}
-							<span className="tool-chip">{view.language}</span>
-							{view.path && onInspectArtifact && (
-								<button
-									type="button"
-									onClick={() => onInspectArtifact(view.path!)}
-									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
-								>
-									<PanelRightOpenIcon className="size-3" /> 在改动面预览
-								</button>
-							)}
-						</>
-					}
-				/>
-			);
+			return <Code code={view.preview} lang={view.language} />;
 		case "write":
+			return <Code code={view.content} lang={view.language} />;
+		case "edit":
+			return <DiffView view={view} embedded />;
+		case "bash":
 			return (
-				<Code
-					code={view.content}
-					lang={view.language}
-					header={
-						<>
-							<span className="truncate font-mono font-medium">{view.path ?? "write"}</span>
-							<span className="tool-chip">{view.language}</span>
-							{view.lines !== undefined && <span className="tool-chip">{view.lines} 行</span>}
-							{view.bytes !== undefined && <span className="tool-chip">{view.bytes} B</span>}
-							{view.path && onInspectArtifact && (
-								<button
-									type="button"
-									onClick={() => onInspectArtifact(view.path!)}
-									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
-								>
-									<PanelRightOpenIcon className="size-3" /> 在改动面预览
-								</button>
-							)}
-						</>
-					}
+				<TerminalView
+					output={view.rawOutput ?? view.output}
+					truncated={view.truncated}
+					showHeader={false}
+					embedded
 				/>
 			);
-		case "edit":
-			return (
-				<div className="space-y-2">
-					{view.path && onInspectArtifact && (
-						<div className="flex justify-end">
-							<button
-								type="button"
-								onClick={() => onInspectArtifact(view.path!)}
-								className="clearlooks-btn text-brand inline-flex h-6 items-center gap-1 px-2 text-[11px]"
-							>
-								<PanelRightOpenIcon className="size-3" /> 在改动面看 Diff
-							</button>
-						</div>
-					)}
-					<DiffView view={view} />
-				</div>
-			);
-		case "bash":
-			return <TerminalView output={view.rawOutput ?? view.output} truncated={view.truncated} />;
 		case "eval":
 			return (
-				<div className="space-y-2">
-					<div className="flex flex-wrap items-center gap-1.5">
-						<span className="tool-chip" data-tone="accent">
-							{view.name === "js" ? "JS" : view.language}
-						</span>
-						{view.children && view.children.length > 0 && (
-							<span className="tool-chip">{view.children.length} 次 API 调用</span>
-						)}
-						{view.innerErrorCount ? (
-							<span className="tool-chip" data-tone="err">
-								{view.innerErrorCount} 失败
-							</span>
-						) : null}
-						{view.code ? (
-							<span className="tool-chip">{view.code.split("\n").length} 行代码</span>
-						) : null}
-					</div>
+				<div className="divide-border/60 divide-y">
 					{view.children && view.children.length > 0 ? (
-						<ol className="space-y-2">
+						<ol className="divide-border/50 divide-y">
 							{view.children.map((child, index) => (
-								<li key={`${child.id}-${index}`} className="clearlooks-subframe p-2">
+								<li key={`${child.id}-${index}`}>
+									<div className="text-muted-foreground bg-muted/20 flex items-center gap-1.5 px-3.5 py-1 text-[11px]">
+										<span className="font-mono font-medium">{child.title || child.name}</span>
+									</div>
 									<ToolBody
 										view={child}
 										onInspectArtifact={onInspectArtifact}
@@ -248,117 +178,98 @@ function ToolBody({
 							output={view.rawOutput ?? view.output}
 							language={view.name === "js" ? "js" : view.language || "eval"}
 							truncated={false}
+							showHeader={false}
+							embedded
 						/>
 					) : null}
 					{view.code ? <Code code={view.code} lang={view.language || "text"} /> : null}
 				</div>
 			);
 		case "search":
-			return (
-				<div className="clearlooks-subframe overflow-hidden">
-					<div className="clearlooks-bar clearlooks-code-bar flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 text-xs">
-						<SearchIcon className="size-3.5 shrink-0 opacity-85" />
-						{view.pattern && <span className="tool-chip">{view.pattern}</span>}
-						{view.path && <span className="tool-chip">{view.path}</span>}
-						<span
-							className="tool-chip ml-auto"
-							data-tone={view.matches.length ? "ok" : undefined}
+			return view.matches.length ? (
+				<ul className="divide-border/60 max-h-80 divide-y overflow-auto">
+					{view.matches.map((match, index) => (
+						<li
+							key={`${index}-${match}`}
+							className="hover:bg-accent/35 truncate px-3.5 py-1.5 font-mono text-xs transition-colors"
+							title={match}
 						>
-							{view.matches.length} 条
-						</span>
-					</div>
-					<div className="clearlooks-well max-h-80 overflow-auto">
-						{view.matches.length ? (
-							<ul className="divide-border/60 divide-y">
-								{view.matches.map((match, index) => (
-									<li
-										key={`${index}-${match}`}
-										className="hover:bg-accent/35 truncate px-3 py-1.5 font-mono text-xs transition-colors"
-										title={match}
-									>
-										<MatchLine match={match} />
-									</li>
-								))}
-							</ul>
-						) : (
-							<p className="text-muted-foreground px-3 py-2.5 text-xs">没有命中结果。</p>
-						)}
-					</div>
-				</div>
+							<MatchLine match={match} />
+						</li>
+					))}
+				</ul>
+			) : (
+				<p className="text-muted-foreground px-3.5 py-2.5 text-xs">没有命中结果。</p>
 			);
 		case "web":
+			return view.links.length ? (
+				<ul className="max-h-72 space-y-1.5 overflow-auto px-3.5 py-2.5">
+					{view.links.map((link) => {
+						const attributes = externalLinkAttributes(link);
+						return (
+							<li key={link} className="max-w-full truncate text-xs">
+								{attributes ? (
+									<a
+										{...attributes}
+										className="inline-flex max-w-full items-center gap-1.5 text-[var(--link)] hover:text-[var(--link-hover)] hover:underline"
+									>
+										<ExternalLinkIcon className="size-3 shrink-0" />
+										<span className="truncate">{link}</span>
+									</a>
+								) : (
+									<span className="text-muted-foreground inline-flex max-w-full items-center gap-1.5">
+										<ExternalLinkIcon className="size-3 shrink-0" />
+										<span className="truncate">{link}</span>
+									</span>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+			) : (
+				<p className="text-muted-foreground px-3.5 py-2.5 text-xs">没有可显示的外链。</p>
+			);
+		case "workflow": {
+			const hasMeta = Boolean(
+				view.mode || view.role || view.op || view.scopeName ||
+				(view.action === "todo" && view.mode === "async" && view.scopeName && onInspectSubagent),
+			);
 			return (
-				<div className="clearlooks-subframe overflow-hidden">
-					<div className="clearlooks-bar clearlooks-code-bar flex items-center gap-2 border-b px-3 py-1.5 text-xs">
-						<Globe2Icon className="size-3.5 shrink-0 opacity-85" />
-						<span className="truncate font-mono font-medium">{view.query || "网页检索"}</span>
-						<span className="tool-chip ml-auto">{view.links.length} 条链接</span>
-					</div>
-					<div className="clearlooks-well max-h-72 overflow-auto px-3 py-2">
-						{view.links.length ? (
-							<ul className="space-y-1.5">
-								{view.links.map((link) => {
-									const attributes = externalLinkAttributes(link);
-									return (
-										<li key={link} className="max-w-full truncate text-xs">
-											{attributes ? (
-												<a
-													{...attributes}
-													className="inline-flex max-w-full items-center gap-1.5 text-[var(--link)] hover:text-[var(--link-hover)] hover:underline"
-												>
-													<ExternalLinkIcon className="size-3 shrink-0" />
-													<span className="truncate">{link}</span>
-												</a>
-											) : (
-												<span className="text-muted-foreground inline-flex max-w-full items-center gap-1.5">
-													<ExternalLinkIcon className="size-3 shrink-0" />
-													<span className="truncate">{link}</span>
-												</span>
-											)}
-										</li>
-									);
-								})}
-							</ul>
-						) : (
-							<p className="text-muted-foreground text-xs">没有可显示的外链。</p>
-						)}
-					</div>
+				<div>
+					{hasMeta && (
+						<div className="border-border/60 flex flex-wrap items-center gap-1.5 border-b px-3.5 py-2">
+							<span className="tool-chip" data-tone="accent">{view.action}</span>
+							{view.mode && <span className="tool-chip">{view.mode}</span>}
+							{view.role && <span className="tool-chip uppercase">{view.role}</span>}
+							{view.op && <span className="tool-chip">{view.op}</span>}
+							{view.scopeName && <span className="tool-chip" data-tone="accent">{view.scopeName}</span>}
+							{view.action === "todo" && view.mode === "async" && view.scopeName && onInspectSubagent && (
+								<button
+									type="button"
+									onClick={() => onInspectSubagent(view.scopeName!)}
+									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
+								>
+									<GitForkIcon className="size-3" /> 查看子会话轨迹
+								</button>
+							)}
+						</div>
+					)}
+					{view.task && <FlatSection label="任务说明" text={view.task} maxHeightClass="max-h-56" first={!hasMeta} />}
+					{view.report && <FlatSection label="交付报告" text={view.report} maxHeightClass="max-h-64" first={!hasMeta && !view.task} />}
+					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !view.report} />}
+					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !view.report && !view.objective} />}
 				</div>
 			);
-		case "workflow":
-			return (
-				<div className="space-y-2">
-					<div className="flex flex-wrap items-center gap-1.5">
-						<span className="tool-chip" data-tone="accent">{view.action}</span>
-						{view.mode && <span className="tool-chip">{view.mode}</span>}
-						{view.role && <span className="tool-chip uppercase">{view.role}</span>}
-						{view.op && <span className="tool-chip">{view.op}</span>}
-						{view.scopeName && <span className="tool-chip" data-tone="accent">{view.scopeName}</span>}
-						{view.action === "todo" && view.mode === "async" && view.scopeName && onInspectSubagent && (
-							<button
-								type="button"
-								onClick={() => onInspectSubagent(view.scopeName!)}
-								className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
-							>
-								<GitForkIcon className="size-3" /> 查看子会话轨迹
-							</button>
-						)}
-					</div>
-					{view.task && <TitledTextBox label="任务说明" text={view.task} maxHeightClass="max-h-56" />}
-					{view.report && <TitledTextBox label="交付报告" text={view.report} maxHeightClass="max-h-64" />}
-					{view.objective && <TitledTextBox label="目标" text={view.objective} maxHeightClass="max-h-40" />}
-					{view.result && <TitledTextBox label="结果" text={view.result} maxHeightClass="max-h-48" />}
-				</div>
-			);
+		}
 		case "todo":
 		case "ask":
-			return <p className="text-muted-foreground text-xs">{view.summary}</p>;
+			return <p className="text-muted-foreground px-3.5 py-2.5 text-xs">{view.summary}</p>;
 		case "task":
 			return (
-				<div className="space-y-2">
-					<div className="flex items-center gap-2">
-						<span className="tool-chip" data-tone="accent">{view.agent}</span>
-						{onInspectSubagent && (
+				<div>
+					{onInspectSubagent && (
+						<div className="border-border/60 flex items-center gap-2 border-b px-3.5 py-1.5">
+							<span className="tool-chip" data-tone="accent">{view.agent}</span>
 							<button
 								type="button"
 								onClick={() => onInspectSubagent(view.id)}
@@ -366,20 +277,21 @@ function ToolBody({
 							>
 								<GitForkIcon className="size-3" /> 在工作台查看
 							</button>
-						)}
-					</div>
-					{view.prompt && <TitledTextBox label="Prompt" text={view.prompt} maxHeightClass="max-h-48" />}
-					{view.result && <TitledTextBox label="Result" text={view.result} maxHeightClass="max-h-80" />}
+						</div>
+					)}
+					{view.prompt && <FlatSection label="Prompt" text={view.prompt} maxHeightClass="max-h-48" first={!onInspectSubagent} />}
+					{view.result && <FlatSection label="Result" text={view.result} maxHeightClass="max-h-80" first={!onInspectSubagent && !view.prompt} />}
 				</div>
 			);
 		default:
 			return (
-				<div className="grid gap-2 md:grid-cols-2">
-					<TitledTextBox label="Input" text={view.argsText || "(none)"} />
-					<TitledTextBox
+				<div className="divide-border/60 grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
+					<FlatSection label="Input" text={view.argsText || "(none)"} first />
+					<FlatSection
 						label={view.isError ? "Error" : "Result"}
 						text={view.resultText || "(no output yet)"}
 						tone={view.isError ? "red" : undefined}
+						first
 					/>
 				</div>
 			);
@@ -519,7 +431,11 @@ export const ToolStepCard = memo(
 					)}
 				</div>
 				<CollapsibleContent>
-					<div className="clearlooks-well border-t px-3 py-3" style={{ borderColor: "var(--tool-rule)" }}>
+					<div
+						data-slot="tool-card-body"
+						className="clearlooks-well overflow-hidden border-t"
+						style={{ borderColor: "var(--tool-rule)" }}
+					>
 						<ToolBody
 							view={view}
 							onInspectArtifact={onInspectArtifact}

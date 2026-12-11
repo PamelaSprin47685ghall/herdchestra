@@ -2,7 +2,13 @@ import { useState } from "react";
 import { FileDiffIcon } from "lucide-react";
 import type { EditView } from "../../protocol/tool-view";
 
-export function DiffView({ view }: { view: EditView }) {
+export function DiffView({
+	view,
+	embedded = false,
+}: {
+	view: EditView;
+	embedded?: boolean;
+}) {
 	const [showAll, setShowAll] = useState(false);
 	const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 	const { lines, added, removed } = view.diff;
@@ -34,6 +40,82 @@ export function DiffView({ view }: { view: EditView }) {
 	}
 	const total = added + removed;
 
+	const diffRows = (
+		<div className="max-h-96 overflow-auto font-mono text-xs leading-relaxed">
+			{rows.map((line, i) =>
+				line.kind === "fold" ? (
+					<button
+						type="button"
+						key={`fold-${line.index}`}
+						className="clearlooks-bar text-muted-foreground hover:text-foreground border-border/60 block w-full border-y px-3 py-1 text-left text-[11px]"
+						onClick={() => setExpanded({ ...expanded, [line.index]: true })}
+					>
+						⋯ 展开 {line.text} ⋯
+					</button>
+				) : (
+					<div
+						key={i}
+						className="flex min-w-max"
+						style={{
+							color:
+								line.kind === "add"
+									? "var(--diff-add-fg)"
+									: line.kind === "remove"
+										? "var(--diff-del-fg)"
+										: undefined,
+							background:
+								line.kind === "add"
+									? "var(--diff-add-bg)"
+									: line.kind === "remove"
+										? "var(--diff-del-bg)"
+										: undefined,
+						}}
+					>
+						<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
+							{line.oldLine ?? ""}
+						</span>
+						<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
+							{line.newLine ?? ""}
+						</span>
+						<span className="w-5 shrink-0 select-none text-center font-semibold">
+							{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " "}
+						</span>
+						<span className="whitespace-pre px-2">{line.text || " "}</span>
+					</div>
+				),
+			)}
+			{!lines.length && <p className="text-muted-foreground p-3">没有可显示的差异。</p>}
+		</div>
+	);
+
+	const footer = (lines.length > 500 || view.diff.truncated) && (
+		<div className="clearlooks-bar border-border/70 flex items-center justify-between gap-2 border-t px-3 py-1 text-[11px]">
+			{lines.length > 500 ? (
+				<button
+					type="button"
+					className="clearlooks-btn px-2 py-0.5 text-[11px]"
+					onClick={() => setShowAll(!showAll)}
+				>
+					{showAll ? "收起" : `显示全部 ${lines.length} 行`}
+				</button>
+			) : (
+				<span />
+			)}
+			{view.diff.truncated && (
+				<span className="text-muted-foreground">差异过大，按完整删除和新增显示。</span>
+			)}
+		</div>
+	);
+
+	if (embedded) {
+		return (
+			<section className="overflow-hidden">
+				{diffRows}
+				{footer}
+			</section>
+		);
+	}
+
 	return (
 		<section className="clearlooks-subframe overflow-hidden">
 			<div className="clearlooks-bar clearlooks-code-bar flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
@@ -55,69 +137,8 @@ export function DiffView({ view }: { view: EditView }) {
 					</span>
 				)}
 			</div>
-			<div className="clearlooks-well max-h-96 overflow-auto font-mono text-xs leading-relaxed">
-				{rows.map((line, i) =>
-					line.kind === "fold" ? (
-						<button
-							type="button"
-							key={`fold-${line.index}`}
-							className="clearlooks-bar text-muted-foreground hover:text-foreground border-border/60 block w-full border-y px-3 py-1 text-left text-[11px]"
-							onClick={() => setExpanded({ ...expanded, [line.index]: true })}
-						>
-							⋯ 展开 {line.text} ⋯
-						</button>
-					) : (
-						<div
-							key={i}
-							className="flex min-w-max"
-							style={{
-								color:
-									line.kind === "add"
-										? "var(--diff-add-fg)"
-										: line.kind === "remove"
-											? "var(--diff-del-fg)"
-											: undefined,
-								background:
-									line.kind === "add"
-										? "var(--diff-add-bg)"
-										: line.kind === "remove"
-											? "var(--diff-del-bg)"
-											: undefined,
-							}}
-						>
-							<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
-								{line.oldLine ?? ""}
-							</span>
-							<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
-								{line.newLine ?? ""}
-							</span>
-							<span className="w-5 shrink-0 select-none text-center font-semibold">
-								{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " "}
-							</span>
-							<span className="whitespace-pre px-2">{line.text || " "}</span>
-						</div>
-					),
-				)}
-				{!lines.length && <p className="text-muted-foreground p-3">没有可显示的差异。</p>}
-			</div>
-			{(lines.length > 500 || view.diff.truncated) && (
-				<div className="clearlooks-bar border-border/70 flex items-center justify-between gap-2 border-t px-3 py-1 text-[11px]">
-					{lines.length > 500 ? (
-						<button
-							type="button"
-							className="clearlooks-btn px-2 py-0.5 text-[11px]"
-							onClick={() => setShowAll(!showAll)}
-						>
-							{showAll ? "收起" : `显示全部 ${lines.length} 行`}
-						</button>
-					) : (
-						<span />
-					)}
-					{view.diff.truncated && (
-						<span className="text-muted-foreground">差异过大，按完整删除和新增显示。</span>
-					)}
-				</div>
-			)}
+			<div className="clearlooks-well">{diffRows}</div>
+			{footer}
 		</section>
 	);
 }

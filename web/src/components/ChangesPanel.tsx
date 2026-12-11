@@ -95,7 +95,7 @@ export function ChangesPanel({
 							))}
 						</ul>
 						{selected && (
-							<div className="clearlooks-frame mt-3 p-2.5">
+							<div className="mt-3">
 								<ArtifactDiff artifact={selected} toolExecutions={toolExecutions} />
 							</div>
 						)}

@@ -872,10 +872,22 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 			expect(forbidden.test(src), `dual-skin import leaked in ${rel}`).toBe(false);
 		}
 		// Shared CodeFrame owns highlighted code across both Markdown and ToolStepCard.
+		// Inside ToolStepCard, tool bodies render flush (embedded) with ZERO nested sub-cards.
 		const tool = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
 		const md = readFileSync(new URL("../../web/src/components/IncremarkMessage.tsx", import.meta.url), "utf8");
 		expect(tool).toContain("CodeFrame");
+		expect(tool).toContain("embedded");
+		expect(tool).not.toContain("clearlooks-subframe");
 		expect(md).toContain("CodeFrame");
+		// Bottom bar model & thinking controls use the exact same Clearlooks button + popover menu (no native <select>).
+		const modelControls = readFileSync(
+			new URL("../../web/src/components/composer/model-controls.tsx", import.meta.url),
+			"utf8",
+		);
+		expect(modelControls).not.toContain("<select");
+		expect(modelControls).toContain('aria-label="切换模型"');
+		expect(modelControls).toContain('aria-label="思考强度"');
+		expect(modelControls).toContain('aria-label="思考强度列表"');
 	});
 });
 

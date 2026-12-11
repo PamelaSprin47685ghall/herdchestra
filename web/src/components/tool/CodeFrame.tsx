@@ -40,20 +40,23 @@ export function useIsDark(): boolean {
 }
 
 /**
- * Single unified Clearlooks + Content-Blue code frame shared across Markdown
- * code blocks, tool outputs (read/write/eval), and artifact previews — zero
- * dual-skin divergence.
+ * Single unified Clearlooks + Content-Blue code renderer shared across Markdown
+ * code blocks, tool outputs (read/write/eval), and artifact previews.
+ * Pass `embedded` when already inside a `.tool-card` frame so it renders flush
+ * without nesting a second card or duplicating the tool header.
  */
 export function CodeFrame({
 	code,
 	lang = "text",
 	header,
+	embedded = false,
 	maxHeightClass = "max-h-96",
 	className = "",
 }: {
 	code: string;
 	lang?: string;
 	header?: ReactNode;
+	embedded?: boolean;
 	maxHeightClass?: string;
 	className?: string;
 }) {
@@ -90,6 +93,41 @@ export function CodeFrame({
 		}
 	};
 
+	const codeBody = html ? (
+		<div
+			className="px-3.5 py-2.5 text-xs leading-relaxed [&_code]:font-mono [&_pre]:m-0 [&_pre]:!bg-transparent [&_pre]:p-0"
+			dangerouslySetInnerHTML={{ __html: html }}
+		/>
+	) : (
+		<pre className="text-foreground m-0 overflow-auto px-3.5 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+			<code>{code}</code>
+		</pre>
+	);
+
+	if (embedded) {
+		return (
+			<div className={`relative ${className}`}>
+				<div className="pointer-events-none sticky top-0 z-10 flex h-0 justify-end overflow-visible">
+					<div className="pointer-events-auto mr-2 mt-1.5 flex items-center gap-1.5">
+						{lang && lang !== "text" && (
+							<span className="tool-chip opacity-85">{lang}</span>
+						)}
+						<button
+							type="button"
+							onClick={() => void copy()}
+							className="clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
+							aria-label="复制代码"
+						>
+							{copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+							<span>{copied ? "已复制" : "复制"}</span>
+						</button>
+					</div>
+				</div>
+				<div className={`${maxHeightClass} overflow-auto`}>{codeBody}</div>
+			</div>
+		);
+	}
+
 	return (
 		<div className={`clearlooks-subframe overflow-hidden ${className}`}>
 			<div className="clearlooks-bar clearlooks-code-bar flex items-center gap-2 border-b px-3 py-1.5 text-xs">
@@ -106,18 +144,7 @@ export function CodeFrame({
 					<span>{copied ? "已复制" : "复制"}</span>
 				</button>
 			</div>
-			<div className={`clearlooks-well ${maxHeightClass} overflow-auto`}>
-				{html ? (
-					<div
-						className="px-4 py-3 text-xs leading-relaxed [&_code]:font-mono [&_pre]:m-0 [&_pre]:!bg-transparent [&_pre]:p-0"
-						dangerouslySetInnerHTML={{ __html: html }}
-					/>
-				) : (
-					<pre className="text-foreground m-0 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
-						<code>{code}</code>
-					</pre>
-				)}
-			</div>
+			<div className={`clearlooks-well ${maxHeightClass} overflow-auto`}>{codeBody}</div>
 		</div>
 	);
 }

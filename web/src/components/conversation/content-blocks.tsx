@@ -67,16 +67,15 @@ export const TerminalRun = memo(function TerminalRun({
   // second, poorer cousin of a `bash` tool call.
   return (
     <div className="tool-card" data-kind="bash" data-state={message.isError ? "error" : "ok"}>
-      <div className="py-1">
-        <TerminalView
-          output={output}
-          command={command}
-          language={isPython ? "python" : "bash"}
-          exitCode={message.exitCode}
-          excludeFromContext={message.excludeFromContext}
-          showHeader
-        />
-      </div>
+      <TerminalView
+        output={output}
+        command={command}
+        language={isPython ? "python" : "bash"}
+        exitCode={message.exitCode}
+        excludeFromContext={message.excludeFromContext}
+        showHeader
+        embedded
+      />
     </div>
   );
 });
