@@ -17,6 +17,8 @@ import {
 	SheetTitle,
 } from "@herd/deer-flow-ui/ui/sheet";
 import { modelNickname } from "../lib/model-display";
+import { resolveSessionTone } from "../lib/botanical-tone";
+import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
@@ -103,22 +105,20 @@ function dirLabel(cwd: string | null | undefined): string {
 function modelTone(label: string): string {
 	const key = label.toLowerCase();
 	if (key.includes("claude") || key.includes("sonnet") || key.includes("opus")) {
-		return "border-violet-500/25 bg-violet-500/10 text-violet-900 dark:text-violet-300";
+		return "border-[var(--bot-orange-border)] bg-[var(--bot-orange-bg)] text-[var(--bot-orange-fg)]";
 	}
 	if (key.includes("gpt") || key.includes("openai")) {
-		return "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300";
+		return "border-[var(--bot-green-border)] bg-[var(--bot-green-bg)] text-[var(--bot-green-fg)]";
 	}
-	if (key.includes("deepseek")) {
-		return "border-sky-500/25 bg-sky-500/10 text-sky-900 dark:text-sky-300";
-	}
-	if (key.includes("gemini")) {
-		return "border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-300";
+	if (key.includes("deepseek") || key.includes("muse") || key.includes("gemini")) {
+		return "border-[var(--bot-yellow-border)] bg-[var(--bot-yellow-bg)] text-[var(--bot-yellow-fg)]";
 	}
 	return "border-border bg-muted/60 text-muted-foreground";
 }
 
 type SidebarProps = {
 	state: WebState;
+	connection?: ConnectionState;
 	liveIds?: string[];
 	startingInstances?: { instanceId: string; title?: string | null; cwd?: string | null }[];
 	availableCwds?: string[];
@@ -133,6 +133,7 @@ type SidebarProps = {
 
 export function SessionSidebarContent({
 	state,
+	connection = "connected",
 	onOpen,
 	onRefresh,
 	onNew,
@@ -248,14 +249,15 @@ export function SessionSidebarContent({
 			{catalogStale && (
 				<div
 					role="status"
-					className="text-destructive flex items-center justify-between gap-2 px-3 pb-2 text-xs"
+					data-tone="red"
+					className="bot-surface mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
 				>
 					<span className="min-w-0 truncate">目录已过期，列表可能不是最新</span>
 					{onRefresh && (
 						<button
 							type="button"
 							onClick={onRefresh}
-							className="shrink-0 underline underline-offset-2"
+							className="shrink-0 font-medium underline underline-offset-2"
 						>
 							重试
 						</button>
@@ -274,6 +276,9 @@ export function SessionSidebarContent({
 					const recentSessions = filtered.filter(
 						(session) => !(session.id === liveId || liveIds.includes(session.id)),
 					);
+					const hasPendingInteraction = state.openInteractions.length > 0;
+					const hasError = Object.keys(state.interactionErrors).length > 0;
+					const hasFailedSubagent = state.subagents.some((run) => run.status === "failed");
 
 					const renderSession = (session: SessionSummary, isLive: boolean) => {
 						const active = session.id === liveId;
@@ -282,11 +287,32 @@ export function SessionSidebarContent({
 						const stamp = formatStamp(session.modified);
 						const day = stamp.split(" ").slice(0, 2).join(" ");
 						const meta = [day, dirLabel(session.cwd)].filter(Boolean).join(" · ");
+						const tone = resolveSessionTone({
+							isLive,
+							isActive: active,
+							connection,
+							hasPendingInteraction,
+							hasError,
+							hasFailedSubagent,
+						});
+						const statusTag =
+							tone === "red"
+								? "异常"
+								: tone === "orange"
+									? hasPendingInteraction
+										? "待确认"
+										: "需关注"
+									: isLive
+										? "live"
+										: null;
 						return (
 							<div
 								key={session.id}
 								role="button"
 								tabIndex={0}
+								data-session-tone={tone}
+								data-tone={tone}
+								data-interactive="true"
 								onClick={() => onOpen(session.id)}
 								onKeyDown={(event) => {
 									if (event.key !== "Enter" && event.key !== " ") return;
@@ -294,32 +320,35 @@ export function SessionSidebarContent({
 									onOpen(session.id);
 								}}
 								title={`${session.title || "未命名会话"}\n${stamp}${session.cwd ? ` · ${session.cwd}` : ""}`}
-								className={
+								className={`bot-surface group flex w-full cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-left ${
 									active
-										? "group border-brand bg-sidebar-accent text-sidebar-accent-foreground flex w-full cursor-pointer items-start gap-2 rounded-lg border-l-2 px-3 py-2 text-left transition-colors"
-										: "group hover:bg-sidebar-accent/70 flex w-full cursor-pointer items-start gap-2 rounded-lg border-l-2 border-transparent px-3 py-2 text-left transition-colors"
-								}
+										? "ring-brand/35 shadow-xs ring-1"
+										: "opacity-92 hover:opacity-100"
+								}`}
 							>
 								<span className="min-w-0 flex-1">
 									<span className="flex items-center gap-1.5">
-										{isLive && (
-											<span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
-										)}
-										<span className="min-w-0 flex-1 truncate text-[13px] leading-snug font-medium">
+										<span
+											data-tone={tone}
+											className={`bot-dot size-1.5 shrink-0 rounded-full ${
+												active && state.streaming ? "animate-pulse" : ""
+											}`}
+										/>
+										<span className="text-foreground min-w-0 flex-1 truncate text-[13px] leading-snug font-medium">
 											{session.title || "未命名会话"}
 										</span>
-										{isLive && (
-											<span className="text-muted-foreground/70 shrink-0 text-[10px]">
-												live
+										{statusTag && (
+											<span className="shrink-0 text-[10px] font-medium opacity-85">
+												{statusTag}
 											</span>
 										)}
 									</span>
-									<span className="text-muted-foreground/75 mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
+									<span className="text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
 										<span className="min-w-0 flex-1 truncate">{meta || "无日期"}</span>
 										{typeof session.subagentCount === "number" && session.subagentCount > 0 && (
 											<span
 												title={`包含 ${session.subagentCount} 个独立子会话`}
-												className="border-border bg-muted/60 text-muted-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums"
+												className="border-border bg-card/65 text-muted-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums"
 											>
 												<GitForkIcon className="size-2.5" />
 												{session.subagentCount}
@@ -350,32 +379,34 @@ export function SessionSidebarContent({
 					return (
 						<>
 							{(starting.length > 0 || liveSessions.length > 0) && (
-								<p className="text-muted-foreground/70 px-3 pt-2 pb-1 text-[11px] font-medium">
+								<p className="text-muted-foreground/80 px-2 pt-2 pb-1 text-[11px] font-medium">
 									运行中
 								</p>
 							)}
-							<div className="space-y-0.5">
+							<div className="space-y-1.5">
 								{starting.map((instance) => (
 									<div
 										key={instance.instanceId}
-										className="text-muted-foreground flex items-center gap-2 rounded-lg px-3 py-2 text-[13px]"
+										data-session-tone="orange"
+										data-tone="orange"
+										className="bot-surface flex items-center gap-2 rounded-lg border px-3 py-2 text-[13px]"
 										aria-disabled="true"
 									>
 										<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-										<span className="min-w-0 flex-1 truncate">
+										<span className="text-foreground min-w-0 flex-1 truncate">
 											{instance.title || dirLabel(instance.cwd) || instance.instanceId}
 										</span>
-										<span className="shrink-0 text-[10px]">启动中</span>
+										<span className="shrink-0 text-[10px] font-medium">启动中</span>
 									</div>
 								))}
 								{liveSessions.map((session) => renderSession(session, true))}
 							</div>
 							{recentSessions.length > 0 && (
-								<p className="text-muted-foreground/70 px-3 pt-4 pb-1 text-[11px] font-medium">
+								<p className="text-muted-foreground/80 px-2 pt-4 pb-1 text-[11px] font-medium">
 									最近
 								</p>
 							)}
-							<div className="space-y-0.5">
+							<div className="space-y-1.5">
 								{recentSessions.map((session) => renderSession(session, false))}
 							</div>
 						</>

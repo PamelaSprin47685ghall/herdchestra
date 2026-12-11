@@ -109,12 +109,15 @@ export function ChangesPanel({
 							{subagents.slice(0, 8).map((run) => (
 								<li key={run.id} className="flex items-center gap-2 text-xs">
 									<span
-										className={`size-1.5 shrink-0 rounded-full ${
-											run.status === "running"
-												? "animate-pulse bg-sky-500"
-												: run.status === "completed"
-													? "bg-emerald-500"
-													: "bg-rose-500"
+										data-tone={
+											run.status === "running" || run.status === "completed"
+												? "green"
+												: run.status === "aborted"
+													? "orange"
+													: "red"
+										}
+										className={`bot-dot size-1.5 shrink-0 rounded-full ${
+											run.status === "running" ? "animate-pulse" : ""
 										}`}
 									/>
 									<span className="min-w-0 flex-1 truncate" title={run.description || run.id}>

@@ -71,23 +71,31 @@ export function InteractionInline({
 		<div className="mx-auto w-full max-w-[var(--chat-max-w)] space-y-2 px-4 pb-2">
 			{items.map((item) => {
 				const error = errors[item.id];
+				const tone = error || connected === false ? "red" : "orange";
 				return (
 					<section
 						key={item.id}
-						className="bg-card overflow-hidden rounded-xl border shadow-sm"
+						data-tone={tone}
+						className="bg-card overflow-hidden rounded-xl border border-[var(--bot-orange-border)] shadow-sm data-[tone=red]:border-[var(--bot-red-border)]"
 						aria-label="等待你的回答"
 					>
-						<div className="bg-muted/40 text-muted-foreground flex items-center gap-2 border-b px-3 py-1.5 text-xs">
+						<div
+							data-tone={tone}
+							className="bot-surface flex items-center gap-2 border-b px-3 py-1.5 text-xs"
+						>
 							<KindIcon kind={item.kind} />
 							<span className="font-medium">{KIND_LABEL[item.kind] ?? item.kind}</span>
-							<span className="truncate opacity-70">{titleOf(item)}</span>
-							<Badge variant="outline" className="ml-auto text-[10px]">
+							<span className="truncate opacity-80">{titleOf(item)}</span>
+							<Badge variant="outline" className="ml-auto border-current/25 text-[10px] text-current">
 								{connected === false ? "未连接 · 待重连后作答" : "等待你的回答"}
 							</Badge>
 						</div>
 						<div className="p-3">
 							{error && item.kind !== "formDialog" && (
-								<p className="bg-destructive/10 text-destructive mb-2 rounded-md px-3 py-1.5 text-xs">
+								<p
+									data-tone="red"
+									className="bot-surface mb-2 rounded-md border px-3 py-1.5 text-xs"
+								>
 									{error.message || error.code || "交互提交失败"}
 								</p>
 							)}

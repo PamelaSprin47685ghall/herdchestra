@@ -104,17 +104,23 @@ export function mergeSessions(
   return [...merged.values()];
 }
 
-function statusFromRaw(raw: Record<string, unknown>): ToolStatus {
+function statusFromRaw(
+  raw: Record<string, unknown>,
+  defaultStatus: ToolStatus = "completed",
+): ToolStatus {
   return raw.isError
     ? "failed"
     : raw.status
       ? normalizeToolStatus(raw.status)
       : raw.result !== undefined
         ? "completed"
-        : "running";
+        : defaultStatus;
 }
 
-export function normalizeBlock(raw: unknown): MessageBlock | null {
+export function normalizeBlock(
+  raw: unknown,
+  messageStreaming = false,
+): MessageBlock | null {
   if (!isRecord(raw)) return null;
   const type = asString(raw.type);
   if (type === "text") {
@@ -137,7 +143,7 @@ export function normalizeBlock(raw: unknown): MessageBlock | null {
       resultText:
         typeof raw.resultText === "string" ? raw.resultText : undefined,
       isError: Boolean(raw.isError),
-      status: statusFromRaw(raw),
+      status: statusFromRaw(raw, messageStreaming ? "running" : "completed"),
       // A `js` call carries its inner calls here; the card and the artifact
       // pane rebuild file writes from them, so the field must survive
       // normalization.
@@ -151,9 +157,10 @@ export function normalizeBlock(raw: unknown): MessageBlock | null {
       type: "tool",
       toolCallId: id,
       name: asString(raw.name ?? raw.toolName, "tool"),
-      status: statusFromRaw(raw),
+      status: statusFromRaw(raw, messageStreaming ? "running" : "completed"),
       args: raw.args,
       result: raw.result,
+      ...(raw.details !== undefined ? { details: raw.details } : {}),
     };
   }
   if (type === "image") {
@@ -176,9 +183,10 @@ export function normalizeMessage(
   if (!isRecord(raw)) return null;
   const id = asString(raw.id, `message-${index}`);
   const role = asString(raw.role, "assistant") as MessageRole;
+  const isStreaming = Boolean(raw.streaming);
   const blocks = Array.isArray(raw.blocks)
     ? raw.blocks
-        .map(normalizeBlock)
+        .map((block) => normalizeBlock(block, isStreaming))
         .filter((block): block is MessageBlock => block !== null)
     : [];
   if (!blocks.length && typeof raw.text === "string" && raw.text.length > 0) {
@@ -189,14 +197,17 @@ export function normalizeMessage(
     role,
     attribution:
       typeof raw.attribution === "string" ? raw.attribution : undefined,
+    synthetic: raw.synthetic === true,
+    steering: raw.steering === true,
     herdSkill: raw.herdSkill === true,
     blocks,
-    streaming: Boolean(raw.streaming),
+    streaming: isStreaming,
     timestamp: asNumber(raw.timestamp),
     toolCallId:
       typeof raw.toolCallId === "string" ? raw.toolCallId : undefined,
     toolName: typeof raw.toolName === "string" ? raw.toolName : undefined,
     isError: Boolean(raw.isError),
+    ...(raw.details !== undefined ? { details: raw.details } : {}),
     command: typeof raw.command === "string" ? raw.command : undefined,
     output: typeof raw.output === "string" ? raw.output : undefined,
     exitCode: asNumber(raw.exitCode),

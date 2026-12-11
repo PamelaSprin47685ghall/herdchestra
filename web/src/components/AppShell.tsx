@@ -78,6 +78,7 @@ export function AppShell() {
 	const [catalogStale, setCatalogStale] = useState(false);
 	const [instances, setInstances] = useState<ManagerInstance[]>([]);
 	const [opening, setOpening] = useState<string | null>(null);
+	const [submitSeq, setSubmitSeq] = useState(0);
 	const openingRef = useRef<{
 		id: string;
 		previousId: string | null;
@@ -313,7 +314,10 @@ export function AppShell() {
 		) => {
 			const clean = text.trim();
 			if (!clean && !attachments.length) return Promise.reject(new Error("消息为空"));
-			return client.submitCommand({ text: clean, mode, attachments });
+			return client.submitCommand({ text: clean, mode, attachments }).then((res) => {
+				setSubmitSeq((n) => n + 1);
+				return res;
+			});
 		},
 		[client],
 	);
@@ -469,6 +473,7 @@ export function AppShell() {
 				<SessionSidebar
 					open={sidebarOpen}
 					state={sidebarState}
+					connection={connection}
 					onOpen={(id) => void openSession(id)}
 					onRefresh={() => void refreshSessions()}
 					onNew={newSession}
@@ -483,6 +488,7 @@ export function AppShell() {
 					open={mobileSidebar}
 					onOpenChange={setMobileSidebar}
 					state={sidebarState}
+					connection={connection}
 					onOpen={(id) => void openSession(id)}
 					onRefresh={() => void refreshSessions()}
 					onNew={newSession}
@@ -509,7 +515,10 @@ export function AppShell() {
 						}
 					/>
 					{connection === "offline" && (
-						<div className="flex items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-900 dark:text-amber-300">
+						<div
+							data-tone="red"
+							className="bot-surface flex items-center gap-2 border-b px-4 py-1.5 text-xs"
+						>
 							<WifiOffIcon className="size-3.5" />
 							连接断开，正在自动重连；界面保留最后一帧状态。
 						</div>
@@ -522,6 +531,7 @@ export function AppShell() {
 						messages={state.messages}
 						streamRev={state.streamRev ?? 0}
 						streamDirtyFrom={state.streamDirtyFrom ?? 0}
+						submitSeq={submitSeq}
 						toolExecutions={state.toolExecutions}
 						streaming={state.streaming}
 						cwd={currentCwd}
@@ -538,13 +548,19 @@ export function AppShell() {
 						connected={connected}
 					/>
 					{opening && (
-						<div className="text-muted-foreground flex items-center gap-2 px-4 py-1 text-xs">
+						<div
+							data-tone="orange"
+							className="bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
+						>
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在启动或连接会话…
 						</div>
 					)}
 					{connection === "connecting" && !state.messages.length && (
-						<div className="text-muted-foreground flex items-center gap-2 px-4 py-1 text-xs">
+						<div
+							data-tone="orange"
+							className="bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
+						>
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在连接 Herdchestra…
 						</div>
@@ -561,6 +577,8 @@ export function AppShell() {
 						working={selectWorkingText(state)}
 						disabled={disabled}
 						connected={connected}
+						hasPendingInteraction={state.openInteractions.length > 0}
+						hasError={Object.keys(state.interactionErrors).length > 0}
 						capabilities={capabilities}
 						queue={state.queue}
 						completion={state.completion}

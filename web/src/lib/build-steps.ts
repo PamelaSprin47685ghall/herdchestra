@@ -482,10 +482,46 @@ function groupTurnMessages(
   let sealedGroupCount = sealed.length;
   const tail: TurnGroup[] = [];
   let run: UiMessage[] = [];
+  const attachToolResult = (
+    step: StepEntry,
+    resultMessage: UiMessage | undefined,
+  ): StepEntry => {
+    if (step.kind !== "tool" || !resultMessage) return step;
+    const isError = Boolean(step.tool.isError || resultMessage.isError);
+    const resultPayload =
+      step.tool.result !== undefined
+        ? step.tool.result
+        : resultMessage.blocks?.length || resultMessage.details !== undefined
+          ? {
+              content: resultMessage.blocks ?? [],
+              ...(resultMessage.details !== undefined ? { details: resultMessage.details } : {}),
+            }
+          : resultMessage.text;
+    return {
+      ...step,
+      tool: {
+        ...step.tool,
+        result: resultPayload,
+        details: step.tool.details ?? resultMessage.details,
+        isError,
+        status: isError ? "failed" : "completed",
+      },
+    };
+  };
   const flush = (allowBody = true) => {
     if (!run.length) return;
     const segments: StepSegment[] = [];
     const pairedToolIds = new Set<string>();
+    const resultByToolId = new Map<string, UiMessage>();
+    for (const message of run) {
+      if (
+        message.role === "toolResult" &&
+        typeof message.toolCallId === "string" &&
+        message.toolCallId !== ""
+      ) {
+        resultByToolId.set(message.toolCallId, message);
+      }
+    }
     let totalSteps = 0;
     let hasStreamingStep = false;
     let runningTools = 0;
@@ -507,17 +543,23 @@ function groupTurnMessages(
             runningTools: 0,
           }
         : buildSteps(message);
-      for (const step of built.steps) {
-        if (step.kind !== "tool") continue;
+      const resolvedSteps = built.steps.map((step) => {
+        if (step.kind !== "tool") return step;
         pairedToolIds.add(step.tool.id);
         if (step.tool.toolCallId) pairedToolIds.add(step.tool.toolCallId);
-      }
-      if (built.steps.length) {
-        segments.push({ id: message.id, steps: built.steps });
-        totalSteps += built.steps.length;
+        const resultMessage =
+          resultByToolId.get(step.tool.id) ??
+          (step.tool.toolCallId ? resultByToolId.get(step.tool.toolCallId) : undefined);
+        return attachToolResult(step, resultMessage);
+      });
+      if (resolvedSteps.length) {
+        segments.push({ id: message.id, steps: resolvedSteps });
+        totalSteps += resolvedSteps.length;
       }
       hasStreamingStep = hasStreamingStep || built.hasStreamingStep;
-      runningTools += built.runningTools;
+      runningTools += resolvedSteps.filter(
+        (step) => step.kind === "tool" && step.tool.status === "running",
+      ).length;
       stepsFinished = stepsFinished && built.stepsFinished;
       if (allowBody && index === run.length - 1 && message.role === "assistant") {
         body = built.body;
@@ -695,10 +737,12 @@ export function shouldShowStreamingFooter(group: TurnGroup): boolean {
 }
 
 /**
- * Whether the last step group should stay open. A group with running steps is
- * active. The last group stays active while the session is still streaming, or
- * while it has no final body yet, so gaps between message_end and the next
- * message/tool never collapse it by accident.
+ * Whether a processing step group is actively executing and should stay open.
+ * - Idle sessions (`!sessionStreaming`) are NEVER active (covers aborts, errors,
+ *   tool-only turns, `break`, and historical turns without trailing prose).
+ * - While streaming, any running step or tool keeps its group active.
+ * - On the last group while streaming, gaps between tool results and the next
+ *   step stay active until the final answer body begins (`!hasBody`).
  */
 export function isStepGroupActive({
   isLastGroup,
@@ -711,9 +755,27 @@ export function isStepGroupActive({
   hasBody: boolean;
   runningStepsOrTools: boolean;
 }): boolean {
+  if (!sessionStreaming) return false;
   if (runningStepsOrTools) return true;
   if (!isLastGroup) return false;
-  return sessionStreaming || !hasBody;
+  return !hasBody;
+}
+
+/** Count tool steps still running after reconciling live `toolExecutions`. */
+export function countRunningTools(
+  segments: readonly StepSegment[],
+  tools: Record<string, ToolExecution>,
+): number {
+  let count = 0;
+  for (const segment of segments) {
+    for (const step of segment.steps) {
+      if (step.kind !== "tool") continue;
+      if (mergeToolBlock(step.tool, tools[step.tool.id]).status === "running") {
+        count += 1;
+      }
+    }
+  }
+  return count;
 }
 
 export function flattenStepWindow(

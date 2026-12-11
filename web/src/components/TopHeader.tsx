@@ -57,15 +57,15 @@ export function TopHeader({
 	const linking = connection === "connecting" || connection === "reconnecting";
 	const tone =
 		connection === "connected"
-			? "bg-emerald-500"
+			? "green"
 			: linking
-				? "bg-amber-500"
-				: "bg-rose-500";
+				? "orange"
+				: "red";
 	const fill = Math.max(2, usage.percent);
 	const percentOnFill = fill > 50;
 
 	return (
-		<header className="bg-background/85 flex shrink-0 items-center gap-1.5 border-b px-3 py-2 backdrop-blur md:px-4">
+		<header className="bg-background/90 flex shrink-0 items-center gap-1.5 border-b px-3 py-2 backdrop-blur md:px-4">
 			<Button variant="ghost" size="icon" className="size-8 md:hidden" onClick={onMenu} aria-label="打开会话列表">
 				<PanelLeftIcon className="size-4" />
 			</Button>
@@ -82,7 +82,7 @@ export function TopHeader({
 			<Tooltip>
 				<TooltipTrigger asChild>
 					<span className="flex shrink-0 items-center outline-none" tabIndex={0} aria-label={CONNECTION_LABEL[connection]}>
-						<span className={`size-2 rounded-full ${tone} ${busy || linking ? "animate-pulse" : ""}`} />
+						<span data-tone={tone} className={`bot-dot size-2 rounded-full ${busy || linking ? "animate-pulse" : ""}`} />
 					</span>
 				</TooltipTrigger>
 				<TooltipContent>
@@ -110,7 +110,9 @@ export function TopHeader({
 				<button
 					type="button"
 					onClick={onToggleChanges}
-					className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+					data-tone="green"
+					data-interactive="true"
+					className="bot-surface inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
 					title="查看子代理状态与改动"
 				>
 					<GitForkIcon className="size-3 animate-pulse" />
@@ -123,7 +125,7 @@ export function TopHeader({
 						<span className="text-muted-foreground shrink-0 text-[10px]">上下文</span>
 						<div className="bg-muted relative h-4 w-20 overflow-hidden rounded-full xl:w-24">
 							<div
-								className={`h-full rounded-full transition-all ${usage.percent > 85 ? "bg-destructive" : usage.percent > 65 ? "bg-amber-500" : "bg-primary"}`}
+								className={`h-full rounded-full transition-all ${usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
 								style={{ width: `${fill}%` }}
 							/>
 							<span

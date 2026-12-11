@@ -567,7 +567,8 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
       }
     }
   } else if (deltaKind === "message_end") {
-    const index = messageId ? positionOf(messageId) : -1;
+    let index = messageId ? positionOf(messageId) : -1;
+    if (index < 0) index = lastIndexWhere((message) => Boolean(message.streaming));
     if (index >= 0) {
       const message = messages.at(index);
       const incoming = normalizeMessage(frame.message, messages.length);
@@ -599,8 +600,38 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
         }
       }
     }
-    // The turn is over: nothing streams.
+    // The turn is over: nothing streams and no tool remains running.
     for (const index of [...streaming]) setStreaming(index, false);
+    for (const [id, entry] of Object.entries(tools)) {
+      if (entry?.status === "running") {
+        tools[id] = {
+          ...entry,
+          status: entry.isError ? "failed" : "completed",
+        };
+      }
+    }
+    for (let blockIndex = 0; blockIndex < messages.length; blockIndex += 1) {
+      const message = messages.at(blockIndex);
+      if (!message?.blocks?.length) continue;
+      let changed = false;
+      const blocks = message.blocks.map((block) => {
+        if (
+          (block.type === "toolCall" || block.type === "tool") &&
+          block.status === "running"
+        ) {
+          changed = true;
+          return {
+            ...block,
+            status:
+              block.type === "toolCall" && block.isError
+                ? ("failed" as const)
+                : ("completed" as const),
+          };
+        }
+        return block;
+      });
+      if (changed) write(blockIndex, { ...message, blocks });
+    }
   }
 
   // Agent lifetime is bounded by agent_start/agent_end, not by a single

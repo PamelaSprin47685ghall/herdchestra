@@ -29,6 +29,7 @@ import { FileTypeIcon } from "@herd/deer-flow-ui/workspace/file-type-icon";
 import { DiffView } from "./tool/DiffView";
 import { TerminalView } from "./tool/TerminalView";
 import { externalLinkAttributes } from "../lib/safe-links";
+import { resolveToolTone } from "../lib/botanical-tone";
 import type { ToolExecution } from "../protocol/types";
 import { basename, describeTool, type ToolView } from "../protocol/tool-view";
 
@@ -395,6 +396,11 @@ export const ToolStepCard = memo(
 		const isArtifactTool =
 			(view.kind === "read" || view.kind === "write" || view.kind === "edit") &&
 			Boolean(view.path);
+		const botTone = resolveToolTone({
+			status: view.status,
+			isError: view.isError,
+			kind: view.kind,
+		});
 
 		return (
 			<Collapsible
@@ -402,13 +408,19 @@ export const ToolStepCard = memo(
 				onOpenChange={setOpen}
 				className="tool-card"
 				data-kind={view.kind}
+				data-bot-tone={botTone}
 				data-state={view.isError ? "error" : view.status === "running" ? "running" : "ok"}
 			>
 				{view.status === "running" && (
 					<div className="h-0.5 w-full overflow-hidden">
 						<div
 							className="h-full w-1/2 animate-[loading-bar_1.4s_ease-in-out_infinite]"
-							style={{ background: "var(--tool-accent)" }}
+							style={{
+								background:
+									botTone === "orange"
+										? "var(--bot-orange-dot)"
+										: "var(--bot-green-dot)",
+							}}
 						/>
 					</div>
 				)}

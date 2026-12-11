@@ -58,11 +58,14 @@ export type UiMessage = {
 	text?: string;
 	streaming?: boolean;
 	attribution?: string | null;
+	synthetic?: boolean;
+	steering?: boolean;
 	herdSkill?: boolean;
 	timestamp?: number;
 	toolCallId?: string;
 	toolName?: string;
 	isError?: boolean;
+	details?: unknown;
 	command?: string;
 	output?: string;
 	exitCode?: number;

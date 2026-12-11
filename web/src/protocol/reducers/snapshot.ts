@@ -3,6 +3,7 @@ import type {
 	OverlaySummary,
 	ServerFrame,
 	SurfaceDocument,
+	UiMessage,
 	WebState,
 } from "../types";
 import {
@@ -65,10 +66,44 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	const snap = pickSnapshot(frame);
 	const meta = metaFromSnapshot(snap, state.meta);
 	const session = normalizeSession(snap.session);
-	const tail = normalizeMessages(snap.messages).map((message, index, all) => ({
-		...message,
-		streaming: Boolean(message.streaming) && index === all.length - 1,
-	}));
+	const isBusy =
+		typeof meta.busy === "boolean"
+			? meta.busy
+			: typeof snap.streaming === "boolean"
+				? Boolean(snap.streaming)
+				: state.streaming;
+	const settleIdleMessage = (message: UiMessage): UiMessage => {
+		if (
+			!message.streaming &&
+			!message.blocks?.some(
+				(b) => (b.type === "toolCall" || b.type === "tool") && b.status === "running",
+			)
+		) {
+			return message;
+		}
+		return {
+			...message,
+			streaming: false,
+			blocks: message.blocks?.map((block) =>
+				(block.type === "toolCall" || block.type === "tool") && block.status === "running"
+					? {
+							...block,
+							status:
+								block.type === "toolCall" && block.isError
+									? ("failed" as const)
+									: ("completed" as const),
+						}
+					: block,
+			),
+		};
+	};
+	const tail = normalizeMessages(snap.messages).map((message, index, all) => {
+		const normalized = {
+			...message,
+			streaming: isBusy && Boolean(message.streaming) && index === all.length - 1,
+		};
+		return isBusy ? normalized : settleIdleMessage(normalized);
+	});
 	const previous = state.liveSession.messages;
 	const previousHistory = (state.liveSession as LiveSessionWithHistory).history;
 	const sameSession = Boolean(session?.id && session.id === state.liveSession.session?.id);
@@ -93,13 +128,17 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	let messages = MessageLog.from(tail);
 	if (sameSession && previous.length > 0) {
 		if (anchor >= 0) {
+			const kept = previous
+				.slice(0, anchor)
+				.filter((message) => !tailIds.has(message.id));
 			messages = MessageLog.from([
-				...previous.slice(0, anchor).filter((message) => !tailIds.has(message.id)),
+				...(isBusy ? kept : kept.map(settleIdleMessage)),
 				...tail,
 			]);
 		} else if (hasMore) {
+			const kept = previous.filter((message) => !tailIds.has(message.id));
 			messages = MessageLog.from([
-				...previous.filter((message) => !tailIds.has(message.id)),
+				...(isBusy ? kept : kept.map(settleIdleMessage)),
 				...tail,
 			]);
 		}
@@ -116,7 +155,17 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 		? normalizeNotifications(snap.notifications ?? snap.toasts)
 		: state.notifications;
 	const widgets = normalizeWidgets(snap.widgets);
-	const tools = normalizeToolMap(snap.toolExecutions);
+	const rawTools = normalizeToolMap(snap.toolExecutions) ?? (sameSession ? state.toolExecutions : {});
+	const tools = isBusy
+		? rawTools
+		: Object.fromEntries(
+				Object.entries(rawTools).map(([id, entry]) => [
+					id,
+					entry.status === "running"
+						? { ...entry, status: entry.isError ? ("failed" as const) : ("completed" as const) }
+						: entry,
+				]),
+			);
 	const usage = snap.usage !== undefined ? normalizeUsage(snap.usage) : state.usage;
 	const nextMeta: MetaState = {
 		...meta,
@@ -128,12 +177,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 					? snap.thinkingLevel
 					: state.thinkingLevel,
 		modes: normalizeModes(meta.modes ?? snap.modes ?? state.modes),
-		busy:
-			typeof meta.busy === "boolean"
-				? meta.busy
-				: typeof snap.streaming === "boolean"
-					? Boolean(snap.streaming)
-					: state.streaming,
+		busy: isBusy,
 	};
 	return liveCommit(state, { messages, session, history }, {
 		todos: todos.tasks,
@@ -164,7 +208,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 				: sameSession
 					? state.subagents
 					: [],
-		toolExecutions: tools ?? (sameSession ? state.toolExecutions : {}),
+		toolExecutions: tools,
 		widgets: widgets ?? (sameSession ? state.widgets : {}),
 		telemetry:
 			snap.telemetry !== undefined
@@ -179,7 +223,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 				: typeof (isRecord(snap.fence) ? snap.fence.status : undefined) === "string"
 					? String((snap.fence as Record<string, unknown>).status)
 					: state.fenceStatus,
-		streaming: Boolean(nextMeta.busy) || messages.some((message) => Boolean(message.streaming)),
+		streaming: isBusy,
 		...surfacePatch(surface, derivedOverlays),
 	});
 }

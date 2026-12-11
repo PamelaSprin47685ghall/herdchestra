@@ -1,22 +1,31 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TouchEvent, WheelEvent } from "react";
 import { FileDiffIcon, FileIcon, SparklesIcon } from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
 import { Message, MessageContent } from "@herd/deer-flow-ui/ai-elements/message";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
 import { StreamingIndicator } from "@herd/deer-flow-ui/workspace/streaming-indicator";
 import { IncremarkMessage } from "./IncremarkMessage";
-import { WindowedScroll } from "./WindowedScroll";
 import type { UiMessage, WebState } from "../protocol/types";
 import { renderIndexes } from "../protocol/store";
 import {
 	buildTurnGroupsResumable,
 	canReuseGroups,
+	countRunningTools,
 	isStepGroupActive,
 	resolveHistoryCursor,
 	type TurnGroup,
 	type TurnGroupCache,
 } from "../lib/build-steps";
+import {
+	buildTurnPages,
+	computePageLayout,
+	resolveActivePageIndex,
+	selectPageTarget,
+	type ExtraTurnGroup,
+} from "../lib/turn-pages";
 import { ProcessingSteps } from "./conversation/steps";
+import { TurnPager } from "./conversation/TurnPager";
 import {
 	BoundarySummary,
 	NeutralMessage,
@@ -25,7 +34,30 @@ import {
 	UserBlocks,
 } from "./conversation/content-blocks";
 
-const groupKey = (group: TurnGroup) => group.id;
+function isEditableTarget(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	const tag = target.tagName;
+	return (
+		tag === "INPUT" ||
+		tag === "TEXTAREA" ||
+		tag === "SELECT" ||
+		target.isContentEditable
+	);
+}
+
+function insideHorizontalScroller(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	let node: HTMLElement | null = target;
+	while (node) {
+		if (node.dataset.slot === "turn-page-stage") return false;
+		if (node.scrollWidth > node.clientWidth + 2) {
+			const style = window.getComputedStyle(node);
+			if (style.overflowX === "auto" || style.overflowX === "scroll") return true;
+		}
+		node = node.parentElement;
+	}
+	return false;
+}
 
 function ConversationViewInner({
 	messages,
@@ -33,6 +65,7 @@ function ConversationViewInner({
 	streaming,
 	streamRev = 0,
 	streamDirtyFrom = 0,
+	submitSeq = 0,
 	cwd,
 	onLoadHistory,
 	onInspectArtifact,
@@ -46,6 +79,7 @@ function ConversationViewInner({
 	streaming: boolean;
 	streamRev?: number;
 	streamDirtyFrom?: number;
+	submitSeq?: number;
 	cwd?: string | null;
 	onLoadHistory?: (before: string) => Promise<boolean>;
 	onInspectArtifact?: (path: string) => void;
@@ -54,13 +88,15 @@ function ConversationViewInner({
 	hasMoreHistory?: boolean;
 	historyOldestId?: string | null;
 }) {
-	const [earlierNotice, setEarlierNotice] = useState<string | null>(null);
+	const [pinnedPageId, setPinnedPageId] = useState<string | null>(null);
+	const [loadingEarlier, setLoadingEarlier] = useState(false);
+	const [stepsOpenByPage, setStepsOpenByPage] = useState<Record<string, boolean>>({});
+	const wheelCooldownRef = useRef(0);
+	const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
 	useEffect(() => {
-		if (!earlierNotice) return;
-		const timer = window.setTimeout(() => setEarlierNotice(null), 4000);
-		return () => clearTimeout(timer);
-	}, [earlierNotice]);
+		if (submitSeq > 0) setPinnedPageId(null);
+	}, [submitSeq]);
 
 	const { attachedToolIds } = renderIndexes(messages);
 	const groupCache = useRef<{
@@ -81,8 +117,125 @@ function ConversationViewInner({
 	const groupsRef = useRef(groups);
 	if (groups.length > 0) groupsRef.current = groups;
 	const displayGroups = groups.length > 0 ? groups : groupsRef.current;
+	const pages = useMemo(() => buildTurnPages(displayGroups), [displayGroups]);
 	const lastGroupId = displayGroups[displayGroups.length - 1]?.id;
+	const activeIndex = resolveActivePageIndex(pages, pinnedPageId);
+	const activePage = activeIndex >= 0 ? pages[activeIndex] : null;
 	const isEmpty = messages.length === 0;
+
+	const runningPageIds = useMemo(() => {
+		const active = new Set<string>();
+		if (!streaming) return active;
+		const lastPageId = pages[pages.length - 1]?.id;
+		for (const page of pages) {
+			const proc = page.processing;
+			if (!proc) {
+				if (page.id === lastPageId) active.add(page.id);
+				continue;
+			}
+			const liveTools = countRunningTools(proc.segments, toolExecutions);
+			const liveStreamingStep = proc.hasStreamingStep;
+			const turnActive = isStepGroupActive({
+				isLastGroup: proc.id === lastGroupId,
+				sessionStreaming: streaming,
+				hasBody: Boolean(proc.body.trim()),
+				runningStepsOrTools: liveStreamingStep || liveTools > 0,
+			});
+			if (turnActive || (proc.streaming && proc.totalSteps === 0 && proc.body === "")) {
+				active.add(page.id);
+			}
+		}
+		return active;
+	}, [pages, streaming, toolExecutions, lastGroupId]);
+
+	const selectIndex = useCallback(
+		(targetIndex: number) => {
+			setPinnedPageId(selectPageTarget(pages, targetIndex));
+		},
+		[pages],
+	);
+
+	const handleLoadEarlier = useCallback(async () => {
+		if (!onLoadHistory || loadingEarlier) return;
+		const before = resolveHistoryCursor(historyOldestId, messages);
+		if (!before) return;
+		const currentId = activePage?.id ?? null;
+		setLoadingEarlier(true);
+		try {
+			const loaded = await onLoadHistory(before);
+			if (loaded && currentId && pinnedPageId === null) {
+				setPinnedPageId(currentId);
+			}
+		} finally {
+			setLoadingEarlier(false);
+		}
+	}, [onLoadHistory, loadingEarlier, historyOldestId, messages, activePage?.id, pinnedPageId]);
+
+	useEffect(() => {
+		if (pages.length <= 1) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (isEditableTarget(event.target)) return;
+			if (event.metaKey || event.ctrlKey) return;
+			if (event.key === "ArrowLeft" && activeIndex > 0) {
+				event.preventDefault();
+				selectIndex(activeIndex - 1);
+			} else if (event.key === "ArrowRight" && activeIndex < pages.length - 1) {
+				event.preventDefault();
+				selectIndex(activeIndex + 1);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [pages.length, activeIndex, selectIndex]);
+
+	const handleStageWheel = useCallback(
+		(event: WheelEvent<HTMLDivElement>) => {
+			if (pages.length <= 1) return;
+			const absX = Math.abs(event.deltaX);
+			const absY = Math.abs(event.deltaY);
+			const horizontal = absX > 28 && absX > absY * 1.3;
+			const shiftWheel = event.shiftKey && absY > 28;
+			if (!horizontal && !shiftWheel) return;
+			if (insideHorizontalScroller(event.target)) return;
+			const now = Date.now();
+			if (now - wheelCooldownRef.current < 260) return;
+			const delta = horizontal ? event.deltaX : event.deltaY;
+			if (delta > 0 && activeIndex < pages.length - 1) {
+				wheelCooldownRef.current = now;
+				event.preventDefault();
+				selectIndex(activeIndex + 1);
+			} else if (delta < 0 && activeIndex > 0) {
+				wheelCooldownRef.current = now;
+				event.preventDefault();
+				selectIndex(activeIndex - 1);
+			}
+		},
+		[pages.length, activeIndex, selectIndex],
+	);
+
+	const handleTouchStart = useCallback((event: TouchEvent<HTMLDivElement>) => {
+		const touch = event.touches[0];
+		if (!touch) return;
+		touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+	}, []);
+
+	const handleTouchEnd = useCallback(
+		(event: TouchEvent<HTMLDivElement>) => {
+			const start = touchStartRef.current;
+			touchStartRef.current = null;
+			const touch = event.changedTouches[0];
+			if (!start || !touch || pages.length <= 1) return;
+			const dx = touch.clientX - start.x;
+			const dy = touch.clientY - start.y;
+			if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+			if (dx < 0 && activeIndex < pages.length - 1) {
+				selectIndex(activeIndex + 1);
+			} else if (dx > 0 && activeIndex > 0) {
+				selectIndex(activeIndex - 1);
+			}
+		},
+		[pages.length, activeIndex, selectIndex],
+	);
 
 	const renderOther = useCallback(
 		(message: UiMessage) => {
@@ -114,144 +267,210 @@ function ConversationViewInner({
 		[toolExecutions, attachedToolIds],
 	);
 
-	const renderGroup = useCallback(
-		(group: TurnGroup) => {
-			if (group.kind === "user") {
-				return (
-					<Message from="user" className="ml-auto w-fit max-w-[82%] gap-1">
-						<MessageContent className="rounded-2xl rounded-br-sm border border-brand/20 bg-brand-soft/85 px-4 py-2.5 text-ink shadow-xs">
-							<UserBlocks message={group.message} />
-						</MessageContent>
-					</Message>
-				);
-			}
-			if (group.kind === "processing") {
-				const waiting = group.streaming && group.totalSteps === 0 && group.body === "";
-				return (
-					<div className="flex w-full flex-col gap-3">
-						{group.totalSteps > 0 && (
-							<ProcessingSteps
-								segments={group.segments}
-								totalSteps={group.totalSteps}
-								hasStreamingStep={group.hasStreamingStep}
-								runningTools={group.runningTools}
-								bodyFinished={group.bodyFinished}
-								turnStreaming={isStepGroupActive({
-									isLastGroup: group.id === lastGroupId,
-									sessionStreaming: streaming,
-									hasBody: Boolean(group.body.trim()),
-									runningStepsOrTools: group.hasStreamingStep || group.runningTools > 0,
-								})}
-								tools={toolExecutions}
-								onInspectArtifact={onInspectArtifact}
-								onInspectSubagent={onInspectSubagent}
-							/>
-						)}
-						{waiting ? (
-							<div className="text-muted-foreground flex items-center gap-2.5 text-sm">
-								<SparklesIcon className="text-brand size-4 animate-pulse" />
-								<span className="herd-shimmer">正在思考与规划…</span>
-								<StreamingIndicator size="sm" />
-							</div>
-						) : null}
-						{group.body ? (
-							<Message from="assistant" className="group/msg mr-auto w-fit max-w-[94%] gap-1">
-								<MessageContent className="bg-card text-card-foreground border-border w-full rounded-2xl rounded-bl-sm border px-5 py-3.5 shadow-xs">
-									<IncremarkMessage streaming={!group.bodyFinished}>
-										{group.body}
-									</IncremarkMessage>
-								</MessageContent>
-								{group.bodyFinished && (
-									<div className="mt-0.5 flex items-center gap-1 px-1 opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
-										<CopyButton clipboardData={group.body} className="text-muted-foreground size-7" />
-									</div>
-								)}
-							</Message>
-						) : null}
-					</div>
-				);
-			}
-			if (group.kind === "terminal") {
-				return <TerminalRun message={group.message} />;
-			}
-			if (group.kind === "boundary") {
-				return <BoundarySummary message={group.message} />;
-			}
-			return renderOther(group.message);
+	const renderExtra = useCallback(
+		(group: ExtraTurnGroup) => {
+			if (group.kind === "terminal") return <TerminalRun key={group.id} message={group.message} />;
+			if (group.kind === "boundary") return <BoundarySummary key={group.id} message={group.message} />;
+			return <div key={group.id}>{renderOther(group.message)}</div>;
 		},
-		[lastGroupId, streaming, toolExecutions, renderOther, onInspectArtifact, onInspectSubagent],
+		[renderOther],
 	);
 
-	return (
-		<WindowedScroll
-			items={displayGroups}
-			stablePrefix={groups === displayGroups ? groupCache.current?.cache.sealed : undefined}
-			getKey={groupKey}
-			renderItem={renderGroup}
-			className="min-h-0 flex-1"
-			contentClassName={
-				isEmpty
-					? "mx-auto w-full max-w-[var(--chat-max-w)] px-4"
-					: "mx-auto w-full max-w-[var(--chat-max-w)] space-y-5 px-4 pb-12 pt-3"
-			}
-			running={streaming}
-			runningTail={100000}
-			page={100000}
-			autoFollow
-			canLoadEarlier={Boolean(hasMoreHistory)}
-			empty={
-				isEmpty ? (
-					<ConversationEmptyState
-						icon={
-							<span
-								aria-hidden
-								className="bg-card flex size-14 items-center justify-center rounded-2xl border text-3xl shadow-xs"
+	const handleStepsOpenChange = useCallback(
+		(open: boolean) => {
+			if (!activePage) return;
+			setStepsOpenByPage((previous) =>
+				previous[activePage.id] === open ? previous : { ...previous, [activePage.id]: open },
+			);
+		},
+		[activePage],
+	);
+
+	if (isEmpty) {
+		return (
+			<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4">
+				<ConversationEmptyState
+					icon={
+						<span
+							aria-hidden
+							className="bg-card flex size-14 items-center justify-center rounded-2xl border text-3xl shadow-xs"
+						>
+							🐘
+						</span>
+					}
+					title={streaming ? "Herdchestra 正在准备回复" : "Herdchestra 工作台已就绪"}
+					description={
+						cwd ? `当前项目：${cwd}` : "Enter 发送，Shift+Enter 换行，支持粘贴截图。"
+					}
+				>
+					<div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
+						{onOpenWorkbench && (
+							<button
+								type="button"
+								onClick={onOpenWorkbench}
+								className="bg-card hover:bg-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 transition-colors"
 							>
-								🐘
-							</span>
-						}
-						title={streaming ? "Herdchestra 正在准备回复" : "Herdchestra 工作台已就绪"}
-						description={
-							cwd
-								? `当前项目：${cwd}`
-								: "Enter 发送，Shift+Enter 换行，支持粘贴截图。"
-						}
-					>
-						<div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
-							{onOpenWorkbench && (
-								<button
-									type="button"
-									onClick={onOpenWorkbench}
-									className="bg-card hover:bg-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 transition-colors"
-								>
-									<FileDiffIcon className="text-brand size-3.5" />
-									<span>查看改动</span>
-								</button>
+								<FileDiffIcon className="text-brand size-3.5" />
+								<span>查看改动</span>
+							</button>
+						)}
+					</div>
+				</ConversationEmptyState>
+			</div>
+		);
+	}
+
+	if (!activePage) {
+		return (
+			<div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center gap-2 px-4 text-sm">
+				<SparklesIcon className="size-4 animate-pulse" />
+				{streaming ? "正在生成…" : "正在准备会话…"}
+			</div>
+		);
+	}
+
+	const isLastPage = activeIndex === pages.length - 1;
+	const proc = activePage.processing;
+	const liveRunningTools =
+		proc && streaming ? countRunningTools(proc.segments, toolExecutions) : 0;
+	const liveHasStreamingStep = Boolean(proc && streaming && proc.hasStreamingStep);
+	const turnStreaming = proc
+		? isStepGroupActive({
+				isLastGroup: proc.id === lastGroupId,
+				sessionStreaming: streaming,
+				hasBody: Boolean(proc.body.trim()),
+				runningStepsOrTools: liveHasStreamingStep || liveRunningTools > 0,
+			})
+		: false;
+	const hasSteps = Boolean(proc && proc.totalSteps > 0);
+	const stepRunning = turnStreaming || liveHasStreamingStep || liveRunningTools > 0;
+	const stepsOpen = stepsOpenByPage[activePage.id] ?? stepRunning;
+	const hasBody = Boolean(proc?.body);
+	const hasOutputPane = hasBody || activePage.extras.length > 0;
+	const waiting =
+		streaming &&
+		isLastPage &&
+		!hasSteps &&
+		!hasBody &&
+		(proc === null || proc.streaming);
+	const layout = computePageLayout({
+		hasSteps,
+		stepsOpen,
+		hasBody: hasOutputPane,
+	});
+
+	return (
+		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+			<TurnPager
+				pages={pages}
+				activeIndex={activeIndex}
+				runningPageIds={runningPageIds}
+				hasMoreHistory={hasMoreHistory}
+				loadingEarlier={loadingEarlier}
+				onSelectIndex={selectIndex}
+				onLoadEarlier={onLoadHistory ? () => void handleLoadEarlier() : undefined}
+			/>
+
+			<div
+				data-slot="turn-page-stage"
+				data-page-id={activePage.id}
+				data-page-number={activePage.number}
+				data-page-steer={activePage.isSteer ? "true" : "false"}
+				data-pane-count={layout.panes}
+				data-layout-mode={layout.mode}
+				onWheel={handleStageWheel}
+				onTouchStart={handleTouchStart}
+				onTouchEnd={handleTouchEnd}
+				className="min-h-0 flex-1 overflow-hidden"
+			>
+				<div
+					key={activePage.id}
+					className="mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col gap-3 overflow-hidden px-4 pb-4 pt-3"
+				>
+					{activePage.user && (
+						<div
+							data-slot="turn-page-user"
+							className={
+								layout.mode === "1-pane"
+									? "min-h-0 flex-1 overflow-y-auto overscroll-contain"
+									: "max-h-[26%] shrink-0 overflow-y-auto overscroll-contain"
+							}
+						>
+							<Message from="user" className="ml-auto w-fit max-w-[82%] gap-1">
+								{activePage.isSteer && (
+									<div className="mb-0.5 flex justify-end">
+										<span className="bg-brand/12 text-brand rounded-full px-2 py-0.5 text-[10px] font-medium">
+											插话
+										</span>
+									</div>
+								)}
+								<MessageContent className="rounded-2xl rounded-br-sm border border-brand/20 bg-brand-soft/85 px-4 py-2.5 text-ink shadow-xs">
+									<UserBlocks message={activePage.user.message} />
+								</MessageContent>
+							</Message>
+							{waiting && (
+								<div className="text-muted-foreground mt-3 flex items-center gap-2.5 text-sm">
+									<SparklesIcon className="text-brand size-4 animate-pulse" />
+									<span className="herd-shimmer">正在思考与规划…</span>
+									<StreamingIndicator size="sm" />
+								</div>
 							)}
 						</div>
-					</ConversationEmptyState>
-				) : displayGroups.length === 0 ? (
-					<div className="text-muted-foreground flex items-center gap-2 px-1 py-6 text-sm">
-						<SparklesIcon className="size-4 animate-pulse" />
-						{streaming ? "正在生成…" : "正在准备会话…"}
-					</div>
-				) : undefined
-			}
-			footer={
-				earlierNotice ? (
-					<div className="text-muted-foreground border-t px-4 py-1.5 text-center text-xs">
-						{earlierNotice}
-					</div>
-				) : null
-			}
-			onNeedEarlier={async () => {
-				const before = resolveHistoryCursor(historyOldestId, messages);
-				if (!before || !onLoadHistory) return false;
-				const loaded = await onLoadHistory(before);
-				if (loaded) setEarlierNotice("已加载更早消息，继续上滚查看");
-				return loaded;
-			}}
-		/>
+					)}
+
+					{!activePage.user && waiting && (
+						<div className="text-muted-foreground flex shrink-0 items-center gap-2.5 text-sm">
+							<SparklesIcon className="text-brand size-4 animate-pulse" />
+							<span className="herd-shimmer">正在思考与规划…</span>
+							<StreamingIndicator size="sm" />
+						</div>
+					)}
+
+					{proc && hasSteps && (
+						<ProcessingSteps
+							key={activePage.id}
+							segments={proc.segments}
+							totalSteps={proc.totalSteps}
+							hasStreamingStep={liveHasStreamingStep}
+							runningTools={liveRunningTools}
+							turnStreaming={turnStreaming}
+							tools={toolExecutions}
+							openClassName={layout.mode === "3-pane-expanded" ? "flex-[3]" : "flex-1"}
+							onOpenChange={handleStepsOpenChange}
+							onInspectArtifact={onInspectArtifact}
+							onInspectSubagent={onInspectSubagent}
+						/>
+					)}
+
+					{hasOutputPane && (
+						<div
+							data-slot="turn-page-body"
+							className={
+								layout.mode === "3-pane-expanded"
+									? "min-h-0 flex-[2] space-y-3 overflow-y-auto overscroll-contain pr-1"
+									: "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1"
+							}
+						>
+							{proc && hasBody && (
+								<Message from="assistant" className="group/msg mr-auto w-fit max-w-[94%] gap-1">
+									<MessageContent className="bg-card text-card-foreground border-border w-full rounded-2xl rounded-bl-sm border px-5 py-3.5 shadow-xs">
+										<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
+											{proc.body}
+										</IncremarkMessage>
+									</MessageContent>
+									{(!streaming || proc.bodyFinished) && (
+										<div className="mt-0.5 flex items-center gap-1 px-1 opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
+											<CopyButton clipboardData={proc.body} className="text-muted-foreground size-7" />
+										</div>
+									)}
+								</Message>
+							)}
+							{activePage.extras.map(renderExtra)}
+						</div>
+					)}
+				</div>
+			</div>
+		</div>
 	);
 }
 
@@ -261,6 +480,7 @@ export const ConversationView = memo(
 		previous.messages === next.messages &&
 		previous.streamRev === next.streamRev &&
 		previous.streamDirtyFrom === next.streamDirtyFrom &&
+		previous.submitSeq === next.submitSeq &&
 		previous.toolExecutions === next.toolExecutions &&
 		previous.streaming === next.streaming &&
 		previous.cwd === next.cwd &&

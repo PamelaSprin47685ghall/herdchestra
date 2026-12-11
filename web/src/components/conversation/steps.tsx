@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import {
-	ChainOfThought,
-	ChainOfThoughtContent,
-	ChainOfThoughtHeader,
-} from "@herd/deer-flow-ui/ai-elements/chain-of-thought";
-import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
@@ -18,6 +13,7 @@ import { mergeToolBlock, stripAnsi } from "../../protocol/tool-view";
 import type { ToolExecution } from "../../protocol/types";
 import type { StepEntry, StepSegment } from "../../lib/build-steps";
 import { summarizeSteps } from "../../lib/step-summary";
+import { resolveStepsTone } from "../../lib/botanical-tone";
 
 function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolean }) {
 	const [open, setOpen] = useState(streaming);
@@ -69,9 +65,10 @@ export function ProcessingSteps({
 	totalSteps,
 	hasStreamingStep,
 	runningTools,
-	bodyFinished,
 	turnStreaming = false,
 	tools,
+	openClassName = "flex-1",
+	onOpenChange,
 	onInspectArtifact,
 	onInspectSubagent,
 }: {
@@ -79,13 +76,14 @@ export function ProcessingSteps({
 	totalSteps: number;
 	hasStreamingStep: boolean;
 	runningTools: number;
-	bodyFinished: boolean;
 	turnStreaming?: boolean;
 	tools: Record<string, ToolExecution>;
+	openClassName?: string;
+	onOpenChange?: (open: boolean) => void;
 	onInspectArtifact?: (path: string) => void;
 	onInspectSubagent?: (scopeId: string) => void;
 }) {
-	const running = turnStreaming || hasStreamingStep || runningTools > 0 || !bodyFinished;
+	const running = turnStreaming || hasStreamingStep || runningTools > 0;
 	const [open, setOpenState] = useState(running);
 	const [everOpened, setEverOpened] = useState(open);
 	const userOpen = useRef<boolean | null>(null);
@@ -103,7 +101,8 @@ export function ProcessingSteps({
 
 	useEffect(() => {
 		if (open) setEverOpened(true);
-	}, [open]);
+		onOpenChange?.(open);
+	}, [open, onOpenChange]);
 
 	const setOpen = useCallback((next: boolean) => {
 		userOpen.current = next;
@@ -120,6 +119,22 @@ export function ProcessingSteps({
 	});
 
 	const summary = useMemo(() => summarizeSteps(segments), [segments]);
+	const stepsTone = useMemo(() => {
+		let hasError = false;
+		let hasWaiting = false;
+		for (const segment of segments) {
+			for (const step of segment.steps) {
+				if (step.kind !== "tool") continue;
+				const merged = mergeToolBlock(step.tool, tools[step.tool.id]);
+				if (merged.isError || merged.status === "failed" || merged.status === "error") {
+					hasError = true;
+				} else if (merged.name === "ask" && merged.status === "running") {
+					hasWaiting = true;
+				}
+			}
+		}
+		return resolveStepsTone({ running, hasError, hasWaiting });
+	}, [segments, tools, running]);
 
 	if (!totalSteps) return null;
 	const window = windowed.range;
@@ -150,32 +165,57 @@ export function ProcessingSteps({
 			})();
 
 	return (
-		<ChainOfThought open={open} onOpenChange={setOpen} className="w-full">
-			<ChainOfThoughtHeader>
-				<span className="inline-flex items-center gap-2">
-					{running ? (
-						<>
-							<span className="herd-shimmer">
-								正在执行 {summary.label || `${totalSteps} 个步骤`}…
+		<Collapsible
+			open={open}
+			onOpenChange={setOpen}
+			data-steps-tone={stepsTone}
+			className={
+				open
+					? `border-border/75 bg-card/65 flex min-h-0 w-full flex-col overflow-hidden rounded-xl border ${openClassName}`
+					: "border-border/75 bg-card/65 w-full shrink-0 overflow-hidden rounded-xl border"
+			}
+		>
+			<CollapsibleTrigger asChild>
+				<button
+					type="button"
+					data-tone={stepsTone}
+					data-interactive="true"
+					className="bot-surface flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-sm"
+				>
+					<BrainIcon className="size-4 shrink-0 opacity-85" />
+					<span className="inline-flex min-w-0 flex-1 items-center gap-2">
+						{running ? (
+							<>
+								<span className="herd-shimmer truncate font-medium">
+									正在执行 {summary.label || `${totalSteps} 个步骤`}…
+								</span>
+								<StreamingIndicator size="sm" />
+							</>
+						) : (
+							<span className="truncate font-medium">
+								已执行 {summary.label || `${totalSteps} 个步骤`}
 							</span>
-							<StreamingIndicator size="sm" />
-						</>
-					) : (
-						<span>已执行 {summary.label || `${totalSteps} 个步骤`}</span>
-					)}
-				</span>
-			</ChainOfThoughtHeader>
+						)}
+					</span>
+					<ChevronDownIcon
+						className={`ml-auto size-4 shrink-0 transition-transform ${open ? "rotate-180" : "rotate-0"}`}
+					/>
+				</button>
+			</CollapsibleTrigger>
 			{everOpened && (
-				<ChainOfThoughtContent>
+				<CollapsibleContent className="border-border/60 flex min-h-0 flex-1 flex-col overflow-hidden border-t">
 					<div
 						ref={windowed.scrollRef}
+						data-slot="processing-steps-scroll"
 						className={
 							open
-								? "max-h-[60vh] space-y-2 overflow-y-auto overscroll-contain pt-2"
+								? "min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3.5 py-3"
 								: "hidden"
 						}
 						onWheelCapture={(event) => {
-							event.stopPropagation();
+							if (Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+								event.stopPropagation();
+							}
 							windowed.onWheel(event);
 						}}
 						onTouchMoveCapture={(event) => {
@@ -213,7 +253,7 @@ export function ProcessingSteps({
 									<ThinkingStepCard
 										key={step.key}
 										text={step.text}
-										streaming={step.streaming}
+										streaming={running && step.streaming}
 									/>
 								) : step.format === "pre" ? (
 									<pre
@@ -224,7 +264,7 @@ export function ProcessingSteps({
 									</pre>
 								) : (
 									<div key={step.key} className="text-sm">
-										<IncremarkMessage streaming={step.streaming}>
+										<IncremarkMessage streaming={running && step.streaming}>
 											{step.text}
 										</IncremarkMessage>
 									</div>
@@ -232,8 +272,8 @@ export function ProcessingSteps({
 							)}
 						</div>
 					</div>
-				</ChainOfThoughtContent>
+				</CollapsibleContent>
 			)}
-		</ChainOfThought>
+		</Collapsible>
 	);
 }

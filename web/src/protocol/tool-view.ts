@@ -721,6 +721,7 @@ export function mergeToolBlock(
 						}
 					: { id: "", name: "tool", status: "completed" };
 	if (!execution) return fromBlock;
+	const blockSettled = fromBlock.result !== undefined || Boolean(fromBlock.isError);
 	return {
 		...fromBlock,
 		...execution,
@@ -732,7 +733,7 @@ export function mergeToolBlock(
 		isError: Boolean(execution.isError ?? fromBlock.isError),
 		status: execution.isError
 			? "failed"
-			: execution.status === "running" && fromBlock.status !== "running"
+			: execution.status === "running" && blockSettled
 				? fromBlock.status
 				: (execution.status ?? fromBlock.status),
 	};

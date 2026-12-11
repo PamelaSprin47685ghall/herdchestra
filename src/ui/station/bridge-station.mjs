@@ -45,7 +45,7 @@ import {
 
 export { ticketResultOutcomes, createDeltaMerger };
 
-function wireDelta(event, next) {
+function wireDelta(event, next, priorStreamingId = null) {
 	const update = event.assistantMessageEvent;
 	if (event.type === "message_start") {
 		return { type: "transcript.delta", payload: { kind: "message_start", message: next.streaming } };
@@ -90,7 +90,16 @@ function wireDelta(event, next) {
 	if (event.type === "message_end") {
 		return {
 			type: "transcript.delta",
-			payload: { kind: "message_end", messageId: next.streaming?.id ?? event.message?.id },
+			payload: {
+				kind: "message_end",
+				messageId: event.message?.id ?? priorStreamingId ?? next.streaming?.id,
+			},
+		};
+	}
+	if (event.type === "agent_end") {
+		return {
+			type: "transcript.delta",
+			payload: { kind: "agent_end" },
 		};
 	}
 	if (event.type.startsWith("tool_execution_")) {
@@ -584,6 +593,7 @@ export function createUiBridgeStation(options) {
 		},
 
 		onAgentEvent(event) {
+			const priorStreamingId = state.streaming?.id ?? null;
 			const next = applyAgentEvent(
 				{
 					messages: state.messages,
@@ -620,7 +630,7 @@ export function createUiBridgeStation(options) {
 			}
 			trimHistoryWindow();
 			state.meta = { ...state.meta, busy: event?.type !== "agent_end" };
-			const delta = wireDelta(event, next);
+			const delta = wireDelta(event, next, priorStreamingId);
 			if (delta) {
 				state.seq = (state.seq ?? 0) + 1;
 				delta.seq = state.seq;

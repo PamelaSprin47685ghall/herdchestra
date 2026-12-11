@@ -19,18 +19,18 @@ const typography = {
 };
 
 const lightColors = {
-  text: { primary: "#141413", secondary: "#504e49", tertiary: "#6b6a64" },
-  background: { base: "#f5f4ed", elevated: "#faf9f5", overlay: "#e8e6dc" },
-  border: { subtle: "#e8e6dc", default: "#d8d5c8", strong: "#c9c5b6" },
-  // Aligned with app.css --link/--link-hover: the uncalibrated #9b2c2c flips
-  // to #641c1c, which is unreadable on the near-black page.
-  brand: { primary: "#230a0a", primaryHover: "#1f0808", primaryLight: "#EEF2F7" },
+  text: { primary: "#1a1a18", secondary: "#4a4a46", tertiary: "#5c5b56" },
+  background: { base: "#ede9e0", elevated: "#f7f6f2", overlay: "#e0ddd3" },
+  border: { subtle: "#e0ddd3", default: "#ccc8be", strong: "#bfbbb0" },
+  // Content accents (orthogonal to botanical chrome): blue links/headings,
+  // violet emphasis/code, cyan highlights — mirrors app.css --content-* tokens.
+  brand: { primary: "#204e96", primaryHover: "#5b4391", primaryLight: "#d8e6f5" },
   code: {
-    inlineBackground: "#e8e6dc",
-    inlineText: "#3d3d3a",
-    blockBackground: "#f5f4ed",
-    blockText: "#3d3d3a",
-    headerBackground: "#e8e6dc",
+    inlineBackground: "#e3ddf2",
+    inlineText: "#5b4391",
+    blockBackground: "#ede9e0",
+    blockText: "#0e5a6d",
+    headerBackground: "#d8e6f5",
   },
 };
 
@@ -41,16 +41,16 @@ const lightTheme = {
 } as unknown as Partial<DesignTokens>;
 
 const darkColors = {
-  text: { primary: "#ece8de", secondary: "#b4ab9d", tertiary: "#8d867a" },
-  background: { base: "#171614", elevated: "#1e1c19", overlay: "#282521" },
-  border: { subtle: "#2b2824", default: "#36322c", strong: "#49433b" },
-  brand: { primary: "#e09d7c", primaryHover: "#ecb295", primaryLight: "#2e241f" },
+  text: { primary: "#e6e6dc", secondary: "#b5b5ac", tertiary: "#a3a299" },
+  background: { base: "#0f0f0f", elevated: "#080807", overlay: "#1f1e1d" },
+  border: { subtle: "#1f1e1d", default: "#33322f", strong: "#403e3b" },
+  brand: { primary: "#a9c6f0", primaryHover: "#bda8e5", primaryLight: "#141b26" },
   code: {
-    inlineBackground: "#26231f",
-    inlineText: "#e8dfd2",
-    blockBackground: "#1b1916",
-    blockText: "#e8dfd2",
-    headerBackground: "#23201c",
+    inlineBackground: "#191620",
+    inlineText: "#bda8e5",
+    blockBackground: "#0f0f0f",
+    blockText: "#8fd4e3",
+    headerBackground: "#141b26",
   },
 };
 
@@ -116,8 +116,8 @@ function DiffStyleCodeBlock({ node }: { node: { lang?: string; value?: string } 
   }, [code, lang, dark]);
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-border bg-muted/30">
-      <div className="flex items-center justify-between border-b bg-muted/50 px-3 py-1 text-xs text-muted-foreground">
+    <div className="my-2 overflow-hidden rounded-lg border border-[var(--content-blue-soft)] bg-[var(--content-blue-soft)]/35">
+      <div className="flex items-center justify-between border-b border-[var(--content-blue-soft)] bg-[var(--content-blue-soft)] px-3 py-1 text-xs text-[var(--content-blue)]">
         <span className="truncate font-mono">{lang}</span>
         <CopyButton clipboardData={code} className="size-6" />
       </div>

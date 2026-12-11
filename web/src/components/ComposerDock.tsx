@@ -28,6 +28,7 @@ import { CompletionMenu, QueueChips } from "./composer/overlays";
 import type { CompletionState, DraftState, ModelRef, WebState } from "../protocol/types";
 import type { InstanceCapabilities } from "../lib/instance-capabilities";
 import { resolveComposerSubmit, resolveComposerBlockedReason, resolveComposerDeliveryChoice } from "../lib/composer-action";
+import { resolveComposerTone } from "../lib/botanical-tone";
 
 export type SubmitMode = "default" | "steer" | "followUp";
 
@@ -46,6 +47,8 @@ type ComposerProps = {
 	working: string | null;
 	disabled: boolean;
 	connected?: boolean;
+	hasPendingInteraction?: boolean;
+	hasError?: boolean;
 	capabilities: InstanceCapabilities | null;
 	queue: { steering: string[]; followUp: string[] };
 	completion: CompletionState;
@@ -252,7 +255,11 @@ function ComposerForm({
 			)}
 			<QueueChips queue={queue} />
 			{connected !== true && (
-				<div className="text-amber-800 dark:text-amber-300 mb-1.5 flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs" role="status">
+				<div
+					data-tone="red"
+					className="bot-surface mb-1.5 flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+					role="status"
+				>
 					连接已断开，消息未发送；待重连后重试。
 				</div>
 			)}
@@ -481,6 +488,8 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.working === b.working &&
 		a.disabled === b.disabled &&
 		a.connected === b.connected &&
+		a.hasPendingInteraction === b.hasPendingInteraction &&
+		a.hasError === b.hasError &&
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
 		a.completion === b.completion &&
@@ -496,11 +505,25 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 
 export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 	const blocked = props.disabled || props.capabilities?.canCompose === false || props.connected !== true;
+	const hasQueue = (props.queue.steering.length + props.queue.followUp.length) > 0;
+	const dockTone = resolveComposerTone({
+		connected: props.connected,
+		disabled: props.disabled,
+		busy: Boolean(props.streaming || props.working),
+		hasPendingInteraction: Boolean(props.hasPendingInteraction),
+		hasQueue,
+		hasError: Boolean(props.hasError),
+	});
 	return (
-		<div className="shrink-0 border-t pt-2">
+		<div
+			data-slot="composer-dock"
+			data-tone={dockTone}
+			className="bot-bar shrink-0 border-t pt-2 transition-colors"
+		>
 			{blocked ? (
 				<div
-					className="text-muted-foreground flex items-center gap-2 border-b px-4 py-2 text-xs"
+					data-tone={props.disabled ? "orange" : "red"}
+					className="bot-surface mx-4 mb-2 flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs"
 					role="status"
 				>
 					{props.disabled ? (

@@ -92,6 +92,7 @@ function messageFromEntry(entry) {
     role,
     attribution: message.attribution ?? null,
     synthetic: message.synthetic === true,
+    steering: message.steering === true,
     herdSkill: message.herdSkill === true,
     timestamp: message.timestamp ?? entry.timestamp,
   };
@@ -472,6 +473,7 @@ function streamingFrom(event) {
     role: event.message?.role ?? "assistant",
     attribution: event.message?.attribution ?? null,
     synthetic: event.message?.synthetic === true,
+    steering: event.message?.steering === true,
     herdSkill: event.message?.herdSkill === true,
     blocks: [],
     timestamp: event.message?.timestamp,
@@ -595,6 +597,21 @@ export function applyAgentEvent(state, event) {
       }
     }
     next.streaming = null;
+    return next;
+  }
+
+  if (event.type === "agent_end") {
+    next.streaming = null;
+    let settledTools = null;
+    for (const [id, entry] of Object.entries(next.toolExecutions)) {
+      if (entry?.status !== "running") continue;
+      settledTools ??= { ...next.toolExecutions };
+      settledTools[id] = {
+        ...entry,
+        status: entry.isError ? "failed" : "completed",
+      };
+    }
+    if (settledTools) next.toolExecutions = settledTools;
     return next;
   }
 
