@@ -10,6 +10,11 @@
 
 const COMPOSER_BRIDGE = Symbol.for("herd.omp.ui.composerBridge");
 const COMPLETION_THROTTLE_MS = 60;
+// The popup can hold every slash command and every mention candidate; omp
+// itself paginates visually. Capping at 50 silently cut the tail of the command
+// list (the 50th entry was `schedule`, so `todo`/`session`/`jobs`/`usage` never
+// reached Web). Keep a bound, but well above any real list.
+const MAX_COMPLETION_ITEMS = 400;
 
 function spansToPlain(value) {
 	if (typeof value === "string") return value;
@@ -76,7 +81,7 @@ export function extractCompletionState(composer) {
 	if (popup.kind === "picker") {
 		const props = typeof popup.props === "function" ? popup.props() ?? {} : {};
 		const rawItems = Array.isArray(props.items) ? props.items : [];
-		const items = rawItems.slice(0, 50).map((item) => {
+		const items = rawItems.slice(0, MAX_COMPLETION_ITEMS).map((item) => {
 			const value = String(item?.id ?? item?.value ?? "");
 			const label = spansToPlain(item?.title ?? item?.label) || value;
 			const description = spansToPlain(item?.detail ?? item?.subtitle ?? item?.description) || undefined;
@@ -106,7 +111,7 @@ export function extractCompletionState(composer) {
 	}
 	const listProps = typeof listNode.props === "function" ? listNode.props() ?? {} : {};
 	const rawChildren = typeof listNode.children === "function" ? listNode.children() : [];
-	const items = rawChildren.slice(0, 50).map((itemNode) => {
+	const items = rawChildren.slice(0, MAX_COMPLETION_ITEMS).map((itemNode) => {
 		const itemProps = typeof itemNode.props === "function" ? itemNode.props() ?? {} : {};
 		const value = String((typeof itemNode.key === "function" ? itemNode.key() : undefined) ?? itemProps.value ?? "");
 		const label = String((itemProps.term?.label ?? spansToPlain(itemProps.label)) || value);

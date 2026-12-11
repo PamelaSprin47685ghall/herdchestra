@@ -1273,3 +1273,20 @@ describe("Kami-botanical semantic tones (克制红橙黄绿植物色系)", () =>
 	});
 });
 
+
+describe("completion bridge parity with the TUI", () => {
+	test("forwards a completion list longer than 50 items instead of cutting it", () => {
+		const frames = [];
+		const station = createUiBridgeStation({
+			capabilities: { dispatch: (event) => frames.push(JSON.parse(JSON.stringify(event))) },
+			schedule: (fn) => fn(),
+		});
+		const items = Array.from({ length: 60 }, (_, index) => ({ value: `/cmd-${index}`, label: `/cmd-${index}` }));
+		station.onTuiCompletionChanged({ open: true, prefix: "/", items, selectedIndex: 57, enterAccepts: true });
+
+		const frame = frames.at(-1);
+		expect(frame.type).toBe("completion.state");
+		expect(frame.payload.items).toHaveLength(60);
+		expect(frame.payload.selectedIndex).toBe(57);
+	});
+});

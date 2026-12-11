@@ -112,6 +112,7 @@ type ComposerProps = {
 	capabilities: InstanceCapabilities | null;
 	queue: { steering: string[]; followUp: string[] };
 	completion: CompletionState;
+	history?: string[];
 	onKeys: (data: string) => void;
 	onDraft: (text: string) => void;
 	onSubmit: (
@@ -139,6 +140,7 @@ function ComposerForm({
 	connected,
 	blocked,
 	completion,
+	history,
 	onKeys,
 	onDraft,
 	onSubmit,
@@ -184,6 +186,77 @@ function ComposerForm({
 		el.addEventListener("keydown", handler);
 		return () => el.removeEventListener("keydown", handler);
 	});
+
+	// Recall the previous prompt with the arrow keys, mirroring the terminal.
+	// Only at the buffer edges: inside a multi-line draft the arrows must keep
+	// moving the caret, and while the slash menu is open it owns them.
+	const historyRef = useRef<string[]>(history ?? []);
+	historyRef.current = history ?? [];
+	const historyIndex = useRef(-1);
+	const historyDraft = useRef("");
+	const historyApplied = useRef<string | null>(null);
+
+	useEffect(() => {
+		const el = document.querySelector<HTMLTextAreaElement>('[data-omp-completion="1"]');
+		if (!el) return;
+		const apply = (next: string) => {
+			historyApplied.current = next;
+			controller.textInput.setInput(next);
+			requestAnimationFrame(() => {
+				const target = document.querySelector<HTMLTextAreaElement>('[data-omp-completion="1"]');
+				if (!target) return;
+				target.setSelectionRange(next.length, next.length);
+			});
+		};
+		const handler = (event: KeyboardEvent) => {
+			if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			const current = completionRef.current;
+			if (current.open && current.items.length > 0) return;
+			const items = historyRef.current;
+			if (items.length === 0) return;
+			const value = controller.textInput.value;
+			const start = el.selectionStart ?? 0;
+			const end = el.selectionEnd ?? start;
+			// In a single-line draft the arrow keys have no caret meaning, so recall
+			// history from wherever the caret sits (that is what every shell does).
+			// Multi-line drafts keep the edge rule: there the arrows must still move
+			// the caret between lines.
+			const multiLine = value.includes("\n");
+			if (event.key === "ArrowUp") {
+				if (multiLine && (start !== 0 || end !== 0)) return;
+				event.preventDefault();
+				event.stopPropagation();
+				if (historyIndex.current < 0) historyDraft.current = value;
+				const index = historyIndex.current < 0 ? items.length - 1 : Math.max(0, historyIndex.current - 1);
+				historyIndex.current = index;
+				apply(items[index]);
+				return;
+			}
+			if (historyIndex.current < 0) return;
+			if (multiLine && (start !== value.length || end !== value.length)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const next = historyIndex.current + 1;
+			if (next >= items.length) {
+				historyIndex.current = -1;
+				apply(historyDraft.current);
+				return;
+			}
+			historyIndex.current = next;
+			apply(items[next]);
+		};
+		el.addEventListener("keydown", handler);
+		return () => el.removeEventListener("keydown", handler);
+	});
+
+	// Editing a recalled prompt leaves history mode, so the next ArrowDown does
+	// not overwrite what the user is typing.
+	useEffect(() => {
+		if (historyIndex.current < 0) return;
+		if (historyApplied.current === text) return;
+		historyIndex.current = -1;
+	}, [text]);
 
 	useEffect(() => {
 		if (draft.rev === syncedRev.current) return;

@@ -70,6 +70,23 @@ describe("web/src/protocol store & reducers", () => {
 		expect(state.sessions).toHaveLength(2);
 	});
 
+	test("completion.state keeps every item the TUI sends, including a selection past the old 50-item cut", () => {
+		const items = Array.from({ length: 60 }, (_, index) => ({
+			value: `/cmd-${index}`,
+			label: `/cmd-${index}`,
+		}));
+		let state = createInitialWebState();
+		state = reduceWebState(state, {
+			type: "completion.state",
+			payload: { open: true, prefix: "/", items, selectedIndex: 57, enterAccepts: true },
+		});
+		// The web mirrors the TUI list; a second cap here silently hid commands
+		// and clamped the highlight back to -1 so the arrow keys looked dead.
+		expect(state.completion.items).toHaveLength(60);
+		expect(state.completion.items[57].value).toBe("/cmd-57");
+		expect(state.completion.selectedIndex).toBe(57);
+	});
+
 	test("meta.update maintains stable reference for identical nested SessionModeState and updates when changed", () => {
 		let state = createInitialWebState();
 		state = reduceWebState(state, {

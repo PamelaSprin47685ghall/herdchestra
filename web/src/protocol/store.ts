@@ -122,8 +122,11 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 
 		case "completion.state": {
 			const raw: Record<string, unknown> = frame;
+			// No extra truncation here: the bridge already caps the list, and a
+			// second, smaller cap made the menu disagree with the TUI about which
+			// commands exist.
 			const items = Array.isArray(raw.items)
-				? raw.items.filter(isRecord).slice(0, 50).map((item) => ({
+				? raw.items.filter(isRecord).map((item) => ({
 						value: asString(item.value),
 						label: asString(item.label ?? item.value),
 						description: typeof item.description === "string" ? item.description : undefined,

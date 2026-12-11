@@ -126,6 +126,12 @@ function wireDelta(event, next, priorStreamingId = null) {
 
 const STOP_AFTER_HANDLER = Symbol("stop-after-handler");
 
+// Slash-completion payload cap. The TUI fence already trims its own list before
+// handing it over, so this is only a wire-safety ceiling: anything lower than
+// the real command count silently hides commands past the cut (web and TUI then
+// disagree about what exists), which is what a 50-item cap used to do.
+const MAX_COMPLETION_ITEMS = 400;
+
 export function createClientCommandHandlers(transitions, dispatch) {
 	return {
 		"composer.draft": ({ clientId, payload }) => {
@@ -481,7 +487,7 @@ export function createUiBridgeStation(options) {
 
 		onTuiCompletionChanged(input) {
 			const items = Array.isArray(input?.items)
-				? input.items.slice(0, 50).map((item) => ({
+				? input.items.slice(0, MAX_COMPLETION_ITEMS).map((item) => ({
 						value: String(item?.value ?? ""),
 						label: String(item?.label ?? item?.value ?? ""),
 						description: typeof item?.description === "string" ? item.description : undefined,
