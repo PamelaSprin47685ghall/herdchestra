@@ -425,19 +425,16 @@ export const ToolStepCard = memo(
 					</div>
 				)}
 				<div
-					className={`flex items-center gap-1 pr-2 ${view.kind === "workflow" ? "tool-workflow-glow" : ""}`}
+					className={`flex items-start gap-1 pr-2 ${view.kind === "workflow" ? "tool-workflow-glow" : ""}`}
 				>
 					<CollapsibleTrigger asChild>
 						<button
 							type="button"
-							className="hover:bg-muted/40 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors"
+							className="hover:bg-muted/40 flex min-w-0 flex-1 items-start gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors"
 						>
 							<span
-								className="flex size-7 shrink-0 items-center justify-center rounded-md"
-								style={{
-									background: "color-mix(in oklab, var(--tool-accent) 13%, transparent)",
-									color: "var(--tool-accent)",
-								}}
+								className="tool-icon-plate flex size-7 shrink-0 items-start justify-center rounded-md pt-0.5"
+								style={{ color: "var(--tool-accent)" }}
 							>
 								<KindIcon view={view} />
 							</span>
@@ -485,7 +482,12 @@ export const ToolStepCard = memo(
 							{view.durationMs !== undefined && (
 								<span className="tool-chip">{view.durationMs} ms</span>
 							)}
-							<StatusIcon view={view} />
+							<span
+								aria-hidden
+								className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center"
+							>
+								<StatusIcon view={view} />
+							</span>
 						</button>
 					</CollapsibleTrigger>
 					{isArtifactTool && onInspectArtifact && view.path && (
@@ -494,7 +496,7 @@ export const ToolStepCard = memo(
 							aria-label={`在工作台打开 ${view.path}`}
 							title="在右侧工作台打开"
 							onClick={() => onInspectArtifact(view.path!)}
-							className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors"
+							className="text-muted-foreground hover:bg-muted hover:text-foreground mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors"
 						>
 							<PanelRightOpenIcon className="size-3.5" />
 						</button>

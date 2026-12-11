@@ -472,7 +472,7 @@ function ConversationViewInner({
 			>
 				<div
 					key={activePage.id}
-					className="mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col overflow-hidden px-4"
+					className="clearlooks-panel mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col overflow-hidden px-3 [margin-block:0.75rem]"
 				>
 					{activePage.user && (
 						<section
@@ -491,9 +491,9 @@ function ConversationViewInner({
 										: "max-h-[26%] overflow-y-auto overscroll-contain"
 								}
 							>
-								<div className="flex items-baseline gap-2">
-									<span className="text-muted-foreground shrink-0 text-xs font-medium">你</span>
-									<div className="min-w-0 flex-1">
+								<div className="flex items-start gap-2.5">
+									<span className="text-muted-foreground mt-0.5 shrink-0 text-xs font-medium">你</span>
+									<div className="min-w-0 flex-1 text-[15px] leading-relaxed">
 										{activePage.isSteer && (
 											<span className="bg-brand/12 text-brand mb-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium">
 												插话
@@ -561,7 +561,7 @@ function ConversationViewInner({
 									type="button"
 									aria-expanded={bodyExpanded}
 									onClick={() => handleBodyOpenChange(!bodyExpanded)}
-									className="text-muted-foreground hover:text-foreground flex w-full shrink-0 items-center gap-2 border-b border-transparent px-1 py-2.5 text-left text-sm transition-colors data-[body-open=false]:border-border/70"
+									className="clearlooks-header text-muted-foreground hover:text-foreground mx-3 mt-2 flex shrink-0 items-center gap-2 px-3 py-2 text-left text-sm transition-colors"
 									data-body-open={bodyExpanded ? "true" : "false"}
 								>
 									<span className="truncate font-medium">最终输出</span>
@@ -574,7 +574,7 @@ function ConversationViewInner({
 									</span>
 								</button>
 								{bodyExpanded && proc && (
-									<div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-3">
+									<div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3">
 										<div className="max-w-none">
 											<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
 												{proc.body}
@@ -599,7 +599,7 @@ function ConversationViewInner({
 						>
 							<div
 								data-slot="turn-page-body"
-								className="h-full min-h-0 space-y-3 overflow-y-auto overscroll-contain py-3 pr-1"
+								className="h-full min-h-0 space-y-3 overflow-y-auto overscroll-contain px-3 py-3"
 							>
 								{proc && hasBody && (
 									<div className="max-w-none">

@@ -694,19 +694,26 @@ describe("ConversationView manual 3-pane switch (source contract)", () => {
 		expect(source).toContain("open?: boolean");
 	});
 
-	test("Android flat sections: no card-in-card chrome, dividers and bare rows instead", () => {
+	test("Clearlooks flat sections: one glossy panel, divider rows, no card-in-card chrome", () => {
 		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
-		expect(css).toContain(".tool-card {");
+		expect(css).toContain(".clearlooks-panel");
+		expect(css).toContain(".clearlooks-header");
+		expect(css).toContain(".tool-icon-plate");
+		expect(css).toMatch(/\.clearlooks-panel\s*\{[^}]*border-radius:\s*12px;/s);
 		expect(css).toMatch(/\.tool-card\s*\{[^}]*border:\s*0;/s);
 		expect(css).toMatch(/\.tool-card::before\s*\{\s*content:\s*none;/s);
 		const view = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
+		expect(view).toContain("clearlooks-panel");
 		expect(view).toContain('data-slot="turn-page-section-user"');
 		expect(view).toContain('data-slot="turn-page-section-body"');
 		expect(view).not.toContain("rounded-2xl rounded-br-sm border border-brand/20");
 		expect(view).not.toContain("rounded-2xl rounded-bl-sm border");
 		const steps = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
 		expect(steps).toContain('data-slot="processing-steps"');
+		expect(steps).toContain("clearlooks-header");
 		expect(steps).not.toContain("rounded-xl border");
+		const tool = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
+		expect(tool).toContain("tool-icon-plate");
 	});
 });
 

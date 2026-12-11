@@ -35,7 +35,7 @@ function ThinkingStepCard({ text, streaming }: { text: string; streaming: boolea
 			<CollapsibleTrigger asChild>
 				<button
 					type="button"
-					className="text-muted-foreground hover:text-foreground flex w-full items-center gap-2 text-left text-xs transition-colors"
+					className="text-muted-foreground hover:text-foreground clearlooks-header flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors"
 				>
 					<BrainIcon className="text-brand size-3.5 shrink-0" />
 					<span className={streaming ? "herd-shimmer font-medium" : "font-medium"}>
@@ -188,15 +188,15 @@ export function ProcessingSteps({
 			data-slot="processing-steps"
 			className={
 				currentOpen
-					? `flex min-h-0 w-full flex-col overflow-hidden border-t border-border/70 ${openClassName}`
-					: "w-full shrink-0 overflow-hidden border-t border-border/70"
+					? `flex min-h-0 w-full flex-col overflow-hidden ${openClassName}`
+					: "w-full shrink-0 overflow-hidden"
 			}
 		>
 			<CollapsibleTrigger asChild>
 				<button
 					type="button"
 					data-tone={stepsTone}
-					className="bot-surface flex w-full shrink-0 items-center gap-2 px-1 py-2.5 text-left text-sm"
+					className="clearlooks-header bot-surface mx-3 mt-2 flex w-auto shrink-0 items-center gap-2 px-3 py-2 text-left text-sm"
 				>
 					<BrainIcon className="size-4 shrink-0 opacity-85" />
 					<span className="inline-flex min-w-0 flex-1 items-center gap-2">
@@ -225,7 +225,7 @@ export function ProcessingSteps({
 						data-slot="processing-steps-scroll"
 						className={
 							currentOpen
-								? "min-h-0 flex-1 space-y-0 overflow-y-auto overscroll-contain py-1"
+								? "min-h-0 flex-1 space-y-0 overflow-y-auto overscroll-contain px-3 pb-3 pt-1"
 								: "hidden"
 						}
 						onWheelCapture={(event) => {
