@@ -5,10 +5,6 @@ export const ROLE_SPECS = Object.freeze({
 	steward: Object.freeze({
 		role: "steward",
 		label: "Steward",
-		feature: "stewardModel",
-		cliName: "model.steward",
-		legacyCliName: "steward-model",
-		envKeys: Object.freeze(["HERD_MODEL_STEWARD", "HERD_STEWARD_MODEL"]),
 		syncPhase: "investigate",
 		mode: "INVESTIGATE",
 		scopePrefix: "steward",
@@ -17,10 +13,6 @@ export const ROLE_SPECS = Object.freeze({
 	qa: Object.freeze({
 		role: "qa",
 		label: "QA",
-		feature: "qaModel",
-		cliName: "model.qa",
-		legacyCliName: "qa-model",
-		envKeys: Object.freeze(["HERD_MODEL_QA", "HERD_QA_MODEL"]),
 		syncPhase: "verify",
 		mode: "QA",
 		scopePrefix: "qa",
@@ -29,10 +21,6 @@ export const ROLE_SPECS = Object.freeze({
 	devops: Object.freeze({
 		role: "devops",
 		label: "DevOps",
-		feature: "devopsModel",
-		cliName: "model.devops",
-		legacyCliName: "devops-model",
-		envKeys: Object.freeze(["HERD_MODEL_DEVOPS", "HERD_DEVOPS_MODEL"]),
 		syncPhase: "develop",
 		mode: "DEVOPS",
 		scopePrefix: "devops",
@@ -44,10 +32,6 @@ export const ROLES = Object.freeze(Object.keys(ROLE_SPECS));
 
 export const PHASE_TO_ROLE = Object.freeze(
 	Object.fromEntries(ROLES.map((role) => [ROLE_SPECS[role].syncPhase, role])),
-);
-
-export const FEATURE_TO_ROLE = Object.freeze(
-	Object.fromEntries(ROLES.map((role) => [ROLE_SPECS[role].feature, role])),
 );
 
 export function isValidRole(value) {

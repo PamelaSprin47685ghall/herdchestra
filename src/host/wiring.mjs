@@ -221,7 +221,6 @@ export function wireExtension(pi, env = process.env) {
 			syncModels.enter({
 				ownerSession: dispatchSession(ctx),
 				ownerCtx: ctx,
-				role: verdict?.role,
 				modelSpec: verdict?.modelSpec,
 				env,
 			}),
@@ -415,7 +414,7 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	pi.registerCommand?.("herd", {
-		description: "Feature switches: /herd [chinese [on|off] | model [steward|qa|devops [value [text...]]]]",
+		description: "Feature switches: /herd [chinese [on|off] | model [sync|async [value [text...]]]]",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
 			if (typeof station.onHerdCommand !== "function") return undefined;
@@ -423,14 +422,13 @@ export function wireExtension(pi, env = process.env) {
 			if (
 				result?.ok === true &&
 				result.kind === "set" &&
-				result.role &&
-				result.activeSyncRole === result.role
+				result.mode === "sync" &&
+				result.inSyncScope === true
 			) {
 				detach("model", () =>
 					syncModels.enter({
 						ownerSession: dispatchSession(ctx),
 						ownerCtx: ctx,
-						role: result.role,
 						modelSpec: result.state,
 						env,
 					}),

@@ -20,7 +20,7 @@ import {
 import {
 	defaultFeatures,
 	mergeFeatures,
-	modelFeatureForRole,
+	modelFeatureForMode,
 	parseFeatureEnv,
 	parseHerdCommand,
 	parseModelSpec,
@@ -182,8 +182,8 @@ export class StewardStation {
 		return this.flight.phase === "parked" ? "dispatch" : this.flight.phase;
 	}
 
-	modelSpecForRole(role) {
-		const feature = modelFeatureForRole(role);
+	modelSpecForMode(mode) {
+		const feature = modelFeatureForMode(mode);
 		if (!feature) return "inherit";
 		return this.features[feature] ?? "inherit";
 	}
@@ -340,7 +340,7 @@ export class StewardStation {
 			};
 		}
 
-		const rawModel = this.modelSpecForRole(role);
+		const rawModel = this.modelSpecForMode(mode);
 		const parsedModel = parseModelSpec(rawModel);
 		const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
 
@@ -475,7 +475,7 @@ export class StewardStation {
 			if (!transitioned.ok) {
 				return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
 			}
-			const rawModel = this.modelSpecForRole(nextRole);
+			const rawModel = this.modelSpecForMode("sync");
 			const parsedModel = parseModelSpec(rawModel);
 			const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
 
@@ -993,7 +993,7 @@ export class StewardStation {
 		return {
 			ok: true,
 			...parsed,
-			activeSyncRole: syncRoleForPhase(this.flight.phase),
+			inSyncScope: isSyncPhase(this.flight.phase),
 		};
 	}
 

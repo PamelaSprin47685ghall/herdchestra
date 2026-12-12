@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
 import {
+	MODEL_MODES,
+	MODEL_MODE_SPECS,
 	defaultFeatures,
 	mergeFeatures,
 	parseFeatureEnv,
@@ -36,7 +38,7 @@ import {
 	createSyncModelController,
 	deriveSubSessionConfig,
 	formatModelCommandNotice,
-	resolveWorkerModelSelection,
+	resolveModelSelection,
 } from "../../src/host/sub-session.mjs";
 import { createStatusRuntime } from "../../src/host/status.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
@@ -131,7 +133,7 @@ class FakeOwnerSession {
 	}
 }
 
-describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () => {
+describe("User-only /herd model sync|async routing & LLM poka-yoke", () => {
 	test("todo and break tool schemas expose zero LLM model or thinking controls", () => {
 		const props = stewardControlSpecs.todo.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
@@ -164,64 +166,65 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 		}
 	});
 
-	test("HERD_MODEL_* env vars and /herd model steward|qa|devops work cleanly across all 3 roles", () => {
+	test("HERD_MODEL_* env vars and /herd model sync|async work cleanly regardless of role", () => {
 		const envAll = parseFeatureEnv({
-			HERD_MODEL_STEWARD: "smol:medium",
-			HERD_MODEL_QA: "smol:low",
-			HERD_MODEL_DEVOPS: "openai/gpt-5-mini:high",
+			HERD_MODEL_SYNC: "smol:medium",
+			HERD_MODEL_ASYNC: "openai/gpt-5-mini:low",
 		});
 		expect(envAll.ok).toBe(true);
 		expect(envAll.values).toEqual({
 			chinese: "on",
-			stewardModel: "smol:medium",
-			qaModel: "smol:low",
-			devopsModel: "openai/gpt-5-mini:high",
+			syncModel: "smol:medium",
+			asyncModel: "openai/gpt-5-mini:low",
 		});
 
-		// Legacy env aliases + precedence
-		const envLegacy = parseFeatureEnv({
-			HERD_STEWARD_MODEL: "inherit:low",
-			HERD_QA_MODEL: "smol",
-			HERD_DEVOPS_MODEL: "inherit:medium",
-			HERD_MODEL_QA: "openai/gpt-5-mini",
+		// Alias env precedence (HERD_MODEL_* wins over HERD_*_MODEL)
+		const envAlias = parseFeatureEnv({
+			HERD_SYNC_MODEL: "inherit:low",
+			HERD_ASYNC_MODEL: "smol",
+			HERD_MODEL_ASYNC: "openai/gpt-5-mini",
 		});
-		expect(envLegacy.ok).toBe(true);
-		expect(envLegacy.values.stewardModel).toBe("inherit:low");
-		expect(envLegacy.values.qaModel).toBe("openai/gpt-5-mini");
-		expect(envLegacy.values.devopsModel).toBe("inherit:medium");
+		expect(envAlias.ok).toBe(true);
+		expect(envAlias.values.syncModel).toBe("inherit:low");
+		expect(envAlias.values.asyncModel).toBe("openai/gpt-5-mini");
 
-		expect(parseFeatureEnv({ HERD_MODEL_STEWARD: "smol:bogus" }).ok).toBe(false);
+		expect(parseFeatureEnv({ HERD_MODEL_SYNC: "smol:bogus" }).ok).toBe(false);
+		expect(parseFeatureEnv({ HERD_MODEL_ASYNC: "smol:bogus" }).ok).toBe(false);
 
-		// Persistence compatibility with legacy qa-model key
-		expect(mergeFeatures({ chinese: "off", "qa-model": "smol:low" }, {})).toEqual({
+		// Old persisted role keys are cleanly ignored on restore without breaking chinese or sync/async keys
+		expect(
+			mergeFeatures(
+				{ chinese: "off", stewardModel: "smol", qaModel: "smol:low", "model.async": "smol:minimal" },
+				{},
+			),
+		).toEqual({
 			chinese: "off",
-			stewardModel: "inherit",
-			qaModel: "smol:low",
-			devopsModel: "inherit",
+			syncModel: "inherit",
+			asyncModel: "smol:minimal",
 		});
 
 		// /herd list & /herd model list
 		expect(parseHerdCommand("", defaultFeatures()).message).toBe(
-			"chinese=on model.steward=inherit model.qa=inherit model.devops=inherit",
+			"chinese=on model.sync=inherit model.async=inherit",
 		);
 		expect(parseHerdCommand("model", defaultFeatures()).message).toBe(
-			"model.steward=inherit model.qa=inherit model.devops=inherit",
+			"model.sync=inherit model.async=inherit",
 		);
 
-		// Table-driven /herd model <role> show & set
-		for (const role of ROLES) {
-			const spec = ROLE_SPECS[role];
-			const shown = parseHerdCommand(`model ${role}`, defaultFeatures());
+		// Table-driven /herd model <mode> show & set
+		for (const mode of MODEL_MODES) {
+			const spec = MODEL_MODE_SPECS[mode];
+			const shown = parseHerdCommand(`model ${mode.toUpperCase()}`, defaultFeatures());
 			expect(shown.kind).toBe("show");
 			expect(shown.feature).toBe(spec.feature);
-			expect(shown.role).toBe(role);
+			expect(shown.mode).toBe(mode);
 			expect(shown.message).toContain(`${spec.cliName}=inherit`);
 
-			const set = parseHerdCommand(`model ${role} smol:low 附带消息`, defaultFeatures());
+			const set = parseHerdCommand(`model ${mode} smol:low 附带消息`, defaultFeatures());
 			expect(set).toEqual({
 				kind: "set",
 				feature: spec.feature,
-				role,
+				mode,
 				previous: "inherit",
 				state: "smol:low",
 				text: "附带消息",
@@ -229,28 +232,32 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 			});
 		}
 
-		// Refusals: unknown role, bad spec, retired qa-model
-		expect(parseHerdCommand("model unknown smol", defaultFeatures()).code).toBe("UNKNOWN_MODEL_ROLE");
-		expect(parseHerdCommand("model steward smol:turbo", defaultFeatures()).code).toBe("INVALID_FEATURE_STATE");
+		// Refusals: old role names, unknown mode, bad spec, retired qa-model
+		for (const badMode of ["steward", "qa", "devops", "unknown"]) {
+			const refused = parseHerdCommand(`model ${badMode} smol`, defaultFeatures());
+			expect(refused.kind).toBe("refuse");
+			expect(refused.code).toBe("UNKNOWN_MODEL_MODE");
+			expect(refused.available).toEqual(["sync", "async"]);
+		}
+		expect(parseHerdCommand("model sync smol:turbo", defaultFeatures()).code).toBe("INVALID_FEATURE_STATE");
 		expect(parseHerdCommand("qa-model smol", defaultFeatures()).code).toBe("UNKNOWN_FEATURE");
 	});
 
-	test("StewardStation ignores LLM model/thinking args and routes all 3 roles strictly from user config", () => {
+	test("StewardStation ignores LLM model/thinking args and routes strictly by sync vs async regardless of role", () => {
 		const station = new StewardStation({
 			host: makeFakeHost(),
 			env: {
-				HERD_MODEL_STEWARD: "smol:minimal",
-				HERD_MODEL_QA: "smol:low",
-				HERD_MODEL_DEVOPS: "openai/gpt-5-mini:medium",
+				HERD_MODEL_SYNC: "smol:minimal",
+				HERD_MODEL_ASYNC: "openai/gpt-5-mini:medium",
 			},
 		});
 
-		const cases = [
-			{ role: "steward", name: "recon", expectedScope: "steward-recon", expectedModel: "smol:minimal", expectedThinking: "minimal", banner: "You are Steward" },
-			{ role: "qa", name: "tests", expectedScope: "qa-tests", expectedModel: "smol:low", expectedThinking: "low", banner: "You are QA" },
-			{ role: "devops", name: "impl", expectedScope: "devops-impl", expectedModel: "openai/gpt-5-mini:medium", expectedThinking: "medium", banner: "You are DevOps" },
+		const asyncCases = [
+			{ role: "steward", name: "recon", expectedScope: "steward-recon", banner: "You are Steward" },
+			{ role: "qa", name: "tests", expectedScope: "qa-tests", banner: "You are QA" },
+			{ role: "devops", name: "impl", expectedScope: "devops-impl", banner: "You are DevOps" },
 		];
-		for (const c of cases) {
+		for (const c of asyncCases) {
 			const verdict = station.beginTodo(
 				{
 					mode: "async",
@@ -265,10 +272,42 @@ describe("User-only /herd model steward|qa|devops routing & LLM poka-yoke", () =
 			expect(verdict.kind).toBe("async");
 			expect(verdict.scopeId).toBe(c.expectedScope);
 			expect(verdict.launchSpec.role).toBe(c.role);
-			expect(verdict.launchSpec.workerModel).toBe(c.expectedModel);
-			expect(verdict.launchSpec.workerThinking).toBe(c.expectedThinking);
+			expect(verdict.launchSpec.workerModel).toBe("openai/gpt-5-mini:medium");
+			expect(verdict.launchSpec.workerThinking).toBe("medium");
 			expect(verdict.launchSpec.birthReceipt).toContain(c.banner);
 		}
+
+		for (const role of ROLES) {
+			const enter = station.beginTodo(
+				{
+					mode: "sync",
+					role,
+					task: `sync-${role}`,
+					model: "anthropic/claude-opus-4-6",
+					thinking: "max",
+				},
+				{},
+			);
+			expect(enter.kind).toBe("sync");
+			expect(enter.role).toBe(role);
+			expect(enter.modelSpec).toBe("smol:minimal");
+			expect(station.commitBreak({ report: "done" }).ok).toBe(true);
+		}
+
+		// Persistence roundtrip preserves syncModel & asyncModel, while explicit env overrides persisted state
+		expect(station.onHerdCommand("model sync inherit:low").ok).toBe(true);
+		expect(station.onHerdCommand("model async smol:high").ok).toBe(true);
+		const snap = station.serializeState();
+		const restored = new StewardStation({ host: makeFakeHost(), env: {}, restoredState: snap });
+		expect(restored.modelSpecForMode("sync")).toBe("inherit:low");
+		expect(restored.modelSpecForMode("async")).toBe("smol:high");
+		const overridden = new StewardStation({
+			host: makeFakeHost(),
+			env: { HERD_MODEL_SYNC: "smol:medium" },
+			restoredState: snap,
+		});
+		expect(overridden.modelSpecForMode("sync")).toBe("smol:medium");
+		expect(overridden.modelSpecForMode("async")).toBe("smol:high");
 	});
 });
 
@@ -349,14 +388,14 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(station.beginTodo({ mode: "async", role: "bogus", task: "x" }, {}).kind).toBe("error");
 	});
 
-	test("resolveWorkerModelSelection + deriveSubSessionConfig isolate promptCacheKey per role (steward / qa / devops)", () => {
+	test("resolveModelSelection + deriveSubSessionConfig isolate promptCacheKey for async workers across all roles", () => {
 		const opus = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
 		const mini = { provider: "openai", id: "gpt-5-mini", api: "openai-completions" };
 		const ownerSession = new FakeOwnerSession(opus, [mini]);
 		const childManager = { getSessionId: () => "child-1", getCwd: () => "/repo" };
 
 		for (const role of ROLES) {
-			const sel = resolveWorkerModelSelection({ ownerSession, workerModel: "smol:low", role });
+			const sel = resolveModelSelection({ ownerSession, modelSpec: "smol:low", mode: "async" });
 			expect(sel.model).toBe(mini);
 			expect(sel.thinkingLevel).toBe("low");
 			expect(sel.heterogeneous).toBe(true);
@@ -364,31 +403,29 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 				ownerSession,
 				childSessionManager: childManager,
 				scopeId: `${role}-fast`,
-				workerRole: role,
 				model: sel.model,
 				thinkingLevel: sel.thinkingLevel,
 			});
 			expect(cfg.ok).toBe(true);
-			expect(cfg.config.providerPromptCacheKey).toBe(`root-cache-key:${role}:openai:gpt-5-mini`);
+			expect(cfg.config.providerPromptCacheKey).toBe("root-cache-key:async:openai:gpt-5-mini");
 			expect(cfg.config.taskPromptCacheKey).toBeUndefined();
 		}
 
-		const inheritSel = resolveWorkerModelSelection({ ownerSession, workerModel: "inherit", role: "steward" });
+		const inheritSel = resolveModelSelection({ ownerSession, modelSpec: "inherit", mode: "async" });
 		const inheritCfg = deriveSubSessionConfig({
 			ownerSession,
 			childSessionManager: childManager,
 			scopeId: "steward-same",
-			workerRole: "steward",
 			model: inheritSel.model,
 		});
 		expect(inheritCfg.config.providerPromptCacheKey).toBe("root-cache-key");
 
-		const missingSel = resolveWorkerModelSelection({ ownerSession, workerModel: "anthropic/non-existent", role: "steward" });
+		const missingSel = resolveModelSelection({ ownerSession, modelSpec: "anthropic/non-existent", mode: "async" });
 		expect(missingSel.model).toBe(opus);
 		expect(missingSel.fallback).toBe(true);
 	});
 
-	test("resolveWorkerModelSelection matches real omp Settings, resolveRoleModelWithThinking, @role/pi/role, auth filtering, and sync thinking preservation", async () => {
+	test("resolveModelSelection matches real omp Settings, resolveRoleModelWithThinking, @role/pi/role, auth filtering, and sync thinking preservation", async () => {
 		const mainModel = { provider: "kw92", id: "lazy/deepseek", api: "openai-completions" };
 		const smolModel = { provider: "kw92", id: "muse-code/muse-ember-1.1", api: "openai-completions" };
 		const slowModel = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
@@ -465,11 +502,11 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		};
 
 		// 1. Bare `smol` resolves via omp's native role resolver AND inherits role's `:max` thinking
-		const smolDefault = resolveWorkerModelSelection({
+		const smolDefault = resolveModelSelection({
 			ownerSession: realOmpSession,
 			ownerCtx: realOmpCtx,
-			workerModel: "smol",
-			role: "qa",
+			modelSpec: "smol",
+			mode: "async",
 		});
 		expect(smolDefault.fallback).toBe(false);
 		expect(smolDefault.heterogeneous).toBe(true);
@@ -477,11 +514,11 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(smolDefault.thinkingLevel).toBe("max");
 
 		// 2. Explicit `:low` overrides role's configured `:max`
-		const smolOverride = resolveWorkerModelSelection({
+		const smolOverride = resolveModelSelection({
 			ownerSession: realOmpSession,
 			ownerCtx: realOmpCtx,
-			workerModel: "smol:low",
-			role: "devops",
+			modelSpec: "smol:low",
+			mode: "sync",
 		});
 		expect(smolOverride.fallback).toBe(false);
 		expect(smolOverride.model).toBe(smolModel);
@@ -497,11 +534,11 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			["slow", slowModel, "xhigh"],
 			["KW92/muse-code/muse-ember-1.1:medium", smolModel, "medium"],
 		]) {
-			const sel = resolveWorkerModelSelection({
+			const sel = resolveModelSelection({
 				ownerSession: realOmpSession,
 				ownerCtx: realOmpCtx,
-				workerModel: spec,
-				role: "steward",
+				modelSpec: spec,
+				mode: "sync",
 			});
 			expect(sel.fallback, `spec ${spec} fell back`).toBe(false);
 			expect(sel.model, `spec ${spec} wrong model`).toBe(expectedModel);
@@ -514,10 +551,10 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			settings: realOmpSettings,
 			modelRegistry: realOmpCtx.modelRegistry,
 		};
-		const fromSettingsOnly = resolveWorkerModelSelection({
+		const fromSettingsOnly = resolveModelSelection({
 			ownerSession: settingsOnlySession,
-			workerModel: "smol",
-			role: "qa",
+			modelSpec: "smol",
+			mode: "async",
 		});
 		expect(fromSettingsOnly.fallback).toBe(false);
 		expect(fromSettingsOnly.model).toBe(smolModel);
@@ -529,10 +566,10 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			settings: { get: () => { throw new TypeError("unknown"); }, getModelRole: () => undefined },
 			modelRegistry: realOmpCtx.modelRegistry,
 		};
-		const fromEnvChain = resolveWorkerModelSelection({
+		const fromEnvChain = resolveModelSelection({
 			ownerSession: envChainSession,
-			workerModel: "smol",
-			role: "qa",
+			modelSpec: "smol",
+			mode: "async",
 			env: { PI_SMOL_MODEL: "missing/nope, muse-code/muse-ember-1.1:low" },
 		});
 		expect(fromEnvChain.fallback).toBe(false);
@@ -540,31 +577,39 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(fromEnvChain.thinkingLevel).toBe("low");
 
 		// 6. ctx-only `@smol` works even when ownerSession is null
-		const ctxOnlySmol = resolveWorkerModelSelection({
+		const ctxOnlySmol = resolveModelSelection({
 			ownerSession: null,
 			ownerCtx: realOmpCtx,
-			workerModel: "smol:low",
-			role: "steward",
+			modelSpec: "smol:low",
+			mode: "sync",
 		});
 		expect(ctxOnlySmol.fallback).toBe(false);
 		expect(ctxOnlySmol.model).toBe(smolModel);
 		expect(ctxOnlySmol.thinkingLevel).toBe("low");
 
-		// 7. formatModelCommandNotice previews resolved target and warns on unresolved specs
+		// 7. formatModelCommandNotice previews resolved target (both set and show) and warns on unresolved specs
 		const resolvedNotice = formatModelCommandNotice(
-			{ ok: true, kind: "set", role: "qa", state: "smol", message: "model.qa=smol" },
+			{ ok: true, kind: "set", mode: "async", state: "smol", message: "model.async=smol" },
 			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
 		);
 		expect(resolvedNotice).toEqual({
-			message: "model.qa=smol → kw92/muse-code/muse-ember-1.1:max",
+			message: "model.async=smol → kw92/muse-code/muse-ember-1.1:max",
+			level: "info",
+		});
+		const shownNotice = formatModelCommandNotice(
+			{ ok: true, kind: "show", mode: "sync", state: "smol:low", message: "model.sync=smol:low (inherit | smol | <provider/model>[:thinking])" },
+			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
+		);
+		expect(shownNotice).toEqual({
+			message: "model.sync=smol:low (inherit | smol | <provider/model>[:thinking]) → kw92/muse-code/muse-ember-1.1:low",
 			level: "info",
 		});
 		const unresolvedNotice = formatModelCommandNotice(
-			{ ok: true, kind: "set", role: "qa", state: "nope/missing", message: "model.qa=nope/missing" },
+			{ ok: true, kind: "set", mode: "sync", state: "nope/missing", message: "model.sync=nope/missing" },
 			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
 		);
 		expect(unresolvedNotice).toEqual({
-			message: "model.qa=nope/missing (unresolved; will fall back to main model)",
+			message: "model.sync=nope/missing (unresolved; will fall back to main model)",
 			level: "warning",
 		});
 
@@ -587,7 +632,6 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		const entered = await controller.enter({
 			ownerSession: realOmpSession,
 			ownerCtx: realOmpCtx,
-			role: "steward",
 			modelSpec: "smol",
 		});
 		expect(entered.switched).toBe(true);
@@ -602,7 +646,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(realOmpSession.configuredThinkingLevel()).toBe("auto");
 	});
 
-	test("out-of-scope always follows main model; sync steward/qa/devops switch to configured role model and restore main model on break/abort", async () => {
+	test("out-of-scope always follows main model; sync scopes switch to configured sync model regardless of role and restore main model on break/abort", async () => {
 		const opus = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
 		const mini = { provider: "openai", id: "gpt-5-mini", api: "openai-completions" };
 		const ownerSession = new FakeOwnerSession(opus, [mini], "high");
@@ -640,43 +684,54 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			ui: { notify: () => {} },
 		};
 
-		// 1. Configure /herd model steward smol:low while OUT OF SCOPE -> main model MUST NOT change!
-		expect(herdCmd.handler("model steward smol:low", ctx).ok).toBe(true);
+		// 1. Configure /herd model sync & async while OUT OF SCOPE -> main model MUST NOT change!
+		expect(herdCmd.handler("model sync smol:low", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model async smol:minimal", ctx).ok).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 2. Enter sync steward -> switches to steward model (mini/low)
-		const enterSteward = await todoTool.execute(
-			"c1",
-			{ mode: "sync", role: "steward", task: "read exact target regions" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(enterSteward.isError).toBeUndefined();
+		// 2. Entering ANY sync role (steward, qa, devops) switches to syncModel (mini/low) and restores opus/high on break
+		for (const role of ROLES) {
+			const enterRes = await todoTool.execute(
+				`enter-${role}`,
+				{ mode: "sync", role, task: `sync ${role}` },
+				undefined,
+				undefined,
+				ctx,
+			);
+			expect(enterRes.isError).toBeUndefined();
+			expect(ownerSession.model).toBe(mini);
+			expect(ownerSession.thinkingLevel).toBe("low");
+
+			const exitRes = await breakTool.execute(`exit-${role}`, { report: `${role} done` }, undefined, undefined, ctx);
+			expect(exitRes.isError).toBeUndefined();
+			expect(ownerSession.model).toBe(opus);
+			expect(ownerSession.thinkingLevel).toBe("high");
+		}
+
+		// 3. Live /herd model sync inside active sync scope switches immediately (and async does NOT disturb live sync model)
+		await todoTool.execute("c3", { mode: "sync", role: "devops", task: "edit" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("low");
-
-		// 3. Break back to out-of-scope dispatch -> restores main model (opus/high), NOT steward model!
-		const exitSteward = await breakTool.execute("c2", { report: "anchors ready" }, undefined, undefined, ctx);
-		expect(exitSteward.isError).toBeUndefined();
-		expect(ownerSession.model).toBe(opus);
-		expect(ownerSession.thinkingLevel).toBe("high");
-
-		// 4. Live /herd model devops inside active sync devops switches immediately & restores main model on break
-		await todoTool.execute("c3", { mode: "sync", role: "devops", task: "edit" }, undefined, undefined, ctx);
-		expect(ownerSession.model).toBe(opus);
-		expect(herdCmd.handler("model devops smol:minimal", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model async openai/gpt-5-mini:high", ctx).ok).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(ownerSession.thinkingLevel).toBe("low");
+		expect(herdCmd.handler("model sync smol:minimal", ctx).ok).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("minimal");
+		// Setting sync to inherit inside an active sync scope restores baseline immediately
+		expect(herdCmd.handler("model sync inherit", ctx).ok).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.thinkingLevel).toBe("high");
 		await breakTool.execute("c4", { report: "edited" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 5. Sync QA blocks nested todo and restores main model on userAbort
-		expect(herdCmd.handler("model qa openai/gpt-5-mini:low", ctx).ok).toBe(true);
+		// 4. Sync QA blocks nested todo and restores main model on userAbort
+		expect(herdCmd.handler("model sync openai/gpt-5-mini:low", ctx).ok).toBe(true);
 		await todoTool.execute("c5", { mode: "sync", role: "qa", task: "verify" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("low");
@@ -687,22 +742,25 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 6. Direct createSyncModelController unit check: inherit restores baseline cleanly
+		// 5. Direct createSyncModelController unit check: inherit restores baseline cleanly, inherit:low preserves model & adjusts thinking
 		const controller = createSyncModelController(fakePi);
-		await controller.enter({ ownerSession, role: "steward", modelSpec: "smol:low" });
+		await controller.enter({ ownerSession, modelSpec: "smol:low" });
 		expect(ownerSession.model).toBe(mini);
-		await controller.enter({ ownerSession, role: "steward", modelSpec: "inherit" });
+		expect(ownerSession.thinkingLevel).toBe("low");
+		await controller.enter({ ownerSession, modelSpec: "inherit" });
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
+		await controller.enter({ ownerSession, modelSpec: "inherit:minimal" });
+		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.thinkingLevel).toBe("minimal");
+		await controller.exit({ ownerSession });
+		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 7. Chained atomic break({ report, next }) switches models role-to-role while preserving
+		// 6. Chained atomic break({ report, next }) stays on syncModel across role-to-role switches while preserving
 		//    the original Steward baseline (opus/high), and restores main model when ready reports
 		//    cause `next` to fall back to outer dispatch without error!
-		expect(herdCmd.handler("model steward smol:low", ctx).ok).toBe(true);
-		expect(herdCmd.handler("model devops smol:minimal", ctx).ok).toBe(true);
-		expect(herdCmd.handler("model qa inherit", ctx).ok).toBe(true);
+		expect(herdCmd.handler("model sync smol:low", ctx).ok).toBe(true);
 
-		// Enter sync steward (mini/low) -> atomic break.next to devops (mini/minimal) -> atomic break.next to qa (inherit -> opus/high)
 		await todoTool.execute("n1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("low");
@@ -717,7 +775,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(jumpDev.isError).toBeUndefined();
 		expect(jumpDev.details.result.transitioned).toBe(true);
 		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("minimal");
+		expect(ownerSession.thinkingLevel).toBe("low");
 		expect(engine.station(ctx).stewardMode()).toBe("develop");
 
 		const jumpQa = await breakTool.execute(
@@ -729,26 +787,14 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		);
 		expect(jumpQa.isError).toBeUndefined();
 		expect(jumpQa.details.result.transitioned).toBe(true);
-		expect(ownerSession.model).toBe(opus);
-		expect(ownerSession.thinkingLevel).toBe("high");
-		expect(engine.station(ctx).stewardMode()).toBe("verify");
-
-		// Switch back to steward (mini/low), inject a ready async report, then call break({ next: devops }):
-		// must skip `next` without error, exit to outer dispatch, inject report, AND restore opus/high!
-		const jumpSteward = await breakTool.execute(
-			"n4",
-			{ report: "qa done", next: { role: "steward", task: "recheck" } },
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(jumpSteward.isError).toBeUndefined();
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("low");
+		expect(engine.station(ctx).stewardMode()).toBe("verify");
 
 		// Exit briefly to register a running async worker, re-enter sync steward, then settle it.
 		await breakTool.execute("n5", { report: "pause" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.thinkingLevel).toBe("high");
 		const asyncReg = await todoTool.execute("n6", { mode: "async", role: "qa", name: "bg", task: "bg check" }, undefined, undefined, ctx);
 		const bgScope = asyncReg.details.result.scope;
 		await todoTool.execute("n7", { mode: "sync", role: "steward", task: "recon 2" }, undefined, undefined, ctx);
@@ -884,13 +930,12 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		throw new Error(`gate not registered for ${scopeId}`);
 	}
 
-	test("4.2 coalesces concurrent async Steward + QA + DevOps completions into one wake with per-role models", async () => {
+	test("4.2 coalesces concurrent async Steward + QA + DevOps completions into one wake with shared async model", async () => {
 		const { engine, steered, gates, observedSpecs } = createControlledEngine(120);
 		const ctx = { sessionManager: { id: "wake-1" }, agent: { id: "Main" } };
 		const station = engine.station(ctx);
-		expect(station.onHerdCommand("model steward smol:minimal").ok).toBe(true);
-		expect(station.onHerdCommand("model qa smol:low").ok).toBe(true);
-		expect(station.onHerdCommand("model devops openai/gpt-5-mini:medium").ok).toBe(true);
+		expect(station.onHerdCommand("model sync smol:minimal").ok).toBe(true);
+		expect(station.onHerdCommand("model async openai/gpt-5-mini:medium").ok).toBe(true);
 
 		const todoTool = engine.tools.find((t) => t.name === "todo");
 		const r0 = await todoTool.execute("t0", { mode: "async", role: "steward", name: "recon", task: "conclusions only" }, undefined, undefined, ctx);
@@ -908,14 +953,14 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(observedSpecs.find((s) => s.scopeId === s0)).toEqual({
 			scopeId: s0,
 			role: "steward",
-			workerModel: "smol:minimal",
-			workerThinking: "minimal",
+			workerModel: "openai/gpt-5-mini:medium",
+			workerThinking: "medium",
 		});
 		expect(observedSpecs.find((s) => s.scopeId === s1)).toEqual({
 			scopeId: s1,
 			role: "qa",
-			workerModel: "smol:low",
-			workerThinking: "low",
+			workerModel: "openai/gpt-5-mini:medium",
+			workerThinking: "medium",
 		});
 		expect(observedSpecs.find((s) => s.scopeId === s2)).toEqual({
 			scopeId: s2,

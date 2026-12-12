@@ -1,8 +1,6 @@
 // /herd feature switches:
 // - `chinese`: on | off (default on)
-// - `model <role> <spec>`: role in {steward, qa, devops}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
-
-import { FEATURE_TO_ROLE, ROLE_SPECS, ROLES } from "./roles.mjs";
+// - `model <mode> <spec>`: mode in {sync, async}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
 
 const VALID_THINKING_LEVELS = new Set([
 	"off",
@@ -15,7 +13,26 @@ const VALID_THINKING_LEVELS = new Set([
 	"auto",
 ]);
 
-export const MODEL_ROLES = ROLES;
+export const MODEL_MODE_SPECS = Object.freeze({
+	sync: Object.freeze({
+		mode: "sync",
+		feature: "syncModel",
+		cliName: "model.sync",
+		envKeys: Object.freeze(["HERD_MODEL_SYNC", "HERD_SYNC_MODEL"]),
+	}),
+	async: Object.freeze({
+		mode: "async",
+		feature: "asyncModel",
+		cliName: "model.async",
+		envKeys: Object.freeze(["HERD_MODEL_ASYNC", "HERD_ASYNC_MODEL"]),
+	}),
+});
+
+export const MODEL_MODES = Object.freeze(Object.keys(MODEL_MODE_SPECS));
+
+const FEATURE_TO_MODE = Object.freeze(
+	Object.fromEntries(MODEL_MODES.map((mode) => [MODEL_MODE_SPECS[mode].feature, mode])),
+);
 
 const MODEL_STATES = Object.freeze(["inherit", "smol", "<provider/model>[:thinking]"]);
 
@@ -142,17 +159,19 @@ export function parseModelSpec(raw) {
 	});
 }
 
-export const parseQaModelSpec = parseModelSpec;
-
-export function modelFeatureForRole(role) {
-	if (typeof role !== "string") return null;
-	const key = role.trim().toLowerCase();
-	return Object.hasOwn(ROLE_SPECS, key) ? ROLE_SPECS[key].feature : null;
+export function isValidModelMode(value) {
+	return typeof value === "string" && Object.hasOwn(MODEL_MODE_SPECS, value);
 }
 
-export function roleForModelFeature(feature) {
-	return typeof feature === "string" && Object.hasOwn(FEATURE_TO_ROLE, feature)
-		? FEATURE_TO_ROLE[feature]
+export function modelFeatureForMode(mode) {
+	if (typeof mode !== "string") return null;
+	const key = mode.trim().toLowerCase();
+	return Object.hasOwn(MODEL_MODE_SPECS, key) ? MODEL_MODE_SPECS[key].feature : null;
+}
+
+export function modeForModelFeature(feature) {
+	return typeof feature === "string" && Object.hasOwn(FEATURE_TO_MODE, feature)
+		? FEATURE_TO_MODE[feature]
 		: null;
 }
 
@@ -164,14 +183,13 @@ export const FEATURES = Object.freeze({
 		fallback: "on",
 	}),
 	...Object.fromEntries(
-		ROLES.map((role) => {
-			const spec = ROLE_SPECS[role];
+		MODEL_MODES.map((mode) => {
+			const spec = MODEL_MODE_SPECS[mode];
 			return [
 				spec.feature,
 				freezeFeature({
 					kind: "model",
 					cliName: spec.cliName,
-					legacyCliName: spec.legacyCliName,
 					envKeys: spec.envKeys,
 					states: MODEL_STATES,
 					fallback: "inherit",
@@ -210,7 +228,6 @@ function readFeatureFromSource(source, name) {
 	const def = FEATURES[name];
 	if (Object.hasOwn(source, name)) return source[name];
 	if (def?.cliName && Object.hasOwn(source, def.cliName)) return source[def.cliName];
-	if (def?.legacyCliName && Object.hasOwn(source, def.legacyCliName)) return source[def.legacyCliName];
 	return undefined;
 }
 
@@ -343,22 +360,22 @@ export function parseHerdCommand(args = "", current = {}) {
 		if (words.length === 1) {
 			return {
 				kind: "list",
-				message: MODEL_ROLES.map((role) => {
-					const feature = ROLE_SPECS[role].feature;
+				message: MODEL_MODES.map((mode) => {
+					const feature = MODEL_MODE_SPECS[mode].feature;
 					return `${FEATURES[feature].cliName}=${values[feature]}`;
 				}).join(" "),
 			};
 		}
-		const rawRole = words[1];
-		const role = rawRole.trim().toLowerCase();
-		const feature = modelFeatureForRole(role);
+		const rawMode = words[1];
+		const mode = rawMode.trim().toLowerCase();
+		const feature = modelFeatureForMode(mode);
 		if (!feature) {
 			return {
 				kind: "refuse",
-				code: "UNKNOWN_MODEL_ROLE",
-				role: rawRole,
-				available: [...MODEL_ROLES],
-				message: `Unknown model role "${rawRole}". Available: ${MODEL_ROLES.join(", ")}`,
+				code: "UNKNOWN_MODEL_MODE",
+				mode: rawMode,
+				available: [...MODEL_MODES],
+				message: `Unknown model mode "${rawMode}". Available: ${MODEL_MODES.join(", ")}`,
 			};
 		}
 		const definition = FEATURES[feature];
@@ -366,7 +383,7 @@ export function parseHerdCommand(args = "", current = {}) {
 			return {
 				kind: "show",
 				feature,
-				role,
+				mode,
 				state: values[feature],
 				states: definition.states,
 				message: `${definition.cliName}=${values[feature]} (${definition.states.join(" | ")})`,
@@ -378,7 +395,7 @@ export function parseHerdCommand(args = "", current = {}) {
 				kind: "refuse",
 				code: "INVALID_FEATURE_STATE",
 				feature,
-				role,
+				mode,
 				wanted: words[2],
 				available: definition.states,
 				message: `Invalid state "${words[2]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
@@ -388,7 +405,7 @@ export function parseHerdCommand(args = "", current = {}) {
 		return {
 			kind: "set",
 			feature,
-			role,
+			mode,
 			state: checked.value,
 			previous: values[feature],
 			text,

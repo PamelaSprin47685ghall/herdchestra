@@ -1,5 +1,5 @@
-// Independent omp sub-session factory for asynchronous worker scopes (qa / devops)
-// and synchronous scope model controller for /herd model qa|devops.
+// Independent omp sub-session factory for asynchronous worker scopes (steward / qa / devops)
+// and synchronous scope model controller for /herd model sync|async.
 //
 // Each async worker gets its own SessionManager backed by a dedicated child JSONL
 // file (<parentSessionDir>/<scopeId>.jsonl) or SessionManager.inMemory(cwd)
@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseModelSpec } from "../core/domain/features.mjs";
-import { isValidRole, normalizeRole, roleSpec } from "../core/domain/roles.mjs";
+import { isValidRole, roleSpec } from "../core/domain/roles.mjs";
 import { safeRead } from "./adapter.mjs";
 import { rememberSession } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
@@ -329,31 +329,28 @@ function readCurrentModel(ownerSession, ownerCtx = null) {
 }
 
 /**
- * Resolve a role's model & thinking level from user-configured spec
- * (`inherit`, `smol[:thinking]`, `@role[:thinking]`, `pi/role[:thinking]`, or
+ * Resolve a mode's (`sync` or `async`) model & thinking level from user-configured
+ * spec (`inherit`, `smol[:thinking]`, `@role[:thinking]`, `pi/role[:thinking]`, or
  * `[provider/]model[:thinking]`), reusing omp's native role resolver,
  * `ctx.models`, `modelRegistry`, and `--smol` / `PI_SMOL_MODEL`.
  * Unresolvable specs fall back safely to the owner model.
  */
-export function resolveWorkerModelSelection({
+export function resolveModelSelection({
 	ownerSession,
 	ownerCtx = null,
 	ownerModel: ownerModelOverride = null,
-	workerModel = null,
-	qaModel = null,
-	workerThinking = null,
-	qaThinking = null,
-	role = "qa",
+	modelSpec = null,
+	thinkingLevel = null,
+	mode = "async",
 	env = process.env,
 	recordFallback = true,
 } = {}) {
 	const ownerModel = ownerModelOverride ?? readCurrentModel(ownerSession, ownerCtx);
-	const rawSpec = workerModel ?? qaModel ?? "inherit";
-	const rawThinking = workerThinking ?? qaThinking ?? null;
+	const rawSpec = modelSpec ?? "inherit";
 	const parsed = parseModelSpec(typeof rawSpec === "string" ? rawSpec : "inherit");
 	const requestedThinking =
-		isNonEmptyString(rawThinking)
-			? rawThinking.trim().toLowerCase()
+		isNonEmptyString(thinkingLevel)
+			? thinkingLevel.trim().toLowerCase()
 			: parsed.ok
 				? parsed.thinking
 				: null;
@@ -397,7 +394,8 @@ export function resolveWorkerModelSelection({
 
 	if (!isModelObject(resolved)) {
 		if (recordFallback !== false) {
-			record(normalizeRole(role), `Model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
+			const scopeMode = mode === "sync" ? "sync" : "async";
+			record("model", `Model "${parsed.normalized}" (${scopeMode}) could not be resolved; falling back to owner model.`);
 		}
 		return {
 			model: ownerModel,
@@ -417,23 +415,21 @@ export function resolveWorkerModelSelection({
 	};
 }
 
-export const resolveQaModelSelection = resolveWorkerModelSelection;
-
 export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx = null, env = process.env } = {}) {
 	if (!result || typeof result.message !== "string") return null;
 	if (result.ok === false) return { message: result.message, level: "error" };
-	if (!result.role || (result.kind !== "set" && result.kind !== "show")) {
+	if (!result.mode || (result.kind !== "set" && result.kind !== "show")) {
 		return { message: result.message, level: "info" };
 	}
 	const parsed = parseModelSpec(typeof result.state === "string" ? result.state : "inherit");
 	if (!parsed.ok || parsed.kind === "inherit") {
 		return { message: result.message, level: "info" };
 	}
-	const selection = resolveWorkerModelSelection({
+	const selection = resolveModelSelection({
 		ownerSession,
 		ownerCtx,
-		workerModel: result.state,
-		role: result.role,
+		modelSpec: result.state,
+		mode: result.mode,
 		env,
 		recordFallback: false,
 	});
@@ -466,9 +462,9 @@ function readSessionThinking(pi, ownerSession, ownerCtx) {
 }
 
 /**
- * Switch the live session model/thinking when entering a synchronous
- * steward/qa/devops scope configured with `/herd model <role> <spec>`, and
- * restore the main model/thinking cleanly upon `break` or abort.
+ * Switch the live session model/thinking when entering any synchronous
+ * scope configured with `/herd model sync <spec>`, and restore the main
+ * model/thinking cleanly upon `break` or abort (regardless of role).
  */
 export function createSyncModelController(pi) {
 	const savedBySession = new WeakMap();
@@ -516,9 +512,9 @@ export function createSyncModelController(pi) {
 		return { restored };
 	}
 
-	async function enter({ ownerSession = null, ownerCtx = null, role, modelSpec = "inherit", env = process.env } = {}) {
+	async function enter({ ownerSession = null, ownerCtx = null, modelSpec = "inherit", env = process.env } = {}) {
 		const key = sessionKey(ownerSession, ownerCtx);
-		if (!key || !isValidRole(role)) {
+		if (!key) {
 			return { switched: false };
 		}
 		const baseline = savedBySession.get(key) ?? {
@@ -537,12 +533,12 @@ export function createSyncModelController(pi) {
 			return { switched: false };
 		}
 
-		const selection = resolveWorkerModelSelection({
+		const selection = resolveModelSelection({
 			ownerSession,
 			ownerCtx,
 			ownerModel: baseline.model ?? readCurrentModel(ownerSession, ownerCtx),
-			workerModel: parsed.normalized,
-			role,
+			modelSpec: parsed.normalized,
+			mode: "sync",
 			env,
 		});
 
@@ -572,9 +568,9 @@ export function createSyncModelController(pi) {
 			try {
 				const ok = await pi.setModel(targetModel);
 				if (ok !== false) switched = true;
-				else record("model", `Host rejected sync ${role} model "${modelLabelOf(targetModel)}".`);
+				else record("model", `Host rejected sync model "${modelLabelOf(targetModel)}".`);
 			} catch (error) {
-				record("model", error, { phase: "sync-enter-model", role });
+				record("model", error, { phase: "sync-enter-model" });
 			}
 		}
 		// Re-read thinking AFTER setModel because omp's setModel reapplies the
@@ -589,7 +585,7 @@ export function createSyncModelController(pi) {
 				pi.setThinkingLevel(targetThinking);
 				switched = true;
 			} catch (error) {
-				record("model", error, { phase: "sync-enter-thinking", role });
+				record("model", error, { phase: "sync-enter-thinking" });
 			}
 		}
 		if (!switched && !hadSaved) {
@@ -770,7 +766,6 @@ export function deriveSubSessionConfig({
 	ownerSession,
 	childSessionManager,
 	scopeId,
-	workerRole = "qa",
 	model = null,
 	thinkingLevel = null,
 	cwd = null,
@@ -789,7 +784,6 @@ export function deriveSubSessionConfig({
 		return { ok: false, reason: "Worker scopeId is required." };
 	}
 
-	const normalizedRole = normalizeRole(workerRole);
 	const ownerModel = safeRead(ownerSession, "model");
 	const resolvedModel = model ?? ownerModel;
 	if (!resolvedModel) return { ok: false, reason: "Owner model is unavailable." };
@@ -843,7 +837,7 @@ export function deriveSubSessionConfig({
 	// Isolate promptCacheKey when an async worker routes to a different model so
 	// upstream cache affinity never collides with the parent's flagship route.
 	const promptCacheKey = heterogeneousModel
-		? `${basePromptCacheKey ?? sessionId}:${normalizedRole}:${resolvedModel.provider ?? "default"}:${resolvedModel.id}`
+		? `${basePromptCacheKey ?? sessionId}:async:${resolvedModel.provider ?? "default"}:${resolvedModel.id}`
 		: basePromptCacheKey;
 
 	const configuredThinking =
@@ -989,19 +983,18 @@ export async function createQaSubSession({
 		(bus, idx, arr) => bus && arr.indexOf(bus) === idx,
 	);
 
-	const selection = resolveWorkerModelSelection({
+	const selection = resolveModelSelection({
 		ownerSession,
 		ownerCtx,
-		workerModel: workerModel ?? qaModel,
-		workerThinking: workerThinking ?? qaThinking,
-		role: workerRole,
+		modelSpec: workerModel ?? qaModel,
+		thinkingLevel: workerThinking ?? qaThinking,
+		mode: "async",
 	});
 
 	const derived = deriveSubSessionConfig({
 		ownerSession,
 		childSessionManager,
 		scopeId,
-		workerRole,
 		model: selection.model,
 		thinkingLevel: selection.thinkingLevel,
 		cwd,
