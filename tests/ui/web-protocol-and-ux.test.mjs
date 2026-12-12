@@ -70,6 +70,23 @@ describe("web/src/protocol store & reducers", () => {
 		expect(state.sessions).toHaveLength(2);
 	});
 
+	test("completion.state keeps every item the TUI sends, including a selection past the old 50-item cut", () => {
+		const items = Array.from({ length: 60 }, (_, index) => ({
+			value: `/cmd-${index}`,
+			label: `/cmd-${index}`,
+		}));
+		let state = createInitialWebState();
+		state = reduceWebState(state, {
+			type: "completion.state",
+			payload: { open: true, prefix: "/", items, selectedIndex: 57, enterAccepts: true },
+		});
+		// The web mirrors the TUI list; a second cap here silently hid commands
+		// and clamped the highlight back to -1 so the arrow keys looked dead.
+		expect(state.completion.items).toHaveLength(60);
+		expect(state.completion.items[57].value).toBe("/cmd-57");
+		expect(state.completion.selectedIndex).toBe(57);
+	});
+
 	test("meta.update maintains stable reference for identical nested SessionModeState and updates when changed", () => {
 		let state = createInitialWebState();
 		state = reduceWebState(state, {
@@ -199,6 +216,15 @@ describe("web/src/lib UX helpers (step-summary, safe-links, capabilities)", () =
 		expect(summary.thinking).toBe(1);
 		expect(summary.tools).toBe(3);
 		expect(summary.label).toBe("4 步 · 1 思考 · 1 读 · 1 改 · 1 工作流");
+		// `detail` is what the collapsible header appends after its own "N 步",
+		// so it must never repeat the step count (regression: header rendered
+		// the whole StepSummary object, i.e. `[object Object]`).
+		expect(summary.detail).toBe("1 思考 · 1 读 · 1 改 · 1 工作流");
+		expect(summary.detail).not.toContain("步");
+	});
+
+	test("summarizeSteps detail is empty when there are no steps", () => {
+		expect(summarizeSteps([]).detail).toBe("");
 	});
 
 	test("safe-links rejects javascript:, data:, vbscript:, and control-char obfuscated URLs", () => {

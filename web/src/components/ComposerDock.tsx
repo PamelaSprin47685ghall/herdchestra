@@ -2,11 +2,13 @@ import { memo, useEffect, useRef, useState } from "react";
 import {
 	CircleStopIcon,
 	CornerDownRightIcon,
+	FileTextIcon,
 	ListEndIcon,
 	Loader2Icon,
 	PaperclipIcon,
 	SendIcon,
 	SparklesIcon,
+	XIcon,
 	ZapIcon,
 } from "lucide-react";
 import {
@@ -36,6 +38,64 @@ const MAX_ATTACHMENTS = 10;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileExtension(name: string): string {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0 || dot === name.length - 1) return "FILE";
+	return name.slice(dot + 1).toUpperCase().slice(0, 4);
+}
+
+/**
+ * One attachment chip above the textarea: image files show a thumbnail,
+ * everything else shows a file glyph plus its extension.
+ */
+function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }) {
+	const isImage = file.type.startsWith("image/");
+	const [preview, setPreview] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!isImage) {
+			setPreview(null);
+			return;
+		}
+		const url = URL.createObjectURL(file);
+		setPreview(url);
+		return () => URL.revokeObjectURL(url);
+	}, [file, isImage]);
+
+	return (
+		<div
+			className="clearlooks-subframe bg-secondary group relative size-14 shrink-0 overflow-hidden"
+			title={`${file.name} · ${formatBytes(file.size)}`}
+		>
+			{isImage && preview ? (
+				<img src={preview} alt={file.name} className="size-full object-cover" />
+			) : (
+				<div className="flex size-full flex-col items-center justify-center gap-0.5 px-1">
+					<FileTextIcon className="text-muted-foreground size-4 shrink-0" />
+					<span className="text-muted-foreground max-w-full truncate text-[9px] font-medium tracking-wide uppercase">
+						{fileExtension(file.name)}
+					</span>
+				</div>
+			)}
+			<button
+				type="button"
+				onClick={onRemove}
+				aria-label={`移除 ${file.name}`}
+				title={`移除 ${file.name}`}
+				className="bg-foreground/75 text-background hover:bg-foreground absolute top-0.5 right-0.5 inline-flex size-4 items-center justify-center rounded-full transition-colors"
+			>
+				<XIcon className="size-2.5" />
+			</button>
+		</div>
+	);
+}
+
 type ComposerProps = {
 	draft: DraftState;
 	models: ModelRef[];
@@ -52,6 +112,7 @@ type ComposerProps = {
 	capabilities: InstanceCapabilities | null;
 	queue: { steering: string[]; followUp: string[] };
 	completion: CompletionState;
+	history?: string[];
 	onKeys: (data: string) => void;
 	onDraft: (text: string) => void;
 	onSubmit: (
@@ -79,6 +140,7 @@ function ComposerForm({
 	connected,
 	blocked,
 	completion,
+	history,
 	onKeys,
 	onDraft,
 	onSubmit,
@@ -124,6 +186,77 @@ function ComposerForm({
 		el.addEventListener("keydown", handler);
 		return () => el.removeEventListener("keydown", handler);
 	});
+
+	// Recall the previous prompt with the arrow keys, mirroring the terminal.
+	// Only at the buffer edges: inside a multi-line draft the arrows must keep
+	// moving the caret, and while the slash menu is open it owns them.
+	const historyRef = useRef<string[]>(history ?? []);
+	historyRef.current = history ?? [];
+	const historyIndex = useRef(-1);
+	const historyDraft = useRef("");
+	const historyApplied = useRef<string | null>(null);
+
+	useEffect(() => {
+		const el = document.querySelector<HTMLTextAreaElement>('[data-omp-completion="1"]');
+		if (!el) return;
+		const apply = (next: string) => {
+			historyApplied.current = next;
+			controller.textInput.setInput(next);
+			requestAnimationFrame(() => {
+				const target = document.querySelector<HTMLTextAreaElement>('[data-omp-completion="1"]');
+				if (!target) return;
+				target.setSelectionRange(next.length, next.length);
+			});
+		};
+		const handler = (event: KeyboardEvent) => {
+			if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			const current = completionRef.current;
+			if (current.open && current.items.length > 0) return;
+			const items = historyRef.current;
+			if (items.length === 0) return;
+			const value = controller.textInput.value;
+			const start = el.selectionStart ?? 0;
+			const end = el.selectionEnd ?? start;
+			// In a single-line draft the arrow keys have no caret meaning, so recall
+			// history from wherever the caret sits (that is what every shell does).
+			// Multi-line drafts keep the edge rule: there the arrows must still move
+			// the caret between lines.
+			const multiLine = value.includes("\n");
+			if (event.key === "ArrowUp") {
+				if (multiLine && (start !== 0 || end !== 0)) return;
+				event.preventDefault();
+				event.stopPropagation();
+				if (historyIndex.current < 0) historyDraft.current = value;
+				const index = historyIndex.current < 0 ? items.length - 1 : Math.max(0, historyIndex.current - 1);
+				historyIndex.current = index;
+				apply(items[index]);
+				return;
+			}
+			if (historyIndex.current < 0) return;
+			if (multiLine && (start !== value.length || end !== value.length)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const next = historyIndex.current + 1;
+			if (next >= items.length) {
+				historyIndex.current = -1;
+				apply(historyDraft.current);
+				return;
+			}
+			historyIndex.current = next;
+			apply(items[next]);
+		};
+		el.addEventListener("keydown", handler);
+		return () => el.removeEventListener("keydown", handler);
+	});
+
+	// Editing a recalled prompt leaves history mode, so the next ArrowDown does
+	// not overwrite what the user is typing.
+	useEffect(() => {
+		if (historyIndex.current < 0) return;
+		if (historyApplied.current === text) return;
+		historyIndex.current = -1;
+	}, [text]);
 
 	useEffect(() => {
 		if (draft.rev === syncedRev.current) return;
@@ -273,31 +406,21 @@ function ComposerForm({
 				}`}
 			>
 				{(attachments.length > 0 || attachmentError || dragging) && (
-					<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2 text-xs">
+					<div className="flex w-full shrink-0 flex-wrap items-center gap-2 px-3 pt-2.5 pb-1 text-xs">
 						{dragging && (
-							<span className="text-brand font-medium">松开即可添加文件附件</span>
+							<span className="text-brand w-full font-medium">松开即可添加文件附件</span>
 						)}
 						{attachments.map((file, index) => (
-							<span
-								key={`${file.name}-${index}`}
-								className="clearlooks-subframe inline-flex max-w-[14rem] items-center gap-1 px-2 py-0.5 text-xs"
-								title={file.name}
-							>
-								<span className="truncate">{file.name}</span>
-								<button
-									type="button"
-									className="text-muted-foreground hover:text-foreground shrink-0"
-									aria-label={`移除 ${file.name}`}
-									onClick={() =>
-										setAttachments((current) => current.filter((_, i) => i !== index))
-									}
-								>
-									×
-								</button>
-							</span>
+							<AttachmentCard
+								key={`${file.name}-${file.size}-${index}`}
+								file={file}
+								onRemove={() =>
+									setAttachments((current) => current.filter((_, i) => i !== index))
+								}
+							/>
 						))}
 						{attachmentError && (
-							<span role="alert" className="text-destructive">
+							<span role="alert" className="text-destructive w-full">
 								{attachmentError}
 							</span>
 						)}

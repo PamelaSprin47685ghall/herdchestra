@@ -20,13 +20,18 @@ export function TurnPager({
 	onLoadEarlier?: () => void;
 }) {
 	const activeNodeRef = useRef<HTMLButtonElement | null>(null);
+	const trackRef = useRef<HTMLDivElement | null>(null);
 
+	// Scroll only the page rail, never any ancestor: scrollIntoView would move the
+	// whole conversation surface and make every click look like a jump.
 	useEffect(() => {
-		activeNodeRef.current?.scrollIntoView({
-			inline: "center",
-			block: "nearest",
-			behavior: "smooth",
-		});
+		const track = trackRef.current;
+		const node = activeNodeRef.current;
+		if (!track || !node) return;
+		const target = node.offsetLeft - (track.clientWidth - node.offsetWidth) / 2;
+		const next = Math.max(0, Math.min(track.scrollWidth - track.clientWidth, target));
+		if (Math.abs(track.scrollLeft - next) < 1) return;
+		track.scrollLeft = next;
 	}, [activeIndex, pages.length]);
 
 	if (pages.length === 0) return null;
@@ -73,7 +78,8 @@ export function TurnPager({
 			</button>
 
 			<div
-				className="flex min-w-0 flex-1 items-center overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+				ref={trackRef}
+				className="relative flex min-w-0 flex-1 items-center overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 				role="tablist"
 				aria-label="页表"
 			>
@@ -103,8 +109,8 @@ export function TurnPager({
 									data-primary={active ? "true" : undefined}
 									title={`第 ${page.number} 页${page.isSteer ? "（插话）" : ""}：${page.preview}`}
 									onClick={() => onSelectIndex(index)}
-									className={`clearlooks-btn relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center px-1.5 text-xs tabular-nums ${
-										active ? "font-semibold" : "text-muted-foreground hover:text-foreground"
+									className={`clearlooks-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center text-xs tabular-nums ${
+										active ? "" : "text-muted-foreground hover:text-foreground"
 									}`}
 								>
 									<span>{page.number}</span>
@@ -136,21 +142,24 @@ export function TurnPager({
 			</button>
 
 			<div className="flex shrink-0 items-center gap-1.5">
-				<span className="clearlooks-input text-muted-foreground inline-flex h-7 items-center px-2 text-[11px] tabular-nums">
+				<span className="clearlooks-input text-muted-foreground inline-flex h-7 min-w-[3.75rem] items-center justify-center px-2 text-[11px] tabular-nums">
 					{safeIndex + 1} / {pages.length}
 				</span>
-				{!isLast && (
-					<button
-						type="button"
-						onClick={() => onSelectIndex(pages.length - 1)}
-						data-tone={latestRunning ? "green" : "yellow"}
-						className="clearlooks-btn bot-surface inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium"
-						title="回到最新回合"
-					>
-						{latestRunning && <span className="bot-dot size-1.5 rounded-full animate-pulse" data-tone="green" />}
-						<span>最新</span>
-					</button>
-				)}
+				<button
+					type="button"
+					onClick={() => onSelectIndex(pages.length - 1)}
+					disabled={isLast}
+					data-tone={latestRunning ? "green" : "yellow"}
+					className={`clearlooks-btn bot-surface inline-flex h-7 w-14 items-center justify-center gap-1 px-2 text-[11px] font-medium ${
+						isLast ? "invisible" : ""
+					}`}
+					title="回到最新回合"
+					aria-hidden={isLast}
+					tabIndex={isLast ? -1 : 0}
+				>
+					{latestRunning && <span className="bot-dot size-1.5 rounded-full animate-pulse" data-tone="green" />}
+					<span>最新</span>
+				</button>
 			</div>
 		</nav>
 	);

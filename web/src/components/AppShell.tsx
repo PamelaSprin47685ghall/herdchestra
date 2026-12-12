@@ -230,6 +230,18 @@ export function AppShell() {
 
 	const capabilities = capabilitiesForSession(instances, state.liveSession.session?.id);
 
+	// What the composer recalls with ArrowUp: the prompts already sent in this
+	// conversation, oldest first. Derived, so a resumed session recalls its own
+	// history instead of a browser-local list that starts empty.
+	const promptHistory = useMemo(
+		() =>
+			state.messages
+				.filter((message) => message.role === "user")
+				.map((message) => message.text ?? "")
+				.filter((text) => text.trim().length > 0),
+		[state.messages],
+	);
+
 	const send = useCallback(
 		(type: string, payload?: Record<string, unknown>) => {
 			client.sendCommand(type, payload);
@@ -592,6 +604,7 @@ export function AppShell() {
 						capabilities={capabilities}
 						queue={state.queue}
 						completion={state.completion}
+						history={promptHistory}
 						onKeys={handleKeys}
 						onDraft={handleDraft}
 						onSubmit={submit}
