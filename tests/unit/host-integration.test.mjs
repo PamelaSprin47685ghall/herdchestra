@@ -591,4 +591,102 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(abortedInChild).toBe(true);
 		expect(engine.station(host.rootCtx).stewardMode()).toBe("native");
 	});
+
+	test("async worker stops inheriting old parent prefix after native host session_compact", async () => {
+		const dir = makeTempDir();
+		const parentFile = path.join(dir, "sessions", "main.jsonl");
+		let preCompactWire = null;
+		let postCompactWire = null;
+
+		const host = createFakeHost({
+			cwd: dir,
+			sessionFile: parentFile,
+			onQaPrompt: async (subSession, birthText) => {
+				const subCtx = subSession.extensionRunner.createContext();
+				const userMsg = { role: "user", content: [{ type: "text", text: birthText }], timestamp: 100 };
+
+				// Turn 1 (before compaction): inherits parent prefix.
+				preCompactWire = await host.runModelCall(subSession, subCtx, [userMsg]);
+				subSession.sessionManager.appendMessage(userMsg);
+				subSession.agent.state.messages.push(userMsg);
+				const turn1Assistant = {
+					role: "assistant",
+					stopReason: "stop",
+					timestamp: 101,
+					content: [{ type: "text", text: "Pre-compaction worker analysis." }],
+				};
+				await host.fire("message_end", { message: turn1Assistant }, subCtx);
+				subSession.sessionManager.appendMessage(turn1Assistant);
+				subSession.agent.state.messages.push(turn1Assistant);
+
+				// Simulate native host compaction on the worker sub-session:
+				// host replaces agent.state.messages with [compactionSummary, ...kept] and fires session_compact.
+				const compactionSummary = {
+					role: "compactionSummary",
+					summary: "Compacted summary preserving PARENT-PRECOMPACT-FACT semantics and worker progress.",
+					tokensBefore: 90000,
+					timestamp: 200,
+				};
+				const keptMsg = {
+					role: "assistant",
+					stopReason: "toolUse",
+					timestamp: 201,
+					content: [{ type: "text", text: "Kept worker step." }],
+				};
+				subSession.agent.state.messages = [compactionSummary, keptMsg];
+				await host.fire(
+					"session_compact",
+					{ compactionEntry: { type: "compaction", summary: compactionSummary.summary } },
+					subCtx,
+				);
+
+				// Turn 2 (after compaction): MUST start with compactionSummary, NOT re-inject old parent prefix!
+				const followUp = { role: "user", content: [{ type: "text", text: "Continue task" }], timestamp: 202 };
+				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
+
+				const breakTool = host.tools.get("break");
+				await breakTool.execute("qa-brk-compact", { report: "Completed cleanly after compaction." }, undefined, undefined, subCtx);
+			},
+		});
+
+		activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+
+		const parentSeed = { role: "user", content: [{ type: "text", text: "PARENT-PRECOMPACT-FACT initial task" }], timestamp: 1 };
+		const parentAssistant = {
+			role: "assistant",
+			stopReason: "stop",
+			timestamp: 2,
+			content: [{ type: "text", text: "PARENT-OLD-ASSISTANT-REPLY" }],
+		};
+		host.rootSession.sessionManager.appendMessage(parentSeed);
+		host.rootSession.agent.state.messages.push(parentSeed);
+		host.rootSession.sessionManager.appendMessage(parentAssistant);
+		host.rootSession.agent.state.messages.push(parentAssistant);
+
+		const todoTool = host.tools.get("todo");
+		await todoTool.execute(
+			"t-compact",
+			{ mode: "async", role: "qa", name: "compact", task: "Audit across compaction" },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		await host.runModelCall(host.rootSession, host.rootCtx);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+
+		// Pre-compaction wire context inherited the parent prefix cleanly.
+		expect(preCompactWire).not.toBeNull();
+		expect(preCompactWire[0].content[0].text).toBe("PARENT-PRECOMPACT-FACT initial task");
+		expect(preCompactWire[1].content[0].text).toBe("PARENT-OLD-ASSISTANT-REPLY");
+
+		// Post-compaction wire context starts directly with compactionSummary and NEVER re-injects old parent messages!
+		expect(postCompactWire).not.toBeNull();
+		expect(postCompactWire[0].role).toBe("compactionSummary");
+		expect(postCompactWire[0].summary).toContain("PARENT-PRECOMPACT-FACT semantics");
+		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-PRECOMPACT-FACT initial task")).toBe(false);
+		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-OLD-ASSISTANT-REPLY")).toBe(false);
+		// Refreshed worker receipt after compaction re-emits the full QA mode guide.
+		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("off-critical-path QA task"))).toBe(true);
+	});
 });

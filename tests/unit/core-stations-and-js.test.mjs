@@ -311,6 +311,66 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.commitBreak({ report: "Again" }).ok).toBe(false);
 	});
 
+	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
+		let materializeCalls = 0;
+		const parentPrefix = [
+			{ role: "compactionSummary", summary: "Parent pre-fork summary", timestamp: 50 },
+			{ role: "user", content: [{ type: "text", text: "parent turn after parent compact" }], timestamp: 51 },
+			{ role: "assistant", content: [{ type: "text", text: "PARENT-PROSE-SECRET" }], timestamp: 52 },
+		];
+		const pointer = createMemoryPointer({ messages: parentPrefix });
+		const worker = new WorkerStation({
+			scopeId: "qa-compact",
+			workerRole: "qa",
+			prefixPointer: pointer,
+			birthReceipt: "You are now in the scope qa-compact,\nYou are QA...",
+			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
+			materializePrefix: (p) => {
+				materializeCalls += 1;
+				return p.messages;
+			},
+		});
+
+		// Pre-compaction turn 1: composeContext prepends pre-compacted parent prefix; onContext stays idempotent and does NOT retire prefix.
+		const ownTurn1 = [{ role: "user", content: [{ type: "text", text: "qa birth" }], timestamp: 60 }];
+		const composed1 = worker.composeContext(ownTurn1);
+		expect(composed1).toHaveLength(4);
+		expect(composed1[0].summary).toBe("Parent pre-fork summary");
+		const afterOnContext1 = worker.onContext(composed1);
+		expect(afterOnContext1.messages).toBe(composed1);
+		expect(worker.isPrefixRetired()).toBe(false);
+
+		// Emit and settle initial mode guide.
+		const firstReceipt = worker.prepareReceipt({});
+		expect(firstReceipt.content[0].text).toContain("off-critical-path QA task");
+		worker.onMessageEnd({ message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "own finding 1" }], timestamp: 61 } });
+		const compactReceipt = worker.prepareReceipt({});
+		expect(compactReceipt.content[0].text).not.toContain("off-critical-path QA task");
+
+		// Defense-in-depth BEFORE onSessionCompact: a child compactionSummary alone prevents old prefix injection.
+		const childCompactSummary = { role: "compactionSummary", summary: "Worker summary carrying parent semantics", timestamp: 100 };
+		const keptChildMsg = { role: "assistant", content: [{ type: "text", text: "own kept work" }], timestamp: 101 };
+		const directPostCompact = worker.composeContext([childCompactSummary, keptChildMsg]);
+		expect(directPostCompact).toEqual([childCompactSummary, keptChildMsg]);
+
+		// Authoritative host compaction event: permanently retires parent prefix (zero further materialization) and resets mode guide.
+		const callsBeforeCompact = materializeCalls;
+		worker.onSessionCompact({});
+		expect(worker.isPrefixRetired()).toBe(true);
+
+		const plainPostCompact = [{ role: "user", content: [{ type: "text", text: "post-compact follow-up" }], timestamp: 102 }];
+		expect(worker.composeContext(plainPostCompact)).toBe(plainPostCompact);
+		expect(worker.onContext(plainPostCompact).messages).toBe(plainPostCompact);
+		expect(materializeCalls).toBe(callsBeforeCompact);
+
+		// Post-compaction receipt re-emits full async mode guide.
+		const postCompactReceipt = worker.prepareReceipt({});
+		expect(postCompactReceipt.content[0].text).toContain("off-critical-path QA task");
+
+		// Prose collection after compaction still excludes any parent prose cleanly.
+		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);
+	});
+
 	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
 		const prompts = [];
 		const delivered = [];

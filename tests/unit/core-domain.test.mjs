@@ -36,7 +36,9 @@ import {
 	composeChildContextMessages,
 	createDiskPointer,
 	createMemoryPointer,
+	hasCompactionBoundary,
 	isValidPrefixPointer,
+	startsWithPrefix,
 } from "../../src/core/domain/prefix-pointer.mjs";
 import { allocateScopeId, normalizeScopeName } from "../../src/core/domain/scope-id.mjs";
 import {
@@ -272,6 +274,45 @@ describe("prefix-pointer & transcript filtering", () => {
 		expect(composed).toHaveLength(3);
 		expect(composed[1].content).toEqual([{ type: "text", text: "parking" }]);
 		expect(composed[2].content[0].text).toBe("qa birth");
+	});
+
+	test("composeChildContextMessages retires parent prefix once child messages carry a compaction boundary while staying idempotent for pre-compacted parents", () => {
+		const pUser = { role: "user", content: [{ type: "text", text: "parent turn" }], timestamp: 10 };
+		const pAsst = { role: "assistant", content: [{ type: "text", text: "parent reply" }], timestamp: 11 };
+		const pCompact = { role: "compactionSummary", summary: "Parent summary", tokensBefore: 50000, timestamp: 100 };
+		const wBirth = { role: "user", content: [{ type: "text", text: "worker birth" }], timestamp: 20 };
+		const wCompactSameTs = { role: "compactionSummary", summary: "Worker summary", tokensBefore: 80000, timestamp: 100 };
+		const wBranch = { role: "branchSummary", summary: "Worker branch", timestamp: 200 };
+		const wKept = { role: "assistant", content: [{ type: "text", text: "worker kept" }], timestamp: 201 };
+
+		expect(hasCompactionBoundary([wBirth])).toBe(false);
+		expect(hasCompactionBoundary([wCompactSameTs, wKept])).toBe(true);
+		expect(hasCompactionBoundary([wBranch, wKept])).toBe(true);
+
+		// Distinct compaction summaries at identical timestamps never falsely match.
+		expect(startsWithPrefix([wCompactSameTs, wKept], [pCompact])).toBe(false);
+		expect(startsWithPrefix([pCompact, wBirth], [pCompact])).toBe(true);
+
+		const cases = [
+			// Uncompacted parent + uncompacted child -> prepends parent prefix.
+			{ prefix: [pUser, pAsst], child: [wBirth], expected: [pUser, pAsst, wBirth] },
+			// Already-composed context -> idempotent (no duplicate prepend).
+			{ prefix: [pUser, pAsst], child: [pUser, pAsst, wBirth], expected: [pUser, pAsst, wBirth] },
+			// Parent compacted before fork + uncompacted child -> inherits parent's compacted prefix.
+			{ prefix: [pCompact, pAsst], child: [wBirth], expected: [pCompact, pAsst, wBirth] },
+			// Parent compacted before fork + already-composed context -> stays idempotent.
+			{ prefix: [pCompact, pAsst], child: [pCompact, pAsst, wBirth], expected: [pCompact, pAsst, wBirth] },
+			// Uncompacted parent + compacted child -> MUST NOT re-inject old parent prefix.
+			{ prefix: [pUser, pAsst], child: [wCompactSameTs, wKept], expected: [wCompactSameTs, wKept] },
+			// Parent compacted (1-element prefix, identical timestamp) + child compacted -> MUST NOT re-inject old parent prefix.
+			{ prefix: [pCompact], child: [wCompactSameTs, wKept], expected: [wCompactSameTs, wKept] },
+			// Child branch summary -> MUST NOT re-inject old parent prefix.
+			{ prefix: [pUser, pAsst], child: [wBranch, wKept], expected: [wBranch, wKept] },
+		];
+
+		for (const { prefix, child, expected } of cases) {
+			expect(composeChildContextMessages(prefix, child)).toEqual(expected);
+		}
 	});
 
 	test("nativeStewardBoundary emits only once when returning from engaged history", () => {

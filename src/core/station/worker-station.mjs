@@ -13,6 +13,7 @@ import {
 	createProjectionState,
 	projectCapabilities,
 	renderConsoleReceipt,
+	resetModeGuide,
 	settleModeGuide,
 	shouldEmitModeGuide,
 } from "../domain/capabilities.mjs";
@@ -33,26 +34,6 @@ import {
 } from "../domain/worker-report.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
-
-function sameBoundaryMessage(left, right) {
-	if (left === right) return true;
-	if (!left || !right || left.role !== right.role) return false;
-	if (left.timestamp !== right.timestamp) return false;
-	try {
-		return JSON.stringify(left.content) === JSON.stringify(right.content);
-	} catch {
-		return false;
-	}
-}
-
-function startsWithPrefix(messages, prefix) {
-	if (!Array.isArray(prefix) || prefix.length === 0) return true;
-	if (!Array.isArray(messages) || messages.length < prefix.length) return false;
-	return (
-		sameBoundaryMessage(messages[0], prefix[0]) &&
-		sameBoundaryMessage(messages[prefix.length - 1], prefix[prefix.length - 1])
-	);
-}
 
 function listHostToolNames(host, ctx) {
 	try {
@@ -85,6 +66,7 @@ export class WorkerStation {
 		this._scopeId = scopeId;
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
+		this.prefixRetired = false;
 		this.birthReceipt = typeof birthReceipt === "string" ? birthReceipt : "";
 		this.host = host;
 		this.chinese = chinese === "off" ? "off" : "on";
@@ -132,6 +114,10 @@ export class WorkerStation {
 
 	isAborted() {
 		return this.aborted === true;
+	}
+
+	isPrefixRetired() {
+		return this.prefixRetired === true;
 	}
 
 	// -- Capability projection ----------------------------------------------
@@ -344,32 +330,30 @@ export class WorkerStation {
 
 	composeContext(messages, materializePrefixFn = null) {
 		const ownMessages = Array.isArray(messages) ? messages : [];
+		if (this.prefixRetired) return ownMessages;
 		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
-		if (parentPrefix.length === 0 || startsWithPrefix(ownMessages, parentPrefix)) {
-			return ownMessages;
-		}
-		return composeChildContextMessages(
-			parentPrefix,
-			ownMessages,
-			this.prefixPointer?.excludeToolCallIds ?? [],
-			this.prefixPointer?.relaxRules,
-		);
+		if (parentPrefix.length === 0) return ownMessages;
+		return composeChildContextMessages(parentPrefix, ownMessages);
 	}
 
 	onContext(messages, _ctx, materializePrefixFn = null) {
-		const current = Array.isArray(messages) ? messages : [];
-		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
-		if (parentPrefix.length === 0 || startsWithPrefix(current, parentPrefix)) {
-			return { messages: current };
-		}
-		return {
-			messages: composeChildContextMessages(
-				parentPrefix,
-				current,
-				this.prefixPointer?.excludeToolCallIds ?? [],
-				this.prefixPointer?.relaxRules,
-			),
-		};
+		return { messages: this.composeContext(messages, materializePrefixFn) };
+	}
+
+	onSessionCompact(_ctx) {
+		this.prefixRetired = true;
+		this.resetTurnTerminated();
+		this.resetTurnProjection();
+		resetModeGuide(this.projectionState);
+		return undefined;
+	}
+
+	onSessionSwitch(_event, _ctx) {
+		this.prefixRetired = true;
+		this.resetTurnTerminated();
+		this.resetTurnProjection();
+		resetModeGuide(this.projectionState);
+		return undefined;
 	}
 
 	recordOwnAssistantMessage(message) {

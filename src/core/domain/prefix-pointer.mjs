@@ -83,6 +83,40 @@ export function isValidPrefixPointer(pointer) {
 	return false;
 }
 
+export function hasCompactionBoundary(messages) {
+	if (!Array.isArray(messages) || messages.length === 0) return false;
+	for (const message of messages) {
+		if (message?.role === "compactionSummary" || message?.role === "branchSummary") {
+			return true;
+		}
+	}
+	return false;
+}
+
+function sameBoundaryMessage(left, right) {
+	if (left === right) return true;
+	if (!left || !right || left.role !== right.role) return false;
+	if (left.timestamp !== right.timestamp) return false;
+	if (left.role === "compactionSummary" || left.role === "branchSummary") {
+		return left.summary === right.summary;
+	}
+	if (left.role === "toolResult" && left.toolCallId !== right.toolCallId) return false;
+	try {
+		return JSON.stringify(left.content) === JSON.stringify(right.content);
+	} catch {
+		return false;
+	}
+}
+
+export function startsWithPrefix(messages, prefix) {
+	if (!Array.isArray(prefix) || prefix.length === 0) return true;
+	if (!Array.isArray(messages) || messages.length < prefix.length) return false;
+	return (
+		sameBoundaryMessage(messages[0], prefix[0]) &&
+		sameBoundaryMessage(messages[prefix.length - 1], prefix[prefix.length - 1])
+	);
+}
+
 export function composeChildContextMessages(
 	prefixMessages,
 	childMessages,
@@ -92,5 +126,12 @@ export function composeChildContextMessages(
 	const basePrefix = Array.isArray(prefixMessages) ? prefixMessages : [];
 	const ownMessages = Array.isArray(childMessages) ? childMessages : [];
 	const filteredPrefix = applyRelax(withoutParkedGoal(basePrefix, excludeToolCallIds), relaxRules);
+	if (filteredPrefix.length === 0) return ownMessages;
+	if (startsWithPrefix(ownMessages, filteredPrefix)) return ownMessages;
+	// Once the child session itself has compacted (its own messages carry a
+	// compaction/branch summary that did not come from `filteredPrefix`), that
+	// summary already absorbs the inherited prefix semantics—never prepend the
+	// stale pre-compaction parent prefix again.
+	if (hasCompactionBoundary(ownMessages)) return ownMessages;
 	return [...filteredPrefix, ...ownMessages];
 }

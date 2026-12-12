@@ -64,6 +64,12 @@ function samePersistedMessage(live, committed) {
 	if (live === committed) return true;
 	if (!live || !committed || live.role !== committed.role) return false;
 	if (isDeepStrictEqual(live, committed)) return true;
+	if (live.role === "compactionSummary" || live.role === "branchSummary") {
+		return (
+			normalizedTimestamp(live.timestamp) === normalizedTimestamp(committed.timestamp) &&
+			live.summary === committed.summary
+		);
+	}
 	if (live.role === "assistant") {
 		return (
 			Number.isFinite(committed.timestamp) &&

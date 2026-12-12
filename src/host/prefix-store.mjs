@@ -21,6 +21,9 @@ function sameLightweightMessage(left, right) {
 	if (left === right) return true;
 	if (!left || !right || left.role !== right.role) return false;
 	if (left.timestamp !== right.timestamp) return false;
+	if (left.role === "compactionSummary" || left.role === "branchSummary") {
+		return left.summary === right.summary;
+	}
 	if (left.role === "toolResult" && left.toolCallId !== right.toolCallId) return false;
 	try {
 		return JSON.stringify(left.content) === JSON.stringify(right.content);
