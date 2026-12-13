@@ -12,6 +12,16 @@ export type SessionDetail = {
   session: SessionSummary & { messages?: UiMessage[] };
 };
 
+export type DirectoryListing = {
+  ok: boolean;
+  code?: string;
+  path?: string;
+  name?: string;
+  parent?: string | null;
+  home?: string;
+  entries?: { name: string; path: string }[];
+};
+
 export type BridgeClient = {
   readonly state: ConnectionState;
   readonly token: string | null;
@@ -21,6 +31,7 @@ export type BridgeClient = {
   unlock(token: string): void;
   fetchBootstrap(): Promise<Record<string, unknown>>;
   fetchSessions(): Promise<unknown>;
+  fetchDirectories(path?: string): Promise<DirectoryListing>;
   fetchSessionDetail(id: string): Promise<SessionDetail>;
   fetchSubagentTranscript(file: string): Promise<SubagentTranscriptResponse>;
   subscribe(
@@ -340,6 +351,10 @@ export function createBridgeClient(): BridgeClient {
     },
     fetchBootstrap: () => authed("/api/bootstrap"),
     fetchSessions: () => request("/api/sessions"),
+    fetchDirectories: async (path) => {
+      const value = await authed(`/api/fs/dirs?path=${encodeURIComponent(path ?? "~")}`);
+      return value as unknown as DirectoryListing;
+    },
     fetchSubagentTranscript: async (file) => {
       const value = await authed(`/api/subagent-transcript?file=${encodeURIComponent(file)}`);
       return value as unknown as SubagentTranscriptResponse;

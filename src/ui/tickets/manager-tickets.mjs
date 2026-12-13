@@ -1,6 +1,24 @@
 // Async tickets for ManagerStation: open-session, new-session, and close-instance.
 // Every ticket performs the await work and commits back into ManagerStation.
 
+import { stat } from "node:fs/promises";
+import { normalizeDirectoryPath } from "../runtime/fs-dirs.mjs";
+
+/**
+ * The Web UI may ask for a session in any project the user can see, not only in
+ * a directory that already runs an instance — that was the old gate and it made
+ * a fresh project unusable. What still has to hold is that the path names one
+ * real directory: `tmux -c` would otherwise fail deep inside the launcher with
+ * an opaque error.
+ */
+async function creatableCwd(raw) {
+	const target = normalizeDirectoryPath(raw);
+	if (!target || target === "/") return null;
+	const info = await stat(target).catch(() => null);
+	if (!info?.isDirectory()) return null;
+	return target;
+}
+
 async function launchAndAwait({ station, id, ensureSession }) {
 	const outcome = await ensureSession(id, station.catalogOptions());
 	if (!outcome?.ok) return { outcome };
@@ -69,7 +87,12 @@ export async function newSessionTicket({ station, client, command, newSession })
 		station.result(client, requestId, false, "unavailable");
 		return;
 	}
-	if (typeof command.cwd !== "string" || !station.hasAgentWithCwd(command.cwd)) {
+	if (typeof command.cwd !== "string") {
+		station.result(client, requestId, false, "invalid_cwd");
+		return;
+	}
+	const cwd = await creatableCwd(command.cwd);
+	if (!cwd) {
 		station.result(client, requestId, false, "invalid_cwd");
 		return;
 	}
@@ -77,7 +100,7 @@ export async function newSessionTicket({ station, client, command, newSession })
 	const { operation, generation } = station.beginOperation(client, requestId);
 	try {
 		await Promise.resolve();
-		const outcome = await newSession({ cwd: command.cwd }, station.waitForLaunch);
+		const outcome = await newSession({ cwd }, station.waitForLaunch);
 		if (!station.operationCurrent(client, operation) || !station.registered(client)) return;
 		station.releaseOperation(client, operation);
 		if (!outcome?.ok) {
