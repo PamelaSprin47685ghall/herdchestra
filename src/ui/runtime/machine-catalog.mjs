@@ -1,7 +1,8 @@
 import { createReadStream } from "node:fs";
 import { lstat, readdir, stat } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { chainIdsOf, linkSessionChains } from "./session-chains.mjs";
 
 const FILE_CONCURRENCY = 8;
 const JSONL_SUFFIX = ".jsonl";
@@ -26,7 +27,7 @@ export async function scanMachineSessions({ roots = [], extraDirs = [] } = {}) {
 	}
 
 	const records = await mapLimit([...files].sort(), FILE_CONCURRENCY, readRecord);
-	const groups = new Map();
+	const candidates = [];
 	const subagentCounts = new Map();
 
 	for (const record of records) {
@@ -35,19 +36,25 @@ export async function scanMachineSessions({ roots = [], extraDirs = [] } = {}) {
 			continue;
 		}
 		const parentSession = nonEmptyString(record.session.header?.parentSession);
-		if (parentSession) {
+		// Subagent transcripts point at their parent's *file*; a continued
+		// session (`continuationOf` handoff) names the parent's *id* instead.
+		// Treating the id form as a child hid every continued session from the
+		// catalog — the sidebar then had no row, and no date, for the session
+		// the user was actually working in.
+		if (parentSession && isSessionFilePath(parentSession)) {
 			const parentKey = resolve(parentSession);
 			subagentCounts.set(parentKey, (subagentCounts.get(parentKey) ?? 0) + 1);
 			continue;
 		}
-		const group = groups.get(record.session.id);
-		if (group) group.push(record.session);
-		else groups.set(record.session.id, [record.session]);
+		candidates.push(record.session);
 	}
 
+	// One row per conversation, not per file: resuming a conversation whose
+	// latest file is already owned by an instance forks a full copy with a new
+	// id, so the same conversation would otherwise gain a row on every click.
 	const sessions = [];
-	for (const [id, group] of groups) {
-		const built = buildSession(id, group);
+	for (const chain of linkSessionChains(candidates)) {
+		const built = buildSession(chain);
 		let subagentCount = subagentCounts.get(resolve(built.path)) ?? 0;
 		for (const prevPath of built.previousPaths) {
 			subagentCount += subagentCounts.get(resolve(prevPath)) ?? 0;
@@ -262,49 +269,44 @@ function isSessionHeader(entry) {
 	);
 }
 
-function buildSession(id, group) {
-	const referenced = new Set();
-	for (const file of group) {
-		const ref = stringOrUndefined(file.header.continuationOf)?.trim();
-		if (!ref) continue;
-		for (const candidate of group) {
-			if (candidate.path !== file.path && references(candidate, ref)) referenced.add(candidate.path);
+/**
+ * One chain in, one row out. The newest file is canonical: resuming anything
+ * older would fork, so its path is the only safe launch target.
+ */
+function buildSession(chain) {
+	const ordered = Array.isArray(chain) ? chain.filter(Boolean) : [];
+	const canonical = ordered[0];
+	const header = canonical.header ?? {};
+	const fallback = (pick) => {
+		for (const file of ordered) {
+			const value = pick(file.header ?? {});
+			if (value) return value;
 		}
-	}
-
-	const unreferenced = group.filter((file) => !referenced.has(file.path));
-	const canonical = [...(unreferenced.length > 0 ? unreferenced : group)].sort(compareRecency)[0];
-	const header = canonical.header;
+		return undefined;
+	};
 
 	return {
-		id,
+		id: canonical.id,
 		path: canonical.path,
-		cwd: nonEmptyString(header.cwd),
-		title: stringOrUndefined(header.title),
+		cwd: nonEmptyString(header.cwd) ?? nonEmptyString(fallback((item) => item.cwd)) ?? "",
+		title: stringOrUndefined(header.title) ?? fallback((item) => stringOrUndefined(item.title)),
 		modified: canonical.modified,
 		origin: stringOrUndefined(header.origin),
 		continuationOf: stringOrUndefined(header.continuationOf),
-		previousPaths: group
-			.filter((file) => file.path !== canonical.path)
-			.map((file) => file.path)
-			.sort(),
+		// Older ids of the same conversation: a stale browser tab addresses the
+		// row it saw, and the manager must still find the running instance.
+		alternateIds: chainIdsOf(ordered).slice(1),
+		previousPaths: ordered.slice(1).map((file) => file.path).sort(),
 	};
-}
-
-function references(candidate, ref) {
-	const name = basename(candidate.path);
-	const stem = name.endsWith(JSONL_SUFFIX) ? name.slice(0, -JSONL_SUFFIX.length) : name;
-
-	if (ref === name || ref === stem || ref === candidate.header.id) return true;
-	return ref.length >= 8 && (name.startsWith(ref) || stem.startsWith(ref));
-}
-
-function compareRecency(a, b) {
-	return b.modified - a.modified || a.path.localeCompare(b.path);
 }
 
 function isJsonl(name) {
 	return name.endsWith(JSONL_SUFFIX);
+}
+
+/** A subagent header names a transcript file; a continuation names an id. */
+function isSessionFilePath(value) {
+	return value.includes("/") || value.toLowerCase().endsWith(JSONL_SUFFIX);
 }
 
 function nonEmptyString(value) {

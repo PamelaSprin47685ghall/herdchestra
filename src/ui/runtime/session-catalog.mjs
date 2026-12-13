@@ -44,6 +44,11 @@ export function normalizeSessionRecord(raw) {
 		title: asString(record.title),
 		modified: record.modified instanceof Date || typeof record.modified === "number" ? record.modified : asString(record.modified),
 		messageCount: Number.isFinite(messageCount) && messageCount > 0 ? Math.floor(messageCount) : 0,
+		// Older ids of the same conversation chain. A browser tab that has not
+		// refreshed still addresses one of them.
+		alternateIds: Array.isArray(record.alternateIds)
+			? record.alternateIds.filter((item) => typeof item === "string" && item.length > 0)
+			: [],
 	};
 }
 
@@ -75,6 +80,10 @@ export function mergeMachineSessions(records) {
  * never turned into a target, because the caller must not name files
  * directly.
  *
+ * A conversation chain exposes one row under its newest id, but a tab that was
+ * opened before a continuation still holds an older id. Both resolve to the
+ * same row — the canonical one, whose file is the only safe resume target.
+ *
  * @param {ReturnType<typeof normalizeSessionRecord>[]} sessions
  * @param {unknown} sessionId
  */
@@ -83,7 +92,11 @@ export function resolveSessionTarget(sessions, sessionId) {
 	const id = sessionId.trim();
 	if (!id || id.includes("/") || id.includes("\\")) return null;
 	const list = Array.isArray(sessions) ? sessions : [];
-	return list.find((session) => session.id === id) ?? null;
+	return (
+		list.find((session) => session.id === id) ??
+		list.find((session) => Array.isArray(session.alternateIds) && session.alternateIds.includes(id)) ??
+		null
+	);
 }
 
 /** Stable eight-character tmux name, derived from the session id only. */

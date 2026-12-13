@@ -73,6 +73,14 @@ export function normalizeSession(raw: unknown): SessionSummary | null {
       typeof rawSubagentCount === "number" && rawSubagentCount >= 0
         ? Math.floor(rawSubagentCount)
         : undefined,
+    // Absent, not undefined: a merge must keep the ids another source knows.
+    ...(Array.isArray(raw.alternateIds)
+      ? {
+          alternateIds: raw.alternateIds.filter(
+            (item): item is string => typeof item === "string" && item.length > 0,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -83,6 +91,28 @@ export function normalizeSessions(raw: unknown): SessionSummary[] {
     .filter((session): session is SessionSummary => session !== null);
 }
 
+/**
+ * Merge two lists of session summaries by id.
+ *
+ * Sources disagree about which fields they carry: the machine catalog knows
+ * `cwd` and a real mtime, while the live project list pushed with a snapshot
+ * has neither. A newer record therefore must not erase what the other source
+ * already knew — losing `cwd` silently moved a session out of its project and
+ * into "未归属项目" on every snapshot (the sidebar then looked like it kept
+ * only one session per project).
+ */
+/**
+ * A session's `modified` is epoch ms on the catalog path and an ISO string on
+ * the frame path. `Date.parse` accepts only the latter, so comparing the two
+ * forms with it made every numeric stamp look like 1970.
+ */
+function timeOf(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value !== "string" || !value) return 0;
+  const parsed = new Date(value).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 export function mergeSessions(
   previous: SessionSummary[],
   incoming: unknown,
@@ -90,16 +120,25 @@ export function mergeSessions(
   const merged = new Map(previous.map((item) => [item.id, item]));
   for (const item of normalizeSessions(incoming)) {
     const old = merged.get(item.id);
-    const currentTime = Date.parse(item.modified ?? "") || 0;
-    const oldTime = Date.parse(old?.modified ?? "") || 0;
-    if (!old || currentTime >= oldTime) {
-      merged.set(item.id, {
-        ...item,
-        subagentCount: item.subagentCount ?? old?.subagentCount,
-      });
-    } else if (old.subagentCount === undefined && item.subagentCount !== undefined) {
-      merged.set(item.id, { ...old, subagentCount: item.subagentCount });
+    if (!old) {
+      merged.set(item.id, item);
+      continue;
     }
+    const currentTime = timeOf(item.modified);
+    const oldTime = timeOf(old.modified);
+    const fresher = currentTime >= oldTime ? { ...old, ...item } : { ...item, ...old };
+    merged.set(item.id, {
+      ...fresher,
+      // Whichever record is newer, a field it does not carry falls back to the
+      // one that does. `??` and not truthiness: `title: ""` is still a title.
+      cwd: fresher.cwd ?? old.cwd ?? null,
+      title: fresher.title ?? old.title ?? null,
+      path: fresher.path ?? old.path ?? null,
+      modified: fresher.modified ?? old.modified ?? null,
+      messageCount: fresher.messageCount ?? old.messageCount,
+      subagentCount: item.subagentCount ?? old.subagentCount,
+      alternateIds: item.alternateIds ?? old.alternateIds,
+    });
   }
   return [...merged.values()];
 }

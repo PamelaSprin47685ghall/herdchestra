@@ -156,14 +156,33 @@ export function sessionEnvelope(adapter, ctx) {
 	};
 }
 
-export function createBootstrapSnapshot({ station, adapter, ctx }) {
+export function createBootstrapSnapshot({ station, adapter, ctx, listSessions }) {
 	return async () => {
 		const snap = station.snapshot();
 		const sessionDir = ctx.sessionManager?.getSessionDir?.();
 		snap.session = { ...snap.session, cwd: snap.session?.cwd ?? ctx.cwd, sessionDir };
+		// The TUI list has one row per session *file*, so a continued
+		// conversation shows up once per copy. The catalog collapses those
+		// chains and carries the project directory, which the sidebar needs to
+		// group rows — without it every session lands in "unassigned".
+		if (typeof listSessions === "function") {
+			try {
+				const all = await listSessions({ extraDirs: sessionDir ? [sessionDir] : [] });
+				const project = (Array.isArray(all) ? all : []).filter((session) => samePath(session.cwd, ctx.cwd));
+				if (project.length > 0) snap.sessions = project;
+			} catch {
+				// Fall back to the TUI list; a snapshot must never fail.
+			}
+		}
 		if (!snap.sessions?.length) snap.sessions = await adapter.listProjectSessions(ctx.cwd);
 		return snap;
 	};
+}
+
+function samePath(left, right) {
+	if (typeof left !== "string" || typeof right !== "string" || !left || !right) return false;
+	const strip = (value) => value.replace(/\/+$/, "");
+	return strip(left) === strip(right);
 }
 
 export function createShutdownHandler({ ctx, pi, record }) {
@@ -225,7 +244,7 @@ export function createStartRuntimeTicket({ record }) {
 				preferredPort: host.port,
 				token: host.token,
 				staticDir: host.staticDir,
-				onBootstrap: createBootstrapSnapshot({ station: runtimeRef.station, adapter, ctx }),
+				onBootstrap: createBootstrapSnapshot({ station: runtimeRef.station, adapter, ctx, listSessions: host.listSessions }),
 				onStatus: (state, reason) => {
 					if (runtimeRef.disposed) return;
 					if (state === "connected") {
@@ -238,6 +257,9 @@ export function createStartRuntimeTicket({ record }) {
 				},
 				onListSessions: host.listSessions,
 				ensureSession: host.sessionService.ensureSession,
+				// Handed to the server: it owns the station that knows which
+				// conversations already have a running agent.
+				attachLiveLookup: host.sessionService.useLiveLookup,
 				newSession: (input, waitForLaunch) => host.sessionService.newSession(input, waitForLaunch),
 				onClientConnect: (clientId) => runtimeRef.station.onClientConnected?.(clientId),
 				onClientDisconnect: (clientId) => runtimeRef.station.onClientDisconnected?.(clientId),

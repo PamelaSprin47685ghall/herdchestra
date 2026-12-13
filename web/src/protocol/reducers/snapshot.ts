@@ -62,10 +62,35 @@ function normalizeSurfaceForSnapshot(raw: unknown): SurfaceDocument {
 	return document;
 }
 
+/**
+ * A snapshot ships the live project's session list, and those entries carry a
+ * path but no `cwd`. The project directory is knowable from the live session
+ * (`sessionDir`), so stamp it on: without it the sidebar files the whole
+ * project under "未归属项目" and the project group empties out.
+ */
+function withProjectCwd(
+	raw: unknown,
+	rawSession: unknown,
+	cwd: string | null,
+): unknown {
+	if (!Array.isArray(raw) || !cwd || !isRecord(rawSession)) return raw;
+	const dir = typeof rawSession.sessionDir === "string" ? rawSession.sessionDir : null;
+	if (!dir) return raw;
+	const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+	return raw.map((entry) => {
+		if (!isRecord(entry)) return entry;
+		if (typeof entry.cwd === "string" && entry.cwd) return entry;
+		const path = typeof entry.path === "string" ? entry.path : "";
+		if (!path.startsWith(prefix)) return entry;
+		return { ...entry, cwd };
+	});
+}
+
 export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	const snap = pickSnapshot(frame);
 	const meta = metaFromSnapshot(snap, state.meta);
 	const session = normalizeSession(snap.session);
+	const projectSessions = withProjectCwd(snap.sessions, snap.session, session?.cwd ?? null);
 	const isBusy =
 		typeof meta.busy === "boolean"
 			? meta.busy
@@ -194,8 +219,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 		usage,
 		draft,
 		openInteractions: interactions,
-		sessions:
-			snap.sessions !== undefined ? mergeSessions(state.sessions, snap.sessions) : state.sessions,
+		sessions: projectSessions !== undefined ? mergeSessions(state.sessions, projectSessions) : state.sessions,
 		artifacts:
 			snap.artifacts !== undefined
 				? normalizeArtifacts(snap.artifacts)

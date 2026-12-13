@@ -143,9 +143,16 @@ export type SessionSummary = {
 	title?: string | null;
 	cwd?: string | null;
 	path?: string | null;
-	modified?: string | null;
+	/** Epoch ms from the catalog, ISO string from the TUI session list. */
+	modified?: string | number | null;
 	messageCount?: number;
 	subagentCount?: number;
+	/**
+	 * Older ids of the same conversation. A running instance may still be
+	 * registered under one of them, so `id` alone is not enough to tell
+	 * whether this row is live.
+	 */
+	alternateIds?: string[];
 };
 
 export type ArtifactItem = {
