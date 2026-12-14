@@ -6,6 +6,7 @@ import { sessionFor } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
 
 const GOAL_OPS = new Set(["get", "create", "complete", "pause", "resume", "drop"]);
+const CONTINUATION_GUARDS = new WeakMap();
 
 function goalStatusOf(goal) {
 	if (typeof goal === "string") return goal;
@@ -287,6 +288,51 @@ export async function activatePrintGoalFromPrompt(parsed, ctx, station) {
 	}
 }
 
+/**
+ * Idempotently wrap `session.goalRuntime.buildContinuationPrompt` so omp's
+ * interactive/RPC goal continuation drivers stay silent while Herdchestra owns
+ * active background work, pending ready reports, or an in-flight wake.
+ */
+export function installGoalContinuationGuard(session, shouldSuppress) {
+	if (!session || typeof session !== "object" || typeof shouldSuppress !== "function") {
+		return false;
+	}
+	let runtime;
+	try {
+		runtime = session.goalRuntime;
+	} catch (error) {
+		record("goal", error, { kind: "goal-continuation-guard" });
+		return false;
+	}
+	if (!runtime || typeof runtime !== "object" || typeof runtime.buildContinuationPrompt !== "function") {
+		return false;
+	}
+	const existing = CONTINUATION_GUARDS.get(runtime);
+	if (existing) {
+		existing.shouldSuppress = shouldSuppress;
+		return true;
+	}
+	const entry = {
+		original: runtime.buildContinuationPrompt,
+		shouldSuppress,
+	};
+	try {
+		runtime.buildContinuationPrompt = function guardedBuildContinuationPrompt(...args) {
+			try {
+				if (entry.shouldSuppress() === true) return undefined;
+			} catch (error) {
+				record("goal", error, { kind: "goal-continuation-guard" });
+			}
+			return entry.original.apply(this, args);
+		};
+		CONTINUATION_GUARDS.set(runtime, entry);
+		return true;
+	} catch (error) {
+		record("goal", error, { kind: "goal-continuation-guard" });
+		return false;
+	}
+}
+
 export function observeOfficialGoalForStop(ctx) {
 	try {
 		const { session, runtime } = sessionRuntimeOf(ctx);
@@ -294,14 +340,23 @@ export function observeOfficialGoalForStop(ctx) {
 		const state = runtime?.getState?.() ?? session?.getGoalModeState?.() ?? null;
 		const active = (goalStatusOf(state?.goal) ?? goalStatusOf(modeGoal)) === "active";
 		const interactive = hasInteractiveContinuationDriver(ctx, session);
+		const hostAwaitingAsyncWork = session?.wakeSources != null;
 		const prompt =
 			active && !interactive && typeof runtime?.buildContinuationPrompt === "function"
-				? runtime.buildContinuationPrompt()
+				? (runtime.buildContinuationPrompt() ?? null)
 				: null;
-		return { officialGoalActive: active, officialContinuationPrompt: prompt };
+		return {
+			officialGoalActive: active,
+			officialContinuationPrompt: prompt,
+			hostAwaitingAsyncWork,
+		};
 	} catch (error) {
 		record("goal", error, { kind: "goal-stop-observe" });
-		return { officialGoalActive: false, officialContinuationPrompt: null };
+		return {
+			officialGoalActive: false,
+			officialContinuationPrompt: null,
+			hostAwaitingAsyncWork: false,
+		};
 	}
 }
 

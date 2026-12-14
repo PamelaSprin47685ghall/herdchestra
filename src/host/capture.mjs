@@ -18,6 +18,7 @@ function freshCaptureState() {
 		sessions: new WeakMap(),
 		managerSessions: new WeakMap(),
 		sessionRefs: new WeakMap(),
+		suppressedAborts: new WeakMap(),
 		abortListeners: new Set(),
 		seams: { runnerGetter: false, abort: false },
 	};
@@ -123,6 +124,30 @@ export function isUserAbortOptions(options) {
 	return USER_INTERRUPT_REASONS.has(options.reason);
 }
 
+export function runWithoutUserAbortCapture(session, fn) {
+	if (!isObject(session) || typeof fn !== "function") {
+		return typeof fn === "function" ? fn() : undefined;
+	}
+	const captured = state();
+	if (!(captured.suppressedAborts instanceof WeakMap)) {
+		captured.suppressedAborts = new WeakMap();
+	}
+	const depth = captured.suppressedAborts.get(session) ?? 0;
+	captured.suppressedAborts.set(session, depth + 1);
+	try {
+		return fn();
+	} finally {
+		const next = (captured.suppressedAborts.get(session) ?? 1) - 1;
+		if (next > 0) captured.suppressedAborts.set(session, next);
+		else captured.suppressedAborts.delete(session);
+	}
+}
+
+function isAbortCaptureSuppressed(session) {
+	const map = state().suppressedAborts;
+	return map instanceof WeakMap && (map.get(session) ?? 0) > 0;
+}
+
 export function registerUserAbortListener(listener) {
 	if (typeof listener !== "function") return () => {};
 	const listeners = state().abortListeners;
@@ -165,7 +190,7 @@ export function installRunnerCapture(AgentSession) {
 		Object.defineProperty(prototype, "abort", {
 			value: function abort(options, ...rest) {
 				rememberSession(this);
-				if (isUserAbortOptions(options)) {
+				if (!isAbortCaptureSuppressed(this) && isUserAbortOptions(options)) {
 					notifyUserAbort(this, {
 						kind: "USER_ABORT",
 						source: "session-abort",

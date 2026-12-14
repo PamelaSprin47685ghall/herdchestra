@@ -98,6 +98,26 @@ function isOfficialGoalActive(status, enabled) {
 	return enabled === true;
 }
 
+function isAbnormalOrPendingToolEnd(event) {
+	if (event?.signal?.aborted === true) return true;
+	if (event?.reason === "error" || event?.reason === "aborted") return true;
+	const messages = Array.isArray(event?.messages) ? event.messages : null;
+	if (!messages || messages.length === 0) return false;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const message = messages[index];
+		if (message?.role !== "assistant") continue;
+		if (message.stopReason === "error" || message.stopReason === "aborted") return true;
+		if (
+			Array.isArray(message.content) &&
+			message.content.some((block) => block?.type === "toolCall" || block?.type === "tool_use")
+		) {
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
 function listHostToolNames(host, ctx) {
 	try {
 		const specs = typeof host?.tools?.listSpecs === "function" ? host.tools.listSpecs(ctx) : [];
@@ -124,6 +144,7 @@ export class StewardStation {
 		onWakeFlush = null,
 		onCancelWake = null,
 		onAbortWorkers = null,
+		onSyncScopeNudge = null,
 		onPersist = null,
 	} = {}) {
 		this.host = host;
@@ -134,6 +155,7 @@ export class StewardStation {
 		this.onWakeFlush = onWakeFlush;
 		this.onCancelWake = onCancelWake;
 		this.onAbortWorkers = onAbortWorkers;
+		this.onSyncScopeNudge = onSyncScopeNudge;
 		this.onPersist = onPersist;
 
 		const parsedEnv = parseFeatureEnv(env);
@@ -150,6 +172,7 @@ export class StewardStation {
 		this.toolWindow = createToolWindowState();
 		this.turnProjection = null;
 		this.terminatedTurn = false;
+		this.wakeTokens = new Set();
 
 		this.optedIn = false;
 		this.officialGoalActive = false;
@@ -217,6 +240,38 @@ export class StewardStation {
 
 	hasPendingPrefixCaptures() {
 		return pendingPrefixScopeIds(this.ledger).length > 0;
+	}
+
+	get wakeInFlight() {
+		return this.wakeTokens.size;
+	}
+
+	beginWakeDelivery() {
+		const token = Symbol("wake");
+		this.wakeTokens.add(token);
+		return token;
+	}
+
+	endWakeDelivery(token = null) {
+		if (token !== null && token !== undefined) {
+			this.wakeTokens.delete(token);
+		} else {
+			const first = this.wakeTokens.values().next().value;
+			if (first !== undefined) this.wakeTokens.delete(first);
+		}
+		return this.wakeTokens.size;
+	}
+
+	shouldSuppressGoalContinuation() {
+		if (!this.stewardEngaged()) return false;
+		const { runningCount, readyCount } = workCounts(this.ledger);
+		return (
+			runningCount > 0 ||
+			readyCount > 0 ||
+			this.flight.phase === "parked" ||
+			this.flight.wakePending === true ||
+			this.wakeTokens.size > 0
+		);
 	}
 
 	// -- Compaction-window tool freeze --------------------------------------
@@ -890,19 +945,37 @@ export class StewardStation {
 		// the same turn and never entered another context hook, release pending QA now.
 		this.capturePendingPrefixesFromHost(ctx);
 		// When omp defers `session_stop` while background subagents/jobs are active
-		// (`awaitingAsyncWork: true`), transition outer Steward into `parked` (or
-		// schedule a wake immediately if a report already landed) so settling QA
-		// workers reliably wake the Steward.
-		if (event?.awaitingAsyncWork === true && this.stewardEngaged() && !isSyncPhase(this.flight.phase)) {
+		// (`awaitingAsyncWork: true`), either nudge an unclosed sync scope or
+		// transition outer Steward into `parked` (or schedule a wake immediately if
+		// a report already landed) so settling QA workers reliably wake the Steward.
+		if (event?.awaitingAsyncWork === true && this.stewardEngaged()) {
+			if (isSyncPhase(this.flight.phase)) {
+				if (!this.isTurnTerminated() && !isAbnormalOrPendingToolEnd(event)) {
+					this.onSyncScopeNudge?.({
+						ctx,
+						station: this,
+						reason: "Use break to exit this scope.",
+					});
+				}
+				return undefined;
+			}
 			const { runningCount, readyCount } = workCounts(this.ledger);
 			if (readyCount > 0) {
-				const parked = decideStop(this.flight, {
-					runningCount: Math.max(runningCount, 1),
-					readyCount: 0,
-					goalActive: !this.goalFinished && this.officialGoalActive,
-					completeGoal: false,
-				});
-				this.flight = parked.state;
+				if (this.flight.phase === "parked" && this.flight.wakePending === true) {
+					if (runningCount === 0) {
+						this.onWakeFlush?.({ ctx, station: this });
+					}
+					return undefined;
+				}
+				if (this.flight.phase !== "parked") {
+					const parked = decideStop(this.flight, {
+						runningCount: Math.max(runningCount, 1),
+						readyCount: 0,
+						goalActive: !this.goalFinished && this.officialGoalActive,
+						completeGoal: false,
+					});
+					this.flight = parked.state;
+				}
 				const claimed = claimWake(this.flight, true);
 				if (claimed.ok) {
 					this.flight = claimed.state;
@@ -933,11 +1006,13 @@ export class StewardStation {
 		const decision = decideStop(this.flight, {
 			...workCounts(this.ledger),
 			goalActive: !this.goalFinished && (evidence?.officialGoalActive ?? this.officialGoalActive),
+			hostAwaitingAsyncWork: evidence?.hostAwaitingAsyncWork === true,
 			completeGoal: false,
 		});
 		this.flight = decision.state;
 		if (decision.action === "drain") return continueFeedback(this.drainReadyReports());
 		if (decision.action === "nudge") return continueFeedback(decision.reason);
+		if (decision.action === "await-host") return undefined;
 		if (decision.action === "stop") this.optedIn = false;
 		return undefined;
 	}
@@ -947,6 +1022,7 @@ export class StewardStation {
 			? evidence.reason
 			: "aborted by user";
 		this.optedIn = false;
+		this.wakeTokens.clear();
 		this.flight = resetFlight();
 		const { ledger, abortedIds } = abortAllRunning(this.ledger, reason);
 		this.ledger = ledger;
@@ -968,6 +1044,7 @@ export class StewardStation {
 			this.relaxRules = normalizeRelaxRules(null);
 		}
 		this.syncOfficialGoalState(null, false);
+		this.wakeTokens.clear();
 		this.onCancelWake?.(this);
 		return undefined;
 	}

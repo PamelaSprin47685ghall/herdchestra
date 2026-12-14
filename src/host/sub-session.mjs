@@ -13,7 +13,7 @@ import path from "node:path";
 import { parseModelSpec } from "../core/domain/features.mjs";
 import { isValidRole, roleSpec } from "../core/domain/roles.mjs";
 import { safeRead } from "./adapter.mjs";
-import { rememberSession } from "./capture.mjs";
+import { rememberSession, runWithoutUserAbortCapture } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
 import { pinQaToolPrefix, stewardToolPrefix } from "./qa-cache-prefix.mjs";
 import { readDateCwdRemindersFromPointer } from "./prefix-store.mjs";
@@ -912,8 +912,92 @@ export function deriveSubSessionConfig({
 }
 
 /**
- * Create and wire one independent omp async worker sub-session (qa or devops).
+ * Register a background companion job in ownerSession.asyncJobManager so omp's
+ * owner-wake / isRunActive lifecycle observes Herdchestra workers immediately
+ * without waiting for async sub-session bootstrap or duplicating completion
+ * deliveries (StewardStation delivers settled worker reports).
  */
+export function registerWorkerJob({ ownerSession, scopeId, role = "qa", onCancel = null } = {}) {
+	const noop = { jobId: null, release: () => {} };
+	const asyncJobs = safeRead(ownerSession, "asyncJobManager");
+	if (typeof asyncJobs?.register !== "function") return noop;
+
+	const spec = roleSpec(isValidRole(role) ? role : "qa");
+	const roleLabel = spec.label;
+	const ownerAgentId =
+		callZero(ownerSession, "getAgentId") ??
+		safeRead(safeRead(ownerSession, "agent"), "id") ??
+		"Main";
+
+	try {
+		let resolveJob;
+		let finished = false;
+		let registeredJobId = null;
+		const jobDone = new Promise((resolve) => {
+			resolveJob = resolve;
+		});
+		const ack = (id) => {
+			if (id === null || id === undefined) return;
+			try {
+				asyncJobs.acknowledgeDeliveries?.([id]);
+			} catch {
+				// Ignore if manager already disposed.
+			}
+		};
+
+		registeredJobId = asyncJobs.register(
+			"task",
+			`${roleLabel} ${scopeId}`,
+			async ({ jobId: callbackJobId, signal } = {}) => {
+				const effectiveId = callbackJobId ?? registeredJobId ?? scopeId;
+				if (signal && typeof onCancel === "function") {
+					const handleAbort = () => {
+						if (finished) return;
+						finished = true;
+						ack(effectiveId);
+						try {
+							onCancel(signal.reason);
+						} catch (error) {
+							record(spec.role, error, { scopeId, phase: "async-job-cancel" });
+						}
+						resolveJob?.();
+					};
+					if (signal.aborted) {
+						handleAbort();
+						return "";
+					}
+					signal.addEventListener("abort", handleAbort, { once: true });
+					try {
+						await jobDone;
+					} finally {
+						signal.removeEventListener?.("abort", handleAbort);
+					}
+					return "";
+				}
+				await jobDone;
+				return "";
+			},
+			{
+				id: scopeId,
+				ownerId: ownerAgentId,
+				agentId: scopeId,
+				admitted: true,
+			},
+		);
+
+		const release = () => {
+			if (finished) return;
+			finished = true;
+			ack(registeredJobId ?? scopeId);
+			resolveJob?.();
+		};
+		return { jobId: registeredJobId, release };
+	} catch (error) {
+		record(spec.role, error, { scopeId, phase: "async-job-register" });
+		return noop;
+	}
+}
+
 export async function createQaSubSession({
 	pi,
 	ownerSession,
@@ -927,6 +1011,7 @@ export async function createQaSubSession({
 	workerThinking = null,
 	qaModel = "inherit",
 	qaThinking = null,
+	hasCompanionJob = false,
 	createAgentSessionOverride = null,
 } = {}) {
 	if (!ownerSession || typeof ownerSession !== "object") {
@@ -1074,47 +1159,12 @@ export async function createQaSubSession({
 		}
 	}
 
-	// Register a foreground companion job in owner.asyncJobManager so omp's
-	// native runtime / TUI job monitor tracks this worker without emitting a
-	// duplicate completion delivery (StewardStation handles report delivery).
-	let releaseJob = () => {};
-	const asyncJobs = safeRead(ownerSession, "asyncJobManager");
-	if (typeof asyncJobs?.register === "function") {
-		try {
-			let resolveJob;
-			const jobDone = new Promise((resolve) => {
-				resolveJob = resolve;
-			});
-			const ownerAgentId = derived.config.parentAgentId;
-			const jobId = asyncJobs.register(
-				"task",
-				`${roleLabel} ${scopeId}`,
-				async () => {
-					await jobDone;
-					return "";
-				},
-				{
-					id: scopeId,
-					ownerId: ownerAgentId,
-					agentId: scopeId,
-					foreground: true,
-				},
-			);
-			let finished = false;
-			releaseJob = () => {
-				if (finished) return;
-				finished = true;
-				try {
-					asyncJobs.acknowledgeDeliveries?.([jobId]);
-				} catch {
-					// Ignore if manager already disposed.
-				}
-				resolveJob?.();
-			};
-		} catch (error) {
-			record(workerRole, error, { scopeId, phase: "async-job-register" });
-		}
-	}
+	// Fallback companion job registration when createQaSubSession is invoked
+	// directly without engine.launchQa having pre-registered one.
+	const companionJob = hasCompanionJob
+		? { jobId: null, release: () => {} }
+		: registerWorkerJob({ ownerSession, scopeId, role: workerRole });
+	const releaseJob = companionJob.release;
 
 	// Emit native omp TASK_SUBAGENT_* lifecycle and progress events so Agent Hub
 	// and SubagentHud observe worker sub-sessions out of the box.
@@ -1280,7 +1330,7 @@ export function abortSubSession(session) {
 	if (!session || typeof session !== "object") return;
 	clearSessionQueues(session, session.agent);
 	try {
-		session.abort?.({ reason: "Stopped by parent agent" });
+		runWithoutUserAbortCapture(session, () => session.abort?.({ reason: "Stopped by parent agent" }));
 	} catch {
 		try {
 			session.agent?.abort?.();

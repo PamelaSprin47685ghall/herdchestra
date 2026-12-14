@@ -19,6 +19,7 @@ import { registerUserAbortListener, sessionFor } from "./capture.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
 	activatePrintGoalFromPrompt,
+	installGoalContinuationGuard,
 	needsGoalPreload,
 	observeOfficialGoalForStop,
 	preloadOfficialGoalTool,
@@ -36,6 +37,7 @@ import {
 	disposeSubSession,
 	formatModelCommandNotice,
 	registerOwnerUI,
+	registerWorkerJob,
 	stopAfterBreak,
 } from "./sub-session.mjs";
 import { createToolGateway, installToolGateway, prepareToolWrappers } from "./tool-gateway.mjs";
@@ -134,8 +136,22 @@ function sendSteerMessage(pi, ctx, text) {
 	const session = dispatchSession(ctx);
 	const target = typeof session?.sendUserMessage === "function" ? session : pi;
 	if (typeof target?.sendUserMessage !== "function") return false;
-	detach("tickets", () => target.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" }));
-	return true;
+	try {
+		const pending = target.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" });
+		if (pending && typeof pending.then === "function") {
+			return pending.then(
+				() => true,
+				(error) => {
+					record("tickets", error);
+					return false;
+				},
+			);
+		}
+		return true;
+	} catch (error) {
+		record("tickets", error);
+		return false;
+	}
 }
 
 export function wireExtension(pi, env = process.env) {
@@ -205,6 +221,7 @@ export function wireExtension(pi, env = process.env) {
 			abortSignal: spec.abortSignal,
 			workerModel: spec.workerModel ?? spec.qaModel,
 			workerThinking: spec.workerThinking ?? spec.qaThinking,
+			hasCompanionJob: spec.hasCompanionJob === true,
 		});
 
 	const tickets = {
@@ -215,6 +232,13 @@ export function wireExtension(pi, env = process.env) {
 			typeof pi?.sendUserMessage === "function"
 				? detach("tickets", () => pi.sendUserMessage(text, { attribution: "user" }))
 				: undefined,
+		registerWorkerJob: ({ scopeId, role, ownerCtx, onCancel }) =>
+			registerWorkerJob({
+				ownerSession: dispatchSession(ownerCtx),
+				scopeId,
+				role,
+				onCancel,
+			}),
 		createWorkerSubSession: createSubSessionTicket,
 		createQaSubSession: createSubSessionTicket,
 		enterSyncScope: (verdict, ctx) =>
@@ -262,6 +286,17 @@ export function wireExtension(pi, env = process.env) {
 		onUserAbort(ctx, evidence);
 	});
 
+	const installSessionGoalGuard = (session, ctx) => {
+		if (!session) return;
+		installGoalContinuationGuard(session, () => {
+			const liveLookup = session.sessionManager
+				? { session, sessionManager: session.sessionManager, agent: ctx?.agent }
+				: ctx;
+			const liveStation = engine.peekStation(liveLookup);
+			return Boolean(liveStation?.shouldSuppressGoalContinuation?.());
+		});
+	};
+
 	const boundSessions = new WeakSet();
 	const bindSession = (ctx) => {
 		wrapContextAbort(ctx, onUserAbort);
@@ -271,6 +306,7 @@ export function wireExtension(pi, env = process.env) {
 			if (ctx?.ui) registerOwnerUI(session, ctx.ui);
 			stopAfterBreak(session.agent, session);
 			installReceiptCommit(session, { station, ctx, capturePointer });
+			installSessionGoalGuard(session, ctx);
 			boundSessions.add(session);
 		}
 		return station;
@@ -280,6 +316,7 @@ export function wireExtension(pi, env = process.env) {
 		wrapContextAbort(ctx, onUserAbort);
 		const session = dispatchSession(ctx);
 		if (session && !boundSessions.has(session)) return bindSession(ctx);
+		if (session) installSessionGoalGuard(session, ctx);
 		return engine.station(ctx);
 	};
 
@@ -361,7 +398,7 @@ export function wireExtension(pi, env = process.env) {
 
 	on("message_end", (event, ctx) => ensureBound(ctx).onMessageEnd(event, ctx));
 
-	on("agent_end", (event, ctx) => engine.station(ctx).onAgentEnd?.(ctx, event));
+	on("agent_end", (event, ctx) => ensureBound(ctx).onAgentEnd?.(ctx, event));
 
 	on("session_stop", (event, ctx) => {
 		const station = engine.station(ctx);

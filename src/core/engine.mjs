@@ -79,6 +79,7 @@ export function createEngine({
 	const shared = host?.sharedWorkers?.() ?? createSharedWorkerStore();
 	const stewards = new Map();
 	const wakeTimers = new Map();
+	const pendingJobReleases = new Map();
 	const coalesceWindowMs =
 		typeof wakeCoalesceMs === "number" && Number.isFinite(wakeCoalesceMs) && wakeCoalesceMs > 0
 			? Math.floor(wakeCoalesceMs)
@@ -97,6 +98,29 @@ export function createEngine({
 		}
 	};
 
+	const queuePendingJobRelease = (station, release) => {
+		if (typeof release !== "function") return;
+		let bucket = pendingJobReleases.get(station);
+		if (!bucket) {
+			bucket = new Set();
+			pendingJobReleases.set(station, bucket);
+		}
+		bucket.add(release);
+	};
+
+	const flushPendingJobReleases = (station) => {
+		const bucket = pendingJobReleases.get(station);
+		if (!bucket || bucket.size === 0) return;
+		pendingJobReleases.delete(station);
+		for (const release of bucket) {
+			try {
+				release();
+			} catch (error) {
+				host?.report?.record?.("qa", error);
+			}
+		}
+	};
+
 	const cancelWake = (station) => {
 		const pending = wakeTimers.get(station);
 		if (!pending) return;
@@ -106,17 +130,43 @@ export function createEngine({
 
 	const deliverWakeNow = (station, ctx) => {
 		cancelWake(station);
-		if (station.flight?.phase !== "parked" || !station.flight?.wakePending) return;
+		if (station.flight?.phase !== "parked" || !station.flight?.wakePending) {
+			flushPendingJobReleases(station);
+			return;
+		}
 		const report = station.peekReadyReportText();
 		if (!report || !tickets?.canSteer || typeof tickets?.steer !== "function") {
 			station.resumeDispatchFromWake();
+			flushPendingJobReleases(station);
 			return;
 		}
-		const accepted = tickets.steer(report, ctx);
-		if (accepted !== false) {
-			station.drainReadyReports();
-		} else {
+		const wakeToken = station.beginWakeDelivery();
+		let steerResult;
+		try {
+			steerResult = tickets.steer(report, ctx);
+		} catch (error) {
+			station.endWakeDelivery(wakeToken);
 			station.resumeDispatchFromWake();
+			flushPendingJobReleases(station);
+			host?.report?.record?.("tickets", error);
+			return;
+		}
+		if (steerResult !== false) {
+			station.drainReadyReports();
+			Promise.resolve(steerResult)
+				.catch((error) => host?.report?.record?.("tickets", error))
+				.finally(() => {
+					station.endWakeDelivery(wakeToken);
+					const stillWaking =
+						station.wakeInFlight > 0 ||
+						station.flight?.wakePending === true ||
+						wakeTimers.has(station);
+					if (!stillWaking) flushPendingJobReleases(station);
+				});
+		} else {
+			station.endWakeDelivery(wakeToken);
+			station.resumeDispatchFromWake();
+			flushPendingJobReleases(station);
 		}
 	};
 
@@ -142,6 +192,30 @@ export function createEngine({
 		queueMicrotask(() => deliverWakeNow(station, targetCtx));
 	};
 
+	const cancelSingleWorker = (station, scopeId, ownerCtx, reason) => {
+		const message =
+			typeof reason === "string" && reason.trim() !== ""
+				? reason.trim()
+				: reason instanceof Error && reason.message
+					? reason.message
+					: "Cancelled by user.";
+		const error = new Error(message);
+		error.code = "USER_ABORT";
+		const worker = shared.workers.get(scopeId);
+		worker?.markAborted?.();
+		const flight = shared.flights.get(scopeId);
+		if (flight) {
+			flight.deferred.reject(error);
+			flight.abortController.abort(error);
+		}
+		station.settleQaResult(scopeId, { report: "", failed: true, reason: message }, ownerCtx);
+		try {
+			flight?.jobHandle?.release?.();
+		} catch (releaseError) {
+			host?.report?.record?.("qa", releaseError);
+		}
+	};
+
 	const launchQa = (station, launchSpec, ownerCtx) => {
 		const {
 			scopeId,
@@ -155,7 +229,24 @@ export function createEngine({
 		const workerRole = normalizeRole(role);
 		const deferred = createDeferred();
 		const abortController = new AbortController();
-		shared.flights.set(scopeId, { deferred, abortController, ownerStation: station });
+		const flightRecord = { deferred, abortController, ownerStation: station, jobHandle: null };
+		shared.flights.set(scopeId, flightRecord);
+		let jobHandle = null;
+		if (typeof tickets?.registerWorkerJob === "function") {
+			try {
+				jobHandle = tickets.registerWorkerJob({
+					scopeId,
+					role: workerRole,
+					ownerCtx,
+					onCancel: (reason) => cancelSingleWorker(station, scopeId, ownerCtx, reason),
+				});
+			} catch (error) {
+				host?.report?.record?.(workerRole, error);
+				jobHandle = null;
+			}
+		}
+		flightRecord.jobHandle = jobHandle;
+		const hasCompanionJob = Boolean(jobHandle && jobHandle.jobId !== null && jobHandle.jobId !== undefined);
 
 		const ports = {
 			createSubSession: async ({ prefixPointer, abortSignal }) => {
@@ -188,6 +279,7 @@ export function createEngine({
 					workerThinking,
 					qaModel: workerModel,
 					qaThinking: workerThinking,
+					hasCompanionJob,
 				});
 				if (!created || created.ok !== true) {
 					shared.workers.delete(scopeId);
@@ -225,6 +317,22 @@ export function createEngine({
 			).finally(() => {
 				shared.workers.delete(scopeId);
 				shared.flights.delete(scopeId);
+				const releaseJob = () => {
+					try {
+						jobHandle?.release?.();
+					} catch (error) {
+						host?.report?.record?.(workerRole, error);
+					}
+				};
+				const wakeActive =
+					station.flight?.wakePending === true ||
+					wakeTimers.has(station) ||
+					station.wakeInFlight > 0;
+				if (wakeActive && station.workSummary().runningCount === 0) {
+					queuePendingJobRelease(station, releaseJob);
+				} else {
+					releaseJob();
+				}
 			}),
 		);
 	};
@@ -244,9 +352,26 @@ export function createEngine({
 			worker?.markAborted?.();
 			const flight = shared.flights.get(scopeId);
 			if (flight) {
+				try {
+					flight.jobHandle?.release?.();
+				} catch (releaseError) {
+					host?.report?.record?.("qa", releaseError);
+				}
 				flight.deferred.reject(error);
 				flight.abortController.abort(error);
 			}
+		}
+	};
+
+	const nudgeSyncScope = ({ ctx: nudgeCtx, reason }) => {
+		if (!reason || !tickets?.canSteer || typeof tickets?.steer !== "function") return;
+		try {
+			const pending = tickets.steer(reason, nudgeCtx);
+			if (pending && typeof pending.catch === "function") {
+				pending.catch((error) => host?.report?.record?.("tickets", error));
+			}
+		} catch (error) {
+			host?.report?.record?.("tickets", error);
 		}
 	};
 
@@ -271,8 +396,12 @@ export function createEngine({
 			onPrefixCaptured: resolvePrefixCaptures,
 			onWakeSteward: scheduleWake,
 			onWakeFlush: flushWake,
-			onCancelWake: cancelWake,
+			onCancelWake: (st) => {
+				cancelWake(st);
+				flushPendingJobReleases(st);
+			},
 			onAbortWorkers: abortWorkers,
+			onSyncScopeNudge: nudgeSyncScope,
 			onPersist: (snapshot) => host?.session?.persistState?.(ctx, snapshot),
 		});
 		stewards.set(key, station);

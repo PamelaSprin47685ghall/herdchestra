@@ -93,7 +93,13 @@ export function resetFlight() {
 
 export function decideStop(
 	state,
-	{ completeGoal = false, goalActive = false, readyCount = 0, runningCount = 0 } = {},
+	{
+		completeGoal = false,
+		goalActive = false,
+		hostAwaitingAsyncWork = false,
+		readyCount = 0,
+		runningCount = 0,
+	} = {},
 ) {
 	const current = state ?? createFlightState();
 	if (isSyncPhase(current.phase)) {
@@ -111,6 +117,9 @@ export function decideStop(
 	}
 	if (completeGoal === true) {
 		return { action: "complete-goal", forwardGoalCompletion: true, state: current };
+	}
+	if (hostAwaitingAsyncWork === true) {
+		return { action: "await-host", state: current };
 	}
 	if (goalActive === true) {
 		return {
