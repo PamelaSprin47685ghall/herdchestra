@@ -5,9 +5,6 @@ import {
 	createProjectionState,
 	projectCapabilities,
 	renderConsoleReceipt,
-	resetModeGuide,
-	settleModeGuide,
-	shouldEmitModeGuide,
 } from "../../src/core/domain/capabilities.mjs";
 import {
 	defaultFeatures,
@@ -19,9 +16,6 @@ import {
 	claimWake,
 	createFlightState,
 	decideStop,
-	enterSyncScope,
-	exitSyncScope,
-	isSyncPhase,
 	resetFlight,
 	resumeDispatch,
 } from "../../src/core/domain/flight.mjs";
@@ -179,25 +173,12 @@ describe("scope-ledger lifecycle & persistence", () => {
 });
 
 describe("flight state machine & stop decisions", () => {
-	test("enforces sync scope exclusivity and single wake claim", () => {
+	test("enforces dispatch/parked lifecycle and single wake claim", () => {
 		const initial = createFlightState();
-		expect(isSyncPhase(initial.phase)).toBe(false);
+		expect(initial).toEqual({ phase: "dispatch", wakePending: false });
 
-		const inv = enterSyncScope(initial, "steward");
-		expect(inv.ok).toBe(true);
-		expect(inv.state.phase).toBe("investigate");
-		expect(isSyncPhase(inv.state.phase)).toBe(true);
-
-		// Cannot nest a sync scope and cannot exit one when none is active.
-		expect(enterSyncScope(inv.state, "devops").ok).toBe(false);
-		expect(exitSyncScope(initial).ok).toBe(false);
-
-		const back = exitSyncScope(inv.state);
-		expect(back.ok).toBe(true);
-		expect(back.state.phase).toBe("dispatch");
-
-		// Park while running QA is active.
-		const parked = decideStop(back.state, { runningCount: 1, readyCount: 0, goalActive: false });
+		// Park while running subscope is active.
+		const parked = decideStop(initial, { runningCount: 1, readyCount: 0, goalActive: false });
 		expect(parked.action).toBe("park");
 		expect(parked.state.phase).toBe("parked");
 
@@ -213,13 +194,9 @@ describe("flight state machine & stop decisions", () => {
 		expect(resumed.state).toEqual(resetFlight());
 	});
 
-	test("exhaustive decideStop truth table across all phases and counts", () => {
-		const inv = enterSyncScope(createFlightState(), "steward").state;
-		const dev = enterSyncScope(createFlightState(), "devops").state;
+	test("exhaustive decideStop truth table across counts and goal states", () => {
 		const disp = createFlightState();
 
-		expect(decideStop(inv, { runningCount: 0, readyCount: 0 }).action).toBe("nudge");
-		expect(decideStop(dev, { runningCount: 0, readyCount: 0 }).action).toBe("nudge");
 		expect(decideStop(disp, { runningCount: 1, readyCount: 1 }).action).toBe("drain");
 		expect(decideStop(disp, { runningCount: 0, readyCount: 1 }).action).toBe("drain");
 		expect(decideStop(disp, { runningCount: 2, readyCount: 0 }).action).toBe("park");
@@ -328,23 +305,20 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	test("parses feature env and /herd commands cleanly", () => {
 		expect(defaultFeatures()).toEqual({
 			chinese: "on",
-			syncModel: "inherit",
-			asyncModel: "inherit",
+			model: "inherit",
 		});
 		expect(parseFeatureEnv({ HERD_CHINESE: "OFF" })).toEqual({
 			ok: true,
 			explicit: { chinese: "off" },
 			values: {
 				chinese: "off",
-				syncModel: "inherit",
-				asyncModel: "inherit",
+				model: "inherit",
 			},
 		});
 		expect(parseFeatureEnv({ HERD_CHINESE: "maybe" }).ok).toBe(false);
 		expect(mergeFeatures(defaultFeatures(), { chinese: "off" })).toEqual({
 			chinese: "off",
-			syncModel: "inherit",
-			asyncModel: "inherit",
+			model: "inherit",
 		});
 
 		expect(parseHerdCommand("", defaultFeatures()).kind).toBe("list");
@@ -362,25 +336,25 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 
 	test("enforces Steward direct-write denials and outer read warnings", () => {
 		expect(stewardToolPolicy("write", {}, "dispatch")).toEqual({ denied: true });
-		expect(stewardToolPolicy("edit", {}, "investigate")).toEqual({ denied: true });
-		expect(stewardToolPolicy("write", {}, "develop")).toBeNull();
-		expect(stewardToolPolicy("write", {}, "worker")).toBeNull();
+		expect(stewardToolPolicy("edit", {}, "worker", "INVESTIGATE")).toEqual({ denied: true });
+		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
+		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "native")).toBeNull();
 
 		expect(stewardToolPolicy("lsp", { action: "rename" }, "dispatch")).toEqual({ denied: true });
 		expect(stewardToolPolicy("lsp", { action: "rename", apply: false }, "dispatch")).toEqual({ denied: false });
-		expect(stewardToolPolicy("lsp", { action: "code_actions", apply: true }, "investigate")).toEqual({ denied: true });
+		expect(stewardToolPolicy("lsp", { action: "code_actions", apply: true }, "worker", "INVESTIGATE")).toEqual({ denied: true });
 		expect(stewardToolPolicy("lsp", { action: "diagnostics" }, "dispatch")).toEqual({ denied: false });
 
 		const readDispatch = stewardToolPolicy("read", {}, "dispatch");
 		expect(readDispatch.denied).toBe(false);
-		expect(readDispatch.warning).toContain("outside a scope");
+		expect(readDispatch.warning).toContain("Outside a scope");
 		const wrapped = withStewardWarning({ content: [{ type: "text", text: "ok" }] }, readDispatch);
 		expect(wrapped.content).toHaveLength(2);
-		expect(stewardToolPolicy("read", {}, "investigate")).toEqual({ denied: false, warning: null });
+		expect(stewardToolPolicy("read", {}, "worker", "INVESTIGATE")).toEqual({ denied: false, warning: null });
 	});
 
-	test("projects capabilities, computes removed keys, and settles guides on assistant reply", () => {
+	test("projects capabilities, computes removed keys, and keeps per-turn guides as DRY pointers to system prompt", () => {
 		const state = createProjectionState(["read", "write", "todo", "break"]);
 		const disp = projectCapabilities({
 			stewardMode: "dispatch",
@@ -402,29 +376,25 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(receipt).not.toContain("> delete api.break");
 		expect(receipt).toContain("> delete api.write");
 		expect(receipt).toContain("强制以简体中文思考");
+		expect(renderConsoleReceipt(disp, { removedKeys: [], chinese: "off" })).not.toContain("强制以简体中文思考");
 
-		expect(shouldEmitModeGuide(state, "STEWARD")).toBe(true);
-		settleModeGuide(state, { role: "assistant", stopReason: "stop" });
-		expect(shouldEmitModeGuide(state, "STEWARD")).toBe(false);
-		resetModeGuide(state);
-		expect(shouldEmitModeGuide(state, "STEWARD")).toBe(true);
-
-		expect(stewardReceiptGuide("DEVOPS")).toContain("EXACT SAME session");
-		expect(stewardReceiptGuide("DEVOPS", { async: true })).toContain("asynchronous DevOps");
-		expect(stewardCompactGuide("QA", { async: true })).toContain("QA (inherited prefix, async)");
-		expect(stewardCompactGuide("QA")).toContain("QA (same session)");
-		for (const guide of [stewardReceiptGuide, stewardCompactGuide]) {
-			for (const isAsync of [false, true]) {
-				const qa = guide("QA", { async: isAsync });
-				expect(qa).toContain("axes from Algorithm G as case coordinates");
-				expect(qa).toContain("ordered requirement subset");
-			expect(qa).toContain("one row can cover several");
-			expect(qa).toContain("not by default");
-				expect(guide("DEVOPS", { async: isAsync })).not.toContain("axes from Algorithm G as case coordinates");
-			}
+		// Per-turn guides stay crisp one-line pointers referencing system prompt sections.
+		for (const [mode, anchor] of [
+			["STEWARD", "§Mode: STEWARD"],
+			["INVESTIGATE", "§Mode: INVESTIGATE"],
+			["QA", "§Mode: QA"],
+			["DEVOPS", "§Mode: DEVOPS"],
+		]) {
+			const g = stewardReceiptGuide(mode);
+			expect(g).toContain(anchor);
+			expect(g).toBe(stewardCompactGuide(mode));
+			expect(g.length).toBeLessThan(220);
 		}
-		expect(qaBirthReceipt("qa-1", "test edge cases")).toContain("You are QA");
-		expect(formatReports([{ scopeId: "qa-1", failed: false, report: "all green" }])).toContain("all green");
+		expect(stewardReceiptGuide("QA")).toContain("§Algorithm G");
+		expect(stewardReceiptGuide("DEVOPS")).not.toContain("§Algorithm G");
+		expect(qaBirthReceipt("qa-1", "test edge cases")).toContain("Role: QA");
+		expect(qaBirthReceipt("qa-1", "test edge cases")).toContain("§Mode: QA");
+		expect(formatReports([{ scope: "qa-1", role: "qa", failed: false, report: "all green" }])).toContain("all green");
 	});
 
 	test("renders YAML views cleanly and injects constitution idempotently", () => {
@@ -441,7 +411,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(once).toContain(SYSTEM_PROMPT_START);
 		expect(once).toContain(SYSTEM_PROMPT_END);
 		expect(once).toContain(constitution.core);
-		expect(once).not.toContain(constitution.steward);
+		expect(once).toContain(constitution.steward);
+		expect(once.indexOf(SYSTEM_PROMPT_START)).toBe(once.lastIndexOf(SYSTEM_PROMPT_START));
 		expect(injectSystemPrompt(once)).toBe(once);
 
 		const arrOnce = injectSystemPrompt(["Static head", "Dynamic tail"]);

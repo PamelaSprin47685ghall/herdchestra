@@ -5,7 +5,6 @@ export const ROLE_SPECS = Object.freeze({
 	steward: Object.freeze({
 		role: "steward",
 		label: "Steward",
-		syncPhase: "investigate",
 		mode: "INVESTIGATE",
 		scopePrefix: "steward",
 		readOnly: true,
@@ -13,7 +12,6 @@ export const ROLE_SPECS = Object.freeze({
 	qa: Object.freeze({
 		role: "qa",
 		label: "QA",
-		syncPhase: "verify",
 		mode: "QA",
 		scopePrefix: "qa",
 		readOnly: false,
@@ -21,7 +19,6 @@ export const ROLE_SPECS = Object.freeze({
 	devops: Object.freeze({
 		role: "devops",
 		label: "DevOps",
-		syncPhase: "develop",
 		mode: "DEVOPS",
 		scopePrefix: "devops",
 		readOnly: false,
@@ -29,10 +26,6 @@ export const ROLE_SPECS = Object.freeze({
 });
 
 export const ROLES = Object.freeze(Object.keys(ROLE_SPECS));
-
-export const PHASE_TO_ROLE = Object.freeze(
-	Object.fromEntries(ROLES.map((role) => [ROLE_SPECS[role].syncPhase, role])),
-);
 
 export function isValidRole(value) {
 	return typeof value === "string" && Object.hasOwn(ROLE_SPECS, value);

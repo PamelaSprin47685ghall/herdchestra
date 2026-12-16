@@ -323,8 +323,14 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(stewardControlSpecs.break.description).not.toContain("next");
 
 		const hostTools = ["read", "write", "bash", "goal"];
-		for (const mode of ["native", "dispatch", "investigate", "develop", "verify", "worker"]) {
-			const projected = projectCapabilities({ stewardMode: mode, hostToolNames: hostTools }).tools;
+		for (const [mode, role] of [
+			["native", "qa"],
+			["dispatch", "steward"],
+			["worker", "steward"],
+			["worker", "qa"],
+			["worker", "devops"],
+		]) {
+			const projected = projectCapabilities({ stewardMode: mode, workerRole: role, hostToolNames: hostTools }).tools;
 			expect(projected).toContain("break");
 			expect(projected).not.toContain("relax");
 		}
@@ -443,7 +449,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			);
 
 			// 2. Dispatch an independent async worker after break -> disk prefix pointer inherits relaxRules.
-			const asyncStart = station.beginTodo({ mode: "async", role: "qa", name: "check", task: "verify" }, ctx);
+			const asyncStart = station.beginTodo({ role: "qa", name: "check", task: "verify" }, ctx);
 			expect(asyncStart.kind).toBe("async");
 			station.onContext(messages, ctx);
 			expect(capturedPointers).toHaveLength(1);
@@ -456,14 +462,18 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 				c4: "patched a.mjs line 42",
 			});
 
+			const workerHost = {
+				...host,
+				session: { ...host.session, messagesOf: () => childOwn },
+			};
+			const childOwn = [{ role: "user", content: [{ type: "text", text: "QA task" }], timestamp: 99 }];
 			const worker = new WorkerStation({
 				scopeId: asyncStart.scopeId,
 				workerRole: "qa",
 				prefixPointer: pointer,
-				host,
+				host: workerHost,
 				materializePrefix: materializer.materialize,
 			});
-			const childOwn = [{ role: "user", content: [{ type: "text", text: "QA task" }], timestamp: 99 }];
 			const childView = worker.composeContext(childOwn);
 			expect(childView.at(-1)).toBe(childOwn[0]);
 			expect(childView.some((m) => m.role === "toolResult" && (m.toolCallId === "c1" || m.toolCallId === "c2"))).toBe(false);
@@ -474,13 +484,19 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 				"REPLACED BY RELAX -- patched a.mjs line 42",
 			);
 
-			// Worker break requires a valid relax list and applies it instead of rejecting relax.
-			expect(worker.commitBreak({}).ok).toBe(false);
+			// Worker break aligns against full composed context (parent prefix c3/c4 + own calls) and tightens c3 -> NONE!
+			expect(worker.commitBreak({}, ctx).ok).toBe(false);
 			expect(worker.hasDelivered()).toBe(false);
-			const workerBreak = worker.commitBreak({ relax: "1. user, QA task" });
+			const workerBreak = worker.commitBreak({ relax: "1. read, NONE\n2. edit, FULL" }, ctx);
 			expect(workerBreak.ok).toBe(true);
 			expect(workerBreak.result.details.stopLoop).toBe(true);
 			expect(worker.hasDelivered()).toBe(true);
+			expect(worker.relaxRulesSnapshot()).toEqual({
+				c1: "NONE",
+				c2: "NONE",
+				c3: "NONE",
+				c4: "patched a.mjs line 42",
+			});
 
 			// 3. Reloading from persisted snapshot restores relax rules faithfully.
 			const restored = new StewardStation({ host, restoredState: persistedSnapshot });
@@ -491,28 +507,27 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 				c4: "patched a.mjs line 42",
 			});
 
-			// 4. Sync scope break: invalid relax fails atomically without exiting; valid break exits and applies rules.
-			const entered = station.beginTodo({ mode: "sync", role: "devops", task: "edit" }, ctx);
-			expect(entered.kind).toBe("sync");
-			const blocked = station.commitBreak({ relax: "" }, ctx);
-			expect(blocked.ok).toBe(false);
-			expect(station.stewardMode()).toBe("develop");
-			const exited = station.commitBreak({ relax: "1. read, NONE\n2. edit, NONE" }, ctx);
-			expect(exited.ok).toBe(true);
-			expect(exited.exitedScope).toBe(true);
-			expect(station.stewardMode()).toBe("dispatch");
+			// 4. Settling worker intersects its tighter rules into main on drain!
+			station.settleQaResult(asyncStart.scopeId, {
+				report: "checked",
+				relaxRules: worker.relaxRulesSnapshot(),
+				transplantMessages: [],
+				failed: false,
+			});
+			station.drainReadyReports();
 			expect(station.relaxRulesSnapshot()).toEqual({
 				c1: "NONE",
 				c2: "NONE",
 				c3: "NONE",
-				c4: "NONE",
+				c4: "patched a.mjs line 42",
 			});
 
-			// 5. Dispatch mode break applies relax without changing the outer phase.
-			const dispatchRelax = station.commitBreak({ relax: "1. bash, FULL" }, ctx);
+			// 5. Outer dispatch break applies relax without changing the outer phase.
+			const dispatchRelax = station.commitBreak({ relax: "1. edit, NONE" }, ctx);
 			expect(dispatchRelax.ok).toBe(true);
 			expect(dispatchRelax.exitedScope).toBe(false);
 			expect(station.stewardMode()).toBe("dispatch");
+			expect(station.relaxRulesSnapshot().c4).toBe("NONE");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -577,20 +592,19 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(missing.isError).toBe(true);
 		expect(missing.details.code).toBe("INVALID_RELAX_LIST");
 
-		// Enter sync scope -> break applies relax AND exits scope (no outside-only gate).
-		await todoTool.execute("t1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
-		const inScope = await breakTool.execute(
+		// Dispatch async subscope -> main stays in dispatch; break applies relax without changing mode.
+		await todoTool.execute("t1", { role: "steward", task: "recon" }, undefined, undefined, ctx);
+		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
+		const inDispatch = await breakTool.execute(
 			"b1",
 			{ relax: "1. read, NONE\n2. read, FULL" },
 			undefined,
 			undefined,
 			ctx,
 		);
-		expect(inScope.isError).toBeUndefined();
-		expect(inScope.details.result.mode).toBe("dispatch");
+		expect(inDispatch.isError).toBeUndefined();
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
-		// Outside a scope break still applies relax without changing the mode.
 		const outside = await breakTool.execute(
 			"b2",
 			{ relax: "1. read, NONE" },

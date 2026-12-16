@@ -207,7 +207,13 @@ function runPreparation(registration, signal, context) {
 		typeof capturePointer === "function"
 	) {
 		station.capturePendingPrefixes(() =>
-			capturePointer(ctx, split.prefix, station.parkedGoalIds, station.relaxRulesSnapshot?.()),
+			capturePointer(
+				ctx,
+				split.prefix,
+				station.parkedGoalIds,
+				station.relaxRulesSnapshot?.(),
+				station.transplantsSnapshot?.(),
+			),
 		);
 	}
 

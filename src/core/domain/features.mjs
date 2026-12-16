@@ -1,6 +1,6 @@
 // /herd feature switches:
 // - `chinese`: on | off (default on)
-// - `model <mode> <spec>`: mode in {sync, async}, spec in inherit | smol[:thinking] | [provider/]model[:thinking]
+// - `model <spec>`: subscope model spec in inherit | smol[:thinking] | @role[:thinking] | [provider/]model[:thinking]
 
 const VALID_THINKING_LEVELS = new Set([
 	"off",
@@ -12,27 +12,6 @@ const VALID_THINKING_LEVELS = new Set([
 	"max",
 	"auto",
 ]);
-
-export const MODEL_MODE_SPECS = Object.freeze({
-	sync: Object.freeze({
-		mode: "sync",
-		feature: "syncModel",
-		cliName: "model.sync",
-		envKeys: Object.freeze(["HERD_MODEL_SYNC", "HERD_SYNC_MODEL"]),
-	}),
-	async: Object.freeze({
-		mode: "async",
-		feature: "asyncModel",
-		cliName: "model.async",
-		envKeys: Object.freeze(["HERD_MODEL_ASYNC", "HERD_ASYNC_MODEL"]),
-	}),
-});
-
-export const MODEL_MODES = Object.freeze(Object.keys(MODEL_MODE_SPECS));
-
-const FEATURE_TO_MODE = Object.freeze(
-	Object.fromEntries(MODEL_MODES.map((mode) => [MODEL_MODE_SPECS[mode].feature, mode])),
-);
 
 const MODEL_STATES = Object.freeze(["inherit", "smol", "<provider/model>[:thinking]"]);
 
@@ -159,22 +138,6 @@ export function parseModelSpec(raw) {
 	});
 }
 
-export function isValidModelMode(value) {
-	return typeof value === "string" && Object.hasOwn(MODEL_MODE_SPECS, value);
-}
-
-export function modelFeatureForMode(mode) {
-	if (typeof mode !== "string") return null;
-	const key = mode.trim().toLowerCase();
-	return Object.hasOwn(MODEL_MODE_SPECS, key) ? MODEL_MODE_SPECS[key].feature : null;
-}
-
-export function modeForModelFeature(feature) {
-	return typeof feature === "string" && Object.hasOwn(FEATURE_TO_MODE, feature)
-		? FEATURE_TO_MODE[feature]
-		: null;
-}
-
 export const FEATURES = Object.freeze({
 	chinese: freezeFeature({
 		kind: "enum",
@@ -182,21 +145,14 @@ export const FEATURES = Object.freeze({
 		states: ["off", "on"],
 		fallback: "on",
 	}),
-	...Object.fromEntries(
-		MODEL_MODES.map((mode) => {
-			const spec = MODEL_MODE_SPECS[mode];
-			return [
-				spec.feature,
-				freezeFeature({
-					kind: "model",
-					cliName: spec.cliName,
-					envKeys: spec.envKeys,
-					states: MODEL_STATES,
-					fallback: "inherit",
-				}),
-			];
-		}),
-	),
+	model: freezeFeature({
+		kind: "model",
+		cliName: "model",
+		envKeys: Object.freeze(["HERD_MODEL", "HERD_MODEL_ASYNC", "HERD_ASYNC_MODEL"]),
+		legacyKeys: Object.freeze(["asyncModel", "model.async"]),
+		states: MODEL_STATES,
+		fallback: "inherit",
+	}),
 });
 
 export const FEATURE_NAMES = Object.freeze(Object.keys(FEATURES));
@@ -228,6 +184,11 @@ function readFeatureFromSource(source, name) {
 	const def = FEATURES[name];
 	if (Object.hasOwn(source, name)) return source[name];
 	if (def?.cliName && Object.hasOwn(source, def.cliName)) return source[def.cliName];
+	if (Array.isArray(def?.legacyKeys)) {
+		for (const key of def.legacyKeys) {
+			if (Object.hasOwn(source, key)) return source[key];
+		}
+	}
 	return undefined;
 }
 
@@ -323,23 +284,23 @@ export function parseHerdCommand(args = "", current = {}) {
 
 	const command = words[0].trim().toLowerCase();
 
-	if (command === "chinese") {
-		const definition = FEATURES.chinese;
+	if (command === "chinese" || command === "model") {
+		const definition = FEATURES[command];
 		if (words.length === 1) {
 			return {
 				kind: "show",
-				feature: "chinese",
-				state: values.chinese,
+				feature: command,
+				state: values[command],
 				states: definition.states,
-				message: `${definition.cliName}=${values.chinese} (${definition.states.join(" | ")})`,
+				message: `${definition.cliName}=${values[command]} (${definition.states.join(" | ")})`,
 			};
 		}
-		const checked = validateFeatureValue("chinese", words[1]);
+		const checked = validateFeatureValue(command, words[1]);
 		if (!checked.ok) {
 			return {
 				kind: "refuse",
 				code: "INVALID_FEATURE_STATE",
-				feature: "chinese",
+				feature: command,
 				wanted: words[1],
 				available: definition.states,
 				message: `Invalid state "${words[1]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
@@ -348,66 +309,9 @@ export function parseHerdCommand(args = "", current = {}) {
 		const text = words.slice(2).join(" ");
 		return {
 			kind: "set",
-			feature: "chinese",
+			feature: command,
 			state: checked.value,
-			previous: values.chinese,
-			text,
-			message: `${definition.cliName}=${checked.value}`,
-		};
-	}
-
-	if (command === "model") {
-		if (words.length === 1) {
-			return {
-				kind: "list",
-				message: MODEL_MODES.map((mode) => {
-					const feature = MODEL_MODE_SPECS[mode].feature;
-					return `${FEATURES[feature].cliName}=${values[feature]}`;
-				}).join(" "),
-			};
-		}
-		const rawMode = words[1];
-		const mode = rawMode.trim().toLowerCase();
-		const feature = modelFeatureForMode(mode);
-		if (!feature) {
-			return {
-				kind: "refuse",
-				code: "UNKNOWN_MODEL_MODE",
-				mode: rawMode,
-				available: [...MODEL_MODES],
-				message: `Unknown model mode "${rawMode}". Available: ${MODEL_MODES.join(", ")}`,
-			};
-		}
-		const definition = FEATURES[feature];
-		if (words.length === 2) {
-			return {
-				kind: "show",
-				feature,
-				mode,
-				state: values[feature],
-				states: definition.states,
-				message: `${definition.cliName}=${values[feature]} (${definition.states.join(" | ")})`,
-			};
-		}
-		const checked = validateFeatureValue(feature, words[2]);
-		if (!checked.ok) {
-			return {
-				kind: "refuse",
-				code: "INVALID_FEATURE_STATE",
-				feature,
-				mode,
-				wanted: words[2],
-				available: definition.states,
-				message: `Invalid state "${words[2]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
-			};
-		}
-		const text = words.slice(3).join(" ");
-		return {
-			kind: "set",
-			feature,
-			mode,
-			state: checked.value,
-			previous: values[feature],
+			previous: values[command],
 			text,
 			message: `${definition.cliName}=${checked.value}`,
 		};

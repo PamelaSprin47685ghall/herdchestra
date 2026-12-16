@@ -1,8 +1,9 @@
 // Pure Steward and Worker tool admission policy.
 //
-// Enforces hard write denials for outer Steward and sync Steward investigation,
-// soft nudges on out-of-scope read/bash calls in outer dispatch, and control
-// isolation for asynchronous QA workers.
+// Enforces hard write denials for outer Steward (`dispatch`) and read-only
+// Steward reconnaissance subscopes (`worker` in `INVESTIGATE`), soft nudges on
+// out-of-scope read/bash calls in outer dispatch, and control isolation for
+// asynchronous workers.
 
 export const DIRECT_WRITE_TOOLS = Object.freeze(
 	new Set(["write", "edit", "apply_patch", "ast_edit", "manage_skill", "memory_edit"]),
@@ -15,14 +16,14 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 const WORKER_DENIED_TOOLS = Object.freeze(new Set(["todo", "goal", "task"]));
 
 export const OUTSIDE_SCOPE_NUDGE =
-	"You are outside a scope: a directory or file peek here is not reconnaissance. Prefer the Golden Workflow—open a read-only sync Steward todo first to lock the design, contracts, and disjoint file map, break, then dispatch async QA / DevOps or sync DevOps / QA scopes pragmatically according to the task graph.";
+	"Outside a scope: a directory or file peek here is not reconnaissance. Follow system prompt §Herdchestra Workflow—dispatch read-only `steward` todo(s) for recon first, then fan out `qa` and `devops` subscopes.";
 
 export function stewardToolPolicy(name, args, phase, mode = null) {
 	if (phase === "worker") {
 		if (WORKER_DENIED_TOOLS.has(name)) return { denied: true };
 		if (mode !== "INVESTIGATE") return null;
 	}
-	if (phase !== "dispatch" && phase !== "investigate" && !(phase === "worker" && mode === "INVESTIGATE")) {
+	if (phase !== "dispatch" && !(phase === "worker" && mode === "INVESTIGATE")) {
 		return null;
 	}
 	if (DIRECT_WRITE_TOOLS.has(name)) return { denied: true };

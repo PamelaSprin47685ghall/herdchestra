@@ -69,7 +69,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(boundary?.capSig).toBe("steward:native-boundary");
 	});
 
-	test("drains ready QA reports before opening new todo and enforces sync scope isolation", () => {
+	test("dispatches parallel async subscopes, captures fork pointers, and drains ready reports before opening new todo", () => {
 		const launched = [];
 		const captured = [];
 		const station = new StewardStation({
@@ -78,52 +78,45 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			onPrefixCaptured: (items) => captured.push(...items),
 		});
 
-		const asyncRes = station.beginTodo({ mode: "async", role: "qa", task: "Check invariants" }, {});
-		expect(asyncRes.kind).toBe("async");
-		expect(asyncRes.scopeId).toBe("qa-1");
+		const qaRes = station.beginTodo({ role: "qa", task: "Check invariants" }, {});
+		expect(qaRes.kind).toBe("async");
+		expect(qaRes.scopeId).toBe("qa-1");
 		expect(launched).toHaveLength(1);
 		expect(station.hasPendingPrefixCaptures()).toBe(true);
 
-		// Enter sync devops in the same turn.
-		const devRes = station.beginTodo({ mode: "sync", role: "devops", task: "Implement feature" }, {});
-		expect(devRes.kind).toBe("sync");
-		expect(station.stewardMode()).toBe("develop");
+		// Dispatch parallel devops subscope in the same turn (no sync mode).
+		const devRes = station.beginTodo({ role: "devops", task: "Implement feature" }, {});
+		expect(devRes.kind).toBe("async");
+		expect(devRes.scopeId).toBe("devops-2");
+		expect(station.stewardMode()).toBe("dispatch");
+		expect(launched).toHaveLength(2);
 
-		// Nested todo inside sync scope fails closed.
-		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Nested" }, {}).kind).toBe("error");
-
-		// Parent context hook captures the fork pointer for qa-1.
+		// Parent context hook captures the fork pointer for both pending subscopes.
 		station.onContext([{ role: "user", content: "base" }], {});
 		expect(station.hasPendingPrefixCaptures()).toBe(false);
-		expect(captured).toHaveLength(1);
-		expect(captured[0].scopeId).toBe("qa-1");
+		expect(captured.map((c) => c.scopeId)).toEqual(["qa-1", "devops-2"]);
 
-		// QA settles while DevOps is running: reports wait until break.
+		// QA settles into readyQueue -> next todo call drains ready reports first.
 		const settled = station.settleQaResult("qa-1", { report: "All assertions green", failed: false });
 		expect(settled.ok).toBe(true);
 		expect(settled.woke).toBe(false);
-		expect(station.drainReadyReports()).toBe("");
 
-		// Break exits DevOps, applies the required relax list, and immediately delivers the waiting QA report.
-		const brk = station.commitBreak({ relax: "1. read, FULL" });
-		expect(brk.ok).toBe(true);
-		expect(brk.exitedScope).toBe(true);
-		expect(brk.result.content.some((b) => b.text.includes("All assertions green"))).toBe(true);
+		const drained = station.beginTodo({ role: "steward", task: "Follow up" }, {}, { callId: "t-drain" });
+		expect(drained.kind).toBe("drain");
+		expect(drained.result.content[0].text).toContain("All assertions green");
 		expect(station.stewardMode()).toBe("dispatch");
 	});
 
-	test("break requires a valid relax list, fails atomically without exiting an active sync scope, and drains ready reports on exit", () => {
+	test("break requires a valid relax list, fails atomically on invalid input, and applies relax without leaving outer dispatch", () => {
 		const station = new StewardStation({
 			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
 		});
 
-		// Enter sync steward while an async QA worker is still running (readyQueue empty).
-		const qa = station.beginTodo({ mode: "async", role: "qa", name: "audit", task: "Check invariants" }, {});
+		const qa = station.beginTodo({ role: "qa", name: "audit", task: "Check invariants" }, {});
 		expect(qa.kind).toBe("async");
-		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Recon" }, {}).kind).toBe("sync");
-		expect(station.stewardMode()).toBe("investigate");
+		expect(station.stewardMode()).toBe("dispatch");
 
-		// Missing or malformed `relax` fails cleanly WITHOUT exiting the active sync scope.
+		// Missing or malformed `relax` fails cleanly without mutating state.
 		for (const badArgs of [
 			{},
 			{ relax: "" },
@@ -134,33 +127,21 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			expect(bad.ok).toBe(false);
 			expect(bad.result.isError).toBe(true);
 			expect(bad.result.details.code).toBe("INVALID_RELAX_LIST");
-			expect(station.stewardMode()).toBe("investigate");
+			expect(station.stewardMode()).toBe("dispatch");
 		}
 
-		// Async QA finishes while sync steward is active -> enters readyQueue.
-		expect(station.settleQaResult(qa.scopeId, { report: "Found edge bug in parser", failed: false }).ok).toBe(true);
-
-		// Valid break exits to outer Steward (`dispatch`), injects ready reports, and records relaxation metadata.
-		const exited = station.commitBreak({ relax: "1. read, NONE" });
-		expect(exited.ok).toBe(true);
-		expect(exited.exitedScope).toBe(true);
-		expect(exited.previousRole).toBe("steward");
+		// Valid break in outer Steward applies relax and leaves mode unchanged.
+		const relaxed = station.commitBreak({ relax: "1. read, NONE" });
+		expect(relaxed.ok).toBe(true);
+		expect(relaxed.exitedScope).toBe(false);
 		expect(station.stewardMode()).toBe("dispatch");
-		expect(exited.result.content.some((b) => b.text.includes("Found edge bug in parser"))).toBe(true);
-		expect(exited.result.details.result).toMatchObject({
-			mode: "dispatch",
+		expect(relaxed.result.details.result).toMatchObject({
 			visibleCalls: 0,
 			droppedEntries: 1,
 		});
-		expect(exited.result.details.result.reports).toContain("Found edge bug in parser");
-
-		// LLM can immediately open the next scope right afterward if it chooses to.
-		const reopened = station.beginTodo({ mode: "sync", role: "qa", task: "Run verification" }, {});
-		expect(reopened.kind).toBe("sync");
-		expect(station.stewardMode()).toBe("verify");
 	});
 
-	test("captures pending prefixes on same-turn todo(async) + goal(complete) park to prevent deadlock", () => {
+	test("captures pending prefixes on same-turn todo + goal(complete) park to prevent deadlock", () => {
 		const captured = [];
 		const wakes = [];
 		const station = new StewardStation({
@@ -170,7 +151,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		});
 
 		station.onOfficialGoalUpdated({ id: "g2", status: "active" }, { enabled: true });
-		station.beginTodo({ mode: "async", role: "qa", task: "Audit" }, {});
+		station.beginTodo({ role: "qa", task: "Audit" }, {});
 		expect(station.hasPendingPrefixCaptures()).toBe(true);
 
 		// Calling goal(complete) in the very same turn parks AND captures prefix immediately.
@@ -185,12 +166,22 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(wakes).toHaveLength(1);
 	});
 
-	test("onSessionStop nudges inside sync scope, parks on running QA, nudges on active Goal, and exits when idle", () => {
+	test("onSessionStop parks on running subscope, drains ready reports, nudges on active Goal, and exits when idle", () => {
 		const station = new StewardStation({ host: makeFakeHost({}) });
-		station.beginTodo({ mode: "sync", role: "steward", task: "Investigate" }, {});
-		expect(station.onSessionStop({}, { officialGoalActive: false })?.continue).toBe(true);
+		const s1 = station.beginTodo({ role: "steward", task: "Investigate" }, {});
+		// Running subscope -> parks cleanly (returns undefined, flight enters parked).
+		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
+		expect(station.flight.phase).toBe("parked");
 
-		station.commitBreak({ relax: "1. read, FULL" });
+		// Settling while not woken -> readyCount > 0 -> onSessionStop drains with continueFeedback.
+		station.resumeDispatchFromWake();
+		station.settleQaResult(s1.scopeId, { report: "Recon complete", failed: false });
+		const drained = station.onSessionStop({}, { officialGoalActive: false });
+		expect(drained?.continue).toBe(true);
+		expect(drained?.additionalContext).toContain("Recon complete");
+
+		// Idle with active Goal -> nudges; idle without Goal -> stops and returns to native.
+		expect(station.onSessionStop({}, { officialGoalActive: true })?.continue).toBe(true);
 		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
 		expect(station.stewardMode()).toBe("native");
 	});
@@ -300,12 +291,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(afterOnContext1.messages).toBe(composed1);
 		expect(worker.isPrefixRetired()).toBe(false);
 
-		// Emit and settle initial mode guide.
+		// Emit compact DRY receipt pointing to system prompt §Mode: QA.
 		const firstReceipt = worker.prepareReceipt({});
-		expect(firstReceipt.content[0].text).toContain("off-critical-path QA task");
+		expect(firstReceipt.content[0].text).toContain("§Mode: QA");
+		expect(firstReceipt.content[0].text).toContain("强制以简体中文思考");
 		worker.onMessageEnd({ message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "own finding 1" }], timestamp: 61 } });
-		const compactReceipt = worker.prepareReceipt({});
-		expect(compactReceipt.content[0].text).not.toContain("off-critical-path QA task");
+		// Unchanged signature returns cached previous receipt reference.
+		expect(worker.prepareReceipt({}, firstReceipt)).toBe(firstReceipt);
 
 		// Defense-in-depth BEFORE onSessionCompact: a child compactionSummary alone prevents old prefix injection.
 		const childCompactSummary = { role: "compactionSummary", summary: "Worker summary carrying parent semantics", timestamp: 100 };
@@ -313,7 +305,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const directPostCompact = worker.composeContext([childCompactSummary, keptChildMsg]);
 		expect(directPostCompact).toEqual([childCompactSummary, keptChildMsg]);
 
-		// Authoritative host compaction event: permanently retires parent prefix (zero further materialization) and resets mode guide.
+		// Authoritative host compaction event: permanently retires parent prefix (zero further materialization).
 		const callsBeforeCompact = materializeCalls;
 		worker.onSessionCompact({});
 		expect(worker.isPrefixRetired()).toBe(true);
@@ -323,9 +315,9 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.onContext(plainPostCompact).messages).toBe(plainPostCompact);
 		expect(materializeCalls).toBe(callsBeforeCompact);
 
-		// Post-compaction receipt re-emits full async mode guide.
+		// Post-compaction receipt still emits the crisp pointer to §Mode: QA.
 		const postCompactReceipt = worker.prepareReceipt({});
-		expect(postCompactReceipt.content[0].text).toContain("off-critical-path QA task");
+		expect(postCompactReceipt.content[0].text).toContain("§Mode: QA");
 
 		// Prose collection after compaction still excludes any parent prose cleanly.
 		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);
@@ -638,8 +630,6 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const ctx = { sessionManager: { id: "js-sm" }, agent: { id: "Main" } };
 		const todoTool = engine.tools.find((t) => t.name === "todo");
 		const jsTool = engine.tools.find((t) => t.name === "js");
-		await todoTool.execute("t-dev", { mode: "sync", role: "devops", task: "work" }, undefined, undefined, ctx);
-
 		const okRes = await jsTool.execute(
 			"js-1",
 			{ code: "const a = await api.read({ path: 'a.txt' }); return { ok: a.ok, got: a.output, tag: 'ok-tag' };" },
@@ -652,19 +642,14 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(okRes.content[0].text).toContain("content:a.txt");
 		expect(okRes.content[0].text).not.toContain("Preserved tool reads:");
 
-		// Mixing break with another in-flight tool call in one beat is rejected.
+		// Mixing break with another in-flight tool call in one beat is rejected (and worker stays undelivered).
 		const hostSlow = makeFakeHost({
 			read: () => new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: "late" }] }), 30)),
 		});
 		const slowEngine = createEngine({ host: hostSlow });
-		const slowCtx = { sessionManager: { id: "js-slow" }, agent: { id: "Main" } };
-		await slowEngine.tools.find((t) => t.name === "todo").execute(
-			"t-slow",
-			{ mode: "sync", role: "devops", task: "work" },
-			undefined,
-			undefined,
-			slowCtx,
-		);
+		const slowWorker = new WorkerStation({ scopeId: "devops-slow", workerRole: "devops", host: hostSlow });
+		slowEngine.registerWorker("devops-slow", slowWorker);
+		const slowCtx = { sessionManager: { id: "js-slow" }, agent: { id: "devops-slow" } };
 		const mixed = await slowEngine.tools.find((t) => t.name === "js").execute(
 			"js-2",
 			{ code: "const p = api.read({ path: 'a.txt' }); await api.break({ relax: '1. read, FULL' }); await p;" },
@@ -674,7 +659,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		);
 		expect(mixed.isError).toBe(true);
 		expect(mixed.content[0].text).toContain("MIXED_RETURN_TOOL_CALLS");
-		expect(slowEngine.station(slowCtx).stewardMode()).toBe("develop");
+		expect(slowWorker.hasDelivered()).toBe(false);
 
 		// Soft steer vs hard user abort through real jsTool signal racing.
 		const steerAbort = new AbortController();
@@ -690,13 +675,6 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		});
 		const hangEngine = createEngine({ host: hangHost });
 		const hangCtx = { sessionManager: { id: "hang-sm" }, agent: { id: "Main" } };
-		await hangEngine.tools.find((t) => t.name === "todo").execute(
-			"t-hang",
-			{ mode: "sync", role: "devops", task: "hang" },
-			undefined,
-			undefined,
-			hangCtx,
-		);
 		const steerRun = hangEngine.tools.find((t) => t.name === "js").execute(
 			"js-steer",
 			{ code: "await api.read({ path: 'slow.txt' }); await new Promise(() => {});" },
@@ -777,7 +755,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const todoTool = engine.tools.find((t) => t.name === "todo");
 		const started = await todoTool.execute(
 			"c1",
-			{ mode: "async", role: "qa", name: "edge", task: "Check edges" },
+			{ role: "qa", name: "edge", task: "Check edges" },
 			undefined,
 			undefined,
 			ownerCtx,
@@ -793,6 +771,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(createdWorker).not.toBeNull();
 		expect(subPrompts).toHaveLength(1);
 		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("Done qa-edge");
+		expect(steered[0]).toContain("qa-edge");
+		expect(steered[0]).toContain("exited that subscope");
+
+		// Outbound onContext lazily splices the worker's working record right before the wake user prompt.
+		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 200 };
+		const outbound = station.onContext([wakeMsg], ownerCtx).messages;
+		expect(outbound.at(-1)).toBe(wakeMsg);
+		expect(outbound.some((m) => m.role === "assistant" && m.content?.[0]?.text === "Done qa-edge")).toBe(true);
 	});
 });

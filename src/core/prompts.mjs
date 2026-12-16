@@ -1,11 +1,12 @@
 // Prompt resource loader and idempotent system-prompt injection.
 //
 // Reads resources/prompts/constitution.md once at startup so no station method
-// ever performs disk I/O. Only the byte-stable core stance (`STEWARD_INTRO` +
-// `## core`) is placed in `systemPrompt` so native sessions and read-only
-// subagents pay zero holding cost for `## steward`; the Steward workflow
-// constitution is appended lazily on first engagement via the mode receipt so
-// KV cache prefixes are never invalidated mid-session.
+// ever performs disk I/O. Both `## core` and `## steward` live ONCE inside the
+// byte-stable `systemPrompt` managed block (shared identically across main and
+// all forked subscopes for KV-cache stability and DRY per-turn receipts).
+// Per-turn receipts never copy these rules; they only emit dynamic state, the
+// mandatory Simplified Chinese reminder (when enabled), and a one-line pointer
+// to the relevant section here.
 
 import { readFileSync } from "node:fs";
 
@@ -18,8 +19,8 @@ export const SYSTEM_PROMPT_END = "<!-- /herdchestra:system-prompt -->";
 const STEWARD_INTRO = [
 	"Ordinary requests use native tools and finish with a normal reply.",
 	"Herdchestra is opt-in: only an active native Goal or a successful optional todo dispatch enters the workshop.",
-	"Break is the only way to exit a scope; it is not needed to finish an ordinary reply.",
-	"If Herdchestra engages, follow its current state receipt.",
+	"Every todo launches an asynchronous subscope; break({ relax }) is the only way to exit a subscope (outside a subscope, break relaxes context without changing mode).",
+	"If Herdchestra engages, follow its current state receipt and the §Herdchestra Workflow rules below.",
 ].join(" ");
 
 let cachedConstitution = null;
@@ -73,10 +74,6 @@ export function preloadPrompts() {
 	return 1;
 }
 
-/**
- * Deferred Steward workflow constitution appended once on first engagement
- * (and once after compaction) instead of taxing every native turn in `systemPrompt`.
- */
 export function stewardConstitutionBlock() {
 	return loadConstitution().steward;
 }
@@ -89,6 +86,8 @@ function managedBlock() {
 		STEWARD_INTRO,
 		"",
 		constitution.core,
+		"",
+		constitution.steward,
 		SYSTEM_PROMPT_END,
 	].join("\n");
 	return cachedManagedBlock;

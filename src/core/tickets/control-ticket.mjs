@@ -6,25 +6,24 @@ import { errorResult } from "../results.mjs";
 export const stewardControlSpecs = Object.freeze({
 	todo: Object.freeze({
 		description:
-			"Dispatch a Herdchestra scope. For implementation the Golden Workflow is the minimum, not a task-type menu: 1) read-only sync Steward until design, shared contracts, edge cases, and disjoint file ownership are ready to write; 2) dispatch independent async QA for adversarial RED checks, then open 3) sync DevOps for GREEN alongside QA; 4) once QA reports arrive, open sync DevOps to integrate and verify. All six role/mode combinations are legal; use extra scopes where they help, not to replace those stages.",
+			"Dispatch an asynchronous Herdchestra subscope (`steward`, `qa`, or `devops`) that lazily inherits the current relaxed prefix and transplants its relaxed working record back upon `break({ relax })`. Follow system prompt §Herdchestra Workflow (implementation floor: read-only `steward` recon -> parallel adversarial `qa` RED + disjoint `devops` GREEN -> `devops` integration).",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
-			required: ["mode", "role", "task"],
+			required: ["role", "task"],
 			properties: Object.freeze({
-				mode: Object.freeze({ type: "string", enum: ["async", "sync"] }),
 				role: Object.freeze({ type: "string", enum: ["steward", "qa", "devops"] }),
 				task: Object.freeze({ type: "string", minLength: 1 }),
 				name: Object.freeze({
 					type: "string",
-					description: "Optional short label for an asynchronous worker scope (for example: auth-recon, parser-tests, or router-impl).",
+					description: "Optional short label for the subscope (for example: auth-recon, parser-tests, or router-impl).",
 				}),
 			}),
 		}),
 	}),
 	break: Object.freeze({
 		description:
-			"Exit the current scope when one is active, and apply the required non-destructive context relaxation in every context (sync scope, outer Steward, native mode, and async workers). In sync investigation, break only when the design, shared contracts, edge cases, and disjoint file map are ready to write; return to outer Steward to dispatch independent async QA before sync DevOps. For async workers (steward, qa, or devops), state exact paths, commands, observed RED/pass status, and unfinished work in your assistant prose; break ends the worker scope. Outside a scope (outer Steward or native mode), break applies only the relaxation and leaves the current mode unchanged.",
+			"Exit the current subscope when inside one, and apply the required non-destructive context relaxation in every context (subscopes, outer Steward, and native mode). Inside a subscope (`steward`, `qa`, or `devops`), your `relax` rules monotonically tighten the shared prefix and your relaxed subscope working record (minus thinking and Herd injections, with final `break` args cleared) is lazily transplanted back into outer Steward right before the exit/wake prompt. Outside a subscope (outer Steward or native mode), `break` applies only the relaxation and leaves the mode unchanged.",
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
@@ -34,7 +33,7 @@ export const stewardControlSpecs = Object.freeze({
 					type: "string",
 					minLength: 1,
 					description: [
-						"Required on every break call. Compress future context presentation (including inherited async context) without mutating stored history. Pass a retention list whenever much work remains or a large share of earlier context is no longer useful; use FULL entries when nothing should change.",
+						"Required on every break call. Compress future context presentation (including inherited and transplanted subscope context) without mutating stored history. Use FULL entries for calls downstream waves still need verbatim; use NONE for dead ends.",
 						"List every currently visible tool call in order, one entry per line (must be single-line), split at the first delimiter into `<tool>` and `NONE`, `FULL`, or any replacement text:",
 						"1. bash, NONE",
 						"2. read, exports verifyToken(jwt) and throws AuthError",
@@ -69,8 +68,6 @@ export async function executeControlTicket(
 		signal = null,
 		onLaunchQa = null,
 		onDeliverQa = null,
-		onEnterSyncScope = null,
-		onExitSyncScope = null,
 	} = {},
 ) {
 	try {
@@ -78,10 +75,7 @@ export async function executeControlTicket(
 			return errorResult("NO_STATION", "No station is bound to this context.");
 		}
 		if (name === "todo") {
-			const verdict = station.beginTodo(args, ctx);
-			if (verdict.kind === "sync" && typeof onEnterSyncScope === "function") {
-				await onEnterSyncScope(verdict, ctx);
-			}
+			const verdict = station.beginTodo(args, ctx, { callId });
 			if (verdict.kind === "async" && !verdict.ticket && typeof onLaunchQa === "function") {
 				const launched = await onLaunchQa(verdict.launchSpec, ctx, { callId, signal });
 				if (launched?.isError) return launched;
@@ -90,14 +84,6 @@ export async function executeControlTicket(
 		}
 		if (name === "break") {
 			const verdict = station.commitBreak(args, ctx, { callId });
-			if (
-				verdict.ok &&
-				station.role?.() === "steward" &&
-				verdict.exitedScope === true &&
-				typeof onExitSyncScope === "function"
-			) {
-				await onExitSyncScope(verdict, ctx);
-			}
 			if (verdict.ok && station.role?.() === "worker" && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report ?? "", ctx);
 			}

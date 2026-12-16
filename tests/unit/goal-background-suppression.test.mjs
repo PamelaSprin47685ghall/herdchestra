@@ -6,7 +6,6 @@ import {
 	claimWake,
 	createFlightState,
 	decideStop,
-	enterSyncScope,
 } from "../../src/core/domain/flight.mjs";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
 import { createEngine } from "../../src/core/engine.mjs";
@@ -537,34 +536,10 @@ function createHostHarness({
 }
 
 describe("R1 — flight.decideStop precedence with hostAwaitingAsyncWork", () => {
-	test("table-driven truth table pins exact precedence: sync > ready > running > completeGoal > hostAwaitingAsyncWork > goalActive > stop", () => {
+	test("table-driven truth table pins exact precedence: ready > running > completeGoal > hostAwaitingAsyncWork > goalActive > stop", () => {
 		const dispatch = createFlightState();
-		const syncInv = enterSyncScope(dispatch, "steward").state;
-		const syncDev = enterSyncScope(dispatch, "devops").state;
-		const syncVer = enterSyncScope(dispatch, "qa").state;
 
 		const cases = [
-			{
-				name: "sync-investigate + hostAwaiting + goalActive",
-				state: syncInv,
-				input: { hostAwaitingAsyncWork: true, goalActive: true, runningCount: 0, readyCount: 0 },
-				expectedAction: "nudge",
-				expectedPhase: "investigate",
-			},
-			{
-				name: "sync-develop + hostAwaiting + running",
-				state: syncDev,
-				input: { hostAwaitingAsyncWork: true, runningCount: 2, readyCount: 1 },
-				expectedAction: "nudge",
-				expectedPhase: "develop",
-			},
-			{
-				name: "sync-verify + hostAwaiting + completeGoal",
-				state: syncVer,
-				input: { hostAwaitingAsyncWork: true, completeGoal: true, goalActive: true },
-				expectedAction: "nudge",
-				expectedPhase: "verify",
-			},
 			{
 				name: "dispatch + ready + hostAwaiting",
 				state: dispatch,
@@ -634,7 +609,7 @@ describe("R1 — flight.decideStop precedence with hostAwaitingAsyncWork", () =>
 	});
 });
 
-describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-host, and sync-scope nudge on awaitingAsyncWork", () => {
+describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-host, and awaitingAsyncWork parking", () => {
 	test("shouldSuppressGoalContinuation covers native, engaged idle, running, ready, parked, wakePending, wakeInFlight (including underflow guard & abort/switch reset)", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
 
@@ -651,10 +626,8 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.stewardEngaged()).toBe(true);
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
-		// Sync scope with zero background work -> MUST NOT suppress.
-		station.beginTodo({ mode: "sync", role: "devops", task: "solo edit" }, {});
-		expect(station.shouldSuppressGoalContinuation()).toBe(false);
-		station.commitBreak({ relax: "1. read, FULL" });
+		// Engaged outer Steward with zero background work -> break applies relax and MUST NOT suppress.
+		expect(station.commitBreak({ relax: "1. read, FULL" }).ok).toBe(true);
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Underflow guard: extra endWakeDelivery() calls must clamp at 0 so the next beginWakeDelivery() yields > 0.
@@ -670,7 +643,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Running async scope suppresses immediately.
-		const a1 = station.beginTodo({ mode: "async", role: "qa", name: "one", task: "check 1" }, {});
+		const a1 = station.beginTodo({ role: "qa", name: "one", task: "check 1" }, {});
 		expect(station.shouldSuppressGoalContinuation()).toBe(true);
 
 		// Parked phase suppresses.
@@ -716,9 +689,11 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 
 	test("onSessionStop returns undefined and preserves optedIn on hostAwaitingAsyncWork, while still nudging when host is idle", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
-		station.beginTodo({ mode: "sync", role: "steward", task: "recon" }, {});
-		station.commitBreak({ relax: "1. read, FULL" });
+		const started = station.beginTodo({ role: "steward", name: "recon", task: "recon" }, {});
+		station.settleQaResult(started.scopeId, { report: "", failed: false });
+		station.drainReadyReports();
 		expect(station.stewardEngaged()).toBe(true);
+		expect(station.optedIn).toBe(true);
 
 		// Host has native background job (e.g. bash &) + active Goal -> no nudge AND stays engaged!
 		expect(
@@ -736,7 +711,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		// Once host background finishes and Goal is still active -> MUST nudge normally!
 		const nudged = station.onSessionStop({}, { officialGoalActive: true, hostAwaitingAsyncWork: false });
 		expect(nudged?.continue).toBe(true);
-		expect(nudged?.additionalContext).toContain("No async job can wake you");
+		expect(nudged?.additionalContext).toContain("No subscope can wake you");
 
 		// Once host background finishes and Goal is inactive -> stops and clears optedIn.
 		expect(
@@ -745,182 +720,14 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.optedIn).toBe(false);
 	});
 
-	test("onAgentEnd(awaitingAsyncWork: true) nudges forgotten break in sync scopes ONLY on normal non-toolCall assistant stop", () => {
-		const cases = [
-			{
-				name: "sync-devops normal text stop while async QA runs -> MUST nudge break",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Finished editing." }] }],
-				},
-				expectNudge: true,
-			},
-			{
-				name: "sync-steward normal stop -> MUST nudge break",
-				role: "steward",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done reading." }] }],
-				},
-				expectNudge: true,
-			},
-			{
-				name: "sync-qa normal stop -> MUST nudge break",
-				role: "qa",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Tests ready." }] }],
-				},
-				expectNudge: true,
-			},
-			{
-				name: "sync-devops stopReason=error -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "error", errorMessage: "429", content: [] }],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops stopReason=aborted -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "aborted", content: [] }],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops last assistant has toolCall -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [
-						{
-							role: "assistant",
-							stopReason: "toolUse",
-							content: [{ type: "toolCall", id: "tc1", name: "edit", arguments: {} }],
-						},
-					],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops last assistant has Anthropic tool_use -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [
-						{
-							role: "assistant",
-							stopReason: "toolUse",
-							content: [{ type: "tool_use", id: "tu1", name: "edit", input: {} }],
-						},
-					],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops multi-turn history: toolCall -> toolResult -> final assistant text stop -> MUST nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [
-						{ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "tc0", name: "edit", arguments: {} }] },
-						{ role: "toolResult", toolCallId: "tc0", content: [{ type: "text", text: "ok" }] },
-						{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "All edits complete." }] },
-					],
-				},
-				expectNudge: true,
-			},
-			{
-				name: "sync-devops history ending in toolResult right after assistant toolCall -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					messages: [
-						{ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "tc2", name: "edit", arguments: {} }] },
-						{ role: "toolResult", toolCallId: "tc2", content: [{ type: "text", text: "ok" }] },
-					],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops event.signal.aborted=true -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					signal: { aborted: true },
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "partial" }] }],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops event.reason=error -> MUST NOT nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: true,
-					reason: "error",
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "partial" }] }],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops with turn already terminated via noteTurnTerminated() -> MUST NOT nudge",
-				role: "devops",
-				turnTerminated: true,
-				event: {
-					awaitingAsyncWork: true,
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }],
-				},
-				expectNudge: false,
-			},
-			{
-				name: "sync-devops without awaitingAsyncWork flag -> MUST NOT fire sync-scope agent_end nudge",
-				role: "devops",
-				event: {
-					awaitingAsyncWork: false,
-					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }],
-				},
-				expectNudge: false,
-			},
-		];
-
-		for (const row of cases) {
-			const nudges = [];
-			const station = new StewardStation({
-				host: makeFakeCoreHost(),
-				onSyncScopeNudge: (payload) => nudges.push(payload),
-			});
-			station.beginTodo({ mode: "async", role: "qa", task: "bg qa" }, {});
-			station.beginTodo({ mode: "sync", role: row.role, task: "sync work" }, {});
-			if (row.turnTerminated) station.noteTurnTerminated();
-			const ctx = { tag: row.name };
-
-			station.onAgentEnd(ctx, row.event);
-			if (row.expectNudge) {
-				expect(nudges, row.name).toHaveLength(1);
-				expect(nudges[0].ctx, row.name).toBe(ctx);
-				expect(nudges[0].station, row.name).toBe(station);
-				expect(nudges[0].reason, row.name).toBe("Use break to exit this scope.");
-			} else {
-				expect(nudges, row.name).toHaveLength(0);
-			}
-		}
-	});
-
 	test("onAgentEnd(awaitingAsyncWork: true) in outer dispatch/parked/native phases: re-parks running, wakes ready, and NEVER resets an already-claimed wakePending", () => {
-		// Outer dispatch phase with runningCount>0 & awaitingAsyncWork=true MUST re-park, never fire onSyncScopeNudge.
-		const dispatchNudges = [];
+		// Outer dispatch phase with runningCount>0 & awaitingAsyncWork=true MUST re-park.
 		const dispatchWakes = [];
 		const dispatchStation = new StewardStation({
 			host: makeFakeCoreHost(),
-			onSyncScopeNudge: (payload) => dispatchNudges.push(payload),
 			onWakeSteward: (payload) => dispatchWakes.push(payload),
 		});
-		const started = dispatchStation.beginTodo({ mode: "async", role: "qa", task: "bg qa" }, {});
+		const started = dispatchStation.beginTodo({ role: "qa", task: "bg qa" }, {});
 		dispatchStation.onAgentEnd(
 			{},
 			{
@@ -928,7 +735,6 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 				messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "parking" }] }],
 			},
 		);
-		expect(dispatchNudges).toHaveLength(0);
 		expect(dispatchWakes).toHaveLength(0);
 		expect(dispatchStation.flight.phase).toBe("parked");
 
@@ -939,7 +745,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 			host: makeFakeCoreHost(),
 			onWakeSteward: (payload) => readyWakes.push(payload),
 		});
-		const qa = readyStation.beginTodo({ mode: "async", role: "qa", task: "fast qa" }, {});
+		const qa = readyStation.beginTodo({ role: "qa", task: "fast qa" }, {});
 		readyStation.settleQaResult(qa.scopeId, { report: "READY_NOW", failed: false });
 		expect(readyStation.flight.phase).toBe("dispatch");
 		expect(readyWakes).toHaveLength(0);
@@ -957,8 +763,8 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 			onWakeSteward: (payload) => dupWakes.push(payload),
 		});
 		dupStation.onOfficialGoalUpdated({ id: "g-dup", status: "active" }, { enabled: true });
-		const qFast = dupStation.beginTodo({ mode: "async", role: "qa", name: "fast", task: "fast qa" }, {});
-		dupStation.beginTodo({ mode: "async", role: "qa", name: "slow", task: "slow qa" }, {});
+		const qFast = dupStation.beginTodo({ role: "qa", name: "fast", task: "fast qa" }, {});
+		dupStation.beginTodo({ role: "qa", name: "slow", task: "slow qa" }, {});
 		expect(dupStation.checkGoalToolCall("complete", {})).toEqual({ allowed: false, park: true });
 		expect(dupStation.flight).toEqual({ phase: "parked", wakePending: false });
 		dupStation.settleQaResult(qFast.scopeId, { report: "FAST_DONE", failed: false });
@@ -969,13 +775,9 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(dupWakes).toHaveLength(1);
 
 		// Native (unengaged) station MUST be completely transparent on awaitingAsyncWork=true.
-		const nativeNudges = [];
-		const nativeStation = new StewardStation({
-			host: makeFakeCoreHost(),
-			onSyncScopeNudge: (payload) => nativeNudges.push(payload),
-		});
+		const nativeStation = new StewardStation({ host: makeFakeCoreHost() });
 		nativeStation.onAgentEnd({}, { awaitingAsyncWork: true, messages: [] });
-		expect(nativeNudges).toHaveLength(0);
+		expect(nativeStation.flight.phase).toBe("dispatch");
 		expect(nativeStation.stewardMode()).toBe("native");
 		expect(started.scopeId).toBeTruthy();
 	});
@@ -1318,7 +1120,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		const todoTool = harness.tools.get("todo");
 		const startRes = await todoTool.execute(
 			"t-gap",
-			{ mode: "async", role: "qa", name: "slow", task: "Run adversarial checks" },
+			{ role: "qa", name: "slow", task: "Run adversarial checks" },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -1347,7 +1149,11 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		// 3. Last worker settles, triggering wake -> sendUserMessage(steer) starts, but its Promise is still pending!
 		workerFinishGate.resolve();
 		expect(await waitUntil(() => harness.steered.length === 1)).toBe(true);
-		expect(harness.steered[0].text).toContain("QA_ADVERSARIAL_REPORT");
+		expect(harness.steered[0].text).toContain("qa-slow");
+		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1150 };
+		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeMsg], harness.rootCtx).messages)).toContain(
+			"QA_ADVERSARIAL_REPORT",
+		);
 
 		// CRITICAL RACE CHECK during slow async steer delivery window:
 		// - Companion job MUST STILL BE RUNNING (not prematurely released before steer settles!)
@@ -1368,7 +1174,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Verify background goal suppression");
 	});
 
-	test("same-turn todo(async) + goal(complete) stewardPark + post-sync-break + sequential wakes never allow continuation to leak between wakes", async () => {
+	test("same-turn todo + goal(complete) stewardPark + outer break + sequential wakes never allow continuation to leak between wakes", async () => {
 		const dir = makeTempDir();
 		const gates = new Map();
 
@@ -1397,12 +1203,11 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		const breakTool = harness.tools.get("break");
 		const goalTool = harness.rootSession.agent.state.tools.find((t) => t.name === "goal");
 
-		// Fan out 2 async QA workers + enter sync DevOps in same turn.
-		await todoTool.execute("t1", { mode: "async", role: "qa", name: "alpha", task: "check alpha" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("t2", { mode: "async", role: "qa", name: "beta", task: "check beta" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("t3", { mode: "sync", role: "devops", task: "implement" }, undefined, undefined, harness.rootCtx);
+		// Fan out 2 async QA workers in same turn.
+		await todoTool.execute("t1", { role: "qa", name: "alpha", task: "check alpha" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("t2", { role: "qa", name: "beta", task: "check beta" }, undefined, undefined, harness.rootCtx);
 
-		// Post-sync-break while both async workers still run -> Goal continuation stays suppressed.
+		// Outer break applies relax while both workers still run -> Goal continuation stays suppressed.
 		await breakTool.execute("b-dev", { relax: "1. read, FULL" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
@@ -1421,14 +1226,22 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 
 		// Simulate woken Steward draining qa-alpha and finishing its turn with awaitingAsyncWork=true while qa-beta still runs:
 		const station = harness.engine.station(harness.rootCtx);
-		expect(station.drainReadyReports()).toContain("REPORT_ALPHA");
+		const drainedWake = station.drainReadyReports();
+		expect(drainedWake).toContain("qa-alpha");
+		const drainedAnchor = { role: "user", content: [{ type: "text", text: drainedWake }], timestamp: 1225 };
+		expect(JSON.stringify(station.onContext([drainedAnchor], harness.rootCtx).messages)).toContain("REPORT_ALPHA");
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(station.flight.phase).toBe("parked");
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Now qa-beta finishes (last running worker -> immediate microtask flush wake!).
 		gates.get("qa-beta").resolve("REPORT_BETA");
-		expect(await waitUntil(() => harness.steered.some((s) => s.text.includes("REPORT_BETA")))).toBe(true);
+		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
+		expect(harness.steered[0].text).toContain("qa-beta");
+		const wakeBeta = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1240 };
+		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeBeta], harness.rootCtx).messages)).toContain(
+			"REPORT_BETA",
+		);
 		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
 		await flushMicrotasks();
 
@@ -1472,8 +1285,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("c1", { mode: "async", role: "qa", name: "victim", task: "task victim" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("c2", { mode: "async", role: "qa", name: "survivor", task: "task survivor" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("c1", { role: "qa", name: "victim", task: "task victim" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("c2", { role: "qa", name: "survivor", task: "task survivor" }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-victim") && workerGates.has("qa-survivor"))).toBe(true);
 
@@ -1533,8 +1346,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const todoA = harnessA.tools.get("todo");
-		await todoA.execute("sg-1", { mode: "async", role: "qa", name: "early", task: "cancelled early" }, undefined, undefined, harnessA.rootCtx);
-		await todoA.execute("sg-2", { mode: "async", role: "qa", name: "keep", task: "runs to completion" }, undefined, undefined, harnessA.rootCtx);
+		await todoA.execute("sg-1", { role: "qa", name: "early", task: "cancelled early" }, undefined, undefined, harnessA.rootCtx);
+		await todoA.execute("sg-2", { role: "qa", name: "keep", task: "runs to completion" }, undefined, undefined, harnessA.rootCtx);
 		// Cancel qa-early BEFORE any context/agent_end captures prefix!
 		expect(harnessA.asyncJobManager.cancel("qa-early", { ownerId: "Main" })).toBe(true);
 		const stationA = harnessA.engine.station(harnessA.rootCtx);
@@ -1546,7 +1359,11 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		await harnessA.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessA.rootCtx);
 		expect(await waitUntil(() => gatesA.has("qa-keep"))).toBe(true);
 		gatesA.get("qa-keep").resolve("KEEP_OK");
-		expect(await waitUntil(() => harnessA.steered.some((s) => s.text.includes("KEEP_OK")))).toBe(true);
+		expect(await waitUntil(() => harnessA.steered.length >= 1)).toBe(true);
+		const wakeA = { role: "user", content: [{ type: "text", text: harnessA.steered[0].text }], timestamp: 1355 };
+		expect(JSON.stringify(harnessA.engine.station(harnessA.rootCtx).onContext([wakeA], harnessA.rootCtx).messages)).toContain(
+			"KEEP_OK",
+		);
 		await Promise.all(harnessA.asyncJobManager.records.map((r) => r.promise));
 		await flushMicrotasks();
 		expect(harnessA.steered[0].text).toContain("qa-early");
@@ -1576,11 +1393,15 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 		await harnessB.tools
 			.get("todo")
-			.execute("lc-1", { mode: "async", role: "qa", name: "late", task: "succeed then slow steer" }, undefined, undefined, harnessB.rootCtx);
+			.execute("lc-1", { role: "qa", name: "late", task: "succeed then slow steer" }, undefined, undefined, harnessB.rootCtx);
 		await harnessB.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessB.rootCtx);
 		workerGate.resolve();
 		expect(await waitUntil(() => harnessB.steered.length === 1)).toBe(true);
-		expect(harnessB.steered[0].text).toContain("REAL_SUCCESS_REPORT");
+		expect(harnessB.steered[0].text).toContain("qa-late");
+		const wakeB = { role: "user", content: [{ type: "text", text: harnessB.steered[0].text }], timestamp: 1400 };
+		expect(JSON.stringify(harnessB.engine.station(harnessB.rootCtx).onContext([wakeB], harnessB.rootCtx).messages)).toContain(
+			"REAL_SUCCESS_REPORT",
+		);
 
 		// While steer is still pending, companion job is still held open -> user cancels it in /jobs.
 		expect(harnessB.asyncJobManager.cancel("qa-late", { ownerId: "Main" })).toBe(true);
@@ -1624,8 +1445,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("ua-1", { mode: "async", role: "qa", name: "one", task: "bg 1" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("ua-2", { mode: "async", role: "qa", name: "two", task: "bg 2" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("ua-1", { role: "qa", name: "one", task: "bg 1" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("ua-2", { role: "qa", name: "two", task: "bg 2" }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-one") && workerGates.has("qa-two"))).toBe(true);
 
@@ -1664,7 +1485,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("sw-1", { mode: "async", role: "qa", name: "old", task: "old task" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("sw-1", { role: "qa", name: "old", task: "old task" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(1);
 
@@ -1679,7 +1500,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Session switch freshness");
 
 		// New station dispatches a new async worker -> guard dynamically tracks the NEW station and suppresses again!
-		await todoTool.execute("sw-2", { mode: "async", role: "qa", name: "fresh", task: "new task" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("sw-2", { role: "qa", name: "fresh", task: "new task" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Cleanup via userAbort.
@@ -1720,7 +1541,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 
 			const res = await harness.tools
 				.get("todo")
-				.execute("t-deg", { mode: "async", role: "qa", name: "deg", task: "check" }, undefined, undefined, harness.rootCtx);
+				.execute("t-deg", { role: "qa", name: "deg", task: "check" }, undefined, undefined, harness.rootCtx);
 			expect(res.isError, label).toBeUndefined();
 			// Even without asyncJobManager support, layer-2 guard suppresses Goal continuation immediately!
 			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toBeUndefined();
@@ -1731,7 +1552,12 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toBeUndefined();
 
 			finishGate.resolve();
-			expect(await waitUntil(() => harness.steered.some((s) => s.text.includes(`OK_${label}`))), label).toBe(true);
+			expect(await waitUntil(() => harness.steered.length >= 1), label).toBe(true);
+			const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1540 };
+			expect(
+				JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeMsg], harness.rootCtx).messages),
+				label,
+			).toContain(`OK_${label}`);
 			await flushMicrotasks();
 
 			expect(harness.engine.station(harness.rootCtx).shouldSuppressGoalContinuation(), label).toBe(false);
@@ -1814,7 +1640,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			const todoTool = engine.tools.find((t) => t.name === "todo");
 			const res = await todoTool.execute(
 				`t-${mode}`,
-				{ mode: "async", role: "qa", name: "case", task: `run ${mode}` },
+				{ role: "qa", name: "case", task: `run ${mode}` },
 				undefined,
 				undefined,
 				ctx,
@@ -1846,47 +1672,6 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		}
 	});
 
-	test("engine wires onSyncScopeNudge to tickets.steer when sync scope stops naturally under awaitingAsyncWork", async () => {
-		const steered = [];
-		const workerGate = createDeferred();
-		const engine = createEngine({
-			host: makeFakeCoreHost(),
-			wakeCoalesceMs: 0,
-			tickets: {
-				canSteer: true,
-				steer: (text) => {
-					steered.push(text);
-					return Promise.resolve(true);
-				},
-				registerWorkerJob: ({ scopeId }) => ({ jobId: scopeId, release: () => {} }),
-				createWorkerSubSession: async () => ({
-					ok: true,
-					session: {
-						agent: { state: { stopReason: "stop" } },
-						prompt: async () => {
-							await workerGate.promise;
-						},
-					},
-				}),
-				disposeSubSession: async () => {},
-			},
-		});
-
-		const ctx = { sessionManager: { id: "sync-nudge-sm" }, agent: { id: "Main" } };
-		const todoTool = engine.tools.find((t) => t.name === "todo");
-		await todoTool.execute("sn-1", { mode: "async", role: "qa", task: "bg qa" }, undefined, undefined, ctx);
-		await todoTool.execute("sn-2", { mode: "sync", role: "devops", task: "sync dev" }, undefined, undefined, ctx);
-
-		engine.station(ctx).onAgentEnd(ctx, {
-			awaitingAsyncWork: true,
-			messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "forgot break" }] }],
-		});
-		expect(steered).toEqual(["Use break to exit this scope."]);
-
-		engine.userAbort(ctx, { reason: "cleanup" });
-		workerGate.resolve();
-	});
-
 	test("host-native background work (session.wakeSources without Herdchestra workers) suppresses onSessionStop without disengaging Steward", async () => {
 		const dir = makeTempDir();
 		const harness = createHostHarness({ cwd: dir });
@@ -1908,7 +1693,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		harness.rootSession._extraWakeSources = undefined;
 		const stopWhenIdle = await harness.fire("session_stop", {}, harness.rootCtx);
 		expect(stopWhenIdle?.continue).toBe(true);
-		expect(stopWhenIdle?.additionalContext).toContain("No async job can wake you");
+		expect(stopWhenIdle?.additionalContext).toContain("No subscope can wake you");
 	});
 
 	test("native mode with model self-created goal stays 100% transparent to goalRuntime.buildContinuationPrompt()", async () => {
@@ -1949,7 +1734,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 
 		await harness.tools
 			.get("todo")
-			.execute("sm-1", { mode: "async", role: "qa", name: "old-sm", task: "old session work" }, undefined, undefined, harness.rootCtx);
+			.execute("sm-1", { role: "qa", name: "old-sm", task: "old session work" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Swap session.sessionManager to a brand-new SessionManager BEFORE the new station has been created!
@@ -1997,7 +1782,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("w1", { mode: "async", role: "qa", name: "wave1", task: "wave 1" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("w1", { role: "qa", name: "wave1", task: "wave 1" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Pause & resume Goal while wave1 is still running -> continuation stays suppressed after resume!
@@ -2024,7 +1809,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.asyncJobManager.jobs.get("qa-wave1").status).toBe("running");
 
 		// While steer1 is STILL in flight, Steward starts wave2!
-		await todoTool.execute("w2", { mode: "async", role: "qa", name: "wave2", task: "wave 2" }, undefined, undefined, harness.rootCtx);
+		await todoTool.execute("w2", { role: "qa", name: "wave2", task: "wave 2" }, undefined, undefined, harness.rootCtx);
 		expect(harness.asyncJobManager.jobs.get("qa-wave2").status).toBe("running");
 
 		// Now steer1 finishes -> releases wave1's job ONLY; wave2 MUST stay running and Goal MUST stay suppressed!
@@ -2044,10 +1829,14 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		workerGates.get("qa-wave2").resolve("WAVE2_DONE");
 		expect(await waitUntil(() => harness.engine.station(harness.rootCtx).workSummary().readyCount === 1)).toBe(true);
 
-		// Steward stops with awaitingAsyncWork=true (because bash-native is still active) -> MUST wake immediately for WAVE2_DONE!
+		// Steward stops with awaitingAsyncWork=true (because bash-native is still active) -> MUST wake immediately for wave2!
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => steerGates.length === 2)).toBe(true);
-		expect(harness.steered[1].text).toContain("WAVE2_DONE");
+		expect(harness.steered[1].text).toContain("qa-wave2");
+		const wake2 = { role: "user", content: [{ type: "text", text: harness.steered[1].text }], timestamp: 1815 };
+		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wake2], harness.rootCtx).messages)).toContain(
+			"WAVE2_DONE",
+		);
 		steerGates[1].resolve();
 		await harness.asyncJobManager.jobs.get("qa-wave2").promise;
 		await flushMicrotasks();

@@ -56,18 +56,17 @@ describe("shared/tool-view isomorphic primitives", () => {
 	});
 
 	test("describeWorkflowCall maps modern todo/break/goal and rejects checklist todo(phases)", () => {
-		const asyncQa = describeWorkflowCall(
+		const qaSubscope = describeWorkflowCall(
 			"todo",
-			{ mode: "async", role: "qa", name: "qa-auth", task: "验证路径安全边界\n第二行详情" },
-			"QA started asynchronously",
+			{ role: "qa", name: "qa-auth", task: "验证路径安全边界\n第二行详情" },
+			"QA started: qa-auth",
 		);
-		expect(asyncQa).toMatchObject({
+		expect(qaSubscope).toMatchObject({
 			kind: "workflow",
 			action: "todo",
-			mode: "async",
 			role: "qa",
 			scopeName: "qa-auth",
-			title: "异步 · QA · qa-auth",
+			title: "QA · qa-auth",
 			summary: "验证路径安全边界",
 		});
 

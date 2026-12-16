@@ -1,9 +1,11 @@
 // Lazy disk prefix pointer capture & cached read-only byte-slice materializer.
 //
-// An asynchronous QA sub-session never copies parent history into its own JSONL.
+// An asynchronous subscope never copies parent history into its own JSONL.
 // At the fork point the parent flushes its SessionManager and captures a tiny
-// DiskPrefixPointer { sessionFile, byteOffset, leafId }. Every QA LLM call then
-// materializes [0, byteOffset) from disk (memoized per pointer in a WeakMap).
+// DiskPrefixPointer { sessionFile, byteOffset, leafId, relaxRules, transplants }.
+// Every subscope LLM call then materializes [0, byteOffset) from disk (memoized
+// per pointer in a WeakMap), splices lazily transplanted subscope records, and
+// applies the inherited relax rules.
 
 import fs from "node:fs";
 import {
@@ -13,6 +15,7 @@ import {
 } from "../core/domain/prefix-pointer.mjs";
 import { applyRelax } from "../core/domain/relax.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
+import { applyLazyTransplants } from "../core/domain/transplant.mjs";
 import { record } from "./diagnostics.mjs";
 
 const TITLE_SLOT_PREFIX = '{"type":"title_slot"';
@@ -61,6 +64,7 @@ export function capturePrefixPointer(
 	liveMessages = null,
 	parkedGoalIds = null,
 	relaxRules = null,
+	transplants = null,
 ) {
 	const excludeToolCallIds = parkedGoalIds ? [...parkedGoalIds] : [];
 	try {
@@ -110,6 +114,7 @@ export function capturePrefixPointer(
 					excludeToolCallIds,
 					trailingMessages,
 					relaxRules,
+					transplants,
 				});
 			}
 		} catch (error) {
@@ -142,6 +147,7 @@ export function capturePrefixPointer(
 		messages: fallbackMessages ?? [],
 		excludeToolCallIds,
 		relaxRules,
+		transplants,
 	});
 }
 
@@ -359,9 +365,9 @@ export function createPrefixMaterializer({ parseSessionContent = null, buildSess
 			}
 		}
 
-		const cleaned = Object.freeze(
-			applyRelax(withoutParkedGoal(baseMessages, pointer.excludeToolCallIds), pointer.relaxRules),
-		);
+		const withoutGoal = withoutParkedGoal(baseMessages, pointer.excludeToolCallIds);
+		const withTransplants = applyLazyTransplants(withoutGoal, pointer.transplants ?? []);
+		const cleaned = Object.freeze(applyRelax(withTransplants, pointer.relaxRules));
 		cache.set(pointer, cleaned);
 		return cleaned;
 	}

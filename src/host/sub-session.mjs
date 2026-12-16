@@ -1,5 +1,5 @@
-// Independent omp sub-session factory for asynchronous worker scopes (steward / qa / devops)
-// and synchronous scope model controller for /herd model sync|async.
+// Independent omp sub-session factory for asynchronous subscopes (steward / qa / devops)
+// and subscope model resolution for /herd model <spec>.
 //
 // Each async worker gets its own SessionManager backed by a dedicated child JSONL
 // file (<parentSessionDir>/<scopeId>.jsonl) or SessionManager.inMemory(cwd)
@@ -329,8 +329,8 @@ function readCurrentModel(ownerSession, ownerCtx = null) {
 }
 
 /**
- * Resolve a mode's (`sync` or `async`) model & thinking level from user-configured
- * spec (`inherit`, `smol[:thinking]`, `@role[:thinking]`, `pi/role[:thinking]`, or
+ * Resolve a subscope's model & thinking level from user-configured spec
+ * (`inherit`, `smol[:thinking]`, `@role[:thinking]`, `pi/role[:thinking]`, or
  * `[provider/]model[:thinking]`), reusing omp's native role resolver,
  * `ctx.models`, `modelRegistry`, and `--smol` / `PI_SMOL_MODEL`.
  * Unresolvable specs fall back safely to the owner model.
@@ -341,7 +341,6 @@ export function resolveModelSelection({
 	ownerModel: ownerModelOverride = null,
 	modelSpec = null,
 	thinkingLevel = null,
-	mode = "async",
 	env = process.env,
 	recordFallback = true,
 } = {}) {
@@ -394,8 +393,7 @@ export function resolveModelSelection({
 
 	if (!isModelObject(resolved)) {
 		if (recordFallback !== false) {
-			const scopeMode = mode === "sync" ? "sync" : "async";
-			record("model", `Model "${parsed.normalized}" (${scopeMode}) could not be resolved; falling back to owner model.`);
+			record("model", `Model "${parsed.normalized}" could not be resolved; falling back to owner model.`);
 		}
 		return {
 			model: ownerModel,
@@ -418,7 +416,7 @@ export function resolveModelSelection({
 export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx = null, env = process.env } = {}) {
 	if (!result || typeof result.message !== "string") return null;
 	if (result.ok === false) return { message: result.message, level: "error" };
-	if (!result.mode || (result.kind !== "set" && result.kind !== "show")) {
+	if (result.feature !== "model" || (result.kind !== "set" && result.kind !== "show")) {
 		return { message: result.message, level: "info" };
 	}
 	const parsed = parseModelSpec(typeof result.state === "string" ? result.state : "inherit");
@@ -429,7 +427,6 @@ export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx
 		ownerSession,
 		ownerCtx,
 		modelSpec: result.state,
-		mode: result.mode,
 		env,
 		recordFallback: false,
 	});
@@ -443,163 +440,6 @@ export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx
 	if (!resolvedLabel) return { message: result.message, level: "info" };
 	const target = selection.thinkingLevel ? `${resolvedLabel}:${selection.thinkingLevel}` : resolvedLabel;
 	return { message: `${result.message} → ${target}`, level: "info" };
-}
-
-function readSessionThinking(pi, ownerSession, ownerCtx) {
-	const configured = callZero(ownerSession, "configuredThinkingLevel");
-	if (isNonEmptyString(configured)) return configured.trim();
-	try {
-		const fromPi = pi?.getThinkingLevel?.();
-		if (isNonEmptyString(fromPi)) return fromPi.trim();
-	} catch {
-		// Fall through to session/context fields.
-	}
-	const fromSession =
-		safeRead(ownerSession, "thinkingLevel") ??
-		safeRead(safeRead(ownerSession, "agent"), "thinkingLevel") ??
-		safeRead(ownerCtx, "thinkingLevel");
-	return isNonEmptyString(fromSession) ? fromSession.trim() : null;
-}
-
-/**
- * Switch the live session model/thinking when entering any synchronous
- * scope configured with `/herd model sync <spec>`, and restore the main
- * model/thinking cleanly upon `break` or abort (regardless of role).
- */
-export function createSyncModelController(pi) {
-	const savedBySession = new WeakMap();
-
-	function sessionKey(ownerSession, ownerCtx) {
-		return ownerSession ?? safeRead(ownerCtx, "sessionManager") ?? ownerCtx ?? null;
-	}
-
-	async function exit({ ownerSession = null, ownerCtx = null } = {}) {
-		const key = sessionKey(ownerSession, ownerCtx);
-		if (!key || !savedBySession.has(key)) {
-			return { restored: false };
-		}
-		const saved = savedBySession.get(key);
-		savedBySession.delete(key);
-
-		let restored = false;
-		const currentModel = readCurrentModel(ownerSession, ownerCtx);
-		if (
-			isModelObject(saved.model) &&
-			!sameModelIdentity(currentModel, saved.model) &&
-			typeof pi?.setModel === "function"
-		) {
-			try {
-				const ok = await pi.setModel(saved.model);
-				if (ok !== false) restored = true;
-			} catch (error) {
-				record("model", error, { phase: "sync-restore-model" });
-			}
-		}
-
-		const currentThinking = readSessionThinking(pi, ownerSession, ownerCtx);
-		if (
-			isNonEmptyString(saved.thinkingLevel) &&
-			saved.thinkingLevel !== currentThinking &&
-			typeof pi?.setThinkingLevel === "function"
-		) {
-			try {
-				pi.setThinkingLevel(saved.thinkingLevel);
-				restored = true;
-			} catch (error) {
-				record("model", error, { phase: "sync-restore-thinking" });
-			}
-		}
-		return { restored };
-	}
-
-	async function enter({ ownerSession = null, ownerCtx = null, modelSpec = "inherit", env = process.env } = {}) {
-		const key = sessionKey(ownerSession, ownerCtx);
-		if (!key) {
-			return { switched: false };
-		}
-		const baseline = savedBySession.get(key) ?? {
-			model: readCurrentModel(ownerSession, ownerCtx),
-			thinkingLevel: readSessionThinking(pi, ownerSession, ownerCtx),
-		};
-
-		const parsed = parseModelSpec(typeof modelSpec === "string" ? modelSpec : "inherit");
-		if (!parsed.ok) return { switched: false };
-
-		// Returning to pure `inherit` while inside a switched sync scope restores baseline.
-		if (parsed.kind === "inherit" && !parsed.thinking) {
-			if (savedBySession.has(key)) {
-				await exit({ ownerSession, ownerCtx });
-			}
-			return { switched: false };
-		}
-
-		const selection = resolveModelSelection({
-			ownerSession,
-			ownerCtx,
-			ownerModel: baseline.model ?? readCurrentModel(ownerSession, ownerCtx),
-			modelSpec: parsed.normalized,
-			mode: "sync",
-			env,
-		});
-
-		const currentModel = readCurrentModel(ownerSession, ownerCtx);
-		const currentThinkingBefore = readSessionThinking(pi, ownerSession, ownerCtx);
-		const targetModel = isModelObject(selection.model) ? selection.model : baseline.model;
-		const targetThinking = selection.thinkingLevel ?? baseline.thinkingLevel;
-
-		const needModelSwitch =
-			isModelObject(targetModel) &&
-			!sameModelIdentity(currentModel, targetModel) &&
-			typeof pi?.setModel === "function";
-		const needThinkingBefore =
-			isNonEmptyString(targetThinking) &&
-			targetThinking !== currentThinkingBefore &&
-			typeof pi?.setThinkingLevel === "function";
-
-		if (!needModelSwitch && !needThinkingBefore) {
-			return { switched: false };
-		}
-
-		const hadSaved = savedBySession.has(key);
-		if (!hadSaved) savedBySession.set(key, baseline);
-
-		let switched = false;
-		if (needModelSwitch) {
-			try {
-				const ok = await pi.setModel(targetModel);
-				if (ok !== false) switched = true;
-				else record("model", `Host rejected sync model "${modelLabelOf(targetModel)}".`);
-			} catch (error) {
-				record("model", error, { phase: "sync-enter-model" });
-			}
-		}
-		// Re-read thinking AFTER setModel because omp's setModel reapplies the
-		// newly selected model's defaultLevel, which can clobber an explicit target.
-		const currentThinkingAfter = readSessionThinking(pi, ownerSession, ownerCtx);
-		if (
-			isNonEmptyString(targetThinking) &&
-			targetThinking !== currentThinkingAfter &&
-			typeof pi?.setThinkingLevel === "function"
-		) {
-			try {
-				pi.setThinkingLevel(targetThinking);
-				switched = true;
-			} catch (error) {
-				record("model", error, { phase: "sync-enter-thinking" });
-			}
-		}
-		if (!switched && !hadSaved) {
-			savedBySession.delete(key);
-		}
-		return { switched, model: targetModel, thinkingLevel: targetThinking };
-	}
-
-	function clear(ownerSession, ownerCtx = null) {
-		const key = sessionKey(ownerSession, ownerCtx);
-		if (key) savedBySession.delete(key);
-	}
-
-	return { enter, exit, clear };
 }
 
 export function clearSessionQueues(session, agent = session?.agent) {
@@ -1073,7 +913,6 @@ export async function createQaSubSession({
 		ownerCtx,
 		modelSpec: workerModel ?? qaModel,
 		thinkingLevel: workerThinking ?? qaThinking,
-		mode: "async",
 	});
 
 	const derived = deriveSubSessionConfig({

@@ -37,8 +37,16 @@ function makeHost(handlers = {}) {
 }
 
 async function enterDevops(engine, ctx) {
-	const todoTool = engine.tools.find((t) => t.name === "todo");
-	await todoTool.execute("t-dev", { mode: "sync", role: "devops", task: "ptc work" }, undefined, undefined, ctx);
+	const station = engine.station(ctx);
+	const workerId = `devops-${ctx?.sessionManager?.id ?? "ptc"}`;
+	const worker = new WorkerStation({
+		scopeId: workerId,
+		workerRole: "devops",
+		prefixPointer: createMemoryPointer({ messages: [] }),
+		host: station.host,
+	});
+	engine.registerWorker(workerId, worker);
+	ctx.agent = { id: workerId };
 	return engine.tools.find((t) => t.name === "js");
 }
 

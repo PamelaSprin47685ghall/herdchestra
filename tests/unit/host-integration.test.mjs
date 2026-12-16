@@ -430,36 +430,22 @@ describe("activate(pi) end-to-end host integration", () => {
 
 		const readTool = host.rootSession.agent.state.tools.find((t) => t.name === "read");
 		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
-		expect(warnedRead.content.some((b) => b.text.includes("outside a scope"))).toBe(true);
+		expect(warnedRead.content.some((b) => b.text.includes("Outside a scope"))).toBe(true);
 
-		// Fan out async QA + enter sync DevOps in the same turn.
+		// Dispatch an independent QA subscope (pure-async model).
 		const todoTool = host.tools.get("todo");
 		const qaStart = await todoTool.execute(
 			"t1",
-			{ mode: "async", role: "qa", name: "adversarial", task: "Write failing tests" },
+			{ role: "qa", name: "adversarial", task: "Write failing tests" },
 			undefined,
 			undefined,
 			host.rootCtx,
 		);
 		expect(qaStart.content[0].text).toContain("adversarial");
 
-		const devStart = await todoTool.execute(
-			"t2",
-			{ mode: "sync", role: "devops", task: "Implement GREEN" },
-			undefined,
-			undefined,
-			host.rootCtx,
-		);
-		expect(devStart.content[0].text).toContain("Entered sync DevOps");
-
-		// Parent prepares next LLM call (DevOps first turn): this captures the
-		// DiskPrefixPointer BEFORE committing the parent's DEVOPS receipt!
-		const parentDevopsMessages = await host.runModelCall(host.rootSession, host.rootCtx);
-		expect(parentDevopsMessages.some((m) => m.content?.[0]?.text?.includes("mode: DEVOPS"))).toBe(true);
-
-		// DevOps can write directly.
-		const devWrite = await writeTool.execute("w-ok", { path: "impl.mjs" }, undefined, undefined, host.rootCtx);
-		expect(devWrite.isError).toBeUndefined();
+		// Parent prepares next LLM call: captures the DiskPrefixPointer BEFORE committing the parent's STEWARD receipt!
+		const parentStewardMessages = await host.runModelCall(host.rootSession, host.rootCtx);
+		expect(parentStewardMessages.some((m) => m.content?.[0]?.text?.includes("mode: STEWARD"))).toBe(true);
 
 		// Record root assistant usage as well.
 		await host.fire(
@@ -474,7 +460,10 @@ describe("activate(pi) end-to-end host integration", () => {
 			host.rootCtx,
 		);
 
-		// Wait for async QA coroutine to finish and dispose cleanly.
+		// Park outer Steward while QA runs.
+		await host.fire("session_stop", {}, host.rootCtx);
+
+		// Wait for async QA coroutine to finish, wake Steward, and dispose cleanly.
 		await new Promise((resolve) => setTimeout(resolve, 40));
 
 		// Verify independent child JSONL file exists and contains ZERO copied parent history!
@@ -485,16 +474,14 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(fs.existsSync(subFile)).toBe(true);
 		const subJsonlContent = fs.readFileSync(subFile, "utf8");
 		expect(subJsonlContent).not.toContain("PARENT-UNIQUE-SECRET-HISTORY");
-		expect(subJsonlContent).not.toContain("mode: DEVOPS");
 		expect(sub.disposed).toBe(true);
 
-		// Verify QA's wire messages lazily prepended parent history WITHOUT the parent's DEVOPS receipt!
+		// Verify QA's wire messages lazily prepended parent history cleanly.
 		expect(childWireMessages).not.toBeNull();
 		const childWireTexts = childWireMessages.map((m) => m.content?.[0]?.text ?? "");
 		expect(childWireTexts[0]).toBe("PARENT-UNIQUE-SECRET-HISTORY");
-		expect(childWireTexts.some((t) => t.includes("mode: DEVOPS"))).toBe(false);
 		expect(childWireTexts.some((t) => t.includes("mode: QA"))).toBe(true);
-		expect(childWireTexts.some((t) => t.includes("You are QA"))).toBe(true);
+		expect(childWireTexts.some((t) => t.includes("Role: QA"))).toBe(true);
 		expect(childWireTexts.some((t) => t.includes("qa-adversarial"))).toBe(true);
 
 		// Verify omp TASK_SUBAGENT_LIFECYCLE_CHANNEL started + completed events fired.
@@ -511,14 +498,26 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(lastWidget).toContain("Σ:");
 		expect(lastWidget).toContain("𝟬.𝟭𝟱𝟬");
 
-		// DevOps calls break and receives the waiting QA report + ALL child prose (and ZERO inherited parent prose or thinking)!
-		const breakTool = host.tools.get("break");
-		const brk = await breakTool.execute("b1", { relax: "1. read, FULL" }, undefined, undefined, host.rootCtx);
-		const brkText = brk.content.map((b) => b.text).join("\n");
-		expect(brkText).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
-		expect(brkText).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
-		expect(brkText).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
-		expect(brkText).not.toContain("CHILD-THINKING-HIDDEN");
+		// Wake prompt arrived and outbound onContext lazily transplants ALL child prose
+		// with ZERO thinking blocks, ZERO Herd injections, and ZERO duplicated parent prose!
+		expect(host.steered).toHaveLength(1);
+		expect(host.steered[0]).toContain("qa-adversarial");
+		const wakeMsg = { role: "user", content: [{ type: "text", text: host.steered[0] }], timestamp: 500 };
+		const nextWire = await host.runModelCall(host.rootSession, host.rootCtx, [wakeMsg]);
+		const wakeIdx = nextWire.indexOf(wakeMsg);
+		expect(wakeIdx).toBeGreaterThan(2);
+		// Outer Steward's own per-turn receipts precede the transplanted child record.
+		const beforeWake = nextWire.slice(0, wakeIdx);
+		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
+		expect(lastReceiptIdx).toBeGreaterThanOrEqual(2);
+		const transplantedSlice = beforeWake.slice(lastReceiptIdx + 1);
+		expect(transplantedSlice.length).toBeGreaterThan(0);
+		const transplantedJson = JSON.stringify(transplantedSlice);
+		expect(transplantedJson).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
+		expect(transplantedJson).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
+		expect(transplantedJson).not.toContain("CHILD-THINKING-HIDDEN");
+		expect(transplantedJson).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
+		expect(transplantedSlice.some((m) => m.herdSkill === true)).toBe(false);
 
 		// Commands `/herd chinese off` and `/herd-diag` work cleanly.
 		const herdRes = host.commands.get("herd").handler("chinese off", host.rootCtx);
@@ -551,7 +550,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		await host.fire("goal_updated", { goal: { id: "g-park", status: "active" }, state: { enabled: true } }, host.rootCtx);
 
 		const todoTool = host.tools.get("todo");
-		await todoTool.execute("t-park", { mode: "async", role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
+		await todoTool.execute("t-park", { role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
 
 		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
@@ -562,7 +561,10 @@ describe("activate(pi) end-to-end host integration", () => {
 		// Wait for QA completion + microtask wake steer.
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(host.steered).toHaveLength(1);
-		expect(host.steered[0]).toContain("Fast QA report");
+		expect(host.steered[0]).toContain("qa-1");
+		const wakeMsg = { role: "user", content: [{ type: "text", text: host.steered[0] }], timestamp: 200 };
+		const nextWire = await host.runModelCall(host.rootSession, host.rootCtx, [wakeMsg]);
+		expect(JSON.stringify(nextWire)).toContain("Fast QA report");
 	});
 
 	test("USER_ABORT cancels running QA workers cleanly", async () => {
@@ -691,7 +693,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(postCompactWire[0].summary).toContain("PARENT-PRECOMPACT-FACT semantics");
 		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-PRECOMPACT-FACT initial task")).toBe(false);
 		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-OLD-ASSISTANT-REPLY")).toBe(false);
-		// Refreshed worker receipt after compaction re-emits the full QA mode guide.
-		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("off-critical-path QA task"))).toBe(true);
+		// Refreshed worker receipt after compaction points cleanly to system prompt §Mode: QA.
+		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("§Mode: QA"))).toBe(true);
 	});
 });

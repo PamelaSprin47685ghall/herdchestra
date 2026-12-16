@@ -120,23 +120,23 @@ export function describeWorkflowCall(name, args, output) {
 
 	if (name === "todo") {
 		if (Array.isArray(spec.phases)) return null;
-		const mode = spec.mode === "async" || spec.mode === "sync" ? spec.mode : "";
+		const legacyMode = spec.mode === "sync" ? "sync" : "";
 		const role =
 			spec.role === "steward" || spec.role === "qa" || spec.role === "devops"
 				? spec.role
 				: "";
 		const task = cleanString(spec.task);
-		if (!mode && !role && !task) return null;
+		if (!legacyMode && !role && !task) return null;
 		const scopeName = cleanString(spec.name) || cleanString(spec.label) || undefined;
 		const titleParts = [
-			mode === "async" ? "异步" : mode === "sync" ? "同步" : "阶段",
+			legacyMode === "sync" ? "同步" : "",
 			role ? role.toUpperCase() : "TODO",
 			scopeName ?? "",
 		].filter(Boolean);
 		return {
 			kind: "workflow",
 			action: "todo",
-			mode: mode || undefined,
+			...(legacyMode ? { mode: legacyMode } : {}),
 			role: role || undefined,
 			scopeName,
 			task,

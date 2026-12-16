@@ -1,6 +1,8 @@
 // Flat asynchronous scope ledger: immutable transitions, FIFO completion queue,
-// single-direction lifecycle, lossless full QA reports, and lossless persistence round-trip.
+// single-direction lifecycle, lossless settled reports + relax rules + cleaned
+// transplant messages, and lossless persistence round-trip.
 
+import { normalizeRelaxRules } from "./relax.mjs";
 import { normalizeRole } from "./roles.mjs";
 import { allocateScopeId } from "./scope-id.mjs";
 
@@ -9,6 +11,15 @@ const VALID_STATUSES = new Set(["running", "ready", "delivered", "abandoned"]);
 
 function normalizeReport(value) {
 	return typeof value === "string" ? value : "";
+}
+
+function normalizeMessages(value) {
+	if (!Array.isArray(value) || value.length === 0) return Object.freeze([]);
+	return Object.freeze(
+		value
+			.filter((item) => item && typeof item === "object")
+			.map((item) => structuredClone(item)),
+	);
 }
 
 function freezeRecord(record) {
@@ -48,6 +59,8 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 		prefixState: "pending",
 		prefixPointer: null,
 		report: null,
+		relaxRules: null,
+		transplantMessages: null,
 		failed: false,
 		reason: null,
 		startedAt: Number.isFinite(now) ? now : Date.now(),
@@ -111,7 +124,14 @@ export function attachPrefixPointer(ledger, scopeIds, pointer) {
 export function markScopeReady(
 	ledger,
 	scopeId,
-	{ report = "", failed = false, reason = null, now = Date.now() } = {},
+	{
+		report = "",
+		relaxRules = null,
+		transplantMessages = null,
+		failed = false,
+		reason = null,
+		now = Date.now(),
+	} = {},
 ) {
 	const base = ledger ?? createScopeLedger();
 	if (typeof scopeId !== "string" || !Object.hasOwn(base.scopes, scopeId)) {
@@ -126,6 +146,8 @@ export function markScopeReady(
 		...existing,
 		status: "ready",
 		report: normalizeReport(report),
+		relaxRules: normalizeRelaxRules(relaxRules),
+		transplantMessages: normalizeMessages(transplantMessages),
 		failed: failed === true,
 		reason: typeof reason === "string" && reason.trim() !== "" ? reason : null,
 		readyAt: Number.isFinite(now) ? now : Date.now(),
@@ -144,18 +166,25 @@ export function markScopeReady(
 	return { ok: true, record, ledger: nextLedger };
 }
 
+function projectReadyEntry(record) {
+	return {
+		scope: record.scopeId,
+		role: record.role,
+		report: typeof record.report === "string" ? record.report : "",
+		relaxRules: normalizeRelaxRules(record.relaxRules),
+		transplantMessages: Array.isArray(record.transplantMessages) ? record.transplantMessages : Object.freeze([]),
+		failed: record.failed === true,
+		reason: record.reason ?? null,
+	};
+}
+
 export function peekReadyReports(ledger) {
 	if (!ledger || !Array.isArray(ledger.readyQueue)) return [];
 	const reports = [];
 	for (const id of ledger.readyQueue) {
 		const record = ledger.scopes?.[id];
 		if (!record || record.status !== "ready") continue;
-		reports.push({
-			scope: record.scopeId,
-			report: typeof record.report === "string" ? record.report : "",
-			failed: record.failed === true,
-			reason: record.reason ?? null,
-		});
+		reports.push(projectReadyEntry(record));
 	}
 	return reports;
 }
@@ -171,16 +200,13 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 	for (const id of base.readyQueue) {
 		const record = nextScopes[id];
 		if (!record || record.status !== "ready") continue;
-		reports.push({
-			scope: record.scopeId,
-			report: typeof record.report === "string" ? record.report : "",
-			failed: record.failed === true,
-			reason: record.reason ?? null,
-		});
+		reports.push(projectReadyEntry(record));
 		nextScopes[id] = freezeRecord({
 			...record,
 			status: "delivered",
 			report: null,
+			relaxRules: null,
+			transplantMessages: null,
 			deliveredAt: timestamp,
 		});
 	}
@@ -252,6 +278,11 @@ export function serializeScopeLedger(ledger) {
 			status: record.status,
 			prefixState: record.prefixState,
 			report: record.status === "ready" ? record.report : null,
+			relaxRules: record.status === "ready" ? { ...normalizeRelaxRules(record.relaxRules) } : null,
+			transplantMessages:
+				record.status === "ready" && Array.isArray(record.transplantMessages)
+					? record.transplantMessages.map((m) => structuredClone(m))
+					: null,
 			failed: record.failed === true,
 			reason: record.reason ?? null,
 			startedAt: record.startedAt,
@@ -312,6 +343,14 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 				? ""
 				: entry.status === "ready" && typeof entry.report === "string"
 					? normalizeReport(entry.report)
+					: null,
+			relaxRules:
+				!isInterrupted && entry.status === "ready"
+					? normalizeRelaxRules(entry.relaxRules)
+					: null,
+			transplantMessages:
+				!isInterrupted && entry.status === "ready"
+					? normalizeMessages(entry.transplantMessages)
 					: null,
 			failed: isInterrupted ? true : entry.failed === true,
 			reason: isInterrupted

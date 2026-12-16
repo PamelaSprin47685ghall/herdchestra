@@ -80,79 +80,69 @@ function makeWirePayload(api, toolSpecs) {
 	};
 }
 
-describe("Slice 2.1 — Deferred ## steward constitution", () => {
-	test("injectSystemPrompt carries only core constitution; stewardConstitutionBlock carries steward section", () => {
+describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn receipts", () => {
+	test("injectSystemPrompt carries both core and pure-async steward constitution once idempotently", () => {
 		const { core, steward } = loadConstitution();
 		const sys = injectSystemPrompt("Host base");
 		expect(sys).toContain(core);
+		expect(sys).toContain(steward);
 		expect(core).toContain("# Direct-Product Problem Spaces");
+		expect(steward).toContain("### Herdchestra Workflow");
+		expect(steward).toContain("#### Mode: STEWARD");
+		expect(steward).toContain("#### Mode: INVESTIGATE");
+		expect(steward).toContain("#### Mode: QA");
+		expect(steward).toContain("#### Mode: DEVOPS");
+		expect(steward).not.toContain("sync Steward");
+		expect(steward).not.toContain("sync DevOps");
 		expect(injectSystemPrompt(sys)).toBe(sys);
-		expect(sys).not.toContain("## steward");
-		expect(sys).not.toContain(steward);
 
 		const block = stewardConstitutionBlock();
 		expect(block).toBe(steward);
-		expect(block).toContain("### The critical path");
 	});
 
-	test("only Steward todo starts add the Direct-Product reminder without replacing the workflow", () => {
-		for (const mode of ["sync", "async"]) {
-			for (const role of ["steward", "qa", "devops"]) {
-				const station = new StewardStation({ host: makeFakeHost() });
-				const start = station.beginTodo({ mode, role, task: "Collect evidence" }, {});
-				expect(start.kind).toBe(mode);
-				const receipts = [start.result.content[0].text];
-				if (mode === "async") receipts.push(start.launchSpec.birthReceipt);
-				for (const receipt of receipts) {
-					if (role === "steward") {
-						expect(receipt.split(DIRECT_PRODUCT_HINT)).toHaveLength(2);
-						expect(receipt).toContain("does not replace the required workflow");
-					} else {
-						expect(receipt).not.toContain(DIRECT_PRODUCT_HINT);
-					}
+	test("only Steward todo starts add the Direct-Product Algorithm G pointer without duplicating prose", () => {
+		for (const role of ["steward", "qa", "devops"]) {
+			const station = new StewardStation({ host: makeFakeHost() });
+			const start = station.beginTodo({ role, task: "Collect evidence" }, {});
+			expect(start.kind).toBe("async");
+			const receipts = [start.result.content[0].text, start.launchSpec.birthReceipt];
+			for (const receipt of receipts) {
+				if (role === "steward") {
+					expect(receipt.split(DIRECT_PRODUCT_HINT)).toHaveLength(2);
+					expect(receipt).toContain("§Algorithm G");
+				} else {
+					expect(receipt).not.toContain(DIRECT_PRODUCT_HINT);
 				}
 			}
 		}
 
 		const station = new StewardStation({ host: makeFakeHost() });
-		const invalid = station.beginTodo({ mode: "async", role: "steward", task: "" }, {});
+		const invalid = station.beginTodo({ role: "steward", task: "" }, {});
 		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
-	test("StewardStation emits steward constitution once on first engagement, retries on error, settles on stop, resets on compaction", () => {
+	test("StewardStation per-turn receipts never duplicate constitution; emit only state, Chinese requirement, and one-line system-prompt pointer", () => {
 		const { steward } = loadConstitution();
 		const station = new StewardStation({ host: makeFakeHost() });
 
-		// Native mode: zero steward constitution emitted.
-		const nativeReceipt = station.prepareReceipt({});
-		expect(nativeReceipt).toBeNull();
+		// Native mode: zero engaged receipt emitted.
+		expect(station.prepareReceipt({})).toBeNull();
 
-		// Enter dispatch via async QA todo -> first engaged receipt carries steward constitution.
-		station.beginTodo({ mode: "async", role: "qa", name: "a", task: "test" }, {});
+		// Enter dispatch via QA todo -> receipt stays compact, keeps Chinese requirement, points to §Mode: STEWARD, never copies constitution.
+		station.beginTodo({ role: "qa", name: "a", task: "test" }, {});
 		const first = station.prepareReceipt({});
-		expect(first.content[0].text).toContain(steward);
+		const text = first.content[0].text;
+		expect(text).toContain("mode: STEWARD");
+		expect(text).toContain("强制以简体中文思考");
+		expect(text).toContain("§Herdchestra Workflow & §Mode: STEWARD");
+		expect(text).not.toContain(steward);
+		expect(text).not.toContain("### Verification economy");
 
-		// Assistant errored -> NOT settled, so next turn still gets steward constitution.
-		station.onMessageEnd({ message: { role: "assistant", stopReason: "error" } }, {});
-		const retry = station.prepareReceipt({});
-		expect(retry.content[0].text).toContain(steward);
-
-		// Assistant completed normally -> settled, subsequent engaged turns omit steward constitution.
-		station.onMessageEnd({ message: { role: "assistant", stopReason: "stop" } }, {});
-		const second = station.prepareReceipt({});
-		expect(second.content[0].text).not.toContain(steward);
-
-		// Compaction resets constitution settlement so post-compaction engaged turn re-emits it.
-		station.onSessionCompact({});
-		const afterCompact = station.prepareReceipt({});
-		expect(afterCompact.content[0].text).toContain(steward);
-
-		// Settling again + session switch resets it too.
-		station.onMessageEnd({ message: { role: "assistant", stopReason: "stop" } }, {});
-		station.onSessionSwitch({}, {});
-		station.beginTodo({ mode: "sync", role: "steward", task: "recon" }, {});
-		const afterSwitch = station.prepareReceipt({});
-		expect(afterSwitch.content[0].text).toContain(steward);
+		// Turning chinese off removes only the Chinese requirement line while keeping the pointer.
+		station.onHerdCommand("chinese off");
+		const noCn = station.prepareReceipt({});
+		expect(noCn.content[0].text).not.toContain("强制以简体中文思考");
+		expect(noCn.content[0].text).toContain("§Herdchestra Workflow & §Mode: STEWARD");
 	});
 });
 
@@ -271,7 +261,7 @@ describe("Slice 2.2 — Compaction-window wire tool freeze", () => {
 
 		// Turn 6: StewardStation integrates tool-window notice into prepareReceipt.
 		const station = new StewardStation({ host: makeFakeHost() });
-		station.beginTodo({ mode: "sync", role: "devops", task: "freeze test" }, {});
+		station.beginTodo({ role: "devops", task: "freeze test" }, {});
 		const payload1 = makeWirePayload("openai-completions", [
 			["read", "Read"],
 			["mcp_a", "A"],

@@ -377,7 +377,8 @@ export type WebView = ToolViewBase & {
 export type WorkflowView = ToolViewBase & {
 	kind: "workflow";
 	action: "todo" | "break" | "goal";
-	mode?: "async" | "sync";
+	/** Legacy read-only compatibility for historical transcripts that recorded sync mode. */
+	mode?: "sync";
 	role?: "steward" | "qa" | "devops";
 	scopeName?: string;
 	task?: string;

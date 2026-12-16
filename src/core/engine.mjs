@@ -152,7 +152,7 @@ export function createEngine({
 			return;
 		}
 		if (steerResult !== false) {
-			station.drainReadyReports();
+			station.drainReadyReports({ anchorKind: "user", anchorText: report });
 			Promise.resolve(steerResult)
 				.catch((error) => host?.report?.record?.("tickets", error))
 				.finally(() => {
@@ -363,18 +363,6 @@ export function createEngine({
 		}
 	};
 
-	const nudgeSyncScope = ({ ctx: nudgeCtx, reason }) => {
-		if (!reason || !tickets?.canSteer || typeof tickets?.steer !== "function") return;
-		try {
-			const pending = tickets.steer(reason, nudgeCtx);
-			if (pending && typeof pending.catch === "function") {
-				pending.catch((error) => host?.report?.record?.("tickets", error));
-			}
-		} catch (error) {
-			host?.report?.record?.("tickets", error);
-		}
-	};
-
 	const getOrCreateSteward = (ctx) => {
 		const key = sessionKeyOf(host, ctx);
 		let station = stewards.get(key);
@@ -401,7 +389,6 @@ export function createEngine({
 				flushPendingJobReleases(st);
 			},
 			onAbortWorkers: abortWorkers,
-			onSyncScopeNudge: nudgeSyncScope,
 			onPersist: (snapshot) => host?.session?.persistState?.(ctx, snapshot),
 		});
 		stewards.set(key, station);
@@ -433,7 +420,6 @@ export function createEngine({
 			existing.onUserAbort(ctx, { reason: "session reset" });
 			stewards.delete(key);
 		}
-		tickets?.clearSyncScope?.(ctx);
 	};
 
 	const userAbort = (ctx, evidence = null) => {
@@ -441,13 +427,9 @@ export function createEngine({
 		if (!current) return null;
 		if (current.role() === "worker") {
 			const flight = shared.flights.get(current.scopeId());
-			const result = flight?.ownerStation?.onUserAbort(ctx, evidence) ?? null;
-			detachTicket("model", () => tickets?.exitSyncScope?.({ reason: "abort" }, ctx));
-			return result;
+			return flight?.ownerStation?.onUserAbort(ctx, evidence) ?? null;
 		}
-		const result = current.onUserAbort(ctx, evidence);
-		detachTicket("model", () => tickets?.exitSyncScope?.({ reason: "abort" }, ctx));
-		return result;
+		return current.onUserAbort(ctx, evidence);
 	};
 
 	const isReadOnlySubagent = (ctx) => {
@@ -480,11 +462,7 @@ export function createEngine({
 		return true;
 	};
 
-	const tools = createTools({
-		stationFor,
-		onEnterSyncScope: (verdict, ctx) => tickets?.enterSyncScope?.(verdict, ctx),
-		onExitSyncScope: (verdict, ctx) => tickets?.exitSyncScope?.(verdict, ctx),
-	});
+	const tools = createTools({ stationFor });
 
 	return Object.freeze({
 		station: stationFor,

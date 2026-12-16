@@ -5,22 +5,17 @@
 // - Never imports WorkerStation or host modules.
 // - Three-phase transitions: Compute -> Commit -> Tail-dispatch capability callback.
 
-import { injectSystemPrompt, stewardConstitutionBlock } from "../prompts.mjs";
+import { injectSystemPrompt } from "../prompts.mjs";
 import { continueFeedback, errorResult, textResult } from "../results.mjs";
 import {
 	advanceCapKeys,
 	createProjectionState,
 	projectCapabilities,
 	renderConsoleReceipt,
-	resetModeGuide,
-	settleModeGuide,
-	shouldEmitModeGuide,
-	shouldEmitStewardConstitution,
 } from "../domain/capabilities.mjs";
 import {
 	defaultFeatures,
 	mergeFeatures,
-	modelFeatureForMode,
 	parseFeatureEnv,
 	parseHerdCommand,
 	parseModelSpec,
@@ -29,17 +24,12 @@ import {
 	claimWake,
 	createFlightState,
 	decideStop,
-	enterSyncScope,
-	exitSyncScope,
-	isSyncPhase,
 	resetFlight,
 	resumeDispatch,
-	syncRoleForPhase,
 } from "../domain/flight.mjs";
 import {
 	DIRECT_PRODUCT_HINT,
 	formatReports,
-	stewardCompactGuide,
 	stewardReceiptGuide,
 	workerBirthReceipt,
 } from "../domain/guidance.mjs";
@@ -75,16 +65,12 @@ import {
 	nativeStewardBoundary,
 	withoutParkedGoal,
 } from "../domain/transcript.mjs";
+import {
+	applyLazyTransplants,
+	normalizeTransplants,
+} from "../domain/transplant.mjs";
 
 const MAX_PARKED_GOAL_IDS = 256;
-
-const SYNC_ENTER_TEXT = Object.freeze({
-	steward:
-		"Entered sync Steward investigation in this same session so the verbatim files you read stay in the shared transcript prefix for upcoming edits and downstream branches (use async Steward instead if you only want concise conclusions). Read target edit regions with explicit line ranges (path:start-end) or :raw—bare read on code files returns folded declarations only. Async reports wait until break.",
-	devops:
-		"Entered sync DevOps in this same session: every earlier read, grep, and tool result from Steward investigation above is STILL live in your context. Do NOT re-read unchanged files on turn 1 or repeat bare read calls; edit directly from the lines already in context, and read only specific omitted line ranges (path:start-end or :raw) when an earlier bare read folded a function body. Async reports wait until break.",
-	qa: "Entered sync QA in this same session: every earlier read, grep, and tool result above is STILL live in your context. Do NOT re-read unchanged files on turn 1; write or run adversarial behavioral verification tests in your assigned test files, then call break with concrete evidence. Async reports wait until break.",
-});
 
 function todoStartText(text, role) {
 	return role === "steward" ? `${text}\n\n${DIRECT_PRODUCT_HINT}` : text;
@@ -94,26 +80,6 @@ function isOfficialGoalActive(status, enabled) {
 	if (status === "active") return true;
 	if (typeof status === "string" && status !== "") return false;
 	return enabled === true;
-}
-
-function isAbnormalOrPendingToolEnd(event) {
-	if (event?.signal?.aborted === true) return true;
-	if (event?.reason === "error" || event?.reason === "aborted") return true;
-	const messages = Array.isArray(event?.messages) ? event.messages : null;
-	if (!messages || messages.length === 0) return false;
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const message = messages[index];
-		if (message?.role !== "assistant") continue;
-		if (message.stopReason === "error" || message.stopReason === "aborted") return true;
-		if (
-			Array.isArray(message.content) &&
-			message.content.some((block) => block?.type === "toolCall" || block?.type === "tool_use")
-		) {
-			return true;
-		}
-		return false;
-	}
-	return false;
 }
 
 function listHostToolNames(host, ctx) {
@@ -142,7 +108,6 @@ export class StewardStation {
 		onWakeFlush = null,
 		onCancelWake = null,
 		onAbortWorkers = null,
-		onSyncScopeNudge = null,
 		onPersist = null,
 	} = {}) {
 		this.host = host;
@@ -153,7 +118,6 @@ export class StewardStation {
 		this.onWakeFlush = onWakeFlush;
 		this.onCancelWake = onCancelWake;
 		this.onAbortWorkers = onAbortWorkers;
-		this.onSyncScopeNudge = onSyncScopeNudge;
 		this.onPersist = onPersist;
 
 		const parsedEnv = parseFeatureEnv(env);
@@ -166,6 +130,7 @@ export class StewardStation {
 			? restoreScopeLedger(restoredState.ledger)
 			: createScopeLedger();
 		this.relaxRules = normalizeRelaxRules(restoredState?.relax);
+		this.transplants = normalizeTransplants(restoredState?.transplants);
 		this.projectionState = createProjectionState();
 		this.toolWindow = createToolWindowState();
 		this.turnProjection = null;
@@ -200,17 +165,19 @@ export class StewardStation {
 
 	stewardMode() {
 		if (!this.stewardEngaged()) return "native";
-		return this.flight.phase === "parked" ? "dispatch" : this.flight.phase;
+		return "dispatch";
 	}
 
-	modelSpecForMode(mode) {
-		const feature = modelFeatureForMode(mode);
-		if (!feature) return "inherit";
-		return this.features[feature] ?? "inherit";
+	modelSpec() {
+		return this.features.model ?? "inherit";
 	}
 
 	relaxRulesSnapshot() {
 		return Object.freeze({ ...this.relaxRules });
+	}
+
+	transplantsSnapshot() {
+		return this.transplants;
 	}
 
 	resolveSessionMessages(ctx) {
@@ -222,6 +189,12 @@ export class StewardStation {
 		}
 		if (Array.isArray(ctx?.messages)) return ctx.messages;
 		return [];
+	}
+
+	composeVisibleContext(messages) {
+		const cleaned = withoutParkedGoal(Array.isArray(messages) ? messages : [], this.parkedGoalIds);
+		const spliced = applyLazyTransplants(cleaned, this.transplants);
+		return applyRelax(spliced, this.relaxRules);
 	}
 
 	isReadOnlySubagent(ctx) {
@@ -355,34 +328,32 @@ export class StewardStation {
 
 	// -- Control-plane domain commands (Compute -> Commit -> Dispatch) ------
 
-	beginTodo(args, ctx) {
-		const phase = this.stewardMode();
-		if (isSyncPhase(phase)) {
-			return {
-				kind: "error",
-				result: errorResult(
-					"DISPATCH_OUTSIDE_ONLY",
-					"Only the outer Steward may dispatch. Break out of this scope first.",
-				),
-			};
-		}
-
+	beginTodo(args, ctx, { callId = null } = {}) {
 		// Drain ready reports before opening any new work.
-		const drained = this.drainReadyReports();
+		const hasTransplant = peekReadyReports(this.ledger).some(
+			(report) => Array.isArray(report.transplantMessages) && report.transplantMessages.length > 0,
+		);
+		const drained = this.drainReadyReports({
+			anchorKind: "toolResult",
+			anchorToolCallId: callId,
+		});
 		if (drained) {
+			const toolText =
+				hasTransplant && typeof callId === "string" && callId !== ""
+					? "Settled subscope working record(s) drained; continue with the working record and exit notice below."
+					: drained;
 			return {
 				kind: "drain",
-				result: textResult(drained, { result: { ready: true, reports: drained } }),
+				result: textResult(toolText, { result: { ready: true, reports: drained } }),
 			};
 		}
 
-		const mode = args?.mode;
 		const role = args?.role;
 		const task = typeof args?.task === "string" ? args.task.trim() : "";
-		if (!task || (mode !== "sync" && mode !== "async")) {
+		if (!task) {
 			return {
 				kind: "error",
-				result: errorResult("INVALID_TODO", "Provide a non-empty task and choose async or sync."),
+				result: errorResult("INVALID_TODO", "Provide a non-empty task for todo."),
 			};
 		}
 
@@ -393,40 +364,9 @@ export class StewardStation {
 			};
 		}
 
-		const rawModel = this.modelSpecForMode(mode);
+		const rawModel = this.modelSpec();
 		const parsedModel = parseModelSpec(rawModel);
 		const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
-
-		if (mode === "sync") {
-			// Resume from parked if needed before entering sync scope.
-			const resumed = resumeDispatch(this.flight);
-			const entered = enterSyncScope(resumed.state, role);
-			if (!entered.ok) {
-				return {
-					kind: "error",
-					result: errorResult("SCOPE_BUSY", "Cannot start another synchronous scope."),
-				};
-			}
-			this.flight = entered.state;
-			this.optedIn = true;
-			resetModeGuide(this.projectionState);
-			this.persist();
-			return {
-				kind: "sync",
-				role,
-				modelSpec: normalizedModel,
-				result: textResult(todoStartText(SYNC_ENTER_TEXT[role], role), {
-					result: {
-						mode: "sync",
-						role,
-						sameSession: true,
-						model: normalizedModel,
-					},
-				}),
-			};
-		}
-
-		// Async mode: orthogonal Steward / QA / DevOps worker, path-free scope id allocation.
 		const workerThinking = parsedModel.ok ? parsedModel.thinking : null;
 
 		const requestedName =
@@ -469,7 +409,7 @@ export class StewardStation {
 			workerThinking,
 		});
 
-		const result = textResult(todoStartText(`${roleSpec(role).label} started asynchronously: ${scopeId}`, role), {
+		const result = textResult(todoStartText(`${roleSpec(role).label} started: ${scopeId}`, role), {
 			result: { started: true, scope: scopeId, role, model: normalizedModel },
 		});
 
@@ -479,14 +419,17 @@ export class StewardStation {
 	}
 
 	commitBreak(args, ctx = null, { callId = null } = {}) {
-		const phase = this.stewardMode();
-		const inSyncScope = isSyncPhase(phase);
-
-		// Phase 1 (Compute): validate the required relax list before any state change.
 		const excludeIds = new Set(this.parkedGoalIds);
-		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
+		if (typeof callId === "string" && callId !== "") {
+			excludeIds.add(callId);
+			const hashIdx = callId.indexOf("#");
+			if (hashIdx > 0) excludeIds.add(callId.slice(0, hashIdx));
+		}
+		// Align against the exact context visible to the model (including lazily
+		// transplanted subscope records and current relax rules).
+		const visibleMessages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
 		const plan = planRelax(args?.relax, {
-			messages: this.resolveSessionMessages(ctx),
+			messages: visibleMessages,
 			existingRules: this.relaxRules,
 			excludeCallIds: excludeIds,
 		});
@@ -496,76 +439,40 @@ export class StewardStation {
 		const summary = formatRelaxSummary(plan);
 		const outcome = relaxOutcomeDetails(plan);
 
-		// Outside a scope (native mode or outer Steward dispatch): apply relaxation only.
-		if (!inSyncScope) {
-			this.relaxRules = plan.relaxRules;
-			this.persist();
-			return {
-				ok: true,
-				exitedScope: false,
-				aligned: plan.aligned,
-				relaxRules: this.relaxRules,
-				result: textResult(summary, { result: outcome }),
-			};
-		}
-
-		// Inside a sync scope: exit the scope and commit the relaxation atomically.
-		const exited = exitSyncScope(this.flight);
-		if (!exited.ok) {
-			return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
-		}
-		const previousRole = syncRoleForPhase(this.flight.phase);
-		this.flight = exited.state;
 		this.relaxRules = plan.relaxRules;
-		resetModeGuide(this.projectionState);
-
-		const drained = this.drainReadyReports();
 		this.persist();
-
-		const content = [
-			{
-				type: "text",
-				text: "Scope exited in this same session (all prior read/grep results remain in context). Open the next todo now.",
-			},
-			{ type: "text", text: summary },
-		];
-		if (drained) content.push({ type: "text", text: drained });
-
 		return {
 			ok: true,
-			exitedScope: true,
-			previousRole,
+			exitedScope: false,
 			aligned: plan.aligned,
 			relaxRules: this.relaxRules,
-			result: {
-				content,
-				details: {
-					result: {
-						mode: "dispatch",
-						...outcome,
-						...(drained ? { reports: drained } : {}),
-					},
-				},
-			},
+			result: textResult(summary, { result: outcome }),
 		};
 	}
 
-	// -- Lazy prefix capture & QA settlement --------------------------------
+	// -- Lazy prefix capture & subscope settlement --------------------------
 
 	capturePendingPrefixes(capturePointerFn) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);
 		if (pendingIds.length === 0) return [];
 		if (typeof capturePointerFn !== "function") return [];
 		const relaxSnapshot = this.relaxRulesSnapshot();
+		const transplantsSnapshot = this.transplantsSnapshot();
 		const rawPointer = capturePointerFn({
 			scopeIds: pendingIds,
 			parkedGoalIds: this.parkedGoalIds,
 			relaxRules: relaxSnapshot,
+			transplants: transplantsSnapshot,
 		});
 		if (!rawPointer) return [];
+		const rawTransplants = Array.isArray(rawPointer.transplants) ? rawPointer.transplants : [];
 		const pointer = Object.freeze({
 			...rawPointer,
 			relaxRules: mergeRelaxRules(rawPointer.relaxRules, relaxSnapshot),
+			transplants:
+				rawTransplants.length >= transplantsSnapshot.length
+					? rawTransplants
+					: transplantsSnapshot,
 		});
 		const attached = attachPrefixPointer(this.ledger, pendingIds, pointer);
 		this.ledger = attached.ledger;
@@ -589,7 +496,7 @@ export class StewardStation {
 			// remaining runningCount so engine can coalesce or flush immediately).
 			this.onWakeSteward?.({ ctx, station: this, runningCount });
 		} else if (runningCount === 0 && this.flight.phase === "parked" && this.flight.wakePending) {
-			// The last running QA settled during an active coalesce window -> flush immediately.
+			// The last running worker settled during an active coalesce window -> flush immediately.
 			this.onWakeFlush?.({ ctx, station: this });
 		}
 		return { ok: true, record: marked.record, woke: claimed.ok };
@@ -599,14 +506,49 @@ export class StewardStation {
 		return formatReports(peekReadyReports(this.ledger));
 	}
 
-	drainReadyReports() {
-		if (isSyncPhase(this.flight.phase)) return "";
+	drainReadyReports({ anchorKind = "user", anchorText = null, anchorToolCallId = null } = {}) {
 		const resumed = resumeDispatch(this.flight);
 		if (resumed.ok) this.flight = resumed.state;
 		const { ledger, reports } = drainLedgerReports(this.ledger);
 		this.ledger = ledger;
-		if (reports.length > 0) this.persist();
-		return formatReports(reports);
+		if (reports.length === 0) return "";
+
+		// Intersect every settled subscope's relax rules monotonically into main
+		// and collect its cleaned working record for outbound lazy transplanting.
+		let nextRelax = this.relaxRules;
+		const scopes = [];
+		for (const item of reports) {
+			if (item.relaxRules && Object.keys(item.relaxRules).length > 0) {
+				nextRelax = mergeRelaxRules(nextRelax, item.relaxRules);
+			}
+			if (Array.isArray(item.transplantMessages) && item.transplantMessages.length > 0) {
+				scopes.push({
+					scopeId: item.scope,
+					role: item.role,
+					messages: item.transplantMessages,
+				});
+			}
+		}
+		this.relaxRules = nextRelax;
+
+		const wakeText = formatReports(reports);
+		if (scopes.length > 0) {
+			const batch = normalizeTransplants([
+				{
+					anchorKind,
+					anchorText: typeof anchorText === "string" && anchorText.trim() !== "" ? anchorText : wakeText,
+					anchorToolCallId,
+					exitPromptText: wakeText,
+					scopes,
+				},
+			]);
+			if (batch.length > 0) {
+				this.transplants = Object.freeze([...this.transplants, ...batch]);
+			}
+		}
+
+		this.persist();
+		return wakeText;
 	}
 
 	resumeDispatchFromWake() {
@@ -687,7 +629,7 @@ export class StewardStation {
 		});
 		this.flight = decision.state;
 		if (decision.action === "park") {
-			// Ensure any async QA created in this same turn gets its prefix even if
+			// Ensure any async subscope created in this same turn gets its prefix even if
 			// the loop stops immediately on stewardPark without another context call.
 			this.capturePendingPrefixesFromHost(ctx);
 			return { allowed: false, park: true };
@@ -696,7 +638,7 @@ export class StewardStation {
 			return { allowed: false, reason: decision.reason };
 		}
 		if (decision.action === "drain") {
-			return { allowed: false, reason: "Accept the ready reports before closing Goal." };
+			return { allowed: false, reason: "Accept the ready subscope records before closing Goal." };
 		}
 		return { allowed: true };
 	}
@@ -712,10 +654,8 @@ export class StewardStation {
 		const projection = this.projectionFor(ctx);
 		this.freezeTurnProjection(projection);
 		const toolNotice = consumeToolWindowNotice(this.toolWindow);
-		const emitConstitution = shouldEmitStewardConstitution(this.projectionState);
 		if (
 			!toolNotice &&
-			!emitConstitution &&
 			previous?.herdSkill === true &&
 			typeof previous.capSig === "string" &&
 			previous.capSig === projection.signature
@@ -727,12 +667,9 @@ export class StewardStation {
 			removedKeys,
 			chinese: this.features.chinese,
 		});
-		const guide = shouldEmitModeGuide(this.projectionState, projection.mode)
-			? stewardReceiptGuide(projection.mode)
-			: stewardCompactGuide(projection.mode);
+		const guide = stewardReceiptGuide(projection.mode);
 		const parts = [baseText];
 		if (guide) parts.push(guide);
-		if (emitConstitution) parts.push(stewardConstitutionBlock());
 		if (toolNotice) parts.push(toolNotice);
 		return {
 			role: "user",
@@ -760,29 +697,35 @@ export class StewardStation {
 		const cleaned = withoutParkedGoal(original, this.parkedGoalIds);
 		// Primary fork-point capture: once async todo tool(s) finished and the parent
 		// prepares its next LLM request, capture the exact disk pointer (or memory fallback)
-		// BEFORE applying relax to `cleaned` so trailing message matching stays aligned
-		// with disk, while stamping `relaxRules` onto the pointer for child inheritance.
+		// BEFORE splicing transplants or applying relax to `cleaned` so trailing message
+		// matching stays aligned with disk, while stamping `relaxRules` and `transplants`
+		// onto the pointer for recursive child inheritance.
 		const captureFn =
 			typeof options?.capturePointer === "function"
 				? options.capturePointer
 				: typeof this.host?.prefix?.capture === "function"
-					? () => this.host.prefix.capture(ctx, cleaned, this.parkedGoalIds, this.relaxRulesSnapshot())
+					? () =>
+							this.host.prefix.capture(
+								ctx,
+								cleaned,
+								this.parkedGoalIds,
+								this.relaxRulesSnapshot(),
+								this.transplantsSnapshot(),
+							)
 					: null;
 		if (captureFn && this.hasPendingPrefixCaptures()) {
 			this.capturePendingPrefixes(captureFn);
 		}
-		return { messages: applyRelax(cleaned, this.relaxRules) };
+		const spliced = applyLazyTransplants(cleaned, this.transplants);
+		return { messages: applyRelax(spliced, this.relaxRules) };
 	}
 
-	onAssistantMessage(message, ctx) {
-		if (this.isReadOnlySubagent(ctx)) return undefined;
-		settleModeGuide(this.projectionState, message);
+	onAssistantMessage(_message, _ctx) {
 		return undefined;
 	}
 
-	onMessageEnd(event, ctx) {
-		if (event?.message?.role !== "assistant") return undefined;
-		return this.onAssistantMessage(event.message, ctx);
+	onMessageEnd(_event, _ctx) {
+		return undefined;
 	}
 
 	capturePendingPrefixesFromHost(ctx) {
@@ -790,29 +733,25 @@ export class StewardStation {
 		const capture = this.host?.prefix?.capture;
 		if (typeof capture !== "function") return [];
 		return this.capturePendingPrefixes(() =>
-			capture(ctx, null, this.parkedGoalIds, this.relaxRulesSnapshot()),
+			capture(
+				ctx,
+				null,
+				this.parkedGoalIds,
+				this.relaxRulesSnapshot(),
+				this.transplantsSnapshot(),
+			),
 		);
 	}
 
 	onAgentEnd(ctx, event = null) {
-		// Deadlock guard: if the parent emitted todo(async) + terminal park/stop in
-		// the same turn and never entered another context hook, release pending QA now.
+		// Deadlock guard: if the parent emitted todo + terminal park/stop in
+		// the same turn and never entered another context hook, release pending workers now.
 		this.capturePendingPrefixesFromHost(ctx);
 		// When omp defers `session_stop` while background subagents/jobs are active
-		// (`awaitingAsyncWork: true`), either nudge an unclosed sync scope or
-		// transition outer Steward into `parked` (or schedule a wake immediately if
-		// a report already landed) so settling QA workers reliably wake the Steward.
+		// (`awaitingAsyncWork: true`), transition outer Steward into `parked`
+		// (or schedule a wake immediately if a report already landed) so settling
+		// workers reliably wake the Steward.
 		if (event?.awaitingAsyncWork === true && this.stewardEngaged()) {
-			if (isSyncPhase(this.flight.phase)) {
-				if (!this.isTurnTerminated() && !isAbnormalOrPendingToolEnd(event)) {
-					this.onSyncScopeNudge?.({
-						ctx,
-						station: this,
-						reason: "Use break to exit this scope.",
-					});
-				}
-				return undefined;
-			}
 			const { runningCount, readyCount } = workCounts(this.ledger);
 			if (readyCount > 0) {
 				if (this.flight.phase === "parked" && this.flight.wakePending === true) {
@@ -852,6 +791,8 @@ export class StewardStation {
 		this.capturePendingPrefixesFromHost(ctx);
 		if (evidence?.officialGoalActive === true && !this.officialGoalActive && !this.goalFinished) {
 			this.syncOfficialGoalState("active", true);
+		} else if (evidence?.officialGoalActive === false && this.officialGoalActive) {
+			this.syncOfficialGoalState(null, false);
 		}
 		if (!this.stewardEngaged()) return undefined;
 		if (evidence?.signal?.aborted || evidence?.reason === "error" || evidence?.reason === "aborted") {
@@ -864,7 +805,7 @@ export class StewardStation {
 			completeGoal: false,
 		});
 		this.flight = decision.state;
-		if (decision.action === "drain") return continueFeedback(this.drainReadyReports());
+		if (decision.action === "drain") return continueFeedback(this.drainReadyReports({ anchorKind: "user" }));
 		if (decision.action === "nudge") return continueFeedback(decision.reason);
 		if (decision.action === "await-host") return undefined;
 		if (decision.action === "stop") this.optedIn = false;
@@ -881,7 +822,7 @@ export class StewardStation {
 		const { ledger, abortedIds } = abortAllRunning(this.ledger, reason);
 		this.ledger = ledger;
 		this.persist();
-		// Tail position: cancel any pending coalesce wake timer and running QA workers.
+		// Tail position: cancel any pending coalesce wake timer and running workers.
 		this.onCancelWake?.(this);
 		if (abortedIds.length > 0) {
 			this.onAbortWorkers?.(abortedIds, reason, ctx);
@@ -892,10 +833,10 @@ export class StewardStation {
 	onSessionSwitch(event, _ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState, { resetConstitution: true });
 		resetToolWindowState(this.toolWindow);
 		if (event?.reason === "handoff" || event?.handoff === true) {
 			this.relaxRules = normalizeRelaxRules(null);
+			this.transplants = normalizeTransplants(null);
 		}
 		this.syncOfficialGoalState(null, false);
 		this.wakeTokens.clear();
@@ -906,7 +847,6 @@ export class StewardStation {
 	onSessionCompact(_ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState, { resetConstitution: true });
 		resetToolWindowState(this.toolWindow);
 		return undefined;
 	}
@@ -924,7 +864,6 @@ export class StewardStation {
 		return {
 			ok: true,
 			...parsed,
-			inSyncScope: isSyncPhase(this.flight.phase),
 		};
 	}
 
@@ -936,6 +875,17 @@ export class StewardStation {
 			features: { ...this.features },
 			ledger: serializeScopeLedger(this.ledger),
 			relax: { ...this.relaxRules },
+			transplants: this.transplants.map((batch) => ({
+				anchorKind: batch.anchorKind,
+				anchorText: batch.anchorText,
+				anchorToolCallId: batch.anchorToolCallId,
+				exitPromptText: batch.exitPromptText,
+				scopes: batch.scopes.map((scope) => ({
+					scopeId: scope.scopeId,
+					role: scope.role,
+					messages: scope.messages.map((m) => structuredClone(m)),
+				})),
+			})),
 		};
 	}
 

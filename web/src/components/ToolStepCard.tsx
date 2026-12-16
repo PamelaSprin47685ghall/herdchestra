@@ -231,9 +231,11 @@ function ToolBody({
 				<p className="text-muted-foreground px-3.5 py-2.5 text-xs">没有可显示的外链。</p>
 			);
 		case "workflow": {
+			const canInspectSubscope = Boolean(
+				view.action === "todo" && view.mode !== "sync" && view.scopeName && onInspectSubagent,
+			);
 			const hasMeta = Boolean(
-				view.mode || view.role || view.op || view.scopeName ||
-				(view.action === "todo" && view.mode === "async" && view.scopeName && onInspectSubagent),
+				view.mode || view.role || view.op || view.scopeName || canInspectSubscope,
 			);
 			return (
 				<div>
@@ -244,10 +246,10 @@ function ToolBody({
 							{view.role && <span className="tool-chip uppercase">{view.role}</span>}
 							{view.op && <span className="tool-chip">{view.op}</span>}
 							{view.scopeName && <span className="tool-chip" data-tone="accent">{view.scopeName}</span>}
-							{view.action === "todo" && view.mode === "async" && view.scopeName && onInspectSubagent && (
+							{canInspectSubscope && (
 								<button
 									type="button"
-									onClick={() => onInspectSubagent(view.scopeName!)}
+									onClick={() => onInspectSubagent?.(view.scopeName!)}
 									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 								>
 									<GitForkIcon className="size-3" /> 查看子会话轨迹

@@ -1,51 +1,12 @@
 // Pure synchronous state machine for the outer Steward's logical phase and park/wake lock.
 //
-// Sync scopes (investigate / develop / verify) live purely as logical phases in the
-// same main session. Only an idle outer Steward with running async work may park,
-// and only the first ready arrival claims the single wake right.
-
-import { PHASE_TO_ROLE, ROLE_SPECS } from "./roles.mjs";
+// All dispatched scopes run asynchronously in independent sub-sessions.
+// Outer Steward is either actively dispatching (`"dispatch"`) or parked waiting
+// for running subscopes (`"parked"`), and only the first ready arrival claims
+// the single wake right.
 
 export function createFlightState() {
 	return Object.freeze({ phase: "dispatch", wakePending: false });
-}
-
-export function isSyncPhase(phase) {
-	return typeof phase === "string" && Object.hasOwn(PHASE_TO_ROLE, phase);
-}
-
-export function syncRoleForPhase(phase) {
-	return typeof phase === "string" && Object.hasOwn(PHASE_TO_ROLE, phase)
-		? PHASE_TO_ROLE[phase]
-		: null;
-}
-
-export function enterSyncScope(state, role) {
-	const current = state ?? createFlightState();
-	if (current.phase !== "dispatch") {
-		return { ok: false, state: current };
-	}
-	const nextPhase = typeof role === "string" && Object.hasOwn(ROLE_SPECS, role)
-		? ROLE_SPECS[role].syncPhase
-		: null;
-	if (!nextPhase) {
-		return { ok: false, state: current };
-	}
-	return {
-		ok: true,
-		state: Object.freeze({ phase: nextPhase, wakePending: false }),
-	};
-}
-
-export function exitSyncScope(state) {
-	const current = state ?? createFlightState();
-	if (!isSyncPhase(current.phase)) {
-		return { ok: false, state: current };
-	}
-	return {
-		ok: true,
-		state: Object.freeze({ phase: "dispatch", wakePending: false }),
-	};
 }
 
 export function claimWake(state, hasReady) {
@@ -59,11 +20,7 @@ export function claimWake(state, hasReady) {
 	};
 }
 
-export function resumeDispatch(state) {
-	const current = state ?? createFlightState();
-	if (isSyncPhase(current.phase)) {
-		return { ok: false, state: current };
-	}
+export function resumeDispatch() {
 	return {
 		ok: true,
 		state: Object.freeze({ phase: "dispatch", wakePending: false }),
@@ -85,9 +42,6 @@ export function decideStop(
 	} = {},
 ) {
 	const current = state ?? createFlightState();
-	if (isSyncPhase(current.phase)) {
-		return { action: "nudge", reason: "Use break to exit this scope.", state: current };
-	}
 	if (readyCount > 0) {
 		return { action: "drain", state: current };
 	}
@@ -107,7 +61,7 @@ export function decideStop(
 	if (goalActive === true) {
 		return {
 			action: "nudge",
-			reason: "No async job can wake you. Keep working or complete the Goal.",
+			reason: "No subscope can wake you. Keep working or complete the Goal.",
 			state: current,
 		};
 	}

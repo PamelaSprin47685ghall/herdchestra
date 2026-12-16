@@ -1,4 +1,4 @@
-// WorkerStation: rich synchronous aggregate root for one asynchronous QA sub-session.
+// WorkerStation: rich synchronous aggregate root for one asynchronous subscope.
 //
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
@@ -13,18 +13,9 @@ import {
 	createProjectionState,
 	projectCapabilities,
 	renderConsoleReceipt,
-	resetModeGuide,
-	settleModeGuide,
-	shouldEmitModeGuide,
 } from "../domain/capabilities.mjs";
-import {
-	stewardCompactGuide,
-	stewardReceiptGuide,
-} from "../domain/guidance.mjs";
-import { normalizeRole, roleSpec } from "../domain/roles.mjs";
-import {
-	composeChildContextMessages,
-} from "../domain/prefix-pointer.mjs";
+import { stewardReceiptGuide } from "../domain/guidance.mjs";
+import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import {
 	applyRelax,
 	formatRelaxSummary,
@@ -32,7 +23,12 @@ import {
 	planRelax,
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
+import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
+import {
+	applyLazyTransplants,
+	buildWorkerTransplantMessages,
+} from "../domain/transplant.mjs";
 import {
 	extractAssistantProse,
 	extractWorkerProseList,
@@ -85,6 +81,7 @@ export class WorkerStation {
 		this.returnNudges = 0;
 		this.delivered = false;
 		this._deliveredReport = null;
+		this._breakCallId = null;
 		this._ownAssistantRecords = [];
 		this.aborted = false;
 	}
@@ -117,6 +114,10 @@ export class WorkerStation {
 
 	deliveredReport() {
 		return this._deliveredReport;
+	}
+
+	breakCallId() {
+		return this._breakCallId;
 	}
 
 	isAborted() {
@@ -223,7 +224,7 @@ export class WorkerStation {
 			kind: "error",
 			result: errorResult(
 				"DISPATCH_OUTSIDE_ONLY",
-				`Only the outer Steward may dispatch. ${this.roleLabel()} workers cannot delegate; use break to return your report.`,
+				`Only the outer Steward may dispatch. ${this.roleLabel()} workers cannot delegate; use break to exit this subscope.`,
 			),
 		};
 	}
@@ -239,14 +240,23 @@ export class WorkerStation {
 		if (this.delivered) {
 			return {
 				ok: false,
-				result: errorResult("ALREADY_DELIVERED", `This ${label} scope already delivered its report.`),
+				result: errorResult("ALREADY_DELIVERED", `This ${label} scope already exited.`),
 			};
 		}
 
-		const excludeIds = new Set();
-		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
+		const excludeIds = new Set(this.prefixPointer?.excludeToolCallIds ?? []);
+		if (typeof callId === "string" && callId !== "") {
+			excludeIds.add(callId);
+			const hashIdx = callId.indexOf("#");
+			if (hashIdx > 0) excludeIds.add(callId.slice(0, hashIdx));
+		}
+
+		// Align against the full context visible to the worker (inherited parent
+		// prefix + worker's own turns) so common-prefix rules and subscope-own
+		// rules align identically to what the model saw.
+		const visibleMessages = this.composeContext(this.resolveSessionMessages(ctx));
 		const plan = planRelax(args?.relax, {
-			messages: this.resolveSessionMessages(ctx),
+			messages: visibleMessages,
 			existingRules: this.relaxRules,
 			excludeCallIds: excludeIds,
 		});
@@ -257,13 +267,14 @@ export class WorkerStation {
 		const outcome = relaxOutcomeDetails(plan);
 
 		this.relaxRules = plan.relaxRules;
+		this._breakCallId = typeof callId === "string" && callId !== "" ? callId : null;
 		this.delivered = true;
 		this._deliveredReport = "";
 		this.terminatedTurn = true;
 		return {
 			ok: true,
 			result: textResult(
-				`${label} report delivered for ${this._scopeId}.\n${summary}`,
+				`${label} subscope exited: ${this._scopeId}.\n${summary}`,
 				{
 					stopLoop: true,
 					result: {
@@ -278,7 +289,7 @@ export class WorkerStation {
 	}
 
 	checkGoalToolCall() {
-		return { allowed: false, reason: `Goal belongs to Steward; ${this.roleLabel()} must report with break.` };
+		return { allowed: false, reason: `Goal belongs to Steward; ${this.roleLabel()} must exit with break.` };
 	}
 
 	consumeReturnNudge() {
@@ -310,9 +321,7 @@ export class WorkerStation {
 			removedKeys,
 			chinese: this.chinese,
 		});
-		const guide = shouldEmitModeGuide(this.projectionState, projection.mode)
-			? stewardReceiptGuide(projection.mode, { async: true })
-			: stewardCompactGuide(projection.mode, { async: true });
+		const guide = stewardReceiptGuide(projection.mode);
 		return {
 			role: "user",
 			content: [{ type: "text", text: guide ? `${baseText}\n${guide}` : baseText }],
@@ -333,6 +342,7 @@ export class WorkerStation {
 	}
 
 	materializeParentPrefix(materializePrefixFn = null) {
+		if (this.prefixRetired) return [];
 		const resolver =
 			typeof materializePrefixFn === "function"
 				? materializePrefixFn
@@ -341,8 +351,9 @@ export class WorkerStation {
 					: this.host?.prefix?.materialize;
 		if (!this.prefixPointer || typeof resolver !== "function") return [];
 		const raw = resolver(this.prefixPointer);
-		const cleaned = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
-		return applyRelax(cleaned, this.relaxRules);
+		const withoutGoal = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
+		const withTransplants = applyLazyTransplants(withoutGoal, this.prefixPointer?.transplants ?? []);
+		return applyRelax(withTransplants, this.relaxRules);
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
@@ -367,7 +378,6 @@ export class WorkerStation {
 		this.prefixRetired = true;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState);
 		return undefined;
 	}
 
@@ -375,7 +385,6 @@ export class WorkerStation {
 		this.prefixRetired = true;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
-		resetModeGuide(this.projectionState);
 		return undefined;
 	}
 
@@ -422,8 +431,23 @@ export class WorkerStation {
 		return Object.freeze(this._ownAssistantRecords.map((record) => record.prose));
 	}
 
+	collectTransplantMessages(sessionMessages = null, materializePrefixFn = null) {
+		const rawMessages = Array.isArray(sessionMessages) && sessionMessages.length > 0
+			? sessionMessages
+			: this._ownAssistantRecords.map((record) => record.message);
+		if (rawMessages.length === 0) return Object.freeze([]);
+		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
+		return buildWorkerTransplantMessages(rawMessages, {
+			parentPrefix,
+			birthReceipt: this.birthReceipt,
+			scopeId: this._scopeId,
+			role: this._workerRole,
+			relaxRules: this.relaxRules,
+			breakCallId: this._breakCallId,
+		});
+	}
+
 	onAssistantMessage(message) {
-		settleModeGuide(this.projectionState, message);
 		this.recordOwnAssistantMessage(message);
 		return undefined;
 	}

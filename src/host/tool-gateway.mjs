@@ -5,7 +5,6 @@
 // `api.<name>()` call inside `js` shares the exact same admission policy,
 // Goal wrapping, write serialization, and outer-Steward read warning.
 
-import { isSyncPhase } from "../core/domain/flight.mjs";
 import { stewardToolPolicy, withStewardWarning } from "../core/domain/tool-policy.mjs";
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
@@ -192,19 +191,12 @@ function wrapDirectTool(tool, getEngine) {
 			);
 		}
 
-		// Control tools (`todo`, `break`) run through admission; `todo` is blocked
-		// inside a sync scope, while `break` is always allowed (it exits the scope
-		// when one is open and applies the required relaxation in every context).
+		// Control tools (`todo`, `break`) route directly to their station commands
+		// (workers refuse `todo` with DISPATCH_OUTSIDE_ONLY; `break` exits subscopes
+		// or applies context relaxation outside a scope).
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			if (name === "todo" && isSyncPhase(phase)) {
-				return errorToolResult(
-					"TOOL_UNAVAILABLE",
-					"A synchronous scope is already open. Use break first; todo is available outside a scope.",
-					{ tool: name, mode: projection?.mode ?? null },
-				);
-			}
 			return await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
 		}
 
