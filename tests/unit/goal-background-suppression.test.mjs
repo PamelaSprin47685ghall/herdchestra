@@ -47,6 +47,17 @@ async function flushMicrotasks(turns = 8) {
 	}
 }
 
+function pushWorkerProse(subSessionObj, text) {
+	const state = subSessionObj?.agent?.state;
+	if (!state) return;
+	if (!Array.isArray(state.messages)) state.messages = [];
+	state.messages.push({
+		role: "assistant",
+		content: [{ type: "text", text: String(text) }],
+		stopReason: "stop",
+	});
+}
+
 async function waitUntil(predicate, timeoutMs = 400) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
@@ -643,7 +654,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		// Sync scope with zero background work -> MUST NOT suppress.
 		station.beginTodo({ mode: "sync", role: "devops", task: "solo edit" }, {});
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
-		station.commitBreak({ report: "done" });
+		station.commitBreak({ relax: "1. read, FULL" });
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Underflow guard: extra endWakeDelivery() calls must clamp at 0 so the next beginWakeDelivery() yields > 0.
@@ -706,7 +717,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 	test("onSessionStop returns undefined and preserves optedIn on hostAwaitingAsyncWork, while still nudging when host is idle", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
 		station.beginTodo({ mode: "sync", role: "steward", task: "recon" }, {});
-		station.commitBreak({ report: "ready" });
+		station.commitBreak({ relax: "1. read, FULL" });
 		expect(station.stewardEngaged()).toBe(true);
 
 		// Host has native background job (e.g. bash &) + active Goal -> no nudge AND stays engaged!
@@ -1283,10 +1294,11 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			},
 			onWorkerPrompt: async (subSessionObj) => {
 				await workerFinishGate.promise;
+				pushWorkerProse(subSessionObj, "QA_ADVERSARIAL_REPORT");
 				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools
 					.get("break")
-					.execute("qa-brk-1", { report: "QA_ADVERSARIAL_REPORT" }, undefined, undefined, subCtx);
+					.execute("qa-brk-1", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1367,8 +1379,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const gate = createDeferred();
 				gates.set(id, gate);
 				const report = await gate.promise;
+				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute(`brk-${id}`, { report }, undefined, undefined, subCtx);
+				await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1390,7 +1403,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		await todoTool.execute("t3", { mode: "sync", role: "devops", task: "implement" }, undefined, undefined, harness.rootCtx);
 
 		// Post-sync-break while both async workers still run -> Goal continuation stays suppressed.
-		await breakTool.execute("b-dev", { report: "impl done" }, undefined, undefined, harness.rootCtx);
+		await breakTool.execute("b-dev", { relax: "1. read, FULL" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Calling goal(complete) parks Steward -> captures prefixes -> still suppressed.
@@ -1443,8 +1456,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				};
 				const res = await gate.promise;
 				if (res !== "ABORTED") {
+					pushWorkerProse(subSessionObj, res);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("break").execute(`brk-${id}`, { report: res }, undefined, undefined, subCtx);
+					await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 				}
 			},
 		});
@@ -1505,8 +1519,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const gate = createDeferred();
 				gatesA.set(id, gate);
 				const report = await gate.promise;
+				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessA.tools.get("break").execute(`brk-${id}`, { report }, undefined, undefined, subCtx);
+				await harnessA.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 		await harnessA.fire("session_start", {}, harnessA.rootCtx);
@@ -1546,8 +1561,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			cwd: dirB,
 			onWorkerPrompt: async (subSessionObj) => {
 				await workerGate.promise;
+				pushWorkerProse(subSessionObj, "REAL_SUCCESS_REPORT");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessB.tools.get("break").execute("brk-ok", { report: "REAL_SUCCESS_REPORT" }, undefined, undefined, subCtx);
+				await harnessB.tools.get("break").execute("brk-ok", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1633,8 +1649,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			cwd: dir,
 			onWorkerPrompt: async (subSessionObj) => {
 				await workerGate.promise;
+				pushWorkerProse(subSessionObj, "late");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute("brk-late", { report: "late" }, undefined, undefined, subCtx);
+				await harness.tools.get("break").execute("brk-late", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1687,8 +1704,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				asyncJobManager: mgr,
 				onWorkerPrompt: async (subSessionObj) => {
 					await finishGate.promise;
+					pushWorkerProse(subSessionObj, `OK_${label}`);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("break").execute("brk-deg", { report: `OK_${label}` }, undefined, undefined, subCtx);
+					await harness.tools.get("break").execute("brk-deg", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 				},
 			});
 
@@ -1769,18 +1787,21 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 						if (mode === "createSubSession-fail") {
 							return { ok: false, reason: "boom creating sub-session" };
 						}
-						return {
-							ok: true,
-							session: {
-								agent: { state: { stopReason: "stop" } },
-								prompt: async () => {
-									const brk = engine.tools.find((t) => t.name === "break");
-									await brk.execute("call-brk", { report: `report-${mode}` }, undefined, undefined, {
-										agent: { id: scopeId },
-									});
-								},
+						const session = {
+							agent: { state: { stopReason: "stop", messages: [] } },
+							prompt: async () => {
+								session.agent.state.messages.push({
+									role: "assistant",
+									content: [{ type: "text", text: `report-${mode}` }],
+									stopReason: "stop",
+								});
+								const brk = engine.tools.find((t) => t.name === "break");
+								await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
+									agent: { id: scopeId },
+								});
 							},
 						};
+						return { ok: true, session };
 					},
 					disposeSubSession: async () => {},
 				},
@@ -1956,8 +1977,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const gate = createDeferred();
 				workerGates.set(id, gate);
 				const report = await gate.promise;
+				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute(`brk-${id}`, { report }, undefined, undefined, subCtx);
+				await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => {
 				const g = createDeferred();

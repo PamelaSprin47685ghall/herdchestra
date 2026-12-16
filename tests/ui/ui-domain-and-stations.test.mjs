@@ -90,29 +90,32 @@ describe("shared/tool-view isomorphic primitives", () => {
 		).toBeNull();
 		expect(describeWorkflowCall("todo", {}, "empty")).toBeNull();
 
-		expect(describeWorkflowCall("break", { report: "全部测试绿色通过" }, "Scope exited")).toMatchObject({
-			kind: "workflow",
-			action: "break",
-			report: "全部测试绿色通过",
-			title: "break",
-			summary: "全部测试绿色通过",
-		});
-
 		expect(
 			describeWorkflowCall(
 				"break",
-				{ report: "侦察完毕", next: { role: "devops", task: "实现核心逻辑" } },
-				"Switched directly",
+				{ relax: "1. read, NONE\n2. edit, FULL" },
+				"Scope exited",
 			),
 		).toMatchObject({
 			kind: "workflow",
 			action: "break",
-			report: "侦察完毕",
-			role: "devops",
-			task: "实现核心逻辑",
-			title: "break → DEVOPS",
-			summary: "侦察完毕",
+			relax: "1. read, NONE\n2. edit, FULL",
+			title: "break · 2 项",
+			summary: "Scope exited",
 		});
+
+		expect(
+			describeWorkflowCall("break", { relax: "1. read, NONE" }, ""),
+		).toMatchObject({
+			kind: "workflow",
+			action: "break",
+			relax: "1. read, NONE",
+			title: "break · 1 项",
+			summary: "1. read, NONE",
+		});
+
+		// The standalone relax tool was merged into break.
+		expect(describeWorkflowCall("relax", { ol: "1. read, NONE" }, "ok")).toBeNull();
 
 		expect(
 			describeWorkflowCall("goal", { op: "create", objective: "重构 Web UI" }, "ok"),

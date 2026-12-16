@@ -25,7 +25,13 @@ import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import {
 	composeChildContextMessages,
 } from "../domain/prefix-pointer.mjs";
-import { applyRelax } from "../domain/relax.mjs";
+import {
+	applyRelax,
+	formatRelaxSummary,
+	normalizeRelaxRules,
+	planRelax,
+	relaxOutcomeDetails,
+} from "../domain/relax.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 import {
 	extractAssistantProse,
@@ -67,6 +73,7 @@ export class WorkerStation {
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
 		this.prefixRetired = false;
+		this.relaxRules = normalizeRelaxRules(prefixPointer?.relaxRules);
 		this.birthReceipt = typeof birthReceipt === "string" ? birthReceipt : "";
 		this.host = host;
 		this.chinese = chinese === "off" ? "off" : "on";
@@ -118,6 +125,21 @@ export class WorkerStation {
 
 	isPrefixRetired() {
 		return this.prefixRetired === true;
+	}
+
+	relaxRulesSnapshot() {
+		return Object.freeze({ ...this.relaxRules });
+	}
+
+	resolveSessionMessages(ctx) {
+		try {
+			const fromHost = this.host?.session?.messagesOf?.(ctx);
+			if (Array.isArray(fromHost)) return fromHost;
+		} catch {
+			// Fall through to direct ctx inspection.
+		}
+		if (Array.isArray(ctx?.messages)) return ctx.messages;
+		return [];
 	}
 
 	// -- Capability projection ----------------------------------------------
@@ -206,7 +228,7 @@ export class WorkerStation {
 		};
 	}
 
-	commitBreak(args) {
+	commitBreak(args, ctx = null, { callId = null } = {}) {
 		const label = this.roleLabel();
 		if (this.aborted) {
 			return {
@@ -220,42 +242,37 @@ export class WorkerStation {
 				result: errorResult("ALREADY_DELIVERED", `This ${label} scope already delivered its report.`),
 			};
 		}
-		const rawReport = typeof args === "string" ? args : args?.report;
-		const report = typeof rawReport === "string" && rawReport.trim() !== ""
-			? rawReport.trim()
-			: "Work completed without a separate report.";
-		const nextIgnored = typeof args === "object" && args !== null && args.next !== undefined && args.next !== null;
+
+		const excludeIds = new Set();
+		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
+		const plan = planRelax(args?.relax, {
+			messages: this.resolveSessionMessages(ctx),
+			existingRules: this.relaxRules,
+			excludeCallIds: excludeIds,
+		});
+		if (!plan.ok) {
+			return { ok: false, result: errorResult(plan.code, plan.message) };
+		}
+		const summary = formatRelaxSummary(plan);
+		const outcome = relaxOutcomeDetails(plan);
+
+		this.relaxRules = plan.relaxRules;
 		this.delivered = true;
-		this._deliveredReport = report;
+		this._deliveredReport = "";
 		this.terminatedTurn = true;
 		return {
 			ok: true,
-			report,
-			...(nextIgnored ? { nextIgnored: true } : {}),
 			result: textResult(
-				nextIgnored
-					? `${label} report delivered for ${this._scopeId} (ignored next: async workers cannot switch scopes).`
-					: `${label} report delivered for ${this._scopeId}.`,
+				`${label} report delivered for ${this._scopeId}.\n${summary}`,
 				{
 					stopLoop: true,
 					result: {
 						delivered: true,
 						scope: this._scopeId,
 						role: this._workerRole,
-						report,
-						...(nextIgnored ? { nextIgnored: true } : {}),
+						...outcome,
 					},
 				},
-			),
-		};
-	}
-
-	commitRelax() {
-		return {
-			ok: false,
-			result: errorResult(
-				"DISPATCH_OUTSIDE_ONLY",
-				`Only the outer Steward may call relax. ${this.roleLabel()} workers must finish and return via break.`,
 			),
 		};
 	}
@@ -325,15 +342,21 @@ export class WorkerStation {
 		if (!this.prefixPointer || typeof resolver !== "function") return [];
 		const raw = resolver(this.prefixPointer);
 		const cleaned = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
-		return applyRelax(cleaned, this.prefixPointer?.relaxRules);
+		return applyRelax(cleaned, this.relaxRules);
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
 		const ownMessages = Array.isArray(messages) ? messages : [];
-		if (this.prefixRetired) return ownMessages;
+		if (this.prefixRetired) return applyRelax(ownMessages, this.relaxRules);
 		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
-		if (parentPrefix.length === 0) return ownMessages;
-		return composeChildContextMessages(parentPrefix, ownMessages);
+		if (parentPrefix.length === 0) return applyRelax(ownMessages, this.relaxRules);
+		const composed = composeChildContextMessages(
+			parentPrefix,
+			ownMessages,
+			this.prefixPointer?.excludeToolCallIds ?? [],
+			this.relaxRules,
+		);
+		return applyRelax(composed, this.relaxRules);
 	}
 
 	onContext(messages, _ctx, materializePrefixFn = null) {

@@ -356,6 +356,63 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 	};
 }
 
+/**
+ * Plan one relaxation update without mutating state:
+ * parse the numbered list, align entries against currently visible tool calls,
+ * and merge the resulting rules monotonically into `existingRules`.
+ */
+export function planRelax(
+	rawList,
+	{ messages = [], existingRules = {}, excludeCallIds = [] } = {},
+) {
+	const parsed = parseRelaxList(rawList);
+	if (!parsed.ok) {
+		return { ok: false, code: parsed.code, message: parsed.message };
+	}
+	const existing = normalizeRelaxRules(existingRules);
+	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds);
+	const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
+	const relaxRules = mergeRelaxRules(existing, aligned.incomingRules);
+	let activeNone = 0;
+	let activeReplace = 0;
+	for (const rule of Object.values(relaxRules)) {
+		if (rule === RELAX_NONE) activeNone += 1;
+		else activeReplace += 1;
+	}
+	return {
+		ok: true,
+		parsed,
+		visibleCalls,
+		aligned,
+		relaxRules,
+		active: Object.freeze({ none: activeNone, replace: activeReplace }),
+	};
+}
+
+export function formatRelaxSummary(plan) {
+	const { aligned, parsed, visibleCalls, active } = plan;
+	return [
+		`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} visible tool calls (edit distance ${aligned.editDistance}).`,
+		`Applied from this call: NONE=${aligned.counts.none}, replace=${aligned.counts.replace}, FULL=${aligned.counts.full}` +
+			(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
+			(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +
+			".",
+		`Active restrictions across future context & async sub-sessions: NONE=${active.none}, replace=${active.replace}.`,
+	].join("\n");
+}
+
+export function relaxOutcomeDetails(plan) {
+	const { aligned, visibleCalls, active } = plan;
+	return {
+		matched: aligned.matched,
+		visibleCalls: visibleCalls.length,
+		editDistance: aligned.editDistance,
+		droppedEntries: aligned.droppedEntries,
+		counts: aligned.counts,
+		active,
+	};
+}
+
 function hasVisibleAssistantContent(blocks) {
 	for (const part of blocks) {
 		if (part?.type === "toolCall") return true;

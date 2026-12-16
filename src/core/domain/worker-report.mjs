@@ -3,8 +3,8 @@
 //
 // Extracts only prose (`type: "text"` / string content) authored by an async
 // worker's own assistant turns—strictly excluding any conversation messages
-// inherited from the parent session—and composes them with the worker's
-// `break({ report })` payload for delivery to the main conversation.
+// inherited from the parent session—and composes the report delivered to the
+// main conversation when the worker calls `break({ relax })`.
 
 function samePrefixMessage(left, right) {
 	if (left === right) return true;
@@ -134,11 +134,11 @@ export function extractWorkerProseList(messages, options = {}) {
 }
 
 /**
- * Compose the main-conversation report payload from the worker's `break` report
- * and all of its own prose outputs.
+ * Compose the main-conversation report payload from optional explicit report
+ * text (legacy callers) and all of the worker's own prose outputs.
  *
  * - No prose: returns `report` verbatim.
- * - Prose only (e.g. worker stopped without calling `break`): returns `Prose:\n...`.
+ * - Prose only: returns `Prose:\n...`.
  * - Single prose segment identical to `report`: returns `report` without duplication.
  * - Both present: returns clearly separated `Report:` and `Prose:` sections.
  */

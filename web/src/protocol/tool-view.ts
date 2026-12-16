@@ -381,7 +381,7 @@ export type WorkflowView = ToolViewBase & {
 	role?: "steward" | "qa" | "devops";
 	scopeName?: string;
 	task?: string;
-	report?: string;
+	relax?: string;
 	op?: string;
 	objective?: string;
 	summary: string;

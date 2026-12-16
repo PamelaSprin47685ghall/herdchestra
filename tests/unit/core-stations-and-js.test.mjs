@@ -104,15 +104,15 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(settled.woke).toBe(false);
 		expect(station.drainReadyReports()).toBe("");
 
-		// Break exits DevOps and immediately delivers the waiting QA report.
-		const brk = station.commitBreak({ report: "DevOps done" });
+		// Break exits DevOps, applies the required relax list, and immediately delivers the waiting QA report.
+		const brk = station.commitBreak({ relax: "1. read, FULL" });
 		expect(brk.ok).toBe(true);
-		expect(brk.transitioned).toBe(false);
+		expect(brk.exitedScope).toBe(true);
 		expect(brk.result.content.some((b) => b.text.includes("All assertions green"))).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
 	});
 
-	test("break({ report, next }) switches sync scopes atomically when readyQueue is empty, ignores next without error when async reports are ready, and validates malformed next atomically", () => {
+	test("break requires a valid relax list, fails atomically without exiting an active sync scope, and drains ready reports on exit", () => {
 		const station = new StewardStation({
 			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
 		});
@@ -123,77 +123,38 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(station.beginTodo({ mode: "sync", role: "steward", task: "Recon" }, {}).kind).toBe("sync");
 		expect(station.stewardMode()).toBe("investigate");
 
-		// Malformed `next` fails cleanly WITHOUT exiting the active sync scope.
-		for (const badNext of [
-			"devops",
-			[],
-			{ role: "bogus", task: "x" },
-			{ role: "devops", task: "   " },
-			{ role: "devops" },
+		// Missing or malformed `relax` fails cleanly WITHOUT exiting the active sync scope.
+		for (const badArgs of [
+			{},
+			{ relax: "" },
+			{ relax: "not a numbered list with no delimiter" },
+			{ relax: "1. \n2. " },
 		]) {
-			const bad = station.commitBreak({ report: "half", next: badNext });
+			const bad = station.commitBreak(badArgs);
 			expect(bad.ok).toBe(false);
 			expect(bad.result.isError).toBe(true);
-			expect(bad.result.details.code).toBe("INVALID_NEXT");
+			expect(bad.result.details.code).toBe("INVALID_RELAX_LIST");
 			expect(station.stewardMode()).toBe("investigate");
 		}
 
-		// Atomic switch: sync steward -> sync devops (async QA still running, readyQueue empty).
-		const toDev = station.commitBreak({
-			report: "Anchors locked",
-			next: { role: "devops", task: "Implement slice 1" },
-		});
-		expect(toDev.ok).toBe(true);
-		expect(toDev.result.isError).toBeUndefined();
-		expect(toDev.transitioned).toBe(true);
-		expect(toDev.previousRole).toBe("steward");
-		expect(toDev.role).toBe("devops");
-		expect(toDev.result.details.result).toMatchObject({
-			mode: "sync",
-			role: "devops",
-			previousRole: "steward",
-			transitioned: true,
-			sameSession: true,
-			task: "Implement slice 1",
-			report: "Anchors locked",
-		});
-		expect(station.stewardMode()).toBe("develop");
-
-		// Same-role atomic switch: sync devops slice 1 -> sync devops slice 2.
-		const toDev2 = station.commitBreak({
-			report: "Slice 1 done",
-			next: { role: "devops", task: "Implement slice 2" },
-		});
-		expect(toDev2.ok).toBe(true);
-		expect(toDev2.transitioned).toBe(true);
-		expect(toDev2.role).toBe("devops");
-		expect(station.stewardMode()).toBe("develop");
-
-		// Now async QA finishes while sync devops is active -> enters readyQueue.
+		// Async QA finishes while sync steward is active -> enters readyQueue.
 		expect(station.settleQaResult(qa.scopeId, { report: "Found edge bug in parser", failed: false }).ok).toBe(true);
 
-		// Calling break({ report, next }) while readyQueue is non-empty MUST NOT error:
-		// ignores `next`, exits to outer Steward (`dispatch`), and injects ready reports!
-		const fallback = station.commitBreak({
-			report: "Slice 2 done",
-			next: { role: "qa", task: "Run verification" },
-		});
-		expect(fallback.ok).toBe(true);
-		expect(fallback.result.isError).toBeUndefined();
-		expect(fallback.transitioned).toBe(false);
-		expect(fallback.nextSkipped).toBe(true);
+		// Valid break exits to outer Steward (`dispatch`), injects ready reports, and records relaxation metadata.
+		const exited = station.commitBreak({ relax: "1. read, NONE" });
+		expect(exited.ok).toBe(true);
+		expect(exited.exitedScope).toBe(true);
+		expect(exited.previousRole).toBe("steward");
 		expect(station.stewardMode()).toBe("dispatch");
-		expect(fallback.result.content.some((b) => b.text.includes("Found edge bug in parser"))).toBe(true);
-		expect(fallback.result.details.result).toMatchObject({
+		expect(exited.result.content.some((b) => b.text.includes("Found edge bug in parser"))).toBe(true);
+		expect(exited.result.details.result).toMatchObject({
 			mode: "dispatch",
-			nextSkipped: true,
-			nextSkippedReason: "READY_REPORTS_PENDING",
-			requestedNext: { role: "qa", task: "Run verification" },
-			report: "Slice 2 done",
+			visibleCalls: 0,
+			droppedEntries: 1,
 		});
-		expect(fallback.result.details.result.reports).toContain("Found edge bug in parser");
+		expect(exited.result.details.result.reports).toContain("Found edge bug in parser");
 
-		// LLM can immediately open the next scope right afterward if it chooses to!
+		// LLM can immediately open the next scope right afterward if it chooses to.
 		const reopened = station.beginTodo({ mode: "sync", role: "qa", task: "Run verification" }, {});
 		expect(reopened.kind).toBe("sync");
 		expect(station.stewardMode()).toBe("verify");
@@ -229,7 +190,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		station.beginTodo({ mode: "sync", role: "steward", task: "Investigate" }, {});
 		expect(station.onSessionStop({}, { officialGoalActive: false })?.continue).toBe(true);
 
-		station.commitBreak({});
+		station.commitBreak({ relax: "1. read, FULL" });
 		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
 		expect(station.stewardMode()).toBe("native");
 	});
@@ -303,12 +264,11 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ report: "Tests authored", next: { role: "devops", task: "ignored" } });
+		const brk = worker.commitBreak({ relax: "1. read, FULL" });
 		expect(brk.ok).toBe(true);
-		expect(brk.nextIgnored).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
-		expect(brk.result.details.result.nextIgnored).toBe(true);
-		expect(worker.commitBreak({ report: "Again" }).ok).toBe(false);
+		expect(brk.result.details.result.delivered).toBe(true);
+		expect(worker.commitBreak({ relax: "1. read, FULL" }).ok).toBe(false);
 	});
 
 	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
@@ -552,7 +512,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		});
 		expect(ws.collectOwnProse()).toEqual(["Deduped turn 1", "Turn 2"]);
 
-		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + break({ report }).
+		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + break({ relax }).
 		const delivered = [];
 		const workerStation = new WorkerStation({
 			scopeId: "qa-prose",
@@ -594,13 +554,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 									role: "assistant",
 									content: [
 										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
-										{ type: "toolCall", id: "w2", name: "break", arguments: { report: "RED test in tests/parser.test.mjs" } },
+										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, FULL" } },
 									],
 									stopReason: "toolUse",
 									timestamp: 23,
 								},
 							);
-							workerStation.commitBreak({ report: "RED test in tests/parser.test.mjs" });
+							workerStation.commitBreak({ relax: "1. read, FULL" });
 						},
 					};
 					return { ok: true, workerStation, session };
@@ -618,7 +578,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(delivered).toHaveLength(1);
 		const parentReceived = delivered[0].res.report;
 		expect(parentReceived).toBe(
-			"Report:\nRED test in tests/parser.test.mjs\n\nProse:\nInspected src/parser.mjs: found EOF bug.\n\nWrote adversarial RED test reproducing EOF panic.",
+			"Prose:\nInspected src/parser.mjs: found EOF bug.\n\nWrote adversarial RED test reproducing EOF panic.",
 		);
 		expect(parentReceived).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
 		expect(parentReceived).not.toContain("worker internal reasoning");
@@ -707,7 +667,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		);
 		const mixed = await slowEngine.tools.find((t) => t.name === "js").execute(
 			"js-2",
-			{ code: "const p = api.read({ path: 'a.txt' }); await api.break({ report: 'mixed' }); await p;" },
+			{ code: "const p = api.read({ path: 'a.txt' }); await api.break({ relax: '1. read, FULL' }); await p;" },
 			undefined,
 			undefined,
 			slowCtx,
@@ -791,20 +751,23 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 				},
 				createQaSubSession: async ({ scopeId, workerStation }) => {
 					createdWorker = workerStation;
-					return {
-						ok: true,
-						session: {
-							agent: { state: { stopReason: "stop" } },
-							prompt: async (text) => {
-								subPrompts.push(text);
-								// Worker immediately calls break with a report.
-								const brk = engine.tools.find((t) => t.name === "break");
-								await brk.execute("call-brk", { report: `Done ${scopeId}` }, undefined, undefined, {
-									agent: { id: scopeId },
-								});
-							},
+					const session = {
+						agent: { state: { stopReason: "stop", messages: [] } },
+						prompt: async (text) => {
+							subPrompts.push(text);
+							// Worker states its report in prose and immediately calls break.
+							session.agent.state.messages.push({
+								role: "assistant",
+								content: [{ type: "text", text: `Done ${scopeId}` }],
+								stopReason: "stop",
+							});
+							const brk = engine.tools.find((t) => t.name === "break");
+							await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
+								agent: { id: scopeId },
+							});
 						},
 					};
+					return { ok: true, session };
 				},
 				disposeSubSession: async () => {},
 			},

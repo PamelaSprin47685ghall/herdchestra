@@ -24,7 +24,6 @@ import {
 	isSyncPhase,
 	resetFlight,
 	resumeDispatch,
-	transitionSyncScope,
 } from "../../src/core/domain/flight.mjs";
 import {
 	formatReports,
@@ -189,24 +188,11 @@ describe("flight state machine & stop decisions", () => {
 		expect(inv.state.phase).toBe("investigate");
 		expect(isSyncPhase(inv.state.phase)).toBe(true);
 
-		// Cannot nest sync scope via enterSyncScope, but can atomically transition via transitionSyncScope.
+		// Cannot nest a sync scope and cannot exit one when none is active.
 		expect(enterSyncScope(inv.state, "devops").ok).toBe(false);
-		expect(transitionSyncScope(initial, "devops").ok).toBe(false);
-		expect(transitionSyncScope(inv.state, "bogus").ok).toBe(false);
+		expect(exitSyncScope(initial).ok).toBe(false);
 
-		const dev = transitionSyncScope(inv.state, "devops");
-		expect(dev.ok).toBe(true);
-		expect(dev.state.phase).toBe("develop");
-
-		const devNext = transitionSyncScope(dev.state, "devops");
-		expect(devNext.ok).toBe(true);
-		expect(devNext.state.phase).toBe("develop");
-
-		const ver = transitionSyncScope(devNext.state, "qa");
-		expect(ver.ok).toBe(true);
-		expect(ver.state.phase).toBe("verify");
-
-		const back = exitSyncScope(ver.state);
+		const back = exitSyncScope(inv.state);
 		expect(back.ok).toBe(true);
 		expect(back.state.phase).toBe("dispatch");
 
@@ -405,14 +391,15 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		});
 		expect(disp.mode).toBe("STEWARD");
 		expect(disp.tools).toContain("todo");
+		expect(disp.tools).toContain("break");
 		expect(disp.tools).not.toContain("write");
-		expect(disp.tools).not.toContain("break");
+		expect(disp.tools).not.toContain("relax");
 		expect(disp.state.scopes_summary).toContain("8 of 10");
 
 		const removed = advanceCapKeys(state, disp.tools);
-		expect(removed).toEqual(["write", "break"]);
+		expect(removed).toEqual(["write"]);
 		const receipt = renderConsoleReceipt(disp, { removedKeys: removed, chinese: "on" });
-		expect(receipt).toContain("> delete api.break");
+		expect(receipt).not.toContain("> delete api.break");
 		expect(receipt).toContain("> delete api.write");
 		expect(receipt).toContain("强制以简体中文思考");
 

@@ -147,34 +147,14 @@ export function describeWorkflowCall(name, args, output) {
 	}
 
 	if (name === "break") {
-		const report = typeof spec.report === "string" ? spec.report.trim() : "";
-		const nextSpec = spec.next && typeof spec.next === "object" && !Array.isArray(spec.next) ? spec.next : null;
-		const nextRole =
-			nextSpec && (nextSpec.role === "steward" || nextSpec.role === "qa" || nextSpec.role === "devops")
-				? nextSpec.role
-				: "";
-		const nextTask = nextSpec ? cleanString(nextSpec.task) : "";
+		const relax = typeof spec.relax === "string" ? spec.relax.trim() : "";
+		const lineCount = relax ? relax.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
 		return {
 			kind: "workflow",
 			action: "break",
-			report,
-			...(nextRole ? { role: nextRole } : {}),
-			...(nextTask ? { task: nextTask } : {}),
-			title: nextRole ? `break → ${nextRole.toUpperCase()}` : "break",
-			summary: firstLine(report) || firstLine(nextTask) || firstLine(textOutput) || "退出当前作用域",
-			result: textOutput,
-		};
-	}
-
-	if (name === "relax") {
-		const ol = typeof spec.ol === "string" ? spec.ol.trim() : "";
-		const lineCount = ol ? ol.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
-		return {
-			kind: "workflow",
-			action: "relax",
-			ol,
-			title: lineCount > 0 ? `relax · ${lineCount} 项` : "relax",
-			summary: firstLine(textOutput) || firstLine(ol) || "非破坏性压缩上下文视图",
+			relax,
+			title: lineCount > 0 ? `break · ${lineCount} 项` : "break",
+			summary: firstLine(textOutput) || firstLine(relax) || "退出当前作用域并压缩上下文视图",
 			result: textOutput,
 		};
 	}

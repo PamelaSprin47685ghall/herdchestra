@@ -175,7 +175,7 @@ describe("Slice 1 — js PTC clean-break contracts", () => {
 		const mixed = await jsTool.execute(
 			"js-mixed",
 			{
-				code: "const p = api.read({ path: 'a.ts' }); await api.break({ report: 'nope' }); await p;",
+				code: "const p = api.read({ path: 'a.ts' }); await api.break({ relax: '1. read, FULL' }); await p;",
 			},
 			undefined,
 			undefined,
@@ -203,7 +203,7 @@ describe("Slice 1 — js PTC clean-break contracts", () => {
 			"js-post-break",
 			{
 				code: `
-					await api.break({ report: 'done' });
+					await api.break({ relax: '1. read, FULL' });
 					try {
 						await api.read({ path: 'after.ts' });
 						return { threw: false };

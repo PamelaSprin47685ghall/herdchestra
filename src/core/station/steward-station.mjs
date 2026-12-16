@@ -35,7 +35,6 @@ import {
 	resetFlight,
 	resumeDispatch,
 	syncRoleForPhase,
-	transitionSyncScope,
 } from "../domain/flight.mjs";
 import {
 	DIRECT_PRODUCT_HINT,
@@ -45,13 +44,12 @@ import {
 	workerBirthReceipt,
 } from "../domain/guidance.mjs";
 import {
-	RELAX_NONE,
-	alignRelaxEntries,
 	applyRelax,
-	extractVisibleToolCalls,
+	formatRelaxSummary,
 	mergeRelaxRules,
 	normalizeRelaxRules,
-	parseRelaxList,
+	planRelax,
+	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
 import { isValidRole, roleSpec } from "../domain/roles.mjs";
 import {
@@ -480,219 +478,75 @@ export class StewardStation {
 		return { kind: "async", scopeId, role, launchSpec, ticket, result };
 	}
 
-	commitBreak(args) {
-		if (!this.stewardEngaged() || !isSyncPhase(this.flight.phase)) {
-			return {
-				ok: false,
-				result: errorResult(
-					"NO_SCOPE",
-					this.stewardEngaged()
-						? "Enter a scope with todo first."
-						: "No Herdchestra scope is active. Reply normally; only use todo if you need to opt in.",
-				),
-			};
+	commitBreak(args, ctx = null, { callId = null } = {}) {
+		const phase = this.stewardMode();
+		const inSyncScope = isSyncPhase(phase);
+
+		// Phase 1 (Compute): validate the required relax list before any state change.
+		const excludeIds = new Set(this.parkedGoalIds);
+		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
+		const plan = planRelax(args?.relax, {
+			messages: this.resolveSessionMessages(ctx),
+			existingRules: this.relaxRules,
+			excludeCallIds: excludeIds,
+		});
+		if (!plan.ok) {
+			return { ok: false, result: errorResult(plan.code, plan.message) };
 		}
+		const summary = formatRelaxSummary(plan);
+		const outcome = relaxOutcomeDetails(plan);
 
-		// Phase 1 (Compute): validate optional `next` before mutating station state.
-		const hasNext = args?.next !== undefined && args?.next !== null;
-		let nextRole = null;
-		let nextTask = "";
-		if (hasNext) {
-			if (typeof args.next !== "object" || Array.isArray(args.next)) {
-				return {
-					ok: false,
-					result: errorResult(
-						"INVALID_NEXT",
-						"break.next must be an object with role (steward, qa, or devops) and a non-empty task.",
-					),
-				};
-			}
-			nextRole = args.next.role;
-			nextTask = typeof args.next.task === "string" ? args.next.task.trim() : "";
-			if (!isValidRole(nextRole) || nextTask === "") {
-				return {
-					ok: false,
-					result: errorResult(
-						"INVALID_NEXT",
-						"break.next requires role steward, qa, or devops and a non-empty task.",
-					),
-				};
-			}
-		}
-
-		const previousRole = syncRoleForPhase(this.flight.phase);
-		const report = typeof args?.report === "string" ? args.report.trim() : "";
-		const { readyCount } = workCounts(this.ledger);
-
-		// Atomic sibling transition when `next` is supplied and no async reports wait.
-		if (hasNext && readyCount === 0) {
-			const transitioned = transitionSyncScope(this.flight, nextRole);
-			if (!transitioned.ok) {
-				return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
-			}
-			const rawModel = this.modelSpecForMode("sync");
-			const parsedModel = parseModelSpec(rawModel);
-			const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
-
-			// Phase 2 (Commit): switch phase atomically without leaving an outer gap.
-			this.flight = transitioned.state;
-			this.optedIn = true;
-			resetModeGuide(this.projectionState);
+		// Outside a scope (native mode or outer Steward dispatch): apply relaxation only.
+		if (!inSyncScope) {
+			this.relaxRules = plan.relaxRules;
 			this.persist();
-
 			return {
 				ok: true,
-				previousRole,
-				transitioned: true,
-				role: nextRole,
-				modelSpec: normalizedModel,
-				result: textResult(
-					`Switched directly from sync ${previousRole} to sync ${nextRole} in this same session.\n${SYNC_ENTER_TEXT[nextRole]}`,
-					{
-						result: {
-							mode: "sync",
-							role: nextRole,
-							previousRole,
-							transitioned: true,
-							sameSession: true,
-							model: normalizedModel,
-							task: nextTask,
-							...(report ? { report } : {}),
-						},
-					},
-				),
+				exitedScope: false,
+				aligned: plan.aligned,
+				relaxRules: this.relaxRules,
+				result: textResult(summary, { result: outcome }),
 			};
 		}
 
+		// Inside a sync scope: exit the scope and commit the relaxation atomically.
 		const exited = exitSyncScope(this.flight);
 		if (!exited.ok) {
 			return { ok: false, result: errorResult("NO_SCOPE", "Enter a scope with todo first.") };
 		}
+		const previousRole = syncRoleForPhase(this.flight.phase);
 		this.flight = exited.state;
+		this.relaxRules = plan.relaxRules;
 		resetModeGuide(this.projectionState);
 
 		const drained = this.drainReadyReports();
 		this.persist();
-
-		// When `next` was requested while ready async reports waited in `readyQueue`,
-		// refuse the direct jump WITHOUT error: ignore `next`, exit to outer Steward,
-		// and inject the settled reports so the LLM can either reopen immediately or adapt.
-		if (hasNext) {
-			const content = [
-				{
-					type: "text",
-					text: `Scope exited in this same session. Skipped next (${nextRole}) because ready async reports arrived—you are now in outer Steward. Review the reports below, then open the next todo immediately or adapt.`,
-				},
-			];
-			if (drained) content.push({ type: "text", text: drained });
-
-			return {
-				ok: true,
-				previousRole,
-				transitioned: false,
-				nextSkipped: true,
-				result: {
-					content,
-					details: {
-						result: {
-							mode: "dispatch",
-							nextSkipped: true,
-							nextSkippedReason: "READY_REPORTS_PENDING",
-							requestedNext: { role: nextRole, task: nextTask },
-							next: "Review ready reports, then open the next todo or adapt.",
-							...(report ? { report } : {}),
-							...(drained ? { reports: drained } : {}),
-						},
-					},
-				},
-			};
-		}
 
 		const content = [
 			{
 				type: "text",
 				text: "Scope exited in this same session (all prior read/grep results remain in context). Open the next todo now.",
 			},
+			{ type: "text", text: summary },
 		];
 		if (drained) content.push({ type: "text", text: drained });
 
 		return {
 			ok: true,
+			exitedScope: true,
 			previousRole,
-			transitioned: false,
+			aligned: plan.aligned,
+			relaxRules: this.relaxRules,
 			result: {
 				content,
 				details: {
 					result: {
 						mode: "dispatch",
-						next: "Use todo for the next scope.",
-						...(report ? { report } : {}),
+						...outcome,
 						...(drained ? { reports: drained } : {}),
 					},
 				},
 			},
-		};
-	}
-
-	commitRelax(args, ctx, { callId = null } = {}) {
-		const phase = this.stewardMode();
-		if (isSyncPhase(phase)) {
-			return {
-				ok: false,
-				result: errorResult(
-					"DISPATCH_OUTSIDE_ONLY",
-					"relax is available outside a scope (after break and before todo). Break out of this scope first.",
-				),
-			};
-		}
-
-		const parsed = parseRelaxList(args?.ol);
-		if (!parsed.ok) {
-			return {
-				ok: false,
-				result: errorResult(parsed.code, parsed.message),
-			};
-		}
-
-		const excludeIds = new Set(this.parkedGoalIds);
-		if (typeof callId === "string" && callId !== "") excludeIds.add(callId);
-		const rawMessages = this.resolveSessionMessages(ctx);
-		const visibleCalls = extractVisibleToolCalls(rawMessages, this.relaxRules, excludeIds);
-		const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
-
-		this.relaxRules = mergeRelaxRules(this.relaxRules, aligned.incomingRules);
-		this.persist();
-
-		let activeNone = 0;
-		let activeReplace = 0;
-		for (const rule of Object.values(this.relaxRules)) {
-			if (rule === RELAX_NONE) activeNone += 1;
-			else activeReplace += 1;
-		}
-
-		const summary = [
-			`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} visible tool calls (edit distance ${aligned.editDistance}).`,
-			`Applied from this call: NONE=${aligned.counts.none}, replace=${aligned.counts.replace}, FULL=${aligned.counts.full}` +
-				(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
-				(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +
-				".",
-			`Active restrictions across future context & async sub-sessions: NONE=${activeNone}, replace=${activeReplace}.`,
-		].join("\n");
-
-		return {
-			ok: true,
-			aligned,
-			relaxRules: this.relaxRules,
-			result: textResult(summary, {
-				result: {
-					matched: aligned.matched,
-					visibleCalls: visibleCalls.length,
-					editDistance: aligned.editDistance,
-					droppedEntries: aligned.droppedEntries,
-					counts: aligned.counts,
-					active: { none: activeNone, replace: activeReplace },
-				},
-			}),
 		};
 	}
 

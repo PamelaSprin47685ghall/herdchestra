@@ -143,9 +143,9 @@ describe("User-only /herd model sync|async routing & LLM poka-yoke", () => {
 
 		const breakProps = stewardControlSpecs.break.parameters.properties;
 		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
-		expect(Object.keys(breakProps).sort()).toEqual(["next", "report"]);
-		expect(breakProps.next.additionalProperties).toBe(false);
-		expect(Object.keys(breakProps.next.properties).sort()).toEqual(["role", "task"]);
+		expect(stewardControlSpecs.break.parameters.required).toEqual(["relax"]);
+		expect(Object.keys(breakProps).sort()).toEqual(["relax"]);
+		expect(breakProps.relax.type).toBe("string");
 	});
 
 	test("parseModelSpec handles inherit, smol, @role / pi/role aliases, provider/model, thinking suffix, and rejects malformed specs", () => {
@@ -291,7 +291,7 @@ describe("User-only /herd model sync|async routing & LLM poka-yoke", () => {
 			expect(enter.kind).toBe("sync");
 			expect(enter.role).toBe(role);
 			expect(enter.modelSpec).toBe("smol:minimal");
-			expect(station.commitBreak({ report: "done" }).ok).toBe(true);
+			expect(station.commitBreak({ relax: "1. read, FULL" }).ok).toBe(true);
 		}
 
 		// Persistence roundtrip preserves syncModel & asyncModel, while explicit env overrides persisted state
@@ -362,7 +362,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			const receipt = worker.prepareReceipt({});
 			expect(receipt.content[0].text).toContain(`mode: ${spec.mode}`);
 			expect(receipt.content[0].text).toContain(`role: ${role}`);
-			const brk = worker.commitBreak({ report: `done ${role}` });
+			const brk = worker.commitBreak({ relax: "1. read, FULL" });
 			expect(brk.ok).toBe(true);
 			expect(brk.result.content[0].text).toContain(`${spec.label} report delivered for ${reg.scopeId}`);
 			expect(brk.result.details.result.role).toBe(role);
@@ -704,7 +704,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 			expect(ownerSession.model).toBe(mini);
 			expect(ownerSession.thinkingLevel).toBe("low");
 
-			const exitRes = await breakTool.execute(`exit-${role}`, { report: `${role} done` }, undefined, undefined, ctx);
+			const exitRes = await breakTool.execute(`exit-${role}`, { relax: "1. read, FULL" }, undefined, undefined, ctx);
 			expect(exitRes.isError).toBeUndefined();
 			expect(ownerSession.model).toBe(opus);
 			expect(ownerSession.thinkingLevel).toBe("high");
@@ -726,7 +726,7 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
-		await breakTool.execute("c4", { report: "edited" }, undefined, undefined, ctx);
+		await breakTool.execute("c4", { relax: "1. read, FULL" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 
@@ -756,45 +756,29 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		await controller.exit({ ownerSession });
 		expect(ownerSession.thinkingLevel).toBe("high");
 
-		// 6. Chained atomic break({ report, next }) stays on syncModel across role-to-role switches while preserving
-		//    the original Steward baseline (opus/high), and restores main model when ready reports
-		//    cause `next` to fall back to outer dispatch without error!
+		// 6. Every break exits to outer dispatch, applies relax, drains ready reports,
+		//    and restores the original main model baseline (opus/high).
 		expect(herdCmd.handler("model sync smol:low", ctx).ok).toBe(true);
 
 		await todoTool.execute("n1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
 		expect(ownerSession.model).toBe(mini);
 		expect(ownerSession.thinkingLevel).toBe("low");
 
-		const jumpDev = await breakTool.execute(
+		const exitSyncSteward = await breakTool.execute(
 			"n2",
-			{ report: "recon done", next: { role: "devops", task: "implement" } },
+			{ relax: "1. read, FULL" },
 			undefined,
 			undefined,
 			ctx,
 		);
-		expect(jumpDev.isError).toBeUndefined();
-		expect(jumpDev.details.result.transitioned).toBe(true);
-		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
-		expect(engine.station(ctx).stewardMode()).toBe("develop");
-
-		const jumpQa = await breakTool.execute(
-			"n3",
-			{ report: "impl done", next: { role: "qa", task: "verify" } },
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(jumpQa.isError).toBeUndefined();
-		expect(jumpQa.details.result.transitioned).toBe(true);
-		expect(ownerSession.model).toBe(mini);
-		expect(ownerSession.thinkingLevel).toBe("low");
-		expect(engine.station(ctx).stewardMode()).toBe("verify");
-
-		// Exit briefly to register a running async worker, re-enter sync steward, then settle it.
-		await breakTool.execute("n5", { report: "pause" }, undefined, undefined, ctx);
+		expect(exitSyncSteward.isError).toBeUndefined();
+		expect(exitSyncSteward.details.result.mode).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
+		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
+
+		// Register a running async worker, re-enter sync steward, settle the worker,
+		// then break: drains the ready report AND restores the main model.
 		const asyncReg = await todoTool.execute("n6", { mode: "async", role: "qa", name: "bg", task: "bg check" }, undefined, undefined, ctx);
 		const bgScope = asyncReg.details.result.scope;
 		await todoTool.execute("n7", { mode: "sync", role: "steward", task: "recon 2" }, undefined, undefined, ctx);
@@ -802,16 +786,15 @@ describe("Orthogonal 3x2 {steward, qa, devops} x {sync, async} scopes", () => {
 		expect(ownerSession.thinkingLevel).toBe("low");
 		engine.station(ctx).settleQaResult(bgScope, { report: "BG_REPORT_READY", failed: false });
 
-		const skipped = await breakTool.execute(
+		const drained = await breakTool.execute(
 			"n8",
-			{ report: "recon 2 done", next: { role: "devops", task: "should skip" } },
+			{ relax: "1. read, FULL" },
 			undefined,
 			undefined,
 			ctx,
 		);
-		expect(skipped.isError).toBeUndefined();
-		expect(skipped.details.result.nextSkipped).toBe(true);
-		expect(skipped.content.some((b) => b.text.includes("BG_REPORT_READY"))).toBe(true);
+		expect(drained.isError).toBeUndefined();
+		expect(drained.content.some((b) => b.text.includes("BG_REPORT_READY"))).toBe(true);
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
@@ -900,21 +883,24 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 				},
 				createWorkerSubSession: async ({ scopeId, role, workerModel, workerThinking }) => {
 					observedSpecs.push({ scopeId, role, workerModel, workerThinking });
-					return {
-						ok: true,
-						session: {
-							agent: { state: { stopReason: "stop" } },
-							prompt: async () => {
-								const report = await new Promise((resolve) => {
-									gates.set(scopeId, resolve);
-								});
-								const brk = engine.tools.find((t) => t.name === "break");
-								await brk.execute("call-brk", { report }, undefined, undefined, {
-									agent: { id: scopeId },
-								});
-							},
+					const session = {
+						agent: { state: { stopReason: "stop", messages: [] } },
+						prompt: async () => {
+							const report = await new Promise((resolve) => {
+								gates.set(scopeId, resolve);
+							});
+							session.agent.state.messages.push({
+								role: "assistant",
+								content: [{ type: "text", text: report }],
+								stopReason: "stop",
+							});
+							const brk = engine.tools.find((t) => t.name === "break");
+							await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
+								agent: { id: scopeId },
+							});
 						},
 					};
+					return { ok: true, session };
 				},
 				disposeSubSession: async () => {},
 			},

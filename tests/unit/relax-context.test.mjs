@@ -293,7 +293,7 @@ describe("relax domain: first-delimiter single-line parsing, NONE/FULL uppercase
 				content: [
 					{ type: "toolCall", id: "g1", name: "grep", arguments: { pattern: "old" } },
 					{ type: "toolCall", id: "g2", name: "grep", arguments: { pattern: "new" } },
-					{ type: "toolCall", id: "rx1", name: "relax", arguments: { ol: "..." } },
+					{ type: "toolCall", id: "rx1", name: "break", arguments: { relax: "..." } },
 				],
 			},
 		];
@@ -307,33 +307,44 @@ describe("relax domain: first-delimiter single-line parsing, NONE/FULL uppercase
 	});
 });
 
-describe("relax integration: out-of-scope gating, persistence, native mode, and async sub-session prefix inheritance", () => {
-	test("relax tool schema, capability visibility (NATIVE & STEWARD only), and Web workflow card", () => {
-		expect(stewardControlSpecs.relax.parameters.required).toEqual(["ol"]);
-		expect(stewardControlSpecs.relax.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.relax.description).toContain("NONE");
-		expect(stewardControlSpecs.relax.description).toContain("FULL");
-		expect(stewardControlSpecs.relax.description).toContain(RELAX_REPLACE_PREFIX);
+describe("relax integration: unified break({ relax }) across all contexts, persistence, and async sub-session prefix inheritance", () => {
+	test("break tool schema exposes required relax parameter in every context and Web workflow card reflects it", () => {
+		expect(stewardControlSpecs.relax).toBeUndefined();
+		expect(stewardControlSpecs.break.parameters.required).toEqual(["relax"]);
+		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
+		expect(Object.keys(stewardControlSpecs.break.parameters.properties)).toEqual(["relax"]);
+		const relaxParam = stewardControlSpecs.break.parameters.properties.relax;
+		expect(relaxParam.type).toBe("string");
+		expect(relaxParam.description).toContain("NONE");
+		expect(relaxParam.description).toContain("FULL");
+		expect(relaxParam.description).toContain(RELAX_REPLACE_PREFIX);
+		expect(relaxParam.description).toContain("Single-line-per-entry numbered list");
+		expect(stewardControlSpecs.break.description).not.toContain("report");
+		expect(stewardControlSpecs.break.description).not.toContain("next");
 
 		const hostTools = ["read", "write", "bash", "goal"];
-		expect(projectCapabilities({ stewardMode: "native", hostToolNames: hostTools }).tools).toContain("relax");
-		expect(projectCapabilities({ stewardMode: "dispatch", hostToolNames: hostTools }).tools).toContain("relax");
-		for (const inScopeMode of ["investigate", "develop", "verify", "worker"]) {
-			expect(projectCapabilities({ stewardMode: inScopeMode, hostToolNames: hostTools }).tools).not.toContain("relax");
+		for (const mode of ["native", "dispatch", "investigate", "develop", "verify", "worker"]) {
+			const projected = projectCapabilities({ stewardMode: mode, hostToolNames: hostTools }).tools;
+			expect(projected).toContain("break");
+			expect(projected).not.toContain("relax");
 		}
 
-		const card = describeWorkflowCall("relax", { ol: "1. bash, NONE\n2. read, exports Foo" }, "Relaxed 2/2");
+		const card = describeWorkflowCall(
+			"break",
+			{ relax: "1. bash, NONE\n2. read, exports Foo" },
+			"Relaxed 2/2",
+		);
 		expect(card).toEqual({
 			kind: "workflow",
-			action: "relax",
-			ol: "1. bash, NONE\n2. read, exports Foo",
-			title: "relax · 2 项",
+			action: "break",
+			relax: "1. bash, NONE\n2. read, exports Foo",
+			title: "break · 2 项",
 			summary: "Relaxed 2/2",
 			result: "Relaxed 2/2",
 		});
 	});
 
-	test("multiple relax calls persist across reload, keep native mode unengaged, block in-scope calls, and propagate to disk-inherited async sub-sessions", async () => {
+	test("break applies relax in native, dispatch, sync scope, and worker contexts while persisting and propagating to disk-inherited sub-sessions", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "herd-relax-prefix-"));
 		try {
 			const messages = makeConversation();
@@ -389,13 +400,14 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 				onPrefixCaptured: (caps) => capturedPointers.push(...caps),
 			});
 
-			// 1. Call relax in NATIVE mode: stays native (does not force opt-in) and applies rules to onContext.
-			const first = station.commitRelax(
-				{ ol: "1. bash, listed 12 files\n2. read, NONE\n3. read, b.mjs exports helper()\n4. edit, FULL" },
+			// 1. break in NATIVE mode applies relax, stays native, and projects rules through onContext.
+			const first = station.commitBreak(
+				{ relax: "1. bash, listed 12 files\n2. read, NONE\n3. read, b.mjs exports helper()\n4. edit, FULL" },
 				ctx,
 				{ callId: "rx-1" },
 			);
 			expect(first.ok).toBe(true);
+			expect(first.exitedScope).toBe(false);
 			expect(station.stewardMode()).toBe("native");
 			expect(station.relaxRulesSnapshot()).toEqual({
 				c1: "listed 12 files",
@@ -403,14 +415,16 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 				c3: "b.mjs exports helper()",
 			});
 
-			// Second relax tries to loosen c3 to FULL and tightens c1 -> NONE, replaces c4 with custom summary;
+			// Second break in native tightens c1 -> NONE, never loosens c3 to FULL, replaces c4;
 			// visible calls exclude c2 (already NONE), so 1=bash(c1), 2=read(c3), 3=edit(c4).
-			const second = station.commitRelax(
-				{ ol: "1. bash, NONE\n2. read, FULL\n3. edit, patched a.mjs line 42" },
+			const second = station.commitBreak(
+				{ relax: "1. bash, NONE\n2. read, FULL\n3. edit, patched a.mjs line 42" },
 				ctx,
 				{ callId: "rx-2" },
 			);
 			expect(second.ok).toBe(true);
+			expect(second.exitedScope).toBe(false);
+			expect(station.stewardMode()).toBe("native");
 			expect(station.relaxRulesSnapshot()).toEqual({
 				c1: "NONE",
 				c2: "NONE",
@@ -418,7 +432,6 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 				c4: "patched a.mjs line 42",
 			});
 
-			// Main session onContext reflects tightest rules without touching disk JSONL.
 			const mainView = station.onContext(messages, ctx).messages;
 			expect(readFileSync(sessionFile, "utf8")).toBe(rawDiskBefore);
 			expect(mainView.some((m) => m.role === "toolResult" && (m.toolCallId === "c1" || m.toolCallId === "c2"))).toBe(false);
@@ -429,7 +442,7 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 				"REPLACED BY RELAX -- patched a.mjs line 42",
 			);
 
-			// 2. Dispatch an independent async worker after relax -> disk prefix pointer inherits relaxRules!
+			// 2. Dispatch an independent async worker after break -> disk prefix pointer inherits relaxRules.
 			const asyncStart = station.beginTodo({ mode: "async", role: "qa", name: "check", task: "verify" }, ctx);
 			expect(asyncStart.kind).toBe("async");
 			station.onContext(messages, ctx);
@@ -453,7 +466,6 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			const childOwn = [{ role: "user", content: [{ type: "text", text: "QA task" }], timestamp: 99 }];
 			const childView = worker.composeContext(childOwn);
 			expect(childView.at(-1)).toBe(childOwn[0]);
-			// Inherited prefix strictly honors parent's relax rules!
 			expect(childView.some((m) => m.role === "toolResult" && (m.toolCallId === "c1" || m.toolCallId === "c2"))).toBe(false);
 			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c3")?.content[0]?.text).toBe(
 				"REPLACED BY RELAX -- b.mjs exports helper()",
@@ -461,10 +473,16 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			expect(childView.find((m) => m.role === "toolResult" && m.toolCallId === "c4")?.content[0]?.text).toBe(
 				"REPLACED BY RELAX -- patched a.mjs line 42",
 			);
-			// Worker cannot call relax
-			expect(worker.commitRelax().ok).toBe(false);
 
-			// 3. Reloading from persisted snapshot restores relax rules faithfully
+			// Worker break requires a valid relax list and applies it instead of rejecting relax.
+			expect(worker.commitBreak({}).ok).toBe(false);
+			expect(worker.hasDelivered()).toBe(false);
+			const workerBreak = worker.commitBreak({ relax: "1. user, QA task" });
+			expect(workerBreak.ok).toBe(true);
+			expect(workerBreak.result.details.stopLoop).toBe(true);
+			expect(worker.hasDelivered()).toBe(true);
+
+			// 3. Reloading from persisted snapshot restores relax rules faithfully.
 			const restored = new StewardStation({ host, restoredState: persistedSnapshot });
 			expect(restored.relaxRulesSnapshot()).toEqual({
 				c1: "NONE",
@@ -473,24 +491,34 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 				c4: "patched a.mjs line 42",
 			});
 
-			// 4. In-scope sync devops rejects relax; after break (out of scope) relax succeeds again
+			// 4. Sync scope break: invalid relax fails atomically without exiting; valid break exits and applies rules.
 			const entered = station.beginTodo({ mode: "sync", role: "devops", task: "edit" }, ctx);
 			expect(entered.kind).toBe("sync");
-			expect(station.commitRelax({ ol: "1. read, NONE" }, ctx).ok).toBe(false);
-			expect(station.commitBreak({ report: "done" }).ok).toBe(true);
-			expect(station.commitRelax({ ol: "1. read, NONE\n2. edit, NONE" }, ctx).ok).toBe(true);
+			const blocked = station.commitBreak({ relax: "" }, ctx);
+			expect(blocked.ok).toBe(false);
+			expect(station.stewardMode()).toBe("develop");
+			const exited = station.commitBreak({ relax: "1. read, NONE\n2. edit, NONE" }, ctx);
+			expect(exited.ok).toBe(true);
+			expect(exited.exitedScope).toBe(true);
+			expect(station.stewardMode()).toBe("dispatch");
 			expect(station.relaxRulesSnapshot()).toEqual({
 				c1: "NONE",
 				c2: "NONE",
 				c3: "NONE",
 				c4: "NONE",
 			});
+
+			// 5. Dispatch mode break applies relax without changing the outer phase.
+			const dispatchRelax = station.commitBreak({ relax: "1. bash, FULL" }, ctx);
+			expect(dispatchRelax.ok).toBe(true);
+			expect(dispatchRelax.exitedScope).toBe(false);
+			expect(station.stewardMode()).toBe("dispatch");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	test("wireExtension registers relax tool, executes via tool call, and blocks relax inside sync scopes", async () => {
+	test("wireExtension registers only break (with required relax), executes it in every context, and never registers relax", async () => {
 		const messages = makeConversation();
 		const registeredTools = new Map();
 		const fakeSession = {
@@ -512,11 +540,13 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 		};
 
 		const engine = wireExtension(fakePi, {});
-		expect(registeredTools.has("relax")).toBe(true);
-		const relaxTool = registeredTools.get("relax");
+		expect(registeredTools.has("relax")).toBe(false);
+		expect(registeredTools.has("break")).toBe(true);
 		const todoTool = registeredTools.get("todo");
 		const breakTool = registeredTools.get("break");
-		fakeSession.agent.state.tools = [relaxTool, todoTool, breakTool, registeredTools.get("js")];
+		expect(breakTool.parameters.required).toEqual(["relax"]);
+		expect(Object.keys(breakTool.parameters.properties)).toEqual(["relax"]);
+		fakeSession.agent.state.tools = [todoTool, breakTool, registeredTools.get("js")];
 
 		const ctx = {
 			session: fakeSession,
@@ -524,9 +554,9 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			agent: { id: "Main" },
 		};
 
-		const res = await relaxTool.execute(
+		const res = await breakTool.execute(
 			"call-rx",
-			{ ol: "1. bash, NONE\n2. read, a.mjs defines Foo, Bar\n3. read, FULL\n4. edit, FULL" },
+			{ relax: "1. bash, NONE\n2. read, a.mjs defines Foo, Bar\n3. read, FULL\n4. edit, FULL" },
 			undefined,
 			undefined,
 			ctx,
@@ -542,13 +572,34 @@ describe("relax integration: out-of-scope gating, persistence, native mode, and 
 			"REPLACED BY RELAX -- a.mjs defines Foo, Bar",
 		);
 
-		// Enter sync scope -> relax rejected; break -> relax allowed again
+		// Missing required relax is rejected without side effects.
+		const missing = await breakTool.execute("call-bad", {}, undefined, undefined, ctx);
+		expect(missing.isError).toBe(true);
+		expect(missing.details.code).toBe("INVALID_RELAX_LIST");
+
+		// Enter sync scope -> break applies relax AND exits scope (no outside-only gate).
 		await todoTool.execute("t1", { mode: "sync", role: "steward", task: "recon" }, undefined, undefined, ctx);
-		const blocked = await relaxTool.execute("call-rx-2", { ol: "1. read, NONE" }, undefined, undefined, ctx);
-		expect(blocked.isError).toBe(true);
-		await breakTool.execute("b1", { report: "done" }, undefined, undefined, ctx);
-		const allowed = await relaxTool.execute("call-rx-3", { ol: "1. read, NONE" }, undefined, undefined, ctx);
-		expect(allowed.isError).toBeUndefined();
+		const inScope = await breakTool.execute(
+			"b1",
+			{ relax: "1. read, NONE\n2. read, FULL" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(inScope.isError).toBeUndefined();
+		expect(inScope.details.result.mode).toBe("dispatch");
+		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
+
+		// Outside a scope break still applies relax without changing the mode.
+		const outside = await breakTool.execute(
+			"b2",
+			{ relax: "1. read, NONE" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(outside.isError).toBeUndefined();
+		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
 		// Handoff starts a fresh session without inheriting stale call-id rules.
 		engine.station(ctx).onSessionSwitch({ reason: "handoff" }, ctx);

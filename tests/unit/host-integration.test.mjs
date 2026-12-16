@@ -397,9 +397,9 @@ describe("activate(pi) end-to-end host integration", () => {
 				subSession.sessionManager.appendMessage(childAssistant2);
 				subSession.agent.state.messages.push(childAssistant2);
 
-				// QA completes by calling break with its report.
+				// QA completes by calling break after stating its report in prose.
 				const breakTool = host.tools.get("break");
-				await breakTool.execute("qa-brk", { report: "QA verified edge cases!" }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -513,9 +513,8 @@ describe("activate(pi) end-to-end host integration", () => {
 
 		// DevOps calls break and receives the waiting QA report + ALL child prose (and ZERO inherited parent prose or thinking)!
 		const breakTool = host.tools.get("break");
-		const brk = await breakTool.execute("b1", { report: "GREEN written" }, undefined, undefined, host.rootCtx);
+		const brk = await breakTool.execute("b1", { relax: "1. read, FULL" }, undefined, undefined, host.rootCtx);
 		const brkText = brk.content.map((b) => b.text).join("\n");
-		expect(brkText).toContain("QA verified edge cases!");
 		expect(brkText).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
 		expect(brkText).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
 		expect(brkText).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
@@ -537,7 +536,13 @@ describe("activate(pi) end-to-end host integration", () => {
 			onQaPrompt: async (subSession) => {
 				const subCtx = subSession.extensionRunner.createContext();
 				const breakTool = host.tools.get("break");
-				await breakTool.execute("b-fast", { report: "Fast QA report" }, undefined, undefined, subCtx);
+				subSession.agent.state.messages.push({
+					role: "assistant",
+					content: [{ type: "text", text: "Fast QA report" }],
+					stopReason: "stop",
+					timestamp: 99,
+				});
+				await breakTool.execute("b-fast", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -645,7 +650,7 @@ describe("activate(pi) end-to-end host integration", () => {
 				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
 
 				const breakTool = host.tools.get("break");
-				await breakTool.execute("qa-brk-compact", { report: "Completed cleanly after compaction." }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk-compact", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 

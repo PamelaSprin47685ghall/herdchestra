@@ -129,6 +129,5 @@ export function createTools({
 		jsTool,
 		controlTool("todo", stewardControlSpecs.todo),
 		controlTool("break", stewardControlSpecs.break),
-		controlTool("relax", stewardControlSpecs.relax),
 	]);
 }

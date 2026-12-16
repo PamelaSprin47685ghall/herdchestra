@@ -13,7 +13,7 @@ import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const JS_TOOL_NAME = "js";
-const CONTROL_TOOL_NAMES = new Set(["todo", "break", "relax"]);
+const CONTROL_TOOL_NAMES = new Set(["todo", "break"]);
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
@@ -192,16 +192,16 @@ function wrapDirectTool(tool, getEngine) {
 			);
 		}
 
-		// Control tools (`todo`, `break`) still run through admission when in sync
-		// phase (`todo` blocked with a clear message), otherwise delegate directly
-		// to their authoritative station handler.
+		// Control tools (`todo`, `break`) run through admission; `todo` is blocked
+		// inside a sync scope, while `break` is always allowed (it exits the scope
+		// when one is open and applies the required relaxation in every context).
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			if ((name === "todo" || name === "relax") && isSyncPhase(phase)) {
+			if (name === "todo" && isSyncPhase(phase)) {
 				return errorToolResult(
 					"TOOL_UNAVAILABLE",
-					`A synchronous scope is already open. Use break first; ${name} is available outside a scope.`,
+					"A synchronous scope is already open. Use break first; todo is available outside a scope.",
 					{ tool: name, mode: projection?.mode ?? null },
 				);
 			}

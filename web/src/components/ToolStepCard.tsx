@@ -256,9 +256,9 @@ function ToolBody({
 						</div>
 					)}
 					{view.task && <FlatSection label="任务说明" text={view.task} maxHeightClass="max-h-56" first={!hasMeta} />}
-					{view.report && <FlatSection label="交付报告" text={view.report} maxHeightClass="max-h-64" first={!hasMeta && !view.task} />}
-					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !view.report} />}
-					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !view.report && !view.objective} />}
+					{view.relax && <FlatSection label="上下文压缩" text={view.relax} maxHeightClass="max-h-56" first={!hasMeta && !view.task} />}
+					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !view.relax} />}
+					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !view.relax && !view.objective} />}
 				</div>
 			);
 		}

@@ -194,13 +194,13 @@ Refuse: everyone tests everything; run Red to prove failure; the QA scope must v
 
 Do not write unrequested planning docs, design records, or memos into the repository. When the work needs a durable record, put the design record where the repository keeps them—this repository uses `.agent/skills/<name>/SKILL.md`, not `docs/`: boundaries, consumer contracts, test paths, dependency and ownership decisions, dispatch records, open verification, and the acceptance skill path. Name the path so the next lead can find it.
 
-Run-specific results belong in the ledger and the `break` reports, not in the skill. A record that cannot tell the next person what would prove it wrong is a diary, not a decision.
+Run-specific results belong in the ledger and the assistant prose delivered at `break`, not in the skill. A record that cannot tell the next person what would prove it wrong is a diary, not a decision.
 
 When a manual step cannot be automated, keep one manual-acceptance entry with surface-specific siblings such as `cli.md`, `tui.md`, and `relay.md`. Record only the run-specific difference: environment, values, owner, what to observe, and what would make you adjust. No rubric, no score; a rubric with a hundred points and no user in the room is a spreadsheet, not acceptance.
 
 ### External repository boundary
 
-Treat the workspace as an arbitrary codebase: follow local convention files only if they actually exist in the repository—never assume a specific filename such as `AGENTS.md` is present. Keep the execution plan and edge cases in the `todo` task; keep working notes, evidence, and residuals in the `break` report.
+Treat the workspace as an arbitrary codebase: follow local convention files only if they actually exist in the repository—never assume a specific filename such as `AGENTS.md` is present. Keep the execution plan and edge cases in the `todo` task; keep working notes, evidence, and residuals in your assistant prose before `break`.
 
 ### Communication
 
