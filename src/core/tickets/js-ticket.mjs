@@ -264,7 +264,11 @@ export async function jsTicket(
 		return errorResult("JS_BEGIN_INTERNAL_ERROR", String(error?.message ?? error));
 	}
 
-	const toolNames = Array.isArray(projection?.tools) ? projection.tools : [];
+	const toolNames = Array.isArray(projection?.allTools)
+		? projection.allTools
+		: Array.isArray(projection?.tools)
+			? projection.tools
+			: [];
 	let currentState = projection?.state ?? {};
 
 	const refreshState = () => {

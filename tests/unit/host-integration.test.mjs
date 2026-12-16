@@ -423,14 +423,34 @@ describe("activate(pi) end-to-end host integration", () => {
 		await host.fire("goal_updated", { goal: { id: "g-user", status: "active" }, state: { enabled: true } }, host.rootCtx);
 		expect(engine.station(host.rootCtx).stewardMode()).toBe("dispatch");
 
-		// Outer Steward denies write and warns on read.
+		// Outer Steward write is optimistically allowed and the result reminds the model not to repeat it.
 		const writeTool = host.rootSession.agent.state.tools.find((t) => t.name === "write");
-		const denied = await writeTool.execute("w-bad", { path: "x.txt" }, undefined, undefined, host.rootCtx);
-		expect(denied.isError).toBe(true);
+		const warnedWrite = await writeTool.execute("w-bad", { path: "x.txt" }, undefined, undefined, host.rootCtx);
+		expect(warnedWrite.isError).toBeUndefined();
+		expect(host.writeSpy).toHaveLength(1);
+		expect(warnedWrite.content.some((b) => b.text.includes("wrote:x.txt"))).toBe(true);
+		expect(warnedWrite.content.some((b) => b.text.includes("Role reminder") && b.text.includes('"write"'))).toBe(true);
+		expect(warnedWrite.content.some((b) => b.text.includes("do not use") && b.text.includes("next time"))).toBe(true);
 
 		const readTool = host.rootSession.agent.state.tools.find((t) => t.name === "read");
 		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
 		expect(warnedRead.content.some((b) => b.text.includes("Outside a scope"))).toBe(true);
+
+		// Restricted calls through `js` are optimistic too: api.write runs and returns the reminder in its envelope.
+		const jsTool = host.tools.get("js");
+		const jsRes = await jsTool.execute(
+			"js-write",
+			{ code: "const r = await api.write({ path: 'via-js.txt' }); return { ok: r.ok, output: r.output };" },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(jsRes.isError).toBeUndefined();
+		expect(host.writeSpy).toHaveLength(2);
+		expect(host.writeSpy[1]).toEqual({ path: "via-js.txt" });
+		expect(jsRes.content[0].text).toContain("wrote:via-js.txt");
+		expect(jsRes.content[0].text).toContain("Role reminder");
+		expect(jsRes.content[0].text).toContain("next time");
 
 		// Dispatch an independent QA subscope (pure-async model).
 		const todoTool = host.tools.get("todo");

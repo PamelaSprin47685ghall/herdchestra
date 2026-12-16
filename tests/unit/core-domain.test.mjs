@@ -334,16 +334,28 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(parseHerdCommand("unknown on", defaultFeatures()).kind).toBe("refuse");
 	});
 
-	test("enforces Steward direct-write denials and outer read warnings", () => {
-		expect(stewardToolPolicy("write", {}, "dispatch")).toEqual({ denied: true });
-		expect(stewardToolPolicy("edit", {}, "worker", "INVESTIGATE")).toEqual({ denied: true });
+	test("attaches optimistic role warnings for Steward direct-write restrictions and outer reads", () => {
+		for (const [name, args, phase, mode] of [
+			["write", {}, "dispatch", "STEWARD"],
+			["edit", {}, "worker", "INVESTIGATE"],
+			["lsp", { action: "rename" }, "dispatch", "STEWARD"],
+			["lsp", { action: "code_actions", apply: true }, "worker", "INVESTIGATE"],
+			["todo", {}, "worker", "INVESTIGATE"],
+			["goal", {}, "worker", "QA"],
+			["task", {}, "worker", "DEVOPS"],
+		]) {
+			const policy = stewardToolPolicy(name, args, phase, mode);
+			expect(policy.denied).toBe(false);
+			expect(policy.warning).toContain(`"${name}"`);
+			expect(policy.warning).toContain(mode);
+			expect(policy.warning).toContain("do not use");
+			expect(policy.warning).toContain("next time");
+		}
+		expect(stewardToolPolicy("write", {}, "dispatch").warning).toContain("STEWARD");
 		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "native")).toBeNull();
-
-		expect(stewardToolPolicy("lsp", { action: "rename" }, "dispatch")).toEqual({ denied: true });
 		expect(stewardToolPolicy("lsp", { action: "rename", apply: false }, "dispatch")).toEqual({ denied: false });
-		expect(stewardToolPolicy("lsp", { action: "code_actions", apply: true }, "worker", "INVESTIGATE")).toEqual({ denied: true });
 		expect(stewardToolPolicy("lsp", { action: "diagnostics" }, "dispatch")).toEqual({ denied: false });
 
 		const readDispatch = stewardToolPolicy("read", {}, "dispatch");

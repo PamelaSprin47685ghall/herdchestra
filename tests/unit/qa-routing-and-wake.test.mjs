@@ -348,12 +348,19 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		expect(nativeCap.tools).toContain("break");
 		expect(nativeCap.tools).toContain("write");
 
-		// Async steward worker must enforce strict read-only policy (including mutating LSP).
-		expect(stewardToolPolicy("write", {}, "worker", "INVESTIGATE")).toEqual({ denied: true });
-		expect(stewardToolPolicy("edit", {}, "worker", "INVESTIGATE")).toEqual({ denied: true });
-		expect(stewardToolPolicy("lsp", { action: "rename" }, "worker", "INVESTIGATE")).toEqual({ denied: true });
+		// Async steward worker role restrictions are optimistic warnings, never hard denials.
+		for (const [name, args, mode] of [
+			["write", {}, "INVESTIGATE"],
+			["edit", {}, "INVESTIGATE"],
+			["lsp", { action: "rename" }, "INVESTIGATE"],
+			["todo", {}, "INVESTIGATE"],
+		]) {
+			const policy = stewardToolPolicy(name, args, "worker", mode);
+			expect(policy.denied).toBe(false);
+			expect(policy.warning).toContain(`"${name}"`);
+			expect(policy.warning).toContain("do not use");
+		}
 		expect(stewardToolPolicy("lsp", { action: "diagnostics" }, "worker", "INVESTIGATE")).toEqual({ denied: false });
-		expect(stewardToolPolicy("todo", {}, "worker", "INVESTIGATE")).toEqual({ denied: true });
 		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();
 

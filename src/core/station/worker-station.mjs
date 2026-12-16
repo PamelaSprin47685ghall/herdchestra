@@ -24,6 +24,7 @@ import {
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
 import { normalizeRole, roleSpec } from "../domain/roles.mjs";
+import { roleRestrictionWarning } from "../domain/tool-policy.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 import {
 	applyLazyTransplants,
@@ -220,11 +221,23 @@ export class WorkerStation {
 	}
 
 	beginTodo() {
+		const spec = roleSpec(this._workerRole);
 		return {
-			kind: "error",
-			result: errorResult(
-				"DISPATCH_OUTSIDE_ONLY",
-				`Only the outer Steward may dispatch. ${this.roleLabel()} workers cannot delegate; use break to exit this subscope.`,
+			kind: "restricted",
+			result: textResult(
+				roleRestrictionWarning(
+					"todo",
+					spec.mode,
+					`Only the outer Steward may dispatch. ${spec.label} workers cannot delegate; use break to exit this subscope.`,
+				),
+				{
+					result: {
+						restricted: true,
+						allowed: false,
+						tool: "todo",
+						role: this._workerRole,
+					},
+				},
 			),
 		};
 	}
@@ -289,7 +302,9 @@ export class WorkerStation {
 	}
 
 	checkGoalToolCall() {
-		return { allowed: false, reason: `Goal belongs to Steward; ${this.roleLabel()} must exit with break.` };
+		// Optimistic role restriction: the gateway attaches the reminder warning
+		// after the call runs; do not block the goal operation here.
+		return { allowed: true };
 	}
 
 	consumeReturnNudge() {

@@ -99,6 +99,10 @@ export function projectCapabilities({
 		tools = [...set].sort();
 	}
 
+	const allTools = [
+		...new Set([...tools, ...hostNames.filter((name) => name !== "js"), "todo", "break"]),
+	].sort();
+
 	const running = Number.isInteger(stewardRunning) && stewardRunning > 0 ? stewardRunning : 0;
 	const idle = Math.max(0, SUGGESTED_ASYNC_SLOTS - running);
 	const summary =
@@ -123,6 +127,7 @@ export function projectCapabilities({
 	return Object.freeze({
 		mode,
 		tools: Object.freeze(tools),
+		allTools: Object.freeze(allTools),
 		state: Object.freeze(state),
 		signature,
 	});

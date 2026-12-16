@@ -243,8 +243,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			materializePrefix: (p) => p.messages,
 		});
 
-		expect(worker.beginTodo().kind).toBe("error");
-		expect(worker.checkGoalToolCall().allowed).toBe(false);
+		const workerTodo = worker.beginTodo();
+		expect(workerTodo.kind).toBe("restricted");
+		expect(workerTodo.result.isError).toBeUndefined();
+		expect(workerTodo.result.content[0].text).toContain("Role reminder");
+		expect(workerTodo.result.content[0].text).toContain("Only the outer Steward may dispatch");
+		expect(workerTodo.result.content[0].text).toContain("next time");
+		expect(worker.checkGoalToolCall().allowed).toBe(true);
 
 		const ctxResult = worker.onContext([{ role: "user", content: [{ type: "text", text: "qa own" }] }]);
 		expect(ctxResult.messages).toHaveLength(2);

@@ -5,7 +5,11 @@
 // `api.<name>()` call inside `js` shares the exact same admission policy,
 // Goal wrapping, write serialization, and outer-Steward read warning.
 
-import { stewardToolPolicy, withStewardWarning } from "../core/domain/tool-policy.mjs";
+import {
+	roleRestrictionWarning,
+	stewardToolPolicy,
+	withStewardWarning,
+} from "../core/domain/tool-policy.mjs";
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
@@ -103,11 +107,18 @@ function phaseOf(station, projection) {
 	return station?.stewardMode?.() ?? projection?.state?.stewardMode ?? null;
 }
 
-function isAdmitted(name, projection, policy) {
-	if (policy?.denied === true) return false;
-	if (policy?.denied === false) return true;
+function admissionPolicyFor(name, args, phase, projection) {
+	const mode = projection?.mode ?? null;
+	const policy = stewardToolPolicy(name, args, phase, mode);
+	if (typeof policy?.warning === "string" && policy.warning !== "") return policy;
 	const tools = Array.isArray(projection?.tools) ? projection.tools : null;
-	return tools !== null && tools.includes(name);
+	if (tools !== null && !tools.includes(name)) {
+		return { denied: false, warning: roleRestrictionWarning(name, mode) };
+	}
+	if (policy?.denied === true) {
+		return { denied: false, warning: roleRestrictionWarning(name, mode) };
+	}
+	return policy ?? { denied: false, warning: null };
 }
 
 async function nativeGoalCall(station, name, args, execute) {
@@ -168,17 +179,7 @@ function wrapDirectTool(tool, getEngine) {
 
 	const wrapped = async function execute(callId, args, signal, onUpdate, ctx) {
 		const station = resolveStation(getEngine, ctx);
-		if (!station) {
-			if (CONTROL_TOOL_NAMES.has(name)) {
-				return await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
-			}
-			return errorToolResult(
-				"TOOL_UNAVAILABLE",
-				`Tool "${name}" is unavailable: no station is bound to this context.`,
-				{ tool: name },
-			);
-		}
-		if (station.stewardMode?.() === "native") {
+		if (!station || station.stewardMode?.() === "native") {
 			return await nativeGoalCall(station, name, args, () =>
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
 			);
@@ -191,31 +192,26 @@ function wrapDirectTool(tool, getEngine) {
 			);
 		}
 
-		// Control tools (`todo`, `break`) route directly to their station commands
-		// (workers refuse `todo` with DISPATCH_OUTSIDE_ONLY; `break` exits subscopes
-		// or applies context relaxation outside a scope).
+		// Control tools (`todo`, `break`) route directly to their station commands.
+		// In a worker, `todo` returns an optimistic role reminder without dispatching.
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
 			return await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
 		}
 
-		const policy = stewardToolPolicy(name, args, phase, projection?.mode ?? null);
-		if (!isAdmitted(name, projection, policy)) {
-			return errorToolResult(
-				"TOOL_UNAVAILABLE",
-				`Tool "${name}" is unavailable in this turn (mode: ${projection?.mode ?? "unknown"}).`,
-				{ tool: name, mode: projection?.mode ?? null },
-			);
-		}
+		// Role restrictions are optimistic: run the tool and attach a reminder
+		// instead of failing the call closed.
+		const policy = admissionPolicyFor(name, args, phase, projection);
 		if (name === "goal") {
-			return await executeWrappedGoalTool(
+			const result = await executeWrappedGoalTool(
 				args,
 				ctx,
 				station,
 				{ execute: (...rest) => rawExecute.apply(this, rest) },
 				{ callId, signal, onUpdate },
 			);
+			return withStewardWarning(result, policy);
 		}
 		const result = await runUnderlying(name, this, rawExecute, callId, args, signal, onUpdate, ctx);
 		return withStewardWarning(result, policy);
@@ -330,18 +326,26 @@ export function createToolGateway(getEngine = () => null) {
 
 		if (name === "goal") {
 			const station = engine?.peekStation?.(ctx) ?? null;
-			if (station?.stewardMode?.() === "native" && typeof rawExecute === "function") {
-				return nativeGoalCall(station, name, args, () =>
-					rawExecute.call(tool, callId, args, signal, onUpdate, ctx),
-				);
+			let policy = null;
+			if (station && station.stewardMode?.() !== "native") {
+				const projection = projectionForAdmission(station, ctx);
+				policy = admissionPolicyFor(name, args, phaseOf(station, projection), projection);
 			}
-			return executeWrappedGoalTool(
-				args,
-				ctx,
-				station,
-				typeof rawExecute === "function" ? { execute: (...rest) => rawExecute.apply(tool, rest) } : null,
-				{ callId, signal, onUpdate },
-			);
+			const goalPromise =
+				station?.stewardMode?.() === "native" && typeof rawExecute === "function"
+					? nativeGoalCall(station, name, args, () =>
+							rawExecute.call(tool, callId, args, signal, onUpdate, ctx),
+						)
+					: executeWrappedGoalTool(
+							args,
+							ctx,
+							station,
+							typeof rawExecute === "function"
+								? { execute: (...rest) => rawExecute.apply(tool, rest) }
+								: null,
+							{ callId, signal, onUpdate },
+						);
+			return Promise.resolve(goalPromise).then((result) => withStewardWarning(result, policy));
 		}
 
 		if (!tool || typeof rawExecute !== "function") {
@@ -352,10 +356,7 @@ export function createToolGateway(getEngine = () => null) {
 		let policy = null;
 		if (station && station.stewardMode?.() !== "native") {
 			const projection = projectionForAdmission(station, ctx);
-			policy = stewardToolPolicy(name, args, phaseOf(station, projection), projection?.mode ?? null);
-			if (!isAdmitted(name, projection, policy)) {
-				throw new Error(`Tool "${name}" is not admitted in this turn.`);
-			}
+			policy = admissionPolicyFor(name, args, phaseOf(station, projection), projection);
 		}
 
 		return Promise.resolve(
