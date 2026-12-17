@@ -156,18 +156,12 @@ export class WorkerStation extends ScopeStation {
 			};
 		}
 
-		const excludeIds = new Set(this.prefixPointer?.excludeToolCallIds ?? []);
-		if (typeof callId === "string" && callId !== "") {
-			excludeIds.add(callId);
-			const hashIdx = callId.indexOf("#");
-			if (hashIdx > 0) excludeIds.add(callId.slice(0, hashIdx));
-		}
-
 		const visibleMessages = this.composeContext(this.resolveSessionMessages(ctx));
 		const plan = planRelax(args?.relax, {
 			messages: visibleMessages,
 			existingRules: this.relaxRules,
-			excludeCallIds: excludeIds,
+			excludeCallIds: this.prefixPointer?.excludeToolCallIds ?? [],
+			currentCallId: callId,
 		});
 		if (!plan.ok) {
 			return { ok: false, result: errorResult(plan.code, plan.message) };

@@ -167,14 +167,14 @@ Put a task in `sync` when the next steps need this live session directly—verba
 #### How `yield({ data, error, key, relax })` and lazy transplant work
 
 - All four fields—`data`, `error`, `key`, and `relax`—are required on every `yield` call (`null` is valid for unused `data`/`error`/`key`).
-- `relax` is a single-line-per-entry numbered list of currently visible tool calls (`NONE`, `FULL`, or a concise single-line replacement summary).
+- `relax` is a single-line-per-entry numbered list of tool calls visible before this call (`NONE`, `FULL`, or concise single-line replacement text). Invisible calls (earlier `NONE`, compacted away, excluded from context, parked `goal`, or this call and its same-turn siblings) take no number; already-replaced calls stay visible and keep their number (`FULL` keeps their current replacement without restoring raw output).
 - Outside a subagent and outside a sync role (main session or native mode), `yield` compresses future context presentation without changing mode (and forwards only the sanitized native payload—`{ data }` or `{ error }`, never `key`/`relax`—to native `yield` when active).
 - Inside a synchronous foreground role, `yield` only exits that role back to MAIN in the same session. It does not end the session, fork, transplant, or call native yield; the live working record already in this session stays where it is.
 - Inside an async subagent, `yield` ends the subagent and performs three things atomically upon delivery:
   1. **Shared-prefix intersection**: its `relax` rules merge monotonically into the parent (`NONE < replacement text < FULL`), further tightening stale tool outputs on the common prefix.
   2. **Lazy transcript transplant**: the subagent's own working record—stripped of thinking and Herd receipts, filtered by `relax`, and with the entire final `yield` call and its matching result omitted from the transplanted copy—is lazily spliced back into the parent on every outbound context hook right before the final wake prompt (and inherited by all subsequent subagents forked after it). This keeps delivery DRY: the structured payload appears once, in the wake prompt; the stored original history is not mutated.
   3. **Structured wake delivery**: the `{ key, data, error }` payload lands inside that final wake prompt right after the transplanted working record.
-- Therefore, what a subagent marks `FULL` or summarizes stays directly visible to the parent and downstream `qa` / `devops` waves without duplicate re-reads, while dead-end exploration marked `NONE` disappears completely.
+- Therefore, what a subagent marks `FULL` (verbatim or already-replaced text) or replaces stays directly visible to the parent and downstream `qa` / `devops` waves without duplicate re-reads, while dead-end exploration marked `NONE` disappears completely.
 
 #### The Golden Workflow (implementation floor)
 

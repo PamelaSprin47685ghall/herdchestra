@@ -241,17 +241,12 @@ export class StewardStation extends ScopeStation {
 	}
 
 	commitBreak(args, ctx = null, { callId = null } = {}) {
-		const excludeIds = new Set(this.parkedGoalIds);
-		if (typeof callId === "string" && callId !== "") {
-			excludeIds.add(callId);
-			const hashIdx = callId.indexOf("#");
-			if (hashIdx > 0) excludeIds.add(callId.slice(0, hashIdx));
-		}
 		const visibleMessages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
 		const plan = planRelax(args?.relax, {
 			messages: visibleMessages,
 			existingRules: this.relaxRules,
-			excludeCallIds: excludeIds,
+			excludeCallIds: this.parkedGoalIds,
+			currentCallId: callId,
 		});
 		if (!plan.ok) {
 			return { ok: false, result: errorResult(plan.code, plan.message) };

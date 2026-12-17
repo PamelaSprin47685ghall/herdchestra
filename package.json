@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "4.5.0",
+  "version": "4.5.1",
   "description": "Herdchestra: zero-new-tool native omp wrappers for task, yield, and goal with lazy-prefix inheritance, non-destructive relax compression, transcript transplanting, and a local Web Workbench",
   "type": "module",
   "private": true,

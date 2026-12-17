@@ -1,16 +1,20 @@
 // Pure synchronous context-relaxation domain module (zero I/O, zero mutation).
 //
 // Lets the model declare per-tool-call retention rules via a single-line-per-entry
-// numbered list `ol`. Each entry splits at its first delimiter into `<tool>` and
-// `<value>`:
+// numbered list `ol` covering only tool calls visible before this call (invisible
+// calls—earlier `NONE`, compacted away, `excludeFromContext`, parked `goal`, or
+// the current turn itself and its same-turn siblings—take no number and do not
+// participate in alignment; already-replaced calls stay visible and keep their
+// number). Each entry splits at its first delimiter into `<tool>` and `<value>`:
 //   - `NONE` (exact uppercase): hide both the tool call and its tool result
-//   - `FULL` (exact uppercase): keep both the tool call and its tool result verbatim
+//   - `FULL` (exact uppercase): keep the tool call and its current result (never
+//     restoring raw output once already replaced)
 //   - any other non-empty single-line string: keep the tool call and replace its
 //     tool result text with `REPLACED BY RELAX -- <value>`
 //
-// Entries align against the real visible tool-call sequence via minimum edit
-// distance (with ordinal proximity tie-breaking) and merge monotonically under
-// the restriction lattice:
+// Entries align against the tool-call sequence visible before this call via
+// minimum edit distance (with ordinal proximity tie-breaking) and merge
+// monotonically under the restriction lattice:
 //   NONE (0) < replacement string (1) < FULL (2)
 // where a newer replacement string refines an earlier replacement string without
 // ever restoring dropped raw output, and `NONE` never un-hides.
@@ -204,12 +208,33 @@ export function parseRelaxList(ol) {
 	};
 }
 
+function currentCallTargets(currentCallId) {
+	const targets = new Set();
+	if (typeof currentCallId !== "string" || currentCallId === "") return targets;
+	targets.add(currentCallId);
+	const hashIdx = currentCallId.indexOf("#");
+	if (hashIdx > 0) targets.add(currentCallId.slice(0, hashIdx));
+	return targets;
+}
+
 /**
- * Extract the ordered list of real tool calls currently visible to the model
- * (excluding parked Goal calls, current in-flight call IDs, and calls already
- * hidden with `NONE` by earlier `relax` invocations).
+ * Extract the ordered list of real tool calls visible to the model before this
+ * call:
+ * - starts after the latest `compactionSummary` when present (`branchSummary`
+ *   does not truncate parent history),
+ * - truncates the entire assistant turn containing `currentCallId` (or its
+ *   outer `#` prefix) so the current call and its same-turn siblings never
+ *   receive numbers,
+ * - skips `excludeFromContext: true` messages, parked `goal` calls, explicit
+ *   `excludeCallIds`, and calls already hidden with `NONE` (calls already
+ *   replaced with `REPLACED BY RELAX -- ...` remain visible and keep their slot).
  */
-export function extractVisibleToolCalls(messages, existingRules = {}, excludeCallIds = []) {
+export function extractVisibleToolCalls(
+	messages,
+	existingRules = {},
+	excludeCallIds = [],
+	{ currentCallId = null } = {},
+) {
 	const rules = normalizeRelaxRules(existingRules);
 	const excluded = new Set();
 	if (excludeCallIds instanceof Set || Array.isArray(excludeCallIds)) {
@@ -217,7 +242,35 @@ export function extractVisibleToolCalls(messages, existingRules = {}, excludeCal
 			if (typeof id === "string" && id !== "") excluded.add(id);
 		}
 	}
-	const list = withoutParkedGoal(Array.isArray(messages) ? messages : [], excluded);
+
+	let scoped = Array.isArray(messages) ? messages : [];
+	for (let i = scoped.length - 1; i >= 0; i -= 1) {
+		if (scoped[i]?.role === "compactionSummary") {
+			scoped = scoped.slice(i + 1);
+			break;
+		}
+	}
+
+	const targets = currentCallTargets(currentCallId);
+	if (targets.size > 0) {
+		let cutIndex = -1;
+		for (let i = scoped.length - 1; i >= 0; i -= 1) {
+			const message = scoped[i];
+			if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+			if (message.content.some((part) => part?.type === "toolCall" && typeof part.id === "string" && targets.has(part.id))) {
+				cutIndex = i;
+				break;
+			}
+		}
+		if (cutIndex >= 0) {
+			scoped = scoped.slice(0, cutIndex);
+		} else {
+			for (const id of targets) excluded.add(id);
+		}
+	}
+
+	const contextMessages = scoped.filter((message) => message?.excludeFromContext !== true);
+	const list = withoutParkedGoal(contextMessages, excluded);
 	const calls = [];
 	const seen = new Set();
 
@@ -358,19 +411,19 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 
 /**
  * Plan one relaxation update without mutating state:
- * parse the numbered list, align entries against currently visible tool calls,
- * and merge the resulting rules monotonically into `existingRules`.
+ * parse the numbered list, align entries against tool calls visible before this
+ * call, and merge the resulting rules monotonically into `existingRules`.
  */
 export function planRelax(
 	rawList,
-	{ messages = [], existingRules = {}, excludeCallIds = [] } = {},
+	{ messages = [], existingRules = {}, excludeCallIds = [], currentCallId = null } = {},
 ) {
 	const parsed = parseRelaxList(rawList);
 	if (!parsed.ok) {
 		return { ok: false, code: parsed.code, message: parsed.message };
 	}
 	const existing = normalizeRelaxRules(existingRules);
-	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds);
+	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds, { currentCallId });
 	const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
 	const relaxRules = mergeRelaxRules(existing, aligned.incomingRules);
 	let activeNone = 0;
@@ -392,7 +445,7 @@ export function planRelax(
 export function formatRelaxSummary(plan) {
 	const { aligned, parsed, visibleCalls, active } = plan;
 	return [
-		`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} visible tool calls (edit distance ${aligned.editDistance}).`,
+		`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} tool calls visible before this call (edit distance ${aligned.editDistance}).`,
 		`Applied from this call: NONE=${aligned.counts.none}, replace=${aligned.counts.replace}, FULL=${aligned.counts.full}` +
 			(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
 			(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +

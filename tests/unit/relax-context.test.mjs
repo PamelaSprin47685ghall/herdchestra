@@ -10,9 +10,11 @@ import {
 	applyRelax,
 	extractVisibleToolCalls,
 	formatRelaxReplacement,
+	formatRelaxSummary,
 	mergeRelaxRules,
 	normalizeRelaxRule,
 	parseRelaxList,
+	planRelax,
 	tightestRelaxRule,
 } from "../../src/core/domain/relax.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
@@ -294,17 +296,170 @@ describe("relax domain: first-delimiter single-line parsing, NONE/FULL uppercase
 				content: [
 					{ type: "toolCall", id: "g1", name: "grep", arguments: { pattern: "old" } },
 					{ type: "toolCall", id: "g2", name: "grep", arguments: { pattern: "new" } },
-					{ type: "toolCall", id: "rx1", name: "break", arguments: { relax: "..." } },
 				],
 			},
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "rx1", name: "break", arguments: { relax: "..." } }],
+			},
 		];
-		// g1 was hidden by an earlier relax; rx1 is the current in-flight relax call.
-		const visible = extractVisibleToolCalls(msgs, { g1: "NONE" }, new Set(["rx1"]));
+		// g1 was hidden by an earlier relax; rx1 is the current in-flight relax call in its own turn.
+		// Only tool calls from turns before the current one are numbered.
+		const visible = extractVisibleToolCalls(msgs, { g1: "NONE" }, [], { currentCallId: "rx1" });
 		expect(visible).toEqual([{ id: "g2", name: "grep" }]);
+
+		// Legacy excludeCallIds-only callers keep working: rx1 dropped by id, g1 stays hidden by NONE.
+		expect(extractVisibleToolCalls(msgs, { g1: "NONE" }, new Set(["rx1"]))).toEqual([{ id: "g2", name: "grep" }]);
 
 		// Model writes `1. grep, 2 matches in engine.mjs` referring to the only visible grep -> hits g2, not hidden g1.
 		const aligned = alignRelaxEntries(visible, parseRelaxList("1. grep, 2 matches in engine.mjs").entries);
 		expect(aligned.incomingRules).toEqual({ g2: "2 matches in engine.mjs" });
+	});
+
+	test("extractVisibleToolCalls truncates the entire current assistant turn (siblings + itself) and matches outer#inner", () => {
+		const prior = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "p1", name: "bash", arguments: {} }],
+		};
+		const cases = [
+			{
+				name: "same-turn [read, yield]: sibling read is model-invisible",
+				currentCallId: "wholeYield",
+				turn: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "sameRead", name: "read", arguments: {} },
+						{ type: "toolCall", id: "wholeYield", name: "yield", arguments: { relax: "1. bash, NONE" } },
+					],
+				},
+			},
+			{
+				name: "eval-wrapped outer#inner truncates the outer call's turn",
+				currentCallId: "outerEval#innerYield",
+				turn: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "sameRead2", name: "read", arguments: {} },
+						{ type: "toolCall", id: "outerEval", name: "eval", arguments: {} },
+					],
+				},
+			},
+		];
+		for (const { name, currentCallId, turn } of cases) {
+			const msgs = [prior, turn];
+			expect(extractVisibleToolCalls(msgs, {}, [], { currentCallId }), name).toEqual([
+				{ id: "p1", name: "bash" },
+			]);
+			// Whole-turn truncation is all-or-nothing: with no currentCallId the same turn would count.
+			expect(extractVisibleToolCalls(msgs, {}, []), `${name} (no currentCallId)`).toHaveLength(3);
+		}
+		expect(
+			extractVisibleToolCalls([prior], {}, [], { currentCallId: "not-in-history" }),
+			"currentCallId not in messages must not truncate history",
+		).toEqual([{ id: "p1", name: "bash" }]);
+	});
+
+	test("extractVisibleToolCalls treats history-invisible messages as naturally invisible (no number, no match)", () => {
+		const call = (id, name) => ({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: {} }] });
+		const summary = (role) => ({ role, summary: "earlier work", timestamp: 99 });
+		const cases = [
+			{
+				name: "excludeFromContext=true takes no number",
+				messages: [call("before", "bash"), { ...call("hidden", "read"), excludeFromContext: true }, call("after", "edit")],
+				expected: ["before", "after"],
+			},
+			{
+				name: "compactionSummary hides everything before it",
+				messages: [call("before", "bash"), summary("compactionSummary"), call("kept", "read")],
+				expected: ["kept"],
+			},
+			{
+				name: "latest compactionSummary wins",
+				messages: [
+					call("old", "bash"),
+					summary("compactionSummary"),
+					call("mid", "read"),
+					summary("compactionSummary"),
+					call("kept", "edit"),
+				],
+				expected: ["kept"],
+			},
+			{
+				name: "branchSummary does not truncate its parent branch",
+				messages: [call("parent", "bash"), summary("branchSummary"), call("child", "read")],
+				expected: ["parent", "child"],
+			},
+			{
+				name: "parked goal (stewardPark result) is invisible",
+				messages: [
+					{
+						role: "assistant",
+						content: [{ type: "toolCall", id: "goal1", name: "goal", arguments: {} }],
+					},
+					{
+						role: "toolResult",
+						toolCallId: "goal1",
+						toolName: "goal",
+						content: [{ type: "text", text: "parked" }],
+						details: { stewardPark: true },
+					},
+					call("afterPark", "read"),
+				],
+				expected: ["afterPark"],
+			},
+		];
+		for (const { name, messages, expected } of cases) {
+			expect(extractVisibleToolCalls(messages, {}, []).map((c) => c.id), name).toEqual(expected);
+		}
+		// Already-NONE calls take no number either (renumbering proof via planRelax ordinal below).
+		expect(
+			extractVisibleToolCalls([call("none1", "grep"), call("live", "grep")], { none1: "NONE" }, []).map((c) => c.id),
+		).toEqual(["live"]);
+	});
+
+	test("already-replaced calls stay visible and keep their number; FULL never restores raw output", () => {
+		const msgs = [
+			{ role: "assistant", content: [{ type: "toolCall", id: "q1", name: "read", arguments: { path: "a.mjs" } }] },
+			{
+				role: "toolResult",
+				toolCallId: "q1",
+				toolName: "read",
+				content: [{ type: "text", text: formatRelaxReplacement("old summary") }],
+			},
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "yieldNow", name: "yield", arguments: { relax: "..." } }],
+			},
+		];
+		expect(extractVisibleToolCalls(msgs, { q1: "old summary" }, [], { currentCallId: "yieldNow" })).toEqual([
+			{ id: "q1", name: "read" },
+		]);
+
+		// FULL on an already-replaced call keeps the existing replacement (lattice), never raw output.
+		const fullPlan = planRelax("1. read, FULL", {
+			messages: msgs,
+			existingRules: { q1: "old summary" },
+			currentCallId: "yieldNow",
+		});
+		expect(fullPlan.ok).toBe(true);
+		expect(fullPlan.visibleCalls).toEqual([{ id: "q1", name: "read" }]);
+		expect(fullPlan.relaxRules).toEqual({ q1: "old summary" });
+		const projected = applyRelax(msgs, fullPlan.relaxRules).find((m) => m.role === "toolResult" && m.toolCallId === "q1");
+		expect(projected.content[0].text).toBe("REPLACED BY RELAX -- old summary");
+
+		// New text refines the replacement; NONE hides the call entirely.
+		const refined = planRelax("1. read, tighter summary", {
+			messages: msgs,
+			existingRules: { q1: "old summary" },
+			currentCallId: "yieldNow",
+		});
+		expect(refined.relaxRules).toEqual({ q1: "tighter summary" });
+		const hidden = planRelax("1. read, NONE", {
+			messages: msgs,
+			existingRules: { q1: "old summary" },
+			currentCallId: "yieldNow",
+		});
+		expect(hidden.relaxRules).toEqual({ q1: "NONE" });
 	});
 });
 
@@ -326,6 +481,12 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(relaxParam.description).toContain("FULL");
 		expect(relaxParam.description).toContain(RELAX_REPLACE_PREFIX);
 		expect(relaxParam.description).toContain("Single-line-per-entry numbered list");
+		// 说的==做的：schema 必须明说编号范围与已替换语义，缺一即 RED。
+		expect(relaxParam.description).toMatch(/before (?:this|the) (?:call|yield)/i);
+		expect(relaxParam.description).toMatch(/invisible[^.]*?(?:no number|take no number|not numbered)/i);
+		expect(relaxParam.description).toMatch(/already replaced[^.]*?(?:still visible|keeps? (?:its|that) number)/i);
+		expect(relaxParam.description).toMatch(/FULL[^.]*?(?:never|not) restor/i);
+		expect(relaxParam.description).toMatch(/same[- ]turn/i);
 		expect(stewardControlSpecs.yield.description).not.toContain("report");
 		expect(stewardControlSpecs.yield.description).not.toContain("next");
 
@@ -633,5 +794,85 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		// Handoff starts a fresh session without inheriting stale call-id rules.
 		engine.station(ctx).onSessionSwitch({ reason: "handoff" }, ctx);
 		expect(engine.station(ctx).relaxRulesSnapshot()).toEqual({});
+	});
+});
+
+describe("relax visibility contract: saying == doing across domain and both stations", () => {
+	const makeHost = (messages) => ({
+		tools: { listSpecs: () => [{ name: "read" }, { name: "bash" }, { name: "yield" }] },
+		session: {
+			isReadOnlySubagent: () => false,
+			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
+			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
+			messagesOf: () => messages,
+		},
+		report: { record: () => {} },
+	});
+	const ctx = { agent: { id: "Main" } };
+
+	test("StewardStation.commitBreak excludes same-turn [read, yield] siblings and eval outer#inner from visibleCalls", () => {
+		const prior = { role: "assistant", content: [{ type: "toolCall", id: "p1", name: "bash", arguments: {} }] };
+		const sameTurn = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "sibRead", name: "read", arguments: {} },
+				{ type: "toolCall", id: "yieldNow", name: "yield", arguments: { relax: "1. bash, NONE" } },
+			],
+		};
+		const station = new StewardStation({ host: makeHost([prior, sameTurn]) });
+		const verdict = station.commitBreak({ relax: "1. bash, NONE" }, ctx, { callId: "yieldNow" });
+		expect(verdict.ok).toBe(true);
+		// 仅编号本轮之前可见调用: visible=1(p1)，同轮 read/yield 不占号、不被匹配。
+		expect(verdict.result?.details?.result?.visibleCalls).toBe(1);
+		expect(verdict.aligned?.incomingRules).toEqual({ p1: "NONE" });
+		expect(station.relaxRulesSnapshot()).toEqual({ p1: "NONE" });
+		expect(verdict.result?.content?.[0]?.text).toMatch(/1\/1 .*visible before (?:this|the) (?:call|yield)/i);
+
+		// eval 包装 outer#inner: 截断 outer 所在整轮。
+		const evalTurn = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "sibRead2", name: "read", arguments: {} },
+				{ type: "toolCall", id: "outerEval", name: "eval", arguments: {} },
+			],
+		};
+		const station2 = new StewardStation({ host: makeHost([prior, evalTurn]) });
+		const verdict2 = station2.commitBreak({ relax: "1. bash, NONE" }, ctx, { callId: "outerEval#innerYield" });
+		expect(verdict2.ok).toBe(true);
+		expect(verdict2.result?.details?.result?.visibleCalls).toBe(1);
+		expect(station2.relaxRulesSnapshot()).toEqual({ p1: "NONE" });
+	});
+
+	test("WorkerStation.commitBreak excludes same-turn siblings and reports visible-before-this-call summary", () => {
+		const prior = { role: "assistant", content: [{ type: "toolCall", id: "wp1", name: "bash", arguments: {} }] };
+		const sameTurn = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "wsib", name: "read", arguments: {} },
+				{ type: "toolCall", id: "wyield", name: "yield", arguments: { relax: "1. bash, NONE" } },
+			],
+		};
+		const worker = new WorkerStation({
+			scopeId: "qa-vis",
+			workerRole: "qa",
+			host: makeHost([prior, sameTurn]),
+		});
+		const verdict = worker.commitBreak({ relax: "1. bash, NONE" }, ctx, { callId: "wyield" });
+		expect(verdict.ok).toBe(true);
+		expect(verdict.result?.details?.result?.visibleCalls).toBe(1);
+		expect(worker.relaxRulesSnapshot()).toEqual({ wp1: "NONE" });
+		expect(verdict.result?.content?.map((c) => c.text ?? "").join("\n")).toMatch(/visible before (?:this|the) (?:call|yield)/i);
+	});
+
+	test("formatRelaxSummary统一表述为本轮之前可见调用", () => {
+		const plan = planRelax("1. read, FULL", {
+			messages: [
+				{ role: "assistant", content: [{ type: "toolCall", id: "m1", name: "read", arguments: {} }] },
+				{ role: "assistant", content: [{ type: "toolCall", id: "mYield", name: "yield", arguments: {} }] },
+			],
+			currentCallId: "mYield",
+		});
+		expect(plan.ok).toBe(true);
+		expect(formatRelaxSummary(plan)).toMatch(/1\/1 .*visible before (?:this|the) (?:call|yield)/i);
 	});
 });
