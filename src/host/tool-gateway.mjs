@@ -1,9 +1,10 @@
 // Direct-call tool gateway.
 //
 // Host and MCP tools retain their native descriptions so native mode is 100%
-// transparent. When Steward is engaged, every direct tool call shares the exact
-// same admission policy, Goal wrapping, write serialization, and outer-Steward
-// read warning.
+// transparent, with one intentional exception: `wait` has no tool status while
+// Herdchestra is loaded. When Steward is engaged, every direct tool call shares
+// the exact same admission policy, Goal wrapping, write serialization, and
+// outer-Steward read warning.
 
 import {
 	roleRestrictionWarning,
@@ -33,11 +34,11 @@ function errorToolResult(code, text, extra = {}) {
 	};
 }
 
-export const WAIT_NOOP_TEXT =
-	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+export const WAIT_UNAVAILABLE_TEXT =
+	"There is no `wait` tool. If running/ready subagents, a pending wake, or other host background work can wake you, end your reply and let the host steer-wake you on settlement; do not poll. If an active Goal has no background work, keep working or complete the Goal. Otherwise finish normally.";
 
-function waitNoopResult() {
-	return { content: [{ type: "text", text: WAIT_NOOP_TEXT }], details: { noOp: true, tool: "wait" } };
+function waitUnavailableResult() {
+	return errorToolResult("TOOL_UNAVAILABLE", WAIT_UNAVAILABLE_TEXT, { tool: "wait" });
 }
 
 function toolsOf(agent) {
@@ -186,17 +187,13 @@ function wrapDirectTool(tool, getEngine) {
 	if (typeof rawExecute !== "function") return false;
 
 	const wrapped = async function execute(callId, args, signal, onUpdate, ctx) {
+		if (name === WAIT_TOOL_NAME) return waitUnavailableResult();
 		const station = resolveStation(getEngine, ctx);
 		if (!station || station.stewardMode?.() === "native") {
 			return await nativeGoalCall(station, name, args, () =>
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
 			);
 		}
-		// `wait` must never block under Herdchestra: it is an immediate no-op
-		// so the agent can end its reply and let the host wake it when
-		// subagents settle (same natural parking as Goal suppression). It
-		// stays a harmless return even after a terminated turn.
-		if (name === WAIT_TOOL_NAME) return waitNoopResult();
 		// `yield` itself must pierce this gate so a retry reaches the control
 		// ticket and receives the structured ALREADY_DELIVERED verdict instead
 		// of a host-side ReferenceError (missing `errorResult` import).
@@ -252,7 +249,10 @@ function wrapRoster(agent, getEngine) {
 	if (!tools) return null;
 	const hasControl = tools.some((tool) => tool && CONTROL_TOOL_NAMES.has(tool.name));
 	if (!hasControl) {
-		for (const tool of tools) wrapWriteTool(tool);
+		for (const tool of tools) {
+			if (tool?.name === WAIT_TOOL_NAME) wrapDirectTool(tool, getEngine);
+			else wrapWriteTool(tool);
+		}
 		return null;
 	}
 
@@ -322,7 +322,7 @@ export function createToolGateway(getEngine = () => null) {
 		const specs = [];
 		if (!snapshot) return specs;
 		for (const [name, entry] of snapshot) {
-			if (CONTROL_TOOL_NAMES.has(name)) continue;
+			if (CONTROL_TOOL_NAMES.has(name) || name === WAIT_TOOL_NAME) continue;
 			specs.push({
 				name,
 				description: entry?.original?.description ?? "",
@@ -337,17 +337,11 @@ export function createToolGateway(getEngine = () => null) {
 		if (typeof name !== "string" || name === "") {
 			throw new Error("Tool dispatch requires a tool name.");
 		}
+		if (name === WAIT_TOOL_NAME) return Promise.resolve(waitUnavailableResult());
 		const engine = getEngine?.() ?? null;
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;
 		const rawExecute = entry?.original?.execute ?? tool?.execute;
-
-		if (name === WAIT_TOOL_NAME) {
-			const station = engine?.peekStation?.(ctx) ?? null;
-			if (station && station.stewardMode?.() !== "native") {
-				return Promise.resolve(waitNoopResult());
-			}
-		}
 
 		if (name === "goal") {
 			const station = engine?.peekStation?.(ctx) ?? null;

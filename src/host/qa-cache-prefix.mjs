@@ -3,7 +3,11 @@
 // for prompt-cache parity without sharing execution authority.
 
 import { isDeepStrictEqual } from "node:util";
-import { inspectWireTool } from "../core/domain/tool-window.mjs";
+import {
+	inspectWireTool,
+	REMOVED_WIRE_TOOL_NAMES,
+	withoutRemovedWireTools,
+} from "../core/domain/tool-window.mjs";
 
 const SUPPORTED_APIS = new Set([
 	"openai-completions",
@@ -47,6 +51,7 @@ function indexTools(tools) {
 	const map = new Map();
 	for (const tool of tools) {
 		const info = inspectWireTool(tool);
+		if (info && REMOVED_WIRE_TOOL_NAMES.has(info.name)) continue;
 		if (!info || map.has(info.name)) return null;
 		map.set(info.name, { raw: tool, contract: info.contract });
 	}
@@ -58,7 +63,7 @@ export function observeStewardToolPrefix(session, payload, model) {
 	const key = wireRouteKey(payload, model);
 	const tools = key ? indexTools(payload.tools) : null;
 	if (!tools?.has("task") || !tools.has("yield")) return;
-	ownerFrames.set(session, { key, tools: structuredClone(payload.tools) });
+	ownerFrames.set(session, { key, tools: structuredClone(withoutRemovedWireTools(payload.tools)) });
 }
 
 export function stewardToolPrefix(owner) {
@@ -76,7 +81,8 @@ export function applyQaToolPrefix(session, payload, model) {
 	if (!frame || wireRouteKey(payload, model) !== frame.key) return undefined;
 	const worker = indexTools(payload.tools);
 	if (!worker) return undefined;
-	for (const parentRaw of frame.tools) {
+	const frameTools = withoutRemovedWireTools(frame.tools);
+	for (const parentRaw of frameTools) {
 		const parentInfo = inspectWireTool(parentRaw);
 		if (!parentInfo) return undefined;
 		const local = worker.get(parentInfo.name);
@@ -85,6 +91,7 @@ export function applyQaToolPrefix(session, payload, model) {
 		worker.delete(parentInfo.name);
 	}
 	if (worker.size > 0) return undefined;
-	if (JSON.stringify(payload.tools) === JSON.stringify(frame.tools)) return undefined;
-	return { ...payload, tools: structuredClone(frame.tools) };
+	const frameClone = structuredClone(frameTools);
+	if (JSON.stringify(payload.tools) === JSON.stringify(frameClone)) return undefined;
+	return { ...payload, tools: frameClone };
 }

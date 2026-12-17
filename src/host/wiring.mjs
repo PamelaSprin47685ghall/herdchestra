@@ -28,6 +28,7 @@ import { mergePersistedStateRecords } from "../core/domain/state-delta.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
+import { withoutRemovedWireTools } from "../core/domain/tool-window.mjs";
 import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-cache-prefix.mjs";
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
@@ -338,14 +339,19 @@ export function wireExtension(pi, env = process.env) {
 		if (mode && mode !== "native") {
 			pinAppendOnlyHistory(settingsFor(ctx));
 		}
-		if (mode === "worker") return applyQaToolPrefix(session, event?.payload, ctx?.model);
+		const liveTools = withoutRemovedWireTools(event?.payload?.tools);
+		const hadRemovedTool = Array.isArray(liveTools) && liveTools.length !== event.payload.tools.length;
+		let effectivePayload = hadRemovedTool ? { ...event.payload, tools: liveTools } : event?.payload;
+		let rewritten = hadRemovedTool ? effectivePayload : undefined;
 
-		let effectivePayload = event?.payload;
-		let rewritten = undefined;
+		if (mode === "worker") {
+			return applyQaToolPrefix(session, effectivePayload, ctx?.model) ?? rewritten;
+		}
+
 		if (mode && mode !== "native" && typeof station.freezeProviderTools === "function") {
-			const key = wireRouteKey(event?.payload, ctx?.model);
+			const key = wireRouteKey(effectivePayload, ctx?.model);
 			if (key) {
-				const frozen = station.freezeProviderTools(key, event.payload.tools);
+				const frozen = station.freezeProviderTools(key, effectivePayload.tools);
 				if (frozen.changed) {
 					effectivePayload = { ...event.payload, tools: frozen.tools };
 					rewritten = effectivePayload;

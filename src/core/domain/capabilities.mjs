@@ -13,7 +13,7 @@ import { roleSpec } from "./roles.mjs";
 export const SUGGESTED_ASYNC_SLOTS = 10;
 
 export const EXCLUDED_HOST_TOOLS = Object.freeze(
-	new Set(["ask", "goal", "task", "yield"]),
+	new Set(["ask", "goal", "task", "wait", "yield"]),
 );
 
 export const READ_ONLY_STEWARD_TOOLS = Object.freeze(
@@ -114,7 +114,7 @@ export function projectCapabilities({
 			...new Set([
 				"task",
 				"yield",
-				...hostNames.filter((name) => name !== "yield"),
+				...hostNames.filter((name) => name !== "yield" && name !== "wait"),
 			]),
 		].sort();
 	} else {
@@ -136,7 +136,7 @@ export function projectCapabilities({
 	}
 
 	const allTools = [
-		...new Set([...tools, ...hostNames.filter((name) => name !== "js"), "todo", "break"]),
+		...new Set([...tools, ...hostNames.filter((name) => name !== "js" && name !== "wait"), "todo", "break"]),
 	].sort();
 
 	const running = Number.isInteger(stewardRunning) && stewardRunning > 0 ? stewardRunning : 0;

@@ -411,6 +411,32 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(formatReports([{ scope: "qa-1", role: "qa", failed: false, report: "all green" }])).toContain("all green");
 	});
 
+	test("wait is absent from every capability projection (tools + allTools) and a prior wait capKey is deleted in the receipt", () => {
+		const hostToolNames = ["read", "write", "bash", "goal", "wait", "task", "yield"];
+		const rows = [
+			{ label: "native", input: { stewardMode: "native" } },
+			{ label: "dispatch", input: { stewardMode: "dispatch" } },
+			{ label: "worker scout", input: { stewardMode: "worker", workerRole: "scout" } },
+			{ label: "worker qa", input: { stewardMode: "worker", workerRole: "qa" } },
+			{ label: "worker devops", input: { stewardMode: "worker", workerRole: "devops" } },
+			{ label: "worker side", input: { stewardMode: "worker", workerRole: "side" } },
+			{ label: "readOnly", input: { stewardMode: "worker", workerRole: "qa", readOnly: true } },
+		];
+		for (const row of rows) {
+			const proj = projectCapabilities({ ...row.input, hostToolNames });
+			expect(proj.tools, row.label).not.toContain("wait");
+			expect(proj.allTools, row.label).not.toContain("wait");
+		}
+
+		const state = createProjectionState(["read", "wait"]);
+		const proj = projectCapabilities({ stewardMode: "dispatch", hostToolNames });
+		const removed = advanceCapKeys(state, proj.tools);
+		expect(removed).toEqual(["wait"]);
+		const receipt = renderConsoleReceipt(proj, { removedKeys: removed, chinese: "off" });
+		expect(receipt).toContain("> delete tool.wait");
+		expect(receipt).not.toContain("- wait");
+	});
+
 	test("renders YAML views cleanly and injects constitution idempotently", () => {
 		const yaml = renderYamlView({ mode: "STEWARD", list: ["a", "b"], note: "line1\nline2" });
 		expect(yaml).toContain("mode: STEWARD");

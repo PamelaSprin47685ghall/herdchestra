@@ -654,12 +654,14 @@ export function deriveSubSessionConfig({
 	const prompt = Array.isArray(livePrompt) ? livePrompt : safeRead(ownerSession, "systemPrompt");
 	if (!Array.isArray(prompt)) return { ok: false, reason: "Owner systemPrompt array is unavailable." };
 
-	const toolNames = callZero(ownerSession, "getEnabledToolNames");
-	const activeToolNames = callZero(ownerSession, "getActiveToolNames");
-	const mountedToolNames = mountedToolView(ownerSession);
-	if (!Array.isArray(toolNames) || !Array.isArray(activeToolNames)) {
+	const rawToolNames = callZero(ownerSession, "getEnabledToolNames");
+	const rawActiveToolNames = callZero(ownerSession, "getActiveToolNames");
+	if (!Array.isArray(rawToolNames) || !Array.isArray(rawActiveToolNames)) {
 		return { ok: false, reason: "Owner tool roster is unavailable." };
 	}
+	const toolNames = rawToolNames.filter((name) => name !== "wait");
+	const activeToolNames = rawActiveToolNames.filter((name) => name !== "wait");
+	const mountedToolNames = mountedToolView(ownerSession).filter((name) => name !== "wait");
 
 	const prepared = safeRead(ownerSession, "preparedExtensions");
 	const paths = safeRead(ownerSession, "extensionPaths");

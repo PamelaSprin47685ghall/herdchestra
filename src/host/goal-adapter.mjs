@@ -381,7 +381,7 @@ export async function preloadOfficialGoalTool(ctx) {
 		const enabled = session?.getEnabledToolNames?.();
 		if (!Array.isArray(enabled) || typeof session?.setActiveToolsByName !== "function") return false;
 		if (enabled.includes("goal")) return false;
-		await session.setActiveToolsByName([...enabled, "goal"]);
+		await session.setActiveToolsByName([...enabled.filter((name) => name !== "wait"), "goal"]);
 		return true;
 	} catch (error) {
 		record("goal", error, { kind: "goal-preload" });
