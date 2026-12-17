@@ -13,6 +13,7 @@ import {
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
+import { sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
@@ -183,8 +184,11 @@ function wrapDirectTool(tool, getEngine) {
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
 			);
 		}
-		if (station.isTurnTerminated?.()) {
-			return errorResult(
+		// `yield` itself must pierce this gate so a retry reaches the control
+		// ticket and receives the structured ALREADY_DELIVERED verdict instead
+		// of a host-side ReferenceError (missing `errorResult` import).
+		if (station.isTurnTerminated?.() && name !== "yield") {
+			return errorToolResult(
 				"TURN_TERMINATED",
 				`Turn already terminated by yield: "${name}" is no longer available.`,
 				{ tool: name },
@@ -352,8 +356,11 @@ export function createToolGateway(getEngine = () => null) {
 		if ((name === "task" || name === "yield") && typeof ctx?.invokeTool === "function") {
 			// When `js` (`api.task(...)` / `api.yield(...)`) delegates a plain native
 			// call back through `host.tools.execute`, prefer the host's official
-			// `ctx.invokeTool` seam so we invoke the shadowed built-in.
-			return ctx.invokeTool(args, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
+			// `ctx.invokeTool` seam so we invoke the shadowed built-in. Herd's
+			// `yield` carries herd-only `key`/`relax` roots the native tool
+			// rejects, so sanitize before invoking; `task` passes through.
+			const nativeArgs = name === "yield" ? sanitizeNativeYieldArgs(args) : args;
+			return ctx.invokeTool(nativeArgs, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
 		}
 
 		if (!tool || typeof rawExecute !== "function") {

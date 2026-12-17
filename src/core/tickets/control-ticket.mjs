@@ -59,7 +59,7 @@ export const stewardControlSpecs = Object.freeze({
 		description: [
 			"Finish a subagent or relax visible context with structured delivery (`data`, `error`, `key`) and non-destructive context compression (`relax`). All four fields are required.",
 			"- **Inside a subagent (`scout`, `qa`, or `devops`)**: ends the subagent, monotonically tightens the shared prefix (`NONE < replacement text < FULL`), lazily transplants the relaxed working record right before the wake prompt, and places the structured `{ key, data, error }` payload in that final wake prompt.",
-			"- **Outside a subagent (outer Steward or native mode)**: applies `relax` without changing mode, and forwards `{ data, error, key }` to native `ctx.invokeTool` when native `yield` is active.",
+			"- **Outside a subagent (outer Steward or native mode)**: applies `relax` without changing mode, and forwards a sanitized native `{ data }` or `{ error }` (key/relax stay herd-only) to native `ctx.invokeTool` when native `yield` is active.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
@@ -139,11 +139,38 @@ async function delegateNativeTask(nativeArgs, { ctx = null, signal = null, onUpd
 	return await invoker(nativeArgs, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
 }
 
-function stripRelaxField(args) {
+// Native omp YieldTool only declares {type, data, error} (see
+// oh-my-pi/packages/coding-agent/src/tools/yield.ts buildYieldParameters);
+// `key` is declared only for workpool batches. Herd's `key`/`relax` must
+// therefore never cross the native boundary, and an empty {} would burn
+// the native empty-result retry budget before aborting the child view.
+export function sanitizeNativeYieldArgs(args) {
 	if (!args || typeof args !== "object" || Array.isArray(args)) return {};
-	const copy = { ...args };
-	delete copy.relax;
-	return copy;
+	if (args.data !== null && args.data !== undefined) return { data: args.data };
+	if (typeof args.error === "string") {
+		const trimmed = args.error.trim();
+		if (trimmed !== "") return { error: trimmed };
+	}
+	return {};
+}
+
+function nativeYieldErrorText(result) {
+	const parts = [];
+	for (const block of Array.isArray(result?.content) ? result.content : []) {
+		if (typeof block?.text === "string" && block.text !== "") parts.push(block.text);
+	}
+	const text = parts.join("\n").trim();
+	return text !== "" ? text : "native yield returned error";
+}
+
+function withNativeYieldError(herdResult, message) {
+	return {
+		content: Array.isArray(herdResult?.content) ? herdResult.content : [],
+		details: {
+			...(herdResult?.details ?? {}),
+			nativeYieldError: message,
+		},
+	};
 }
 
 function validateYieldFields(args) {
@@ -236,8 +263,26 @@ export async function executeControlTicket(
 				await onDeliverQa(station.scopeId(), verdict.report ?? "", ctx);
 			}
 
-			if (nativeInvoker) {
-				const nativeResult = await nativeInvoker(stripRelaxField(args), {
+			const nativeArgs = sanitizeNativeYieldArgs(args);
+			if (nativeInvoker && Object.keys(nativeArgs).length > 0) {
+				if (isWorker) {
+					// The worker is already delivered (hasDelivered settles the
+					// subscope; stopAfterBreak only fires on !isError+stopLoop).
+					// A native failure here must never flip the herd success.
+					try {
+						const nativeResult = await nativeInvoker(nativeArgs, {
+							signal: signal ?? undefined,
+							onUpdate: onUpdate ?? undefined,
+						});
+						if (nativeResult?.isError) {
+							return withNativeYieldError(verdict.result, nativeYieldErrorText(nativeResult));
+						}
+						return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeYield");
+					} catch (error) {
+						return withNativeYieldError(verdict.result, String(error?.message ?? error));
+					}
+				}
+				const nativeResult = await nativeInvoker(nativeArgs, {
 					signal: signal ?? undefined,
 					onUpdate: onUpdate ?? undefined,
 				});

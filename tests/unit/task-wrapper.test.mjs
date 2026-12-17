@@ -6,7 +6,8 @@ import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { formatSubscopeWakePrompt } from "../../src/core/domain/transplant.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
-import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
+import { executeControlTicket, sanitizeNativeYieldArgs, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
+import { prepareToolWrappers } from "../../src/host/tool-gateway.mjs";
 import { resolveModelSelection } from "../../src/host/sub-session.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
@@ -182,7 +183,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		}
 		expect(nativeCalls).toHaveLength(0);
 
-		// Complete `{ data, error, key, relax }` applies relax AND forwards stripped `{ data, error, key }`.
+		// Complete `{ data, error, key, relax }` applies relax AND forwards sanitized native `{ data }` only.
 		const ok = await yieldTool.execute(
 			"y-ok",
 			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "1. read, FULL" },
@@ -192,7 +193,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		);
 		expect(ok.isError).toBeUndefined();
 		expect(nativeCalls).toHaveLength(1);
-		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" }, error: null, key: "slice-1" });
+		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" } });
 		expect(ok.details.nativeYield).toEqual({ accepted: true });
 
 		// Worker yield captures structured `{ key, data, error }`, and outer Steward splices
@@ -313,5 +314,95 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		station.onSessionCompact({});
 		const postCompact = station.prepareReceipt({});
 		expect(postCompact.content[0].text).toContain("mode: MAIN");
+	});
+
+	test("sanitizeNativeYieldArgs keeps only the native {data} xor {error} contract", () => {
+		// data wins; herd-only key/relax and a stray error never cross to native.
+		expect(sanitizeNativeYieldArgs({ data: { a: 1 }, error: "boom", key: "k", relax: "r" })).toEqual({ data: { a: 1 } });
+		// data=null means "no data" natively; trimmed non-empty error forwards trimmed.
+		expect(sanitizeNativeYieldArgs({ data: null, error: "  boom ", key: "k", relax: "r" })).toEqual({ error: "boom" });
+		// Both empty must stay {} so the caller can skip native forwarding entirely
+		// (native {} would burn the empty-result retry budget and then abort).
+		expect(sanitizeNativeYieldArgs({ data: null, error: null, key: "k", relax: "r" })).toEqual({});
+		expect(sanitizeNativeYieldArgs({ data: null, error: "   ", key: 1, relax: "r" })).toEqual({});
+		expect(sanitizeNativeYieldArgs(null)).toEqual({});
+		expect(sanitizeNativeYieldArgs("nope")).toEqual({});
+		expect(sanitizeNativeYieldArgs([1, 2])).toEqual({});
+	});
+
+	test("worker yield survives native forwarding failure; retry is structured ALREADY_DELIVERED", async () => {
+		const worker = new WorkerStation({ scopeId: "qa-yield-fail", workerRole: "qa" });
+		const received = [];
+		const result = await executeControlTicket(
+			worker,
+			"yield",
+			{ data: { ok: true }, error: null, key: "wk", relax: "1. read, FULL" },
+			{
+				callId: "y-worker-fail",
+				invokeNative: async (params) => {
+					received.push(params);
+					throw new Error('yield arguments carry unsupported root field(s) "key"');
+				},
+			},
+		);
+		// The worker already delivered: native failure is swallowed into
+		// details.nativeYieldError and must never flip the result to isError
+		// (stopAfterBreak only fires on !isError + stopLoop).
+		expect(result.isError).toBeUndefined();
+		expect(result.details.stopLoop).toBe(true);
+		expect(result.details.nativeYieldError).toContain("unsupported root field");
+		expect(worker.hasDelivered()).toBe(true);
+		expect(received).toHaveLength(1);
+		expect(received[0]).toEqual({ data: { ok: true } });
+		expect(Object.hasOwn(received[0], "key")).toBe(false);
+		expect(Object.hasOwn(received[0], "relax")).toBe(false);
+		expect(Object.hasOwn(received[0], "error")).toBe(false);
+
+		// A retry after delivery is a structured verdict, not a host crash.
+		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "1. read, FULL" });
+		expect(retry.ok).toBe(false);
+		expect(retry.result?.details?.code).toBe("ALREADY_DELIVERED");
+	});
+
+	test("gateway terminated turn blocks other tools but lets yield pierce to its raw execute", async () => {
+		const stubStation = { stewardMode: () => "worker", isTurnTerminated: () => true };
+		const getEngine = () => ({
+			hasStation: () => true,
+			peekStation: () => stubStation,
+			station: () => stubStation,
+		});
+		const readTool = {
+			name: "read",
+			description: "",
+			execute: async (callId) => ({ content: [{ type: "text", text: `read-sentinel:${callId}` }] }),
+		};
+		const yieldTool = {
+			name: "yield",
+			description: "",
+			execute: async (callId) => ({ content: [{ type: "text", text: `yield-sentinel:${callId}` }] }),
+		};
+		const taskTool = {
+			name: "task",
+			description: "",
+			execute: async (callId) => ({ content: [{ type: "text", text: `task-sentinel:${callId}` }] }),
+		};
+		const fakeAgent = { state: { tools: [readTool, yieldTool, taskTool] } };
+		const ctx = { agent: fakeAgent, sessionManager: { id: "gw-terminated" } };
+		prepareToolWrappers(getEngine, ctx);
+
+		const blocked = await readTool.execute("c-read", {}, undefined, undefined, ctx);
+		expect(blocked.isError).toBe(true);
+		expect(blocked.details.code).toBe("TURN_TERMINATED");
+
+		const pierced = await yieldTool.execute(
+			"c-yield",
+			{ data: {}, error: null, key: "k", relax: "1. read, FULL" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(pierced.isError).toBeUndefined();
+		expect(pierced.details?.code).not.toBe("TURN_TERMINATED");
+		expect(pierced.content[0].text).toBe("yield-sentinel:c-yield");
 	});
 });
