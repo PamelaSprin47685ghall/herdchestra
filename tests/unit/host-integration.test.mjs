@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { activate } from "../../src/host/main.mjs";
+import { createToolGateway } from "../../src/host/tool-gateway.mjs";
 
 const tempDirs = [];
 
@@ -699,5 +700,121 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-OLD-ASSISTANT-REPLY")).toBe(false);
 		// Refreshed worker receipt after compaction points cleanly to system prompt §Mode: QA.
 		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("§Mode: QA"))).toBe(true);
+	});
+
+	test("unregistered native subagent context (kind/depth, writable roster) can never become a dispatching root", async () => {
+		const dir = makeTempDir();
+		const host = createFakeHost({ cwd: dir });
+		const engine = activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+
+		const invokeCalls = [];
+		// Unregistered omp-native subagents: own SessionManagers (no root-key
+		// collision), each with a writable+readable native roster.
+		const makeOrphan = ({ agentId, kind, depth }) => {
+			const sessionManager = new FakeSessionManager(dir);
+			const session = new host.pi.pi.AgentSession({
+				agentId,
+				sessionManager,
+				toolList: [],
+				isSub: true,
+			});
+			session.agent.state.tools.push(
+				{ name: "read", description: "native read", parameters: { type: "object" }, execute: async () => ({ content: [{ type: "text", text: "orphan-read-ok" }] }) },
+				{ name: "write", description: "native write", parameters: { type: "object" }, execute: async () => ({ content: [{ type: "text", text: "orphan-write-ok" }] }) },
+			);
+			const baseCtx = session.extensionRunner.createContext();
+			const invokeTool = async (params, opts) => {
+				invokeCalls.push({ params, opts });
+				return { content: [{ type: "text", text: "native-task-spawned" }] };
+			};
+			return {
+				session,
+				ctx: { ...baseCtx, agent: { id: agentId, kind, depth }, invokeTool },
+			};
+		};
+
+		// kind "sub", kind "subagent", depth-only (kind stays "main"), and a
+		// same-agent-id/different-session twin for isolation.
+		const orphans = [
+			makeOrphan({ agentId: "native-orphan-1", kind: "sub", depth: 1 }),
+			makeOrphan({ agentId: "native-orphan-2", kind: "subagent", depth: 1 }),
+			makeOrphan({ agentId: "native-orphan-3", kind: "main", depth: 2 }),
+			makeOrphan({ agentId: "native-orphan-1", kind: "sub", depth: 1 }),
+		];
+		const jobsBefore = orphans.map((o) => o.session.asyncJobManager.jobs.length);
+		const spawnedBefore = host.spawnedSubSessions.length;
+		const rootJobsBefore = host.rootSession.asyncJobManager.jobs.length;
+		const taskTool = host.tools.get("task");
+
+		const shapes = [
+			["async-batch", { context: "ctx", tasks: [{ agent: "qa", name: "nested", task: "orphan async work", solutionSpace: "narrow" }] }],
+			["sync-batch", { context: "ctx", mode: "sync", tasks: [{ agent: "devops", name: "nested-sync", task: "orphan sync work", solutionSpace: "narrow", mode: "sync" }] }],
+			["flat-async", { agent: "qa", name: "flat", task: "orphan flat async", solutionSpace: "narrow" }],
+			["flat-sync", { agent: "devops", name: "flat-sync", task: "orphan flat sync", solutionSpace: "narrow", mode: "sync" }],
+			["native-custom", { context: "ctx", tasks: [{ agent: "custom-orphan-agent", name: "custom", task: "orphan custom work", solutionSpace: "narrow" }] }],
+		];
+		const expectRefused = (res, label) => {
+			expect(res.isError, `${label} must be refused`).toBe(true);
+			expect(res.details?.code, `${label} refusal code`).toBe("DISPATCH_OUTSIDE_ONLY");
+		};
+
+		// No station may be synthesized for an unregistered subagent: peek
+		// stays null (never creates), and station() never yields root scope.
+		for (const [i, orphan] of orphans.entries()) {
+			expect(engine.peekStation(orphan.ctx), `orphan${i} peek`).toBeNull();
+			expect(engine.hasStation(orphan.ctx), `orphan${i} hasStation`).toBe(false);
+			await host.fire("session_start", {}, orphan.ctx);
+			await host.fire("before_agent_start", { systemPrompt: "native" }, orphan.ctx);
+			expect(engine.station(orphan.ctx)).toBeNull();
+			// A second peek still creates nothing (no caching side effect).
+			expect(engine.peekStation(orphan.ctx), `orphan${i} peek again`).toBeNull();
+		}
+
+		// Direct catalog path + gateway/eval path: every subagent context kind
+		// refuses every task shape before raw execute or ctx.invokeTool.
+		const gateway = createToolGateway(() => engine);
+		for (const [i, orphan] of orphans.entries()) {
+			for (const [label, args] of shapes) {
+				expectRefused(
+					await taskTool.execute(`orphan${i}-${label}`, args, undefined, undefined, orphan.ctx),
+					`direct orphan${i}:${label}`,
+				);
+				expectRefused(
+					await gateway.execute("task", `orphan${i}-gateway-${label}`, args, undefined, undefined, orphan.ctx),
+					`gateway orphan${i}:${label}`,
+				);
+			}
+		}
+
+		// Zero side effects: no native forward, no Herd sub-session, no job.
+		expect(invokeCalls).toHaveLength(0);
+		expect(host.spawnedSubSessions).toHaveLength(spawnedBefore);
+		orphans.forEach((orphan, i) => {
+			expect(orphan.session.asyncJobManager.jobs, `orphan${i} jobs`).toHaveLength(jobsBefore[i]);
+		});
+		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(rootJobsBefore);
+
+		// Non-task native tools stay transparent on every orphan roster.
+		for (const [i, orphan] of orphans.entries()) {
+			for (const toolName of ["write", "read"]) {
+				const tool = orphan.session.agent.state.tools.find((t) => t.name === toolName);
+				const res = await tool.execute(`orphan${i}-${toolName}-1`, { path: "orphan.txt" }, undefined, undefined, orphan.ctx);
+				expect(res.isError, `orphan${i}:${toolName} transparent`).toBeUndefined();
+			}
+		}
+
+		// Positive control: the real root session can still dispatch async.
+		const rootStart = await taskTool.execute(
+			"root-after-orphan",
+			{ context: "ctx", tasks: [{ agent: "qa", name: "control", task: "root control work", solutionSpace: "narrow" }] },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(rootStart.isError).toBeUndefined();
+		await host.runModelCall(host.rootSession, host.rootCtx);
+		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(rootJobsBefore + 1);
+		expect(host.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
 	});
 });

@@ -3,6 +3,7 @@
 // transplant messages, and lossless persistence round-trip.
 
 import { normalizeRelaxRules } from "./relax.mjs";
+import { stripExitControls } from "./transplant.mjs";
 import { normalizeRole } from "./roles.mjs";
 import { allocateScopeId } from "./scope-id.mjs";
 
@@ -24,11 +25,7 @@ function normalizeYieldPayload(value) {
 
 function normalizeMessages(value) {
 	if (!Array.isArray(value) || value.length === 0) return Object.freeze([]);
-	return Object.freeze(
-		value
-			.filter((item) => item && typeof item === "object")
-			.map((item) => structuredClone(item)),
-	);
+	return Object.freeze(stripExitControls(value.filter((item) => item && typeof item === "object")).map((item) => structuredClone(item)));
 }
 
 function freezeRecord(record) {

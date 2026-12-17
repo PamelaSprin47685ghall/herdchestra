@@ -143,6 +143,7 @@ export class StewardStation extends ScopeStation {
 	}
 
 	stewardEngaged() {
+		if (this.syncScope) return true;
 		if (this.optedIn === true) return true;
 		if (this.officialGoalActive && !this.goalFinished && !this.modelGoal) return true;
 		const { runningCount, readyCount } = workCounts(this.ledger);
@@ -150,6 +151,7 @@ export class StewardStation extends ScopeStation {
 	}
 
 	stewardMode() {
+		if (this.syncScope) return "sync";
 		if (!this.stewardEngaged()) return "native";
 		return "dispatch";
 	}
@@ -174,6 +176,7 @@ export class StewardStation extends ScopeStation {
 
 	shouldSuppressGoalContinuation() {
 		if (!this.stewardEngaged()) return false;
+		if (this.syncScope) return true;
 		const { runningCount, readyCount } = workCounts(this.ledger);
 		return (
 			runningCount > 0 ||
@@ -201,6 +204,7 @@ export class StewardStation extends ScopeStation {
 		const { runningCount, readyCount } = workCounts(this.ledger);
 		return projectCapabilities({
 			stewardMode: this.stewardMode(),
+			workerRole: this.syncScopeRole() ?? "qa",
 			stewardRunning: runningCount,
 			readOnly,
 			scopeId: this.scopeId(),
@@ -236,6 +240,34 @@ export class StewardStation extends ScopeStation {
 		const outcome = relaxOutcomeDetails(plan);
 
 		this.relaxRules = plan.relaxRules;
+		if (this.syncScope) {
+			// One planRelax validation serves the sync exit: drop only the
+			// overlay, keep the same session running. The non-terminal
+			// section (status success + non-empty type) keeps omp's native
+			// terminal-yield check from ending the loop.
+			const role = this.syncScope.role;
+			this.clearSyncScope();
+			this.resetTurnProjection();
+			this.resetReceiptDedup();
+			this.persist();
+			return {
+				ok: true,
+				exitedScope: true,
+				aligned: plan.aligned,
+				relaxRules: this.relaxRules,
+				result: textResult(`Exited sync ${role} in this same session.\n${summary}`, {
+					status: "success",
+					type: ["herd-sync"],
+					result: {
+						sameSession: true,
+						exitedScope: true,
+						role,
+						scope: this.scopeId(),
+						...outcome,
+					},
+				}),
+			};
+		}
 		this.persist();
 		return {
 			ok: true,
@@ -310,6 +342,13 @@ export class StewardStation extends ScopeStation {
 
 	checkGoalToolCall(op, ctx = null) {
 		if (!this.stewardEngaged()) return { allowed: true };
+		if (this.syncScope && op === "complete") {
+			return {
+				allowed: false,
+				reason: "An active Goal cannot be completed from inside a sync scope. Call yield to exit the sync role first.",
+			};
+		}
+		if (this.syncScope) return { allowed: true };
 		if (op !== "complete") return { allowed: true };
 		const decision = decideStop(this.flight, {
 			...workCounts(this.ledger),
@@ -381,8 +420,23 @@ export class StewardStation extends ScopeStation {
 
 	onAgentEnd(ctx, event = null) {
 		this.capturePendingPrefixesFromHost(ctx);
-		this.parkForAwaitingAsyncWork(ctx, event);
-		return undefined;
+		// Terminal tool results skip session_stop. Treat a sole wait like an
+		// ordinary end, without confusing a pause with a sync role exit.
+		const soleWait = this.consumeSoleWait();
+		if (!soleWait && !event?.awaitingAsyncWork) return;
+		const { runningCount, readyCount } = workCounts(this.ledger);
+		if (runningCount || readyCount) {
+			if (!this.syncScope && this.flight.phase !== "parked") {
+				this.flight = Object.freeze({ ...this.flight, phase: "parked" });
+			}
+			if (readyCount) this.claimReadyWake(ctx, runningCount);
+			return;
+		}
+		if (!soleWait || event?.awaitingAsyncWork) return;
+		if (this.syncScope && this.isGoalActiveForParking()) {
+			return this.tickets.steer?.("No background work can wake you. Continue in sync or yield to MAIN before completing the Goal.", ctx);
+		}
+		if (!this.syncScope && !this.isGoalActiveForParking()) this.optedIn = false;
 	}
 
 	onSessionStop(ctx, evidence = null) {
@@ -395,6 +449,11 @@ export class StewardStation extends ScopeStation {
 		if (!this.stewardEngaged()) return undefined;
 		if (evidence?.signal?.aborted || evidence?.reason === "error" || evidence?.reason === "aborted") {
 			return undefined;
+		}
+		if (this.syncScope) {
+			return continueFeedback(
+				"You are still in a synchronous scope in this session. Call yield({ data, error, key, relax }) to exit the sync role before ending or completing work.",
+			);
 		}
 		const decision = decideStop(this.flight, {
 			...workCounts(this.ledger),
@@ -420,6 +479,8 @@ export class StewardStation extends ScopeStation {
 	}
 
 	onSessionSwitch(event, _ctx) {
+		this.clearSyncScope();
+		this._soleWaitPending = false;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		this.resetReceiptDedup();

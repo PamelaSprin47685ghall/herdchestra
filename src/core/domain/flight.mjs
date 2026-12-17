@@ -9,9 +9,10 @@ export function createFlightState() {
 	return Object.freeze({ phase: "dispatch", wakePending: false });
 }
 
-export function claimWake(state, hasReady) {
+export function claimWake(state, hasReady, { sync = false } = {}) {
 	const current = state ?? createFlightState();
-	if (hasReady !== true || current.phase !== "parked" || current.wakePending === true) {
+	const eligible = sync === true || current.phase === "parked";
+	if (hasReady !== true || !eligible || current.wakePending === true) {
 		return { ok: false, state: current };
 	}
 	return {

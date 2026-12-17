@@ -3,9 +3,9 @@
 //
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
-// - Unifies child-scope dispatch (`beginTask`), lazy prefix capture, settlement,
+// - Unifies root-only dispatch (`beginTask`), lazy prefix capture, settlement,
 //   wake coordination, monotonic `relax` merging, and lazy transplant splicing
-//   so main and nested subagents share one state machine without duplication.
+//   so the root session owns every dispatch without duplication.
 
 import { injectSystemPrompt } from "../prompts.mjs";
 import { errorResult, textResult } from "../results.mjs";
@@ -17,7 +17,6 @@ import {
 import {
 	claimWake,
 	createFlightState,
-	decideStop,
 	resetFlight,
 	resumeDispatch,
 } from "./flight.mjs";
@@ -25,6 +24,7 @@ import {
 	DIRECT_PRODUCT_HINT,
 	formatReports,
 	stewardReceiptGuide,
+	syncEntryText,
 	workerBirthReceipt,
 } from "./guidance.mjs";
 import {
@@ -43,6 +43,7 @@ import {
 	registerScope,
 	workCounts,
 } from "./scope-ledger.mjs";
+import { isSubagentContext, taskRefusal } from "./tool-policy.mjs";
 import { classifyTaskCall } from "./task-dispatch.mjs";
 import { normalizeTransplants } from "./transplant.mjs";
 
@@ -84,6 +85,11 @@ export class ScopeStation {
 		this.onAbortWorkers = onAbortWorkers;
 
 		this.flight = createFlightState();
+		// Same-session synchronous overlay: orthogonal to `flight.phase`, never
+		// persisted, and cleared only by a successful sync `yield`, user abort,
+		// or session switch. Steering and compaction keep it open.
+		this.syncScope = null;
+		this._soleWaitPending = false;
 		this.ledger = ledger ?? createScopeLedger();
 		this.relaxRules = normalizeRelaxRules(relaxRules);
 		this.transplants = normalizeTransplants(transplants);
@@ -99,14 +105,13 @@ export class ScopeStation {
 		return this._scopeId === "main";
 	}
 
-	qualifyChildScopeId(localScopeId) {
-		return this.isRootScope() ? localScopeId : `${this._scopeId}.${localScopeId}`;
-	}
-
-	unqualifyChildScopeId(scopeId) {
-		if (this.isRootScope() || typeof scopeId !== "string") return scopeId;
-		const prefix = `${this._scopeId}.`;
-		return scopeId.startsWith(prefix) ? scopeId.slice(prefix.length) : scopeId;
+	// Single dispatch gate: only the outer MAIN session, outside any sync
+	// overlay, in a non-subagent context may dispatch `task` in any shape.
+	canDispatch(ctx = null) {
+		if (!this.isRootScope()) return false;
+		if (this.syncScope) return false;
+		if (isSubagentContext(ctx)) return false;
+		return true;
 	}
 
 	parkedGoalIdsForPrefix() {
@@ -164,9 +169,40 @@ export class ScopeStation {
 	}
 
 	resumeDispatchFromWake() {
-		const resumed = resumeDispatch(this.flight);
-		if (resumed.ok) this.flight = resumed.state;
-		return resumed.ok;
+		this.flight = resumeDispatch().state;
+		return true;
+	}
+
+	syncScopeRole() {
+		return this.syncScope?.role ?? null;
+	}
+
+	clearSyncScope() {
+		this.syncScope = null;
+	}
+
+	noteSoleWait() {
+		this._soleWaitPending = true;
+	}
+
+	consumeSoleWait() {
+		const pending = this._soleWaitPending === true;
+		this._soleWaitPending = false;
+		return pending;
+	}
+
+	// A sync role accepts reports in place. A wake claimed in sync remains
+	// valid if the role exits while the coalescing timer is running.
+	claimReadyWake(ctx, runningCount) {
+		if (this.flight.wakePending) {
+			if (runningCount === 0) this.onWakeFlush?.({ ctx, station: this });
+			return false;
+		}
+		const claimed = claimWake(this.flight, true, { sync: Boolean(this.syncScope) });
+		if (!claimed.ok) return false;
+		this.flight = claimed.state;
+		this.onWakeSteward?.({ ctx, station: this, runningCount });
+		return true;
 	}
 
 	resolveSessionMessages(ctx) {
@@ -260,7 +296,7 @@ export class ScopeStation {
 			removedKeys,
 			chinese,
 		});
-		const guide = stewardReceiptGuide(projection.mode);
+		const guide = stewardReceiptGuide(projection.mode, projection.state.stewardMode);
 		const parts = [baseText];
 		if (guide) parts.push(guide);
 		if (toolNotice) parts.push(toolNotice);
@@ -285,9 +321,16 @@ export class ScopeStation {
 		return result;
 	}
 
-	// -- Unified child-scope dispatch (Compute -> Commit -> Tail Dispatch) --
+	// -- Root-only dispatch (Compute -> Commit -> Tail Dispatch) --
 
 	beginTask(args, ctx = null, { callId = null } = {}) {
+		// Dispatch is root-only: any non-root scope, any open sync overlay, or
+		// any native subagent context refuses every task shape (builtin,
+		// custom, native; async or sync; batch or flat) before classification,
+		// draining, or any ledger mutation.
+		if (!this.canDispatch(ctx)) {
+			return { kind: "error", result: taskRefusal() };
+		}
 		const classified = classifyTaskCall(args);
 		if (classified.kind === "native") {
 			return { kind: "native", nativeArgs: classified.nativeArgs };
@@ -308,7 +351,7 @@ export class ScopeStation {
 					: drained;
 			return {
 				kind: "drain",
-				result: textResult(toolText, { result: { ready: true, reports: drained } }),
+				result: textResult(toolText, { result: { ready: true } }),
 			};
 		}
 
@@ -316,6 +359,32 @@ export class ScopeStation {
 			return {
 				kind: "error",
 				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
+			};
+		}
+
+		if (classified.kind === "sync") {
+			// Same-session overlay: commit the role switch before returning so
+			// the next receipt/projection already reflects the sync role. No
+			// fork pointer, no ledger entry, no worker launch, no model switch.
+			const item = classified.item;
+			this.syncScope = item;
+			const resumed = resumeDispatch(this.flight);
+			this.flight = resumed.state;
+			this.onTaskDispatched();
+			this.resetTurnProjection();
+			this.resetReceiptDedup();
+			return {
+				kind: "sync",
+				item,
+				role: item.role,
+				result: textResult(syncEntryText(item), {
+					result: {
+						mode: "sync",
+						role: item.role,
+						sameSession: true,
+						scope: this.scopeId(),
+					},
+				}),
 			};
 		}
 
@@ -338,7 +407,7 @@ export class ScopeStation {
 				};
 			}
 			nextLedger = registered.ledger;
-			const childScopeId = this.qualifyChildScopeId(registered.scopeId);
+			const childScopeId = registered.scopeId;
 			const birthReceipt = workerBirthReceipt(childScopeId, item.task, item.role);
 			launchSpecs.push(
 				Object.freeze({
@@ -431,7 +500,7 @@ export class ScopeStation {
 		this.ledger = attached.ledger;
 		if (attached.attachedIds.length === 0) return [];
 		const captures = attached.attachedIds.map((id) => ({
-			scopeId: this.qualifyChildScopeId(id),
+			scopeId: id,
 			pointer,
 		}));
 		this.onPrefixCaptured?.(captures);
@@ -454,29 +523,20 @@ export class ScopeStation {
 	}
 
 	settleQaResult(scopeId, outcome, ctx = null) {
-		const ledgerId = this.unqualifyChildScopeId(scopeId);
-		const marked = markScopeReady(this.ledger, ledgerId, outcome);
+		const marked = markScopeReady(this.ledger, scopeId, outcome);
 		if (!marked.ok) return { ok: false, code: marked.code, woke: false };
 		this.ledger = marked.ledger;
-		const { runningCount, readyCount } = workCounts(this.ledger);
-		const claimed = claimWake(this.flight, readyCount > 0);
-		if (claimed.ok) this.flight = claimed.state;
 		this.onLedgerMutated();
-		if (claimed.ok) {
-			this.onWakeSteward?.({ ctx, station: this, runningCount });
-		} else if (runningCount === 0 && this.flight.phase === "parked" && this.flight.wakePending) {
-			this.onWakeFlush?.({ ctx, station: this });
-		}
-		return { ok: true, record: marked.record, woke: claimed.ok };
+		const woke = this.claimReadyWake(ctx, workCounts(this.ledger).runningCount);
+		return { ok: true, record: marked.record, woke };
 	}
 
 	peekReadyReportText() {
-		return formatReports(peekReadyReports(this.ledger));
+		return formatReports(peekReadyReports(this.ledger), this.syncScopeRole());
 	}
 
 	drainReadyReports({ anchorKind = "user", anchorText = null, anchorToolCallId = null } = {}) {
-		const resumed = resumeDispatch(this.flight);
-		if (resumed.ok) this.flight = resumed.state;
+		this.resumeDispatchFromWake();
 		const { ledger, reports } = drainLedgerReports(this.ledger);
 		this.ledger = ledger;
 		if (reports.length === 0) return "";
@@ -497,7 +557,7 @@ export class ScopeStation {
 		}
 		this.relaxRules = nextRelax;
 
-		const wakeText = formatReports(reports);
+		const wakeText = formatReports(reports, this.syncScopeRole());
 		if (scopes.length > 0) {
 			const batch = normalizeTransplants([
 				{
@@ -517,50 +577,18 @@ export class ScopeStation {
 		return wakeText;
 	}
 
-	parkForAwaitingAsyncWork(ctx, event) {
-		if (event?.awaitingAsyncWork !== true || !this.stewardEngaged?.()) return;
-		const { runningCount, readyCount } = workCounts(this.ledger);
-		if (readyCount > 0) {
-			if (this.flight.phase === "parked" && this.flight.wakePending === true) {
-				if (runningCount === 0) this.onWakeFlush?.({ ctx, station: this });
-				return;
-			}
-			if (this.flight.phase !== "parked") {
-				const parked = decideStop(this.flight, {
-					runningCount: Math.max(runningCount, 1),
-					readyCount: 0,
-					goalActive: this.isGoalActiveForParking(),
-					completeGoal: false,
-				});
-				this.flight = parked.state;
-			}
-			const claimed = claimWake(this.flight, true);
-			if (claimed.ok) {
-				this.flight = claimed.state;
-				this.onWakeSteward?.({ ctx, station: this, runningCount });
-			}
-		} else if (runningCount > 0 && this.flight.phase === "dispatch") {
-			const parked = decideStop(this.flight, {
-				runningCount,
-				readyCount: 0,
-				goalActive: this.isGoalActiveForParking(),
-				completeGoal: false,
-			});
-			this.flight = parked.state;
-		}
-	}
-
 	abortRunningChildren(reason, ctx = null) {
+		this.clearSyncScope();
+		this._soleWaitPending = false;
 		this.wakeTokens.clear();
 		this.flight = resetFlight();
 		const { ledger, abortedIds } = abortAllRunning(this.ledger, reason);
 		this.ledger = ledger;
 		this.onLedgerMutated();
 		this.onCancelWake?.(this);
-		const qualified = abortedIds.map((id) => this.qualifyChildScopeId(id));
-		if (qualified.length > 0) {
-			this.onAbortWorkers?.(qualified, reason, ctx);
+		if (abortedIds.length > 0) {
+			this.onAbortWorkers?.(abortedIds, reason, ctx);
 		}
-		return qualified;
+		return abortedIds;
 	}
 }

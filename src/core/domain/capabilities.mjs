@@ -13,7 +13,7 @@ import { roleSpec } from "./roles.mjs";
 export const SUGGESTED_ASYNC_SLOTS = 10;
 
 export const EXCLUDED_HOST_TOOLS = Object.freeze(
-	new Set(["ask", "goal", "task", "wait", "yield"]),
+	new Set(["ask", "goal", "task", "yield"]),
 );
 
 export const READ_ONLY_STEWARD_TOOLS = Object.freeze(
@@ -114,20 +114,25 @@ export function projectCapabilities({
 			...new Set([
 				"task",
 				"yield",
-				...hostNames.filter((name) => name !== "yield" && name !== "wait"),
+				...hostNames.filter((name) => name !== "yield"),
 			]),
 		].sort();
-	} else {
-		const isWorker = stewardMode === "worker";
-		if (!isWorker) {
-			mode = "MAIN";
-			role = "main";
-		} else {
-			const spec = roleSpec(workerRole);
-			mode = spec.mode;
-			role = spec.role;
+	} else if (stewardMode === "sync" || stewardMode === "worker") {
+		// Sync foreground roles and async workers share one projection: the
+		// physical role's mode, `yield` only — never `task` (MAIN-only).
+		const spec = roleSpec(workerRole);
+		mode = spec.mode;
+		role = spec.role;
+		const set = new Set(["yield"]);
+		for (const name of hostNames) {
+			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
+			set.add(name);
 		}
-		const set = new Set(mode === "MAIN" ? ["task", "yield", "ask", "goal"] : ["task", "yield"]);
+		tools = [...set].sort();
+	} else {
+		mode = "MAIN";
+		role = "main";
+		const set = new Set(["task", "yield", "ask", "goal"]);
 		for (const name of hostNames) {
 			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
 			set.add(name);
@@ -136,8 +141,8 @@ export function projectCapabilities({
 	}
 
 	const allTools = [
-		...new Set([...tools, ...hostNames.filter((name) => name !== "js" && name !== "wait"), "todo", "break"]),
-	].sort();
+		...new Set([...tools, ...hostNames.filter((name) => name !== "js"), "todo", "break"]),
+	].filter((name) => stewardMode === "worker" || stewardMode === "sync" || readOnly === true ? name !== "task" : true).sort();
 
 	const running = Number.isInteger(stewardRunning) && stewardRunning > 0 ? stewardRunning : 0;
 	const idle = Math.max(0, SUGGESTED_ASYNC_SLOTS - running);

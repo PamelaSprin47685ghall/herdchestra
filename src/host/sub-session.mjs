@@ -460,29 +460,46 @@ export function clearSessionQueues(session, agent = session?.agent) {
 	}
 }
 
-/**
- * Stop the agent loop cleanly at the host's native terminal-result seam when a
- * tool returns `details.stopLoop === true` (QA break or Steward park).
- */
-export function stopAfterBreak(agent, session = null) {
+// Count the whole assistant turn, not the order in which tools finish.
+function isSoleWaitToolCall({ assistantMessage, toolCall }) {
+	if (toolCall?.name !== "wait" || !isNonEmptyString(toolCall.id)) return false;
+	if (!Array.isArray(assistantMessage?.content)) return false;
+	let found = false;
+	for (const part of assistantMessage.content) {
+		if (part?.type !== "toolCall") continue;
+		if (found || part.name !== "wait" || part.id !== toolCall.id) return false;
+		found = true;
+	}
+	return found;
+}
+
+export function stopAfterBreak(agent, session = null, station = null) {
 	if (typeof agent?.abort !== "function") return () => {};
 	const existing = agent[BREAK_STOP_SLOT];
 	if (existing) {
-		if (session) existing.session = session;
+		existing.session = session;
+		existing.station = station;
 		return existing.remove;
 	}
 	const original = agent.afterToolCall;
-	const binding = { session, hook: null, remove: null };
+	const binding = { session, station, remove: null };
 
 	const hook = function afterToolCall(ctx, signal) {
 		const after = original?.call(this, ctx, signal);
 		const finish = (override) => {
 			const details = override?.details ?? ctx?.result?.details;
-			const isError = override?.isError ?? ctx?.isError;
-			if (!agent.isAborting && !isError && details?.stopLoop === true) {
-				if (details?.result?.delivered === true) {
-					clearSessionQueues(binding.session, agent);
-				}
+			const isError = override?.isError ?? ctx?.isError ?? ctx?.result?.isError;
+			if (agent.isAborting || signal?.aborted || isError) return override;
+			if (details?.stopLoop === true) {
+				if (details.result?.delivered === true) clearSessionQueues(binding.session, agent);
+				agent.abort(TERMINAL_RESULT);
+			} else if (
+				details?.noOp === true && details.tool === "wait" && isSoleWaitToolCall(ctx) &&
+				!binding.station?.isTurnTerminated?.() && !agent.hasQueuedMessages?.()
+			) {
+				// Terminal tool results skip session_stop. Reconcile on agent_end;
+				// never clear pending input or cancel the owner's background work.
+				binding.station?.noteSoleWait?.();
 				agent.abort(TERMINAL_RESULT);
 			}
 			return override;
@@ -490,7 +507,6 @@ export function stopAfterBreak(agent, session = null) {
 		return typeof after?.then === "function" ? after.then(finish) : finish(after);
 	};
 
-	binding.hook = hook;
 	binding.remove = () => {
 		if (agent[BREAK_STOP_SLOT] !== binding) return;
 		if (agent.afterToolCall === hook) agent.afterToolCall = original;
@@ -654,14 +670,12 @@ export function deriveSubSessionConfig({
 	const prompt = Array.isArray(livePrompt) ? livePrompt : safeRead(ownerSession, "systemPrompt");
 	if (!Array.isArray(prompt)) return { ok: false, reason: "Owner systemPrompt array is unavailable." };
 
-	const rawToolNames = callZero(ownerSession, "getEnabledToolNames");
-	const rawActiveToolNames = callZero(ownerSession, "getActiveToolNames");
-	if (!Array.isArray(rawToolNames) || !Array.isArray(rawActiveToolNames)) {
+	const toolNames = callZero(ownerSession, "getEnabledToolNames");
+	const activeToolNames = callZero(ownerSession, "getActiveToolNames");
+	if (!Array.isArray(toolNames) || !Array.isArray(activeToolNames)) {
 		return { ok: false, reason: "Owner tool roster is unavailable." };
 	}
-	const toolNames = rawToolNames.filter((name) => name !== "wait");
-	const activeToolNames = rawActiveToolNames.filter((name) => name !== "wait");
-	const mountedToolNames = mountedToolView(ownerSession).filter((name) => name !== "wait");
+	const mountedToolNames = mountedToolView(ownerSession);
 
 	const prepared = safeRead(ownerSession, "preparedExtensions");
 	const paths = safeRead(ownerSession, "extensionPaths");
@@ -982,7 +996,7 @@ export async function createQaSubSession({
 
 	rememberSession(session);
 	if (qaPrefix) pinQaToolPrefix(session, qaPrefix);
-	stopAfterBreak(session.agent, session);
+	stopAfterBreak(session.agent, session, workerStation);
 
 	// Bind receipt commit explicitly so the very first prompt gets a worker receipt
 	// even if the sub-session has not fired session_start yet.

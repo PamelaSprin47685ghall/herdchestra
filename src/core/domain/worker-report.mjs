@@ -19,7 +19,7 @@ function samePrefixMessage(left, right) {
 }
 
 function userMessageText(message) {
-	if (!message || message.role !== "user") return "";
+	if (!message || (message.role !== "user" && message.role !== "developer")) return "";
 	if (typeof message.content === "string") return message.content.trim();
 	if (!Array.isArray(message.content)) return "";
 	const parts = [];
@@ -32,7 +32,7 @@ function userMessageText(message) {
 }
 
 function isBirthReceiptMessage(message, normalizedBirth, scopeMarker) {
-	if (!message || message.role !== "user") return false;
+	if (!message || (message.role !== "user" && message.role !== "developer")) return false;
 	const fullText = userMessageText(message);
 	if (fullText === "") return false;
 	if (normalizedBirth !== "" && (fullText === normalizedBirth || fullText.includes(normalizedBirth))) {

@@ -22,6 +22,46 @@ function deepFreeze(value) {
 	return value;
 }
 
+function allCalls(messages) {
+	return (messages ?? []).flatMap((m) =>
+		m.role === "assistant" && Array.isArray(m.content)
+			? m.content.filter((b) => b?.type === "toolCall")
+			: [],
+	);
+}
+
+function allToolResults(messages) {
+	return (messages ?? []).filter((m) => m.role === "toolResult");
+}
+
+function textOf(message) {
+	if (!message || typeof message !== "object") return "";
+	if (typeof message.content === "string") return message.content;
+	if (!Array.isArray(message.content)) return "";
+	return message.content
+		.filter((b) => b?.type === "text" && typeof b.text === "string")
+		.map((b) => b.text)
+		.join("\n");
+}
+
+// Structural pairing: every remaining toolCall is immediately followed by its
+// toolResult, and no orphan/duplicate toolResults remain.
+function expectPairing(messages) {
+	for (let i = 0; i < messages.length; i += 1) {
+		const m = messages[i];
+		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+		const calls = m.content.filter((b) => b?.type === "toolCall");
+		for (let c = 0; c < calls.length; c += 1) {
+			const res = messages[i + 1 + c];
+			expect(res?.role).toBe("toolResult");
+			expect(res?.toolCallId).toBe(calls[c].id);
+		}
+	}
+	const callIds = allCalls(messages).map((c) => c.id);
+	const resultIds = allToolResults(messages).map((r) => r.toolCallId);
+	expect([...resultIds].sort()).toEqual([...callIds].sort());
+}
+
 function makeTempDir() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "herd-transplant-"));
 }
@@ -125,8 +165,8 @@ function lastToolResultFor(messages, callId) {
 	return messages.find((m) => m.role === "toolResult" && m.toolCallId === callId);
 }
 
-describe("Worker transplant sanitization and break argument clearing", () => {
-	test("strips thinking/redactedThinking/herd injections, relaxes own calls against a frozen transcript, clears break args, and emits minimal paired toolResult", () => {
+describe("Worker transplant sanitization and exit-control removal", () => {
+	test("strips thinking/redactedThinking/herd injections, relaxes own calls against a frozen transcript, and removes the legacy break call/result entirely", () => {
 		const scopeId = "qa-auth";
 		const birthReceipt = [
 			`You are now in the scope ${scopeId},`,
@@ -162,7 +202,7 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 				content: [{ type: "text", text: "mode: QA\nrole: qa\nscope: qa-auth" }],
 				timestamp: 10,
 			},
-			{ role: "user", content: [{ type: "text", text: birthReceipt }], timestamp: 11 },
+			{ role: "developer", content: [{ type: "text", text: birthReceipt }], timestamp: 11 },
 			{
 				role: "assistant",
 				stopReason: "toolUse",
@@ -215,7 +255,7 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 				content: [{ type: "text", text: "Dead-end search note." }],
 			},
 			{
-				role: "user",
+				role: "developer",
 				content: [{ type: "text", text: "Use break to exit QA. Report the result and any unfinished work." }],
 				timestamp: 18,
 			},
@@ -296,31 +336,24 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 		expect(serialized).toContain("Auth boundary verified.");
 
 		// w1 read call kept with its result replaced; w2 bash call + result removed by NONE.
+		// The final exit-control (legacy `break`) call AND its toolResult are removed
+		// entirely from the transplant copy: the structured payload lives only in the
+		// wake prompt, so carrying the call/result here would duplicate it (DRY).
 		const allToolCalls = transplant.flatMap((m) =>
 			m.role === "assistant" && Array.isArray(m.content)
 				? m.content.filter((b) => b?.type === "toolCall")
 				: [],
 		);
-		expect(allToolCalls.map((c) => c.id)).toEqual(["w1", "brk-1"]);
+		expect(allToolCalls.map((c) => c.id)).toEqual(["w1"]);
 		const w1Result = lastToolResultFor(transplant, "w1");
 		expect(w1Result?.content).toEqual([
 			{ type: "text", text: "REPLACED BY RELAX -- auth.ts exports verifySession()" },
 		]);
 		expect(w1Result?.details).toBeUndefined();
 		expect(lastToolResultFor(transplant, "w2")).toBeUndefined();
-
-		// Final break toolCall arguments are cleared to {} and its toolResult is minimal + paired.
-		const breakCall = allToolCalls.find((c) => c.id === "brk-1");
-		expect(breakCall).toEqual({ type: "toolCall", id: "brk-1", name: "break", arguments: {} });
-		const breakResult = lastToolResultFor(transplant, "brk-1");
-		expect(breakResult).toEqual({
-			role: "toolResult",
-			toolCallId: "brk-1",
-			toolName: "break",
-			content: [{ type: "text", text: "Exited subscope qa-auth (qa)." }],
-			isError: false,
-			timestamp: 20,
-		});
+		expect(lastToolResultFor(transplant, "brk-1")).toBeUndefined();
+		expect(serialized).not.toContain("brk-1");
+		expect(serialized).not.toContain("Exited subscope qa-auth");
 
 		// Structural validity: no empty/whitespace messages, every toolCall followed immediately by its toolResult.
 		expect(transplant.every((m) => m && m.role)).toBe(true);
@@ -342,13 +375,14 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 		const wake = formatSubscopeWakePrompt([
 			{ scope: scopeId, role: "qa", transplantMessages: transplant, failed: false, report: "Prose:\n..." },
 		]);
-		expect(wake).toContain("messages above ending in `yield`");
+		expect(wake).toContain("messages above are the relaxed working record");
+		expect(wake).not.toContain("ending in `yield`");
 		expect(wake).toContain("qa-auth");
 		expect(wake).toContain("back in outer Steward");
 		expect(wake).not.toContain("Prose:\n...");
 	});
 
-	test("clears js-wrapped break arguments and innerCalls break entry while preserving valid js toolCall/toolResult pairing", () => {
+	test("removes a js-wrapped sole break entirely from the transplant copy", () => {
 		const scopeId = "qa-js";
 		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
 		const workerMessages = [
@@ -401,29 +435,18 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 		});
 		const serialized = JSON.stringify(transplant);
 		expect(serialized).toContain("JS_BREAK_PROSE");
-		expect(serialized).toContain("SECRET_JS_BREAK_OUTCOME");
+		expect(serialized).not.toContain("SECRET_JS_BREAK_OUTCOME");
 		expect(serialized).not.toContain("SECRET_JS_RELAX_LIST");
 		expect(serialized).not.toContain("SECRET_JS_INPUT_RELAX");
 		expect(serialized).not.toContain("SECRET_JS_BREAK_RESULT");
 
+		// Sole-purpose js exit: the whole js call and its toolResult are removed
+		// from the transplant copy (inner yield entry must not survive either).
 		const jsCall = transplant
 			.flatMap((m) => (m.role === "assistant" && Array.isArray(m.content) ? m.content : []))
 			.find((b) => b?.type === "toolCall" && b.id === "js-1");
-		expect(jsCall).toEqual({ type: "toolCall", id: "js-1", name: "js", arguments: {} });
-		const jsResult = transplant.find((m) => m.role === "toolResult" && m.toolCallId === "js-1");
-		expect(jsResult?.content[0].text).toContain("SECRET_JS_BREAK_OUTCOME");
-		expect(jsResult?.details.innerCalls[0]).toEqual({
-			id: "js-1#0",
-			name: "break",
-			args: {},
-			resultText: "Exited subscope qa-js (qa).",
-			isError: false,
-		});
-		// js toolCall and toolResult remain adjacent.
-		const callIdx = transplant.findIndex(
-			(m) => m.role === "assistant" && m.content.some((b) => b?.type === "toolCall" && b.id === "js-1"),
-		);
-		expect(transplant[callIdx + 1]).toBe(jsResult);
+		expect(jsCall).toBeUndefined();
+		expect(transplant.find((m) => m.role === "toolResult" && m.toolCallId === "js-1")).toBeUndefined();
 	});
 });
 
@@ -654,7 +677,8 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		expect(onceJson).toContain("QA_ONE_TEXT");
 		expect(onceJson).toContain("DEVOPS_TWO_TEXT");
 		expect(onceJson).toContain("QA_THREE_TEXT");
-		expect(onceJson).toContain("Exited subscope qa-three (qa).");
+		expect(onceJson).not.toContain("Exited subscope qa-three (qa).");
+		expect(onceJson).not.toContain("brk-3");
 
 		// toolResult batch inserted after the entire sibling toolResult group, then user exit prompt.
 		const siblingIdx = once.findIndex((m) => m.role === "toolResult" && m.toolCallId === "sibling-call");
@@ -942,7 +966,9 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			const wave1BreakCall = wave1Transplant
 				.flatMap((m) => (m.role === "assistant" && Array.isArray(m.content) ? m.content : []))
 				.find((b) => b?.type === "toolCall" && b.id === "brk-wave1");
-			expect(wave1BreakCall?.arguments).toEqual({});
+			expect(wave1BreakCall).toBeUndefined();
+			expect(wave1TransplantJson).not.toContain("brk-wave1");
+			expect(wave1TransplantJson).not.toContain("Exited subscope");
 
 			// Settle wave1 into main (not parked -> waits in readyQueue).
 			station.settleQaResult(
@@ -1009,10 +1035,11 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			expect(outboundJson).not.toContain("PARENT_READ_RAW_1");
 			expect(outboundJson).not.toContain("PARENT_BASH_RAW_2");
 			expect(outbound1[exitPromptIdx].content[0].text).toContain("qa-wave1");
-			// Exit prompt is preceded by the transplanted record (ending in minimal break toolResult).
-			expect(outbound1[exitPromptIdx - 1].role).toBe("toolResult");
-			expect(outbound1[exitPromptIdx - 1].toolName).toBe("break");
-			expect(outbound1[exitPromptIdx - 1].content[0].text).toBe("Exited subscope qa-wave1 (qa).");
+			// Exit prompt is preceded by the last non-exit record message; the
+			// exit call/result must not appear anywhere in the outbound copy.
+			expect(JSON.stringify(outbound1[exitPromptIdx - 1])).toContain("WAVE1_CONTRACT_READY.");
+			expect(JSON.stringify(outbound1)).not.toContain("brk-wave1");
+			expect(JSON.stringify(outbound1)).not.toContain("Exited subscope qa-wave1");
 
 			// Now wave2 dispatch happens on the next turn; its pointer inherits relaxRules + wave1 transplant.
 			const wave2 = station.beginTodo({ role: "devops", name: "wave2", task: "implement" }, {}, { callId: "todo-3" });
@@ -1280,11 +1307,306 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 		const outbound = station.onContext(input, {}).messages;
 		expect(JSON.stringify(input)).not.toContain("DRAINED_CHILD_PROSE");
 		expect(outbound.at(-1)).toBe(wake);
-		expect(outbound[outbound.length - 2].role).toBe("toolResult");
+		expect(outbound[outbound.length - 2].role).toBe("assistant");
+		expect(JSON.stringify(outbound)).not.toContain("brk-drain");
+		expect(JSON.stringify(outbound)).not.toContain("Exited subscope");
 		expect(JSON.stringify(outbound.slice(0, -1))).toContain("DRAINED_CHILD_PROSE");
 		expect(JSON.stringify(outbound)).not.toContain("DRAIN_REPORT");
 		// Repeated onContext returns the same outbound splice without duplicating the record.
 		const again = station.onContext(input, {}).messages;
 		expect(JSON.stringify(again)).toBe(JSON.stringify(outbound));
+	});
+});
+
+describe("Exit-control (yield/break) is never transplanted back: payload lives only in the wake prompt", () => {
+	const countOccurrences = (haystack, needle) => haystack.split(needle).length - 1;
+
+	test("direct yield in a mixed batch: call+result removed, sibling read kept/paired, FULL cannot resurrect, payload occurs exactly once (in wake prompt), original untouched", () => {
+		const scopeId = "qa-dry";
+		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
+		const workerMessages = deepFreeze([
+			{ role: "user", content: [{ type: "text", text: birthReceipt }], timestamp: 1 },
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 2,
+				content: [
+					{ type: "text", text: "DRY_PROSE" },
+					{ type: "toolCall", id: "r-dry", name: "read", arguments: { path: "src/a.mjs" } },
+					{
+						type: "toolCall",
+						id: "y-dry",
+						name: "yield",
+						arguments: { data: { note: "DRY_PAYLOAD_MARKER" }, error: null, key: "k1", relax: "1. read, DRY_PAYLOAD_MARKER" },
+					},
+				],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "r-dry",
+				toolName: "read",
+				isError: false,
+				content: [{ type: "text", text: "DRY_READ_RAW" }],
+				timestamp: 3,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "y-dry",
+				toolName: "yield",
+				isError: false,
+				content: [{ type: "text", text: "DRY_YIELD_RESULT_MARKER" }],
+				details: { stopLoop: true, result: { delivered: true } },
+				timestamp: 4,
+			},
+		]);
+		const beforeJson = JSON.stringify(workerMessages);
+
+		const transplant = buildWorkerTransplantMessages(workerMessages, {
+			birthReceipt,
+			scopeId,
+			role: "qa",
+			relaxRules: { "r-dry": "read summary", "y-dry": "FULL" },
+			breakCallId: "y-dry",
+		});
+
+		expect(JSON.stringify(workerMessages)).toBe(beforeJson);
+		expect(allCalls(transplant).map((c) => c.id)).toEqual(["r-dry"]);
+		expect(allToolResults(transplant).map((r) => r.toolCallId)).toEqual(["r-dry"]);
+		expectPairing(transplant);
+		expect(textOf(transplant.at(-2))).toContain("DRY_PROSE");
+		expect(lastToolResultFor(transplant, "r-dry")?.content).toEqual([
+			{ type: "text", text: "REPLACED BY RELAX -- read summary" },
+		]);
+		const serialized = JSON.stringify(transplant);
+		for (const leaked of ["y-dry", "DRY_PAYLOAD_MARKER", "DRY_YIELD_RESULT_MARKER", "DRY_READ_RAW"]) {
+			expect(serialized, `transplant must not contain ${leaked}`).not.toContain(leaked);
+		}
+
+		const wake = formatSubscopeWakePrompt([
+			{
+				scope: scopeId,
+				role: "qa",
+				transplantMessages: transplant,
+				failed: false,
+				yieldPayload: { key: "k1", data: { note: "DRY_PAYLOAD_MARKER" }, error: null },
+			},
+		]);
+		const outbound = [...transplant, { role: "user", content: [{ type: "text", text: wake }] }];
+		expect(countOccurrences(JSON.stringify(outbound), "DRY_PAYLOAD_MARKER")).toBe(1);
+		expect(wake).toContain("DRY_PAYLOAD_MARKER");
+	});
+
+	test("legacy break, double yield and orphan yield result: every exit call/result vanishes, prose keeps order", () => {
+		const scopeId = "qa-orphan";
+		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
+		const workerMessages = [
+			{ role: "user", content: [{ type: "text", text: birthReceipt }], timestamp: 1 },
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 2,
+				content: [{ type: "text", text: "ORPHAN_PROSE_ONE" }, { type: "toolCall", id: "y-a", name: "yield", arguments: { data: 1 } }],
+			},
+			{ role: "toolResult", toolCallId: "y-a", toolName: "yield", isError: false, content: [{ type: "text", text: "ORPHAN_YA" }], timestamp: 3 },
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 4,
+				content: [{ type: "text", text: "ORPHAN_PROSE_TWO" }, { type: "toolCall", id: "y-b", name: "break", arguments: {} }],
+			},
+			{ role: "toolResult", toolCallId: "y-orphan", toolName: "yield", isError: false, content: [{ type: "text", text: "ORPHAN_RESULT" }], timestamp: 5 },
+		];
+
+		const transplant = buildWorkerTransplantMessages(workerMessages, {
+			birthReceipt,
+			scopeId,
+			role: "qa",
+			relaxRules: {},
+			breakCallId: "y-a",
+		});
+
+		expect(allCalls(transplant)).toEqual([]);
+		expect(allToolResults(transplant)).toEqual([]);
+		expectPairing(transplant);
+		const joined = transplant.map(textOf).join("\n");
+		expect(joined).toContain("ORPHAN_PROSE_ONE");
+		expect(joined).toContain("ORPHAN_PROSE_TWO");
+		expect(joined.indexOf("ORPHAN_PROSE_ONE")).toBeLessThan(joined.indexOf("ORPHAN_PROSE_TWO"));
+		const serialized = JSON.stringify(transplant);
+		for (const leaked of ["y-a", "y-b", "y-orphan", "ORPHAN_YA", "ORPHAN_RESULT"]) {
+			expect(serialized, `transplant must not contain ${leaked}`).not.toContain(leaked);
+		}
+	});
+
+	for (const wrapper of ["js", "eval"]) test(`mixed ${wrapper}: outer wrapper retained with cleared arguments, non-exit inner call kept, exit inner entry removed`, () => {
+		const scopeId = "qa-jsmix";
+		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
+		const workerMessages = [
+			{ role: "user", content: [{ type: "text", text: birthReceipt }], timestamp: 1 },
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 2,
+				content: [
+					{ type: "text", text: "JS_MIXED_PROSE" },
+					{
+						type: "toolCall",
+						id: "js-9", name: wrapper,
+						arguments: { code: "await api.yield({ data: 'JS_MIXED_SECRET' })", inputs: { relax: "JS_MIXED_SECRET" } },
+					},
+				],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "js-9",
+				toolName: wrapper,
+				isError: false,
+				content: [{ type: "text", text: "JS_MIXED_SECRET: YIELD_OUTCOME" }],
+				details: {
+					innerCalls: [
+						{ id: "js-9#0", name: "read", args: { path: "src/b.mjs" }, resultText: "READ_OUTCOME", isError: false },
+						{ id: "js-9#1", name: "yield", args: { data: { note: "JS_MIXED_SECRET" } }, resultText: "YIELD_OUTCOME", isError: false },
+					],
+				},
+				timestamp: 3,
+			},
+		];
+
+		const transplant = buildWorkerTransplantMessages(workerMessages, {
+			birthReceipt,
+			scopeId,
+			role: "qa",
+			relaxRules: {},
+			breakCallId: "js-9#1",
+		});
+
+		const jsCall = allCalls(transplant).find((c) => c.id === "js-9");
+		expect(jsCall).toEqual({ type: "toolCall", id: "js-9", name: wrapper, arguments: {} });
+		const jsResult = transplant.find((m) => m.role === "toolResult" && m.toolCallId === "js-9");
+		expect(jsResult).toBeDefined();
+		expect(textOf(jsResult)).toContain("READ_OUTCOME");
+		expect(jsResult.details.innerCalls).toHaveLength(1);
+		expect(jsResult.details.innerCalls[0].name).toBe("read");
+		expect(jsResult.details.innerCalls[0].resultText).toBe("READ_OUTCOME");
+		expectPairing(transplant);
+		const serialized = JSON.stringify(transplant);
+		for (const leaked of ["JS_MIXED_SECRET", "YIELD_OUTCOME", "js-9#1"]) {
+			expect(serialized, `transplant must not contain ${leaked}`).not.toContain(leaked);
+		}
+	});
+
+	test("old persisted batches are cleaned on normalize+splice, identical text in different scopes is not de-duplicated, parent-local yield is untouched, re-apply is idempotent", () => {
+		const batches = normalizeTransplants([
+			{
+				anchorKind: "user",
+				anchorText: "WAKE_OLD_BATCH",
+				exitPromptText: "WAKE_OLD_BATCH",
+				scopes: [
+					{
+						scopeId: "qa-old-a",
+						role: "qa",
+						messages: [
+							{
+								role: "assistant",
+								stopReason: "toolUse",
+								timestamp: 11,
+								content: [
+									{ type: "text", text: "SAME_TEXT_BODY" },
+									{ type: "toolCall", id: "old-y1", name: "yield", arguments: { data: "OLD_SECRET" } },
+								],
+							},
+							{ role: "toolResult", toolCallId: "old-y1", toolName: "yield", isError: false, content: [{ type: "text", text: "OLD_YIELD_RESULT" }], timestamp: 12 },
+						],
+					},
+					{
+						scopeId: "qa-old-b",
+						role: "qa",
+						messages: [
+							{ role: "assistant", stopReason: "stop", timestamp: 13, content: [{ type: "text", text: "SAME_TEXT_BODY" }] },
+						],
+					},
+				],
+			},
+		]);
+		expect(batches).toHaveLength(1);
+
+		const base = deepFreeze([
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 1,
+				content: [{ type: "toolCall", id: "parent-y1", name: "yield", arguments: { data: "PARENT_LOCAL" } }],
+			},
+			{ role: "toolResult", toolCallId: "parent-y1", toolName: "yield", isError: false, content: [{ type: "text", text: "PARENT_LOCAL_RESULT" }], timestamp: 2 },
+			{ role: "user", content: [{ type: "text", text: "WAKE_OLD_BATCH" }], timestamp: 3 },
+		]);
+
+		const once = applyLazyTransplants(base, batches);
+		const onceJson = JSON.stringify(once);
+		expect(countOccurrences(onceJson, "SAME_TEXT_BODY")).toBe(2);
+		expect(onceJson).not.toContain("old-y1");
+		expect(onceJson).not.toContain("OLD_SECRET");
+		expect(onceJson).not.toContain("OLD_YIELD_RESULT");
+		// The parent's own local yield call/result in the base history must survive.
+		expect(onceJson).toContain("parent-y1");
+		expect(onceJson).toContain("PARENT_LOCAL_RESULT");
+
+		const twice = applyLazyTransplants(once, batches);
+		expect(twice).toBe(once);
+		expect(JSON.stringify(twice)).toBe(onceJson);
+	});
+
+	test("legacy exit-only tool anchors retain one handover across replay", () => {
+		const batches = normalizeTransplants([{ anchorKind: "toolResult", anchorToolCallId: "d", exitPromptText: "HANDOVER", scopes: [{ scopeId: "qa-old", messages: [
+			{ role: "assistant", content: [{ type: "toolCall", name: "yield", id: "y" }] },
+			{ role: "toolResult", toolName: "yield", toolCallId: "y", content: "HANDOVER" },
+		] }] }]);
+		const base = [{ role: "toolResult", toolName: "task", toolCallId: "d", content: "drained" }];
+		const once = applyLazyTransplants(base, batches);
+		expect(once.map(textOf)).toEqual(["drained", "HANDOVER"]);
+		expect(applyLazyTransplants(once, batches)).toBe(once);
+	});
+
+	test("exit-only scope still hands over its payload exactly once via the wake prompt (no transplant record)", () => {
+		const wake = formatSubscopeWakePrompt([
+			{
+				scope: "qa-only",
+				role: "qa",
+				transplantMessages: [],
+				failed: false,
+				yieldPayload: { key: "only", data: { note: "ONLY_PAYLOAD_MARKER" }, error: null },
+			},
+		]);
+		expect(countOccurrences(wake, "ONLY_PAYLOAD_MARKER")).toBe(1);
+		expect(wake).not.toContain("messages above");
+	});
+
+	test("wake prompt consumed inside a sync scope does not claim a return to outer Steward", () => {
+		const single = formatSubscopeWakePrompt(
+			[
+				{
+					scope: "qa-sync-in",
+					role: "qa",
+					transplantMessages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "IN_SYNC_BODY" }] }],
+					failed: false,
+					yieldPayload: { key: "k", data: { v: 1 }, error: null },
+				},
+			],
+			"devops",
+		);
+		expect(single).toContain("devops");
+		expect(single).not.toContain("back in outer Steward");
+		expect(single).toMatch(/same session|still in|sync scope/i);
+
+		const multi = formatSubscopeWakePrompt(
+			[
+				{ scope: "qa-m1", role: "qa", transplantMessages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "M1" }] }], failed: false },
+				{ scope: "devops-m2", role: "devops", transplantMessages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "M2" }] }], failed: false },
+			],
+			"qa",
+		);
+		expect(multi).toContain("qa");
+		expect(multi).not.toContain("back in outer Steward");
+		expect(multi).toMatch(/same session|still in|sync scope/i);
 	});
 });

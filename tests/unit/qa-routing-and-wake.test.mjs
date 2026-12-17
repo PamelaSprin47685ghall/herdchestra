@@ -130,12 +130,16 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		const props = stewardControlSpecs.task.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
-		expect(Object.hasOwn(props, "mode")).toBe(false);
+		expect(props.mode.type).toBe("string");
+		expect(props.mode.enum).toEqual(["async", "sync"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
 		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
-		expect(Object.keys(props).sort()).toEqual(["context", "tasks"]);
+		expect(Object.keys(props).sort()).toEqual(["context", "mode", "tasks"]);
 		const itemProps = props.tasks.items.properties;
 		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
+		expect(itemProps.mode.type).toBe("string");
+		expect(itemProps.mode.enum).toEqual(["async", "sync"]);
+		expect(props.tasks.items.required).toEqual(["agent", "task", "solutionSpace"]);
 		expect(Object.hasOwn(itemProps, "model")).toBe(false);
 
 		const yieldProps = stewardControlSpecs.yield.parameters.properties;
@@ -253,7 +257,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		});
 
 		const cases = [
-			{ role: "scout", name: "recon", expectedScope: "scout-recon", mode: "INVESTIGATE" },
+			{ role: "scout", name: "recon", expectedScope: "scout-recon", mode: "SCOUT" },
 			{ role: "qa", name: "tests", expectedScope: "qa-tests", mode: "QA" },
 			{ role: "devops", name: "impl", expectedScope: "devops-impl", mode: "DEVOPS" },
 		];
@@ -297,7 +301,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 	});
 });
 
-describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
+describe("Asynchronous worker roles", () => {
 	test("table-driven verification of all 3 roles (capabilities, read-only guard, scope ledger, WorkerStation, guides)", () => {
 		const hostToolNames = ["read", "write", "edit", "bash", "lsp", "goal"];
 
@@ -315,7 +319,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			expect(workerCap.mode).toBe(spec.mode);
 			expect(workerCap.state.role).toBe(role);
 			expect(workerCap.tools.includes("write")).toBe(true);
-			expect(workerCap.tools.includes("task")).toBe(true);
+			expect(workerCap.tools.includes("task")).toBe(false);
 			expect(workerCap.tools.includes("yield")).toBe(true);
 			expect(workerCap.tools.includes("todo")).toBe(false);
 
@@ -357,7 +361,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		expect(nativeCap.tools).toContain("yield");
 		expect(nativeCap.tools).toContain("write");
 
-		// Async worker role restrictions are optimistic warnings, never hard denials (task is allowed for nested sub-sub).
+		// Only MAIN may dispatch task; other worker restrictions stay optimistic.
 		for (const [name, args, mode] of [
 			["write", {}, "INVESTIGATE"],
 			["edit", {}, "INVESTIGATE"],
@@ -369,9 +373,12 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			expect(policy.warning).toContain(`"${name}"`);
 			expect(policy.warning).toContain("do not use");
 		}
-		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")).toBeNull();
-		expect(stewardToolPolicy("task", {}, "worker", "QA")).toBeNull();
-		expect(stewardToolPolicy("task", {}, "worker", "SIDE")).toBeNull();
+		for (const mode of ["INVESTIGATE", "QA", "SIDE"]) {
+			const policy = stewardToolPolicy("task", {}, "worker", mode);
+			expect(policy.denied).toBe(true);
+			expect(policy.warning).toContain("task");
+			expect(policy.warning).toContain("Only MAIN");
+		}
 		expect(stewardToolPolicy("lsp", { action: "diagnostics" }, "worker", "INVESTIGATE")).toEqual({ denied: false });
 		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();

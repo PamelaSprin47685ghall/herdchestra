@@ -289,7 +289,8 @@ function observeProviderResponse(station, event) {
 export function wireProviderObservation(pi, engine) {
 	pi.on?.("before_provider_request", (event, ctx) => {
 		try {
-			observeProviderRequest(pi, engine.station(ctx), event, ctx);
+			const station = engine.station(ctx);
+			if (station) observeProviderRequest(pi, station, event, ctx);
 		} catch {
 			record("provider", "Provider payload observation unavailable", {
 				layer: "provider",
@@ -300,7 +301,8 @@ export function wireProviderObservation(pi, engine) {
 	});
 	pi.on?.("after_provider_response", (event, ctx) => {
 		try {
-			observeProviderResponse(engine.station(ctx), event);
+			const station = engine.station(ctx);
+			if (station) observeProviderResponse(station, event);
 		} catch {
 			record("provider", "Provider response observation unavailable", {
 				layer: "provider",

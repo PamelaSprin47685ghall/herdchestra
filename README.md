@@ -1,19 +1,20 @@
 # Herdchestra
 
-Zero-new-tool native `omp` wrappers for `task`, `yield`, and `goal`—adding lazy-prefix subagent inheritance, non-destructive `relax` context compression, outbound transcript transplanting, and a DeerFlow-powered local Web Workbench.
+Zero-new-tool native `omp` wrappers for `task`, `yield`, `goal`, and `wait`—adding lazy-prefix subagent inheritance, non-destructive `relax` context compression, outbound transcript transplanting, and a DeerFlow-powered local Web Workbench.
 
 ## Mental Model
 
-Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-lifecycle lens over four native `omp` primitives:
+Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-lifecycle lens over five native `omp` primitives:
 
 | Native `omp` Primitive | Herdchestra Overlay |
 |---|---|
-| **`task`** | Accepts native `{ context, tasks: [{ agent, name?, task, solutionSpace }] }` with four built-in roles—`scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), and `side` (independent work orthogonal to the main thread)—all running on the `task` model, from either the main session or nested subagents. Each subagent runs in its own `AgentSession` with zero-copy lazy disk-prefix inheritance. |
-| **`yield`** | Requires `{ data, error, key, relax }`. Applies monotonic non-destructive context relaxation (`NONE < summary < FULL`). Inside a subagent, ends the scope, lazily transplants its cleaned working record right before the final wake prompt, and places the structured `{ key, data, error }` payload inside that final wake prompt; forwards `{ data, error, key }` to native `ctx.invokeTool` when native `yield` is active. |
-| **`goal`** | Suppresses premature Goal continuation and parks cleanly while asynchronous subagents are in flight, delegating all state transitions to native `goalRuntime`. |
+| **`task`** | Accepts `{ context, mode?, tasks: [{ agent, name?, task, solutionSpace, mode? }] }` with four built-in roles—`scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), and `side` (independent work orthogonal to the main thread). Only MAIN may dispatch `task` (built-in, custom, or native); workers and sync roles never dispatch and must `yield` to MAIN first. `mode` defaults to `async`, which runs each subagent on the `task` model in its own `AgentSession` with zero-copy lazy disk-prefix inheritance. A single built-in task with `mode: "sync"` instead continues in the current MAIN session and model under that role, with no fork. |
+| **`yield`** | Requires `{ data, error, key, relax }`. Applies monotonic non-destructive context relaxation (`NONE < summary < FULL`). Inside an async subagent, ends the scope, lazily transplants its cleaned working record (entire final `yield` call and matching result omitted from the transplanted copy) right before the final wake prompt, and places the structured `{ key, data, error }` payload once inside that final wake prompt; forwards only the sanitized native payload (`{ data }` or `{ error }`; `key`/`relax` stay herd-only) to native `ctx.invokeTool` when native `yield` is active. Inside a sync role, `yield` returns to MAIN in the same session. |
+| **`goal`** | Suppresses premature Goal continuation and parks cleanly while asynchronous subagents are in flight, delegating all state transitions to native `goalRuntime`. Sync roles cannot complete a Goal; `yield` to MAIN first. |
+| **`wait`** | No-op while Herdchestra is engaged: returns immediately so the agent can end its reply and let the host wake it when subagents settle—no polling. If `wait` is the only tool call in a turn, that turn ends naturally and the host wakes on settlement; native mode stays transparent. |
 | **`eval` (capability probe)** | Renders per-turn capability receipts as `eval` probes (`> delete tool.<name>` and `> eval("({ tool: Object.keys(tool), ...state })")`), framing direct tools as shortcuts for `eval`'s `tool.<name>(args)` so the model tracks bound and revoked tools unambiguously per mode. |
 
-All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched, except `wait`, which is intentionally absent: there is no `wait` tool. If running/ready subagents, a pending wake, or other host background work can wake you, end your reply and let the host steer-wake you on settlement; do not poll. If an active Goal has no background work, keep working or complete the Goal. Otherwise finish normally.
+All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched. Steering, including settled async reports, can arrive during a sync role and does not exit it.
 
 ## Architecture Highlights
 

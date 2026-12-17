@@ -3,11 +3,7 @@
 // for prompt-cache parity without sharing execution authority.
 
 import { isDeepStrictEqual } from "node:util";
-import {
-	inspectWireTool,
-	REMOVED_WIRE_TOOL_NAMES,
-	withoutRemovedWireTools,
-} from "../core/domain/tool-window.mjs";
+import { inspectWireTool } from "../core/domain/tool-window.mjs";
 
 const SUPPORTED_APIS = new Set([
 	"openai-completions",
@@ -51,7 +47,6 @@ function indexTools(tools) {
 	const map = new Map();
 	for (const tool of tools) {
 		const info = inspectWireTool(tool);
-		if (info && REMOVED_WIRE_TOOL_NAMES.has(info.name)) continue;
 		if (!info || map.has(info.name)) return null;
 		map.set(info.name, { raw: tool, contract: info.contract });
 	}
@@ -63,7 +58,7 @@ export function observeStewardToolPrefix(session, payload, model) {
 	const key = wireRouteKey(payload, model);
 	const tools = key ? indexTools(payload.tools) : null;
 	if (!tools?.has("task") || !tools.has("yield")) return;
-	ownerFrames.set(session, { key, tools: structuredClone(withoutRemovedWireTools(payload.tools)) });
+	ownerFrames.set(session, { key, tools: structuredClone(payload.tools) });
 }
 
 export function stewardToolPrefix(owner) {
@@ -81,7 +76,7 @@ export function applyQaToolPrefix(session, payload, model) {
 	if (!frame || wireRouteKey(payload, model) !== frame.key) return undefined;
 	const worker = indexTools(payload.tools);
 	if (!worker) return undefined;
-	const frameTools = withoutRemovedWireTools(frame.tools);
+	const frameTools = frame.tools;
 	for (const parentRaw of frameTools) {
 		const parentInfo = inspectWireTool(parentRaw);
 		if (!parentInfo) return undefined;

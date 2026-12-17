@@ -411,30 +411,58 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(formatReports([{ scope: "qa-1", role: "qa", failed: false, report: "all green" }])).toContain("all green");
 	});
 
-	test("wait is absent from every capability projection (tools + allTools) and a prior wait capKey is deleted in the receipt", () => {
+	test("wait is visible in engaged/native projections (except strict read-only roster), and only root projects `task`", () => {
 		const hostToolNames = ["read", "write", "bash", "goal", "wait", "task", "yield"];
 		const rows = [
-			{ label: "native", input: { stewardMode: "native" } },
-			{ label: "dispatch", input: { stewardMode: "dispatch" } },
-			{ label: "worker scout", input: { stewardMode: "worker", workerRole: "scout" } },
-			{ label: "worker qa", input: { stewardMode: "worker", workerRole: "qa" } },
-			{ label: "worker devops", input: { stewardMode: "worker", workerRole: "devops" } },
-			{ label: "worker side", input: { stewardMode: "worker", workerRole: "side" } },
-			{ label: "readOnly", input: { stewardMode: "worker", workerRole: "qa", readOnly: true } },
+			{ label: "native", input: { stewardMode: "native" }, toolsWait: true, allToolsWait: true, task: true },
+			{ label: "dispatch", input: { stewardMode: "dispatch" }, toolsWait: true, allToolsWait: true, task: true },
+			{ label: "worker scout", input: { stewardMode: "worker", workerRole: "scout" }, toolsWait: true, allToolsWait: true, task: false },
+			{ label: "worker qa", input: { stewardMode: "worker", workerRole: "qa" }, toolsWait: true, allToolsWait: true, task: false },
+			{ label: "worker devops", input: { stewardMode: "worker", workerRole: "devops" }, toolsWait: true, allToolsWait: true, task: false },
+			{ label: "worker side", input: { stewardMode: "worker", workerRole: "side" }, toolsWait: true, allToolsWait: true, task: false },
+			{ label: "sync scout", input: { stewardMode: "sync", workerRole: "scout" }, toolsWait: true, allToolsWait: true, task: false },
+			{ label: "sync devops", input: { stewardMode: "sync", workerRole: "devops" }, toolsWait: true, allToolsWait: true, task: false },
+			// Strict read-only roster omits wait from callable tools, but the
+			// all-tools audit list still carries every host name except task.
+			{ label: "readOnly", input: { stewardMode: "worker", workerRole: "qa", readOnly: true }, toolsWait: false, allToolsWait: true, task: false },
 		];
 		for (const row of rows) {
 			const proj = projectCapabilities({ ...row.input, hostToolNames });
-			expect(proj.tools, row.label).not.toContain("wait");
-			expect(proj.allTools, row.label).not.toContain("wait");
+			if (row.toolsWait) {
+				expect(proj.tools, row.label).toContain("wait");
+			} else {
+				expect(proj.tools, row.label).not.toContain("wait");
+			}
+			if (row.allToolsWait) {
+				expect(proj.allTools, row.label).toContain("wait");
+			} else {
+				expect(proj.allTools, row.label).not.toContain("wait");
+			}
+			if (row.task) {
+				expect(proj.tools, row.label).toContain("task");
+			} else {
+				expect(proj.tools, row.label).not.toContain("task");
+			}
 		}
 
+		// A prior wait capKey is retained (not deleted) when the new projection
+		// still carries wait.
 		const state = createProjectionState(["read", "wait"]);
 		const proj = projectCapabilities({ stewardMode: "dispatch", hostToolNames });
 		const removed = advanceCapKeys(state, proj.tools);
-		expect(removed).toEqual(["wait"]);
+		expect(removed).not.toContain("wait");
 		const receipt = renderConsoleReceipt(proj, { removedKeys: removed, chinese: "off" });
-		expect(receipt).toContain("> delete tool.wait");
-		expect(receipt).not.toContain("- wait");
+		expect(receipt).not.toContain("> delete tool.wait");
+		expect(receipt).toContain("- wait");
+
+		// Worker task policy warns at the policy layer; the hard refusal is
+		// enforced by the gateway and station (see task-wrapper root-only test).
+		for (const mode of ["INVESTIGATE", "QA", "DEVOPS", "SIDE"]) {
+			const policy = stewardToolPolicy("task", {}, "worker", mode);
+			expect(policy?.denied, mode).toBe(true);
+			expect(policy?.warning, mode).toMatch(/Only MAIN may dispatch task/);
+			expect(policy?.warning, mode).toMatch(/yield to MAIN first/);
+		}
 	});
 
 	test("renders YAML views cleanly and injects constitution idempotently", () => {

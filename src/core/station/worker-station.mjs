@@ -3,9 +3,10 @@
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Completely decoupled from StewardStation (zero cross-station imports).
-// - Inherits unified child dispatch, prefix capture, settlement, and lazy
-//   transplant machinery from ScopeStation, adding only parent-prefix
-//   materialization, worker `yield` exit, and own-prose extraction.
+// - Inherits prefix capture, settlement, and lazy transplant machinery from
+//   ScopeStation, adding only parent-prefix materialization, worker `yield`
+//   exit, and own-prose extraction. Dispatch is root-only: `beginTask`
+//   refuses every task shape before classification or mutation.
 
 import { errorResult, textResult } from "../results.mjs";
 import {
@@ -44,12 +45,6 @@ export class WorkerStation extends ScopeStation {
 		host = {},
 		chinese = "on",
 		materializePrefix = null,
-		onLaunchQa = null,
-		onPrefixCaptured = null,
-		onWakeSteward = null,
-		onWakeFlush = null,
-		onCancelWake = null,
-		onAbortWorkers = null,
 	} = {}) {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
@@ -58,12 +53,6 @@ export class WorkerStation extends ScopeStation {
 			scopeId,
 			host,
 			relaxRules: prefixPointer?.relaxRules,
-			onLaunchQa,
-			onPrefixCaptured,
-			onWakeSteward,
-			onWakeFlush,
-			onCancelWake,
-			onAbortWorkers,
 		});
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
@@ -277,18 +266,16 @@ export class WorkerStation extends ScopeStation {
 	}
 
 	onContext(messages, ctx = null, materializePrefixFn = null) {
-		this.capturePendingPrefixesFromHost(ctx, Array.isArray(messages) ? messages : []);
 		return { messages: this.composeContext(messages, materializePrefixFn) };
 	}
 
-	onAgentEnd(ctx, event = null) {
-		this.capturePendingPrefixesFromHost(ctx);
-		this.parkForAwaitingAsyncWork(ctx, event);
-		return undefined;
+	onAgentEnd() {
+		this.consumeSoleWait();
 	}
 
 	onSessionCompact(_ctx) {
 		this.prefixRetired = true;
+		this._soleWaitPending = false;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		this.resetReceiptDedup();
@@ -297,6 +284,8 @@ export class WorkerStation extends ScopeStation {
 
 	onSessionSwitch(_event, _ctx) {
 		this.prefixRetired = true;
+		this.clearSyncScope();
+		this._soleWaitPending = false;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		this.resetReceiptDedup();

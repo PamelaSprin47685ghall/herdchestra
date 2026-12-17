@@ -1,7 +1,15 @@
 // Thin async coroutine for `task` (wrapping native omp `task`) and `yield`
 // (wrapping native omp `yield` with required `{ data, error, key, relax }`).
 
+import { isSubagentContext, taskRefusal } from "../domain/tool-policy.mjs";
 import { errorResult } from "../results.mjs";
+
+const TASK_MODE_SCHEMA = Object.freeze({
+	type: "string",
+	enum: ["async", "sync"],
+	description:
+		"`async` (default) spawns a separate session; `sync` stays in the current MAIN session. Only MAIN may dispatch task; sync needs exactly one built-in item.",
+});
 
 const TASK_ITEM_SCHEMA = Object.freeze({
 	type: "object",
@@ -12,8 +20,9 @@ const TASK_ITEM_SCHEMA = Object.freeze({
 			type: "string",
 			enum: ["scout", "qa", "devops", "side"],
 			description:
-				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), or `side` (independent side-track work orthogonal to the main thread).",
+				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), or `side` (independent work orthogonal to the main thread).",
 		}),
+		mode: TASK_MODE_SCHEMA,
 		name: Object.freeze({
 			type: "string",
 			description: "Optional short CamelCase agent label (≤32 chars).",
@@ -33,9 +42,8 @@ const TASK_ITEM_SCHEMA = Object.freeze({
 export const stewardControlSpecs = Object.freeze({
 	task: Object.freeze({
 		description: [
-			"Spawn asynchronous subagents (`tasks[]`) on the `task` model with lazy-prefix context inheritance (allowed from both the main session and nested subagents).",
-			"Four built-in agents are available: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), and `side` (independent work orthogonal to the main thread). All subagents run on the `task` model—do not specify `model`, `thinking`, or `effort`.",
-			"Each subagent lazily inherits its parent's relaxed context prefix and finishes with `yield({ data, error, key, relax })`, lazily transplanting its relaxed working record right before the final structured wake prompt.",
+			"Dispatch from the outer MAIN session only; workers and sync roles must `yield` to MAIN before any further `task`.",
+			"`async` (default) runs each item in its own session on the `task` model (never pass `model`, `thinking`, or `effort`); a batch may run independent items side by side. `sync` continues the single built-in item in this MAIN session and model, with no fork; exit with `yield({ data, error, key, relax })` back to MAIN. Async reports and user steering can arrive during sync without exiting it. Transplanted async records omit the `yield` call and result; the structured payload appears once in the wake prompt.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
@@ -46,20 +54,22 @@ export const stewardControlSpecs = Object.freeze({
 					type: "string",
 					description: "Shared background prepended to every item in `tasks[]`.",
 				}),
+				mode: TASK_MODE_SCHEMA,
 				tasks: Object.freeze({
 					type: "array",
 					minItems: 1,
 					items: TASK_ITEM_SCHEMA,
-					description: "Subagents to spawn concurrently.",
+					description: "Items to dispatch concurrently (async) or the single sync overlay item.",
 				}),
 			}),
 		}),
 	}),
 	yield: Object.freeze({
 		description: [
-			"Finish a subagent or relax visible context with structured delivery (`data`, `error`, `key`) and non-destructive context compression (`relax`). All four fields are required.",
-			"- **Inside a subagent (`scout`, `qa`, or `devops`)**: ends the subagent, monotonically tightens the shared prefix (`NONE < replacement text < FULL`), lazily transplants the relaxed working record right before the wake prompt, and places the structured `{ key, data, error }` payload in that final wake prompt.",
-			"- **Outside a subagent (outer Steward or native mode)**: applies `relax` without changing mode, and forwards a sanitized native `{ data }` or `{ error }` (key/relax stay herd-only) to native `ctx.invokeTool` when native `yield` is active.",
+			"Finish a subagent or sync scope, or relax visible context, with structured delivery (`data`, `error`, `key`) and non-destructive context compression (`relax`). All four fields are required on every call.",
+			"- **Inside an async subagent**: ends it, tightens the shared prefix (`NONE < replacement text < FULL`), transplants the relaxed record without its `yield` call/result, and puts `{ key, data, error }` once in the wake prompt.",
+			"- **Inside sync**: exits only the role overlay back to MAIN in the same session; it does not end the session or loop and forwards nothing to native `yield`.",
+			"- **Outside a subagent or sync scope (main session)**: applies `relax` without changing mode, and forwards a sanitized native `{ data }` or `{ error }` (key/relax stay herd-only) to native `ctx.invokeTool` when native `yield` is active.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
@@ -205,6 +215,11 @@ export async function executeControlTicket(
 	} = {},
 ) {
 	try {
+		if (!station && isSubagentContext(ctx)) {
+			if (name === "task") return taskRefusal();
+			const forward = resolveNativeInvoker(ctx, invokeNative);
+			if (name === "yield" && forward) return await forward(sanitizeNativeYieldArgs(args), { signal, onUpdate });
+		}
 		if (!station || typeof station !== "object") {
 			return errorResult("NO_STATION", "No station is bound to this context.");
 		}
@@ -252,13 +267,19 @@ export async function executeControlTicket(
 				return errorResult("INVALID_YIELD", fieldsCheck.message);
 			}
 
-			const nativeInvoker = resolveNativeInvoker(ctx, invokeNative);
-			const isWorker = station.role?.() === "worker";
-
 			const commit = typeof station.commitYield === "function" ? station.commitYield : station.commitBreak;
 			const verdict = commit.call(station, args, ctx, { callId });
 			if (!verdict.ok) return verdict.result;
 
+			if (verdict.exitedScope === true) {
+				// Sync-scope exit: stay in this session. Never end the subagent,
+				// never deliver a report, and never forward to native yield—
+				// the station's non-terminal section keeps the loop running.
+				return verdict.result;
+			}
+
+			const nativeInvoker = resolveNativeInvoker(ctx, invokeNative);
+			const isWorker = station.role?.() === "worker";
 			if (isWorker && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report ?? "", ctx);
 			}

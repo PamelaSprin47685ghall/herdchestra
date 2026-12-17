@@ -241,9 +241,19 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			materializePrefix: (p) => p.messages,
 		});
 
-		const nested = worker.beginTask({ agent: "side", name: "child", task: "nested work" });
-		expect(nested.kind).toBe("async");
-		expect(nested.scopeId).toBe("qa-1.side-child");
+		// Only the root outer session may dispatch: a worker's task is refused
+		// outright (async, sync, batch, and flat alike) with no side effects.
+		for (const args of [
+			{ agent: "side", name: "child", task: "nested work" },
+			{ agent: "side", name: "child", task: "nested work", mode: "sync" },
+			{ context: "ctx", tasks: [{ agent: "side", name: "child", task: "nested work", solutionSpace: "narrow" }] },
+			{ context: "ctx", mode: "sync", tasks: [{ agent: "devops", task: "nested work", solutionSpace: "narrow" }] },
+		]) {
+			const refused = worker.beginTask(args);
+			expect(refused.kind).toBe("error");
+			expect(refused.result.isError).toBe(true);
+		}
+		expect(worker.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 		expect(worker.checkGoalToolCall().allowed).toBe(true);
 
 		const ctxResult = worker.onContext([{ role: "user", content: [{ type: "text", text: "qa own" }] }]);
@@ -760,12 +770,19 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(subPrompts).toHaveLength(1);
 		expect(steered).toHaveLength(1);
 		expect(steered[0]).toContain("qa-edge");
-		expect(steered[0]).toContain("exited that subscope");
+		// Structured payload appears exactly once, in the final wake prompt.
+		expect(steered[0].split("Structured yield (qa-edge)").length).toBe(2);
+		expect(steered[0]).toContain('"ok": true');
 
 		// Outbound onContext lazily splices the worker's working record right before the wake user prompt.
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 200 };
 		const outbound = station.onContext([wakeMsg], ownerCtx).messages;
 		expect(outbound.at(-1)).toBe(wakeMsg);
 		expect(outbound.some((m) => m.role === "assistant" && m.content?.[0]?.text === "Done qa-edge")).toBe(true);
+		// Transplanted record carries no yield call or result; the payload lives only in the final wake message.
+		const transplanted = JSON.stringify(outbound.slice(0, -1));
+		expect(transplanted).not.toContain("call-brk");
+		expect(transplanted).not.toMatch(/"name"\s*:\s*"yield"/);
+		expect(transplanted).not.toContain("Structured yield (qa-edge)");
 	});
 });

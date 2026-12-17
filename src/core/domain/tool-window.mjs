@@ -4,23 +4,14 @@
 // compaction window (or route change) so mid-window tool additions/removals
 // never invalidate the KV-cache prefix. Removed tools retain their frozen
 // declaration slot; added tools stay out of the prefix; deltas are emitted
-// once as a trailing `<tool-availability-update>` notice. `wait` is the
-// intentional exception: Herdchestra removes it from every live/frozen list.
+// once as a trailing `<tool-availability-update>` notice. Native
+// declarations (including `wait`) stay on the wire; execution interception
+// lives in the host tool gateway.
 //
 // Supports OpenAI Completions, Anthropic Messages, and OpenAI/Codex Responses.
 
 function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-export const REMOVED_WIRE_TOOL_NAMES = Object.freeze(new Set(["wait"]));
-
-export function withoutRemovedWireTools(tools) {
-	if (!Array.isArray(tools)) return tools;
-	return tools.filter((tool) => {
-		const info = inspectWireTool(tool);
-		return !info || !REMOVED_WIRE_TOOL_NAMES.has(info.name);
-	});
 }
 
 /**
@@ -117,17 +108,15 @@ export function resetToolWindowState(state) {
  * Mutates `state` synchronously (intended to live inside a Station or host guard).
  */
 export function planFrozenToolWindow(state, { routeKey, tools } = {}) {
-	const strippedTools = Array.isArray(tools) ? withoutRemovedWireTools(tools) : tools;
-	const hadRemovedTool = Array.isArray(tools) && strippedTools.length !== tools.length;
 	if (!state || typeof routeKey !== "string" || routeKey === "" || !Array.isArray(tools)) {
-		return { event: "bypass", tools: strippedTools, changed: hadRemovedTool, added: [], removed: [] };
+		return { event: "bypass", tools, changed: false, added: [], removed: [] };
 	}
-	const indexed = indexWireTools(strippedTools);
+	const indexed = indexWireTools(tools);
 	if (!indexed) {
-		return { event: "bypass", tools: strippedTools, changed: hadRemovedTool, added: [], removed: [] };
+		return { event: "bypass", tools, changed: false, added: [], removed: [] };
 	}
 
-	const startNewWindow = (event, changed = hadRemovedTool) => {
+	const startNewWindow = (event, changed = false) => {
 		state.routeKey = routeKey;
 		state.order = indexed.order;
 		state.byName = indexed.byName;
@@ -151,10 +140,6 @@ export function planFrozenToolWindow(state, { routeKey, tools } = {}) {
 	if (state.routeKey !== routeKey) {
 		return startNewWindow("reset");
 	}
-	if (state.order.some((name) => REMOVED_WIRE_TOOL_NAMES.has(name))) {
-		return startNewWindow("reset", true);
-	}
-
 	// If any frozen inline tool changed its parameter/schema contract, reset the
 	// window cleanly rather than letting the model construct stale arguments.
 	for (const name of state.order) {
@@ -168,7 +153,7 @@ export function planFrozenToolWindow(state, { routeKey, tools } = {}) {
 	const removed = state.order.filter((name) => !indexed.byName.has(name)).sort();
 	const added = indexed.order.filter((name) => !state.byName.has(name)).sort();
 	const frozenTools = state.order.map((name) => structuredClone(state.byName.get(name).tool));
-	const changed = hadRemovedTool || JSON.stringify(strippedTools) !== JSON.stringify(frozenTools);
+	const changed = JSON.stringify(tools) !== JSON.stringify(frozenTools);
 
 	const devKey = JSON.stringify({ added, removed });
 	const previousRemoved = new Set(state.toldRemoved);

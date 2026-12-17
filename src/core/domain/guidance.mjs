@@ -24,22 +24,41 @@ const MODE_POINTERS = Object.freeze({
 		"Reminder: follow system prompt §Mode: SIDE (independent side-track work orthogonal to the main thread; reuse inherited prefix, finish with yield({ data, error, key, relax })).",
 });
 
-export function stewardReceiptGuide(mode) {
-	return typeof mode === "string" && Object.hasOwn(MODE_POINTERS, mode) ? MODE_POINTERS[mode] : "";
+export function stewardReceiptGuide(mode, stewardMode = null) {
+	const base =
+		typeof mode === "string" && Object.hasOwn(MODE_POINTERS, mode) ? MODE_POINTERS[mode] : "";
+	if (base === "") return "";
+	if (stewardMode !== "sync") return base;
+	return `${base} Sync foreground role in this session (no fork): finish with yield({ data, error, key, relax }) to return to MAIN. Steering—user turns and settled async reports—arrives during sync and does not exit it. Only MAIN dispatches task.`;
 }
 
-export function stewardCompactGuide(mode) {
-	return stewardReceiptGuide(mode);
+export function stewardCompactGuide(mode, stewardMode = null) {
+	return stewardReceiptGuide(mode, stewardMode);
+}
+
+export function syncEntryText(item = {}) {
+	const role = item?.role;
+	const label = typeof role === "string" && role !== "" ? role : "role";
+	const name = typeof item?.name === "string" && item.name.trim() !== "" ? ` (${item.name.trim()})` : "";
+	const task = typeof item?.task === "string" && item.task.trim() !== "" ? item.task.trim() : "Continue the requested work.";
+	return [
+		`Entered sync ${label}${name} in this same session: no fork, no new subagent, and no model switch.`,
+		`Task: ${task}`,
+		"Steering—user turns and settled async reports—arrives during sync and does not exit it. This role cannot dispatch task. Done? Call `yield({ data, error, key, relax })` to return to MAIN.",
+	].join("\n");
 }
 
 export function workerBirthReceipt(scopeId, task, role = "qa") {
 	const workerRole = normalizeRole(role);
 	const spec = roleSpec(workerRole);
+	// Receipt modes name the capability mode (INVESTIGATE); the constitution
+	// section for scout is §Mode: SCOUT.
+	const section = workerRole === "scout" ? "SCOUT" : spec.mode;
 	return [
 		`You are now in the scope ${scopeId},`,
-		`Role: ${spec.label} (${workerRole}). Follow system prompt §Herdchestra Workflow & §Mode: ${spec.mode}.`,
+		`Role: ${spec.label} (${workerRole}). Follow system prompt §Herdchestra Workflow & §Mode: ${section}.`,
 		`Task: ${task}`,
-		"Finish with `yield({ data, error, key, relax })`: your relax rules tighten the shared prefix, your relaxed working record transplants before the final wake prompt, and your structured payload delivers in that prompt.",
+		"Finish with `yield({ data, error, key, relax })`: put the handover in the structured payload once—do not repeat it in prose. Your `relax` rules tighten the shared prefix; the transplanted record carries no `yield` call or result.",
 		...(workerRole === "scout" ? [DIRECT_PRODUCT_HINT] : []),
 	].join("\n");
 }
@@ -48,6 +67,7 @@ export function qaBirthReceipt(scopeId, task) {
 	return workerBirthReceipt(scopeId, task, "qa");
 }
 
-export function formatReports(reports) {
-	return formatSubscopeWakePrompt(reports);
+export function formatReports(reports, syncRole = null) {
+	const role = typeof syncRole === "string" && syncRole.trim() !== "" ? syncRole.trim() : null;
+	return formatSubscopeWakePrompt(reports, role);
 }

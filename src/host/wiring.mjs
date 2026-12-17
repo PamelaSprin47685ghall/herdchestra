@@ -28,7 +28,6 @@ import { mergePersistedStateRecords } from "../core/domain/state-delta.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
-import { withoutRemovedWireTools } from "../core/domain/tool-window.mjs";
 import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-cache-prefix.mjs";
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
@@ -297,10 +296,11 @@ export function wireExtension(pi, env = process.env) {
 	const bindSession = (ctx) => {
 		wrapContextAbort(ctx, onUserAbort);
 		const station = engine.station(ctx);
+		if (!station) return null;
 		const session = dispatchSession(ctx);
 		if (session) {
 			if (ctx?.ui) registerOwnerUI(session, ctx.ui);
-			stopAfterBreak(session.agent, session);
+			stopAfterBreak(session.agent, session, station);
 			installReceiptCommit(session, { station, ctx, capturePointer });
 			installSessionGoalGuard(session, ctx);
 			boundSessions.add(session);
@@ -326,29 +326,31 @@ export function wireExtension(pi, env = process.env) {
 
 	on("input", (event, ctx) => {
 		if (event?.source !== "extension") {
-			engine.station(ctx).noteUserGoalInput?.(event?.text);
+			engine.station(ctx)?.noteUserGoalInput?.(event?.text);
 		}
 		return undefined;
 	});
 
 	on("before_provider_request", (event, ctx) => {
 		const station = engine.station(ctx);
+		if (!station) return undefined;
+		// Freeze/QA parity keys off the physical owner, not the sync overlay:
+		// a steward inside sync still freezes as steward, a worker as worker.
+		const ownerRole = station.role?.();
 		const mode = station.stewardMode?.();
 		const session = dispatchSession(ctx);
 		if (!session) return undefined;
 		if (mode && mode !== "native") {
 			pinAppendOnlyHistory(settingsFor(ctx));
 		}
-		const liveTools = withoutRemovedWireTools(event?.payload?.tools);
-		const hadRemovedTool = Array.isArray(liveTools) && liveTools.length !== event.payload.tools.length;
-		let effectivePayload = hadRemovedTool ? { ...event.payload, tools: liveTools } : event?.payload;
-		let rewritten = hadRemovedTool ? effectivePayload : undefined;
+		let effectivePayload = event?.payload;
+		let rewritten = undefined;
 
-		if (mode === "worker") {
+		if (ownerRole === "worker") {
 			return applyQaToolPrefix(session, effectivePayload, ctx?.model) ?? rewritten;
 		}
 
-		if (mode && mode !== "native" && typeof station.freezeProviderTools === "function") {
+		if (mode !== "native") {
 			const key = wireRouteKey(effectivePayload, ctx?.model);
 			if (key) {
 				const frozen = station.freezeProviderTools(key, effectivePayload.tools);
@@ -358,7 +360,7 @@ export function wireExtension(pi, env = process.env) {
 				}
 			}
 		}
-		if (mode === "dispatch" || mode === "native") {
+		if (ownerRole === "steward" || mode === "native") {
 			observeStewardToolPrefix(session, effectivePayload, ctx?.model);
 		}
 		return rewritten;
@@ -368,6 +370,7 @@ export function wireExtension(pi, env = process.env) {
 
 	on("session_start", (_event, ctx) => {
 		const station = bindSession(ctx);
+		if (!station) return undefined;
 		if (!needsGoalPreload(ctx)) {
 			syncOfficialGoal(ctx, station);
 			return undefined;
@@ -381,6 +384,7 @@ export function wireExtension(pi, env = process.env) {
 
 	on("before_agent_start", (event, ctx) => {
 		const station = ensureBound(ctx);
+		if (!station) return undefined;
 		const printGoal = shouldActivatePrintGoal(event, ctx, station);
 		if (!printGoal) {
 			syncOfficialGoal(ctx, station);
@@ -393,17 +397,17 @@ export function wireExtension(pi, env = process.env) {
 		})();
 	});
 
-	on("context", (event, ctx) => ensureBound(ctx).onContext(event?.messages, ctx));
+	on("context", (event, ctx) => ensureBound(ctx)?.onContext(event?.messages, ctx));
 
-	on("assistant_message", (event, ctx) => ensureBound(ctx).onAssistantMessage(event?.message, ctx));
+	on("assistant_message", (event, ctx) => ensureBound(ctx)?.onAssistantMessage(event?.message, ctx));
 
-	on("message_end", (event, ctx) => ensureBound(ctx).onMessageEnd(event, ctx));
+	on("message_end", (event, ctx) => ensureBound(ctx)?.onMessageEnd(event, ctx));
 
-	on("agent_end", (event, ctx) => ensureBound(ctx).onAgentEnd?.(ctx, event));
+	on("agent_end", (event, ctx) => ensureBound(ctx)?.onAgentEnd?.(ctx, event));
 
 	on("session_stop", (event, ctx) => {
 		const station = engine.station(ctx);
-		if (typeof station.onSessionStop !== "function") return undefined;
+		if (typeof station?.onSessionStop !== "function") return undefined;
 		return station.onSessionStop(ctx, {
 			signal: event?.signal ?? null,
 			reason: event?.last_assistant_message?.stopReason ?? null,
@@ -427,7 +431,7 @@ export function wireExtension(pi, env = process.env) {
 		const reason = event?.reason ?? event?.handoffReason;
 		const isHandoff = !alwaysReset && (reason === "handoff" || event?.handoff === true);
 		if (!isHandoff) engine.resetSession(ctx);
-		const result = engine.station(ctx).onSessionSwitch?.(event, ctx);
+		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
 		if (session) boundSessions.delete(session);
 		bindSession(ctx);
 		return result;
@@ -436,7 +440,7 @@ export function wireExtension(pi, env = process.env) {
 	on("session_switch", (event, ctx) => handleTransition(event, ctx));
 	on("session_branch", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_clear", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
-	on("session_compact", (_event, ctx) => engine.station(ctx).onSessionCompact?.(ctx));
+	on("session_compact", (_event, ctx) => engine.station(ctx)?.onSessionCompact?.(ctx));
 
 	// Commands (`/herd` and `/herd-diag`).
 	const notify = (ctx, result) => {
@@ -455,7 +459,7 @@ export function wireExtension(pi, env = process.env) {
 		description: "Feature switches: /herd [chinese [on|off] | model [value [text...]]]",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
-			if (typeof station.onHerdCommand !== "function") return undefined;
+			if (typeof station?.onHerdCommand !== "function") return undefined;
 			const result = station.onHerdCommand(args);
 			return notify(ctx, result);
 		},

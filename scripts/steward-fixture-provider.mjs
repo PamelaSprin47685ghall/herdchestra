@@ -1,59 +1,216 @@
-// No-network in-process provider fixture for real omp offline smoke tests.
+// No-network in-process provider fixture for the real-omp offline smoke.
+//
+// Every case first puts Herdchestra in charge (a same-session sync task
+// exited by a local yield, or a real async dispatch), then drives only the
+// public task/yield/wait/bash surface. Model calls and the host's own
+// tool_execution_end / agent_end events share one sequenced trace, so the
+// runner judges termination from executed results — a sole wait has no
+// following model call whose context could carry its tool result. Trace
+// appends are deliberately uncaught: a broken trace must fail the smoke.
+
 import { appendFileSync } from "node:fs";
-import { join } from "node:path";
 
-let steps = 0;
-let integration = 0;
-const written = new Set();
+const CASE = process.env.HERD_OFFLINE_CASE || "sync";
+const TRACE = process.env.HERD_OFFLINE_TRACE || "";
 
-const printFixture = process.env.LITE2_FIXTURE_PRINT === "1";
-const asyncFixture = process.env.LITE2_FIXTURE_CASE === "async";
-const goalFixture = process.env.LITE2_FIXTURE_CASE === "goal";
-const nativeFixture = process.env.LITE2_FIXTURE_CASE === "native";
+let seq = 0;
+const counters = new Map();
 
-const script = goalFixture
-	? [["goal", { op: "complete" }]]
-	: nativeFixture
-		? [["bash", { command: "ls" }]]
-		: asyncFixture
-			? [
-					["todo", { mode: "async", role: "qa", name: "alpha", task: "Produce worker report ALPHA." }],
-					["todo", { mode: "async", role: "qa", task: "Produce worker report BETA." }],
-					["goal", { op: "complete" }],
-				]
-			: [
-					["todo", { mode: "sync", role: "steward", task: "Opt in to the Steward test." }],
-					["break", {}],
-					["bash", { command: "printf 'fixture allowed bash'" }],
-					["read", { path: "AGENTS.md", limit: 6 }],
-					["grep", { pattern: "Ticket Station Method", path: "AGENTS.md" }],
-					["todo", { mode: "sync", role: "steward", task: "Investigate the fake fixture." }],
-					[
-						"write",
+function record(row) {
+	if (!TRACE) return 0;
+	seq += 1;
+	const assigned = { seq, ...row };
+	appendFileSync(TRACE, `${JSON.stringify(assigned)}\n`);
+	return seq;
+}
+
+function nextIndex(actor) {
+	const value = (counters.get(actor) ?? 0) + 1;
+	counters.set(actor, value);
+	return value;
+}
+
+function blocksOf(message) {
+	return Array.isArray(message?.content) ? message.content : [];
+}
+
+function textOf(message) {
+	if (!message || typeof message !== "object") return "";
+	if (typeof message.content === "string") return message.content;
+	return blocksOf(message)
+		.filter((block) => block?.type === "text" && typeof block.text === "string")
+		.map((block) => block.text)
+		.join("\n");
+}
+
+function resultSummary(result) {
+	if (!result || typeof result !== "object") return { text: "", details: null };
+	const text = Array.isArray(result.content)
+		? result.content
+				.filter((block) => block?.type === "text" && typeof block.text === "string")
+				.map((block) => block.text)
+				.join("\n")
+		: typeof result.content === "string"
+			? result.content
+			: "";
+	return { text: text.slice(0, 600), details: result.details ?? null };
+}
+
+// Compact per-message shape of one model context, enough for the runner to
+// slice the transplanted record out of the parent's wake context.
+function contextEntries(messages) {
+	return (messages ?? []).map((message) => ({
+		role: message?.role ?? null,
+		herdSkill: message?.herdSkill === true,
+		text: textOf(message).slice(0, 500),
+		calls: blocksOf(message)
+			.filter((block) => block?.type === "toolCall")
+			.map((block) => ({
+				id: block.id ?? null,
+				name: block.name ?? null,
+				argsText: JSON.stringify(block.arguments ?? {}).slice(0, 500),
+			})),
+		result:
+			message?.role === "toolResult"
+				? { id: message.toolCallId ?? null, name: message.toolName ?? null }
+				: null,
+	}));
+}
+
+const SYNC_TASK = {
+	name: "task",
+	args: {
+		context: "Offline same-session sync smoke.",
+		mode: "sync",
+		tasks: [
+			{
+				agent: "devops",
+				name: "OfflineSync",
+				task: "SYNC_ENGAGE_TASK: make no edits; this role is yielded next.",
+				solutionSpace: "same-session continuation after yield",
+				mode: "sync",
+			},
+		],
+	},
+};
+
+const SYNC_YIELD = {
+	name: "yield",
+	args: { data: { marker: "SYNC_YIELD_OK" }, error: null, key: "offline-smoke", relax: "1. task, FULL" },
+};
+
+function decideMain(index, { hasWake }) {
+	if (CASE === "nested-dry") {
+		if (index === 1) {
+			return {
+				name: "task",
+				args: {
+					context: "Offline nested-task and transplant-DRY smoke.",
+					tasks: [
 						{
-							path: process.env.LITE2_FIXTURE_WRITE ?? "/tmp/herd-fixture-should-not-write",
-							content: "must not run",
+							agent: "qa",
+							name: "OfflineWorker",
+							task:
+								"OFFLINE_WORKER_TASK: run one bash marker, try one nested task dispatch (it must be rejected), then yield.",
+							solutionSpace: "single-level dispatch only; transplant contains no yield call/result",
 						},
 					],
-					["break", {}],
-					["todo", { mode: "sync", role: "devops", task: "Write the disposable integration witness." }],
-					["write", { path: process.env.LITE2_FIXTURE_DEVOPS, content: "devops integration witness" }],
-					["break", {}],
-					["goal", { op: "complete" }],
-				];
+				},
+			};
+		}
+		if (index === 2) return { name: "wait", args: {} };
+		if (index === 3) {
+			return hasWake
+				? { name: "bash", args: { command: "printf 'PARENT_AFTER_WAKE_OK'" } }
+				: { text: "WAIT_DID_NOT_END" };
+		}
+		return { text: "PARENT_NESTED_DRY_COMPLETED" };
+	}
 
-if (printFixture && !nativeFixture && !goalFixture) script.pop();
+	// wait-sole / wait-multi / sync all engage Herdchestra the same way.
+	if (index === 1) return SYNC_TASK;
+	if (index === 2) return SYNC_YIELD;
+	if (CASE === "sync") {
+		if (index === 3) return { name: "bash", args: { command: "printf 'SYNC_CONTINUED_OK'" } };
+		return { text: "SYNC_COMPLETED" };
+	}
+	if (index === 3) {
+		return CASE === "wait-multi"
+			? [
+					{ name: "wait", args: {} },
+					{ name: "bash", args: { command: "printf 'MULTI_BASH_OK'" } },
+				]
+			: { name: "wait", args: {} };
+	}
+	return { text: CASE === "wait-multi" ? "MULTI_WAIT_COMPLETED" : "WAIT_CONTINUED_UNEXPECTED" };
+}
+
+function decideWorker(index) {
+	if (index === 1) return { name: "bash", args: { command: "printf 'WORKER_BASH_MARKER'" } };
+	if (index === 2) {
+		return {
+			name: "task",
+			args: {
+				context: "Nested dispatch attempt from inside a worker.",
+				tasks: [
+					{
+						agent: "devops",
+						name: "Grandchild",
+						task: "GRANDCHILD_SHOULD_NOT_RUN",
+						solutionSpace: "must be rejected: multi-level task is forbidden",
+					},
+				],
+			},
+		};
+	}
+	if (index === 3) {
+		return {
+			name: "yield",
+			args: {
+				data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
+				error: null,
+				key: "offline-smoke",
+				relax: "1. bash, FULL\n2. task, FULL",
+			},
+		};
+	}
+	return { text: "WORKER_UNEXPECTED_AFTER_YIELD" };
+}
 
 export default function activate(pi) {
 	pi.on("session_start", async (_event, ctx) => {
 		const model = ctx.modelRegistry.find("steward-fixture", "herd-offline");
 		if (model) await pi.setModel(model);
-		if (process.env.LITE2_FIXTURE_TRACE) {
-			appendFileSync(
-				process.env.LITE2_FIXTURE_TRACE,
-				`${JSON.stringify({ startupApi: model?.api ?? null })}\n`,
-			);
-		}
+		record({ kind: "startup", api: model?.api ?? null, case: CASE });
+	});
+
+	// Executed-tool evidence from the host itself, for main and workers alike.
+	for (const eventName of ["tool_execution_start", "tool_execution_end"]) {
+		pi.on(eventName, (event, ctx) => {
+			const summary = resultSummary(event?.result);
+			record({
+				kind: "event",
+				eventType: eventName,
+				actorId: ctx?.agent?.id ?? ctx?.agentId ?? null,
+				actorKind: ctx?.agent?.kind ?? null,
+				toolName: event?.toolName ?? event?.name ?? null,
+				toolCallId: event?.toolCallId ?? event?.id ?? null,
+				isError: event?.isError === true || event?.result?.isError === true,
+				resultText: summary.text,
+				details: summary.details,
+			});
+		});
+	}
+	pi.on("agent_end", (event, ctx) => {
+		record({
+			kind: "event",
+			eventType: "agent_end",
+			actorId: ctx?.agent?.id ?? ctx?.agentId ?? null,
+			actorKind: ctx?.agent?.kind ?? null,
+			willContinue: event?.willContinue ?? null,
+			awaitingAsyncWork: event?.awaitingAsyncWork ?? null,
+			messageCount: Array.isArray(event?.messages) ? event.messages.length : null,
+		});
 	});
 
 	pi.registerProvider("steward-fixture", {
@@ -72,96 +229,73 @@ export default function activate(pi) {
 			},
 		],
 		streamSimple(model, context) {
-			const tools = (context?.tools ?? []).map((tool) => tool.name);
-			const texts = (context?.messages ?? []).map((m) =>
-				typeof m.content === "string" ? m.content : (m.content ?? []).map((b) => b.text ?? "").join(" "),
-			);
-			const latest = texts.slice(-6).join("\n");
+			const messages = Array.isArray(context?.messages) ? context.messages : [];
+			const serialized = JSON.stringify(messages);
+			const allText = messages.map(textOf).join("\n");
+			const scopeId = allText.match(/You are now in the scope ([^,\n]+),/)?.[1]?.trim() || null;
 			const sideChannel =
-				latest.includes("Ephemeral side-channel turn") ||
-				/<title-request>|<composer-prediction>/.test(latest);
-			const isSteward = !sideChannel && tools.includes("todo") && tools.includes("break");
-			const workerTask = texts.findLast(
-				(t) => /Produce worker report (ALPHA|BETA)\./.test(t) && /You are QA/.test(t),
-			);
-			const marker = workerTask?.match(/Produce worker report (ALPHA|BETA)\./)?.[1];
-			const isWorker = asyncFixture && !sideChannel && Boolean(marker);
-			const seen = ["ALPHA", "BETA"].filter(
-				(id) => texts.some((t) => t.includes(`fixture settled ${id}`)) && !isWorker,
-			);
-			const artifactDir = process.env.LITE2_FIXTURE_ARTIFACT_DIR;
-			const artifact = (id) => join(artifactDir ?? "/tmp", `qa-${id}.mjs`);
-			const integrationSteps = [
-				["todo", { mode: "sync", role: "devops", task: "Integrate the actual QA tests." }],
-				["bash", { command: `node "${artifact("ALPHA")}" && node "${artifact("BETA")}"` }],
-				["break", {}],
-			];
+				/<title-request>|<composer-prediction>|Ephemeral side-channel turn/.test(allText);
 
-			let next = null;
-			if (isWorker) {
-				if (!written.has(marker)) {
-					written.add(marker);
-					next = [
-						"write",
-						{
-							path: artifact(marker),
-							content: `import assert from "node:assert/strict"; assert.equal(2 + 2, 4); console.log("QA test executed: ${marker}");`,
-						},
-					];
-				} else {
-					next = ["break", { report: `fixture settled ${marker}` }];
-				}
-			} else if (isSteward) {
-				next =
-					script[steps++] ??
-					(printFixture && asyncFixture && seen.length === 2
-						? (integrationSteps[integration++] ?? null)
-						: !printFixture &&
-							  asyncFixture &&
-							  latest.includes("Async work settled.") &&
-							  !latest.includes("Status: complete")
-							? ["goal", { op: "complete" }]
-							: null);
+			let actorKind = sideChannel ? "side" : scopeId ? "worker" : "main";
+			if (scopeId && (scopeId.includes(".") || /grandchild/i.test(scopeId))) actorKind = "grandchild";
+
+			const hasWake =
+				actorKind === "main" &&
+				(/Structured yield/.test(allText) || serialized.includes("DRY_PAYLOAD_MARKER"));
+			const index = sideChannel ? 0 : nextIndex(actorKind);
+
+			let decision;
+			if (actorKind === "side") {
+				decision = { text: "side-channel" };
+			} else if (actorKind === "grandchild") {
+				decision = {
+					name: "yield",
+					args: {
+						data: { marker: "GRANDCHILD_STARTED" },
+						error: null,
+						key: "offline-smoke",
+						relax: "1. bash, FULL",
+					},
+				};
+			} else if (actorKind === "worker") {
+				decision = decideWorker(index);
+			} else {
+				decision = decideMain(index, { hasWake });
 			}
+			const toolList = Array.isArray(decision) ? decision : decision.name ? [decision] : [];
+			const toolContents = toolList.map((tool, toolIndex) => ({
+				type: "toolCall",
+				id: `offline-${CASE}-${actorKind}-${index}-${toolIndex}`,
+				name: tool.name,
+				arguments: tool.args ?? {},
+			}));
+			const text = toolList.length ? null : decision.text;
 
-			if (process.env.LITE2_FIXTURE_TRACE) {
-				appendFileSync(
-					process.env.LITE2_FIXTURE_TRACE,
-					`${JSON.stringify({
-						step: next?.[0] ?? null,
-						stewardReceipt: texts.some((t) => /mode: (STEWARD|INVESTIGATE|DEVOPS|QA)\b/.test(t)),
-						worker: isWorker ? marker : null,
-						sideChannel,
-						tools,
-						api: model.api,
-						seenReports: seen,
-						recentFrames: (context?.messages ?? []).slice(-5).map((m) => ({
-							role: m.role,
-							text:
-								typeof m.content === "string"
-									? m.content.slice(0, 150)
-									: m.content?.map((b) => b.text ?? b.name ?? "").join("").slice(0, 150),
-						})),
-						recent: (context?.messages ?? [])
-							.filter((m) => m.role === "toolResult")
-							.slice(-4)
-							.map((m) => ({
-								name: m.toolName,
-								isError: m.isError,
-								warned: m.content?.some((b) => b.text?.includes("outside a scope")),
-								text: m.content?.map((b) => b.text ?? "").join("").slice(0, 360),
-							})),
-					})}\n`,
-				);
-			}
+			record({
+				kind: "model",
+				case: CASE,
+				actorKind,
+				scopeId,
+				sideChannel,
+				hasWake,
+				index,
+				tools: (context?.tools ?? []).map((tool) => tool.name),
+				nextNames: toolList.map((tool) => tool.name),
+				nextArgs: toolList.map((tool) => tool.args ?? {}),
+				nextToolCalls: toolContents.map((tool) => ({ id: tool.id, name: tool.name })),
+				nextText: text,
+				syncReceipt:
+					/stewardMode:\s*sync/.test(allText) && /mode:\s*DEVOPS/.test(allText),
+				contextEntries: actorKind === "main" ? contextEntries(messages) : undefined,
+				dryMarkerCount: serialized.split("DRY_PAYLOAD_MARKER").length - 1,
+			});
 
-			const content = next
-				? { type: "toolCall", id: `fixture-${Date.now()}-${steps}-${Math.random().toString(36).slice(2, 6)}`, name: next[0], arguments: next[1] }
-				: { type: "text", text: isSteward ? "Offline Steward smoke finished." : "Steward smoke fixture" };
-
+			const content = toolList.length
+				? toolContents
+				: [{ type: "text", text: text ?? "offline fixture" }];
 			const message = {
 				role: "assistant",
-				content: [content],
+				content,
 				api: model.api,
 				provider: model.provider,
 				model: model.id,
@@ -171,18 +305,22 @@ export default function activate(pi) {
 					cacheRead: 0,
 					cacheWrite: 0,
 					totalTokens: 120,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				},
-				stopReason: next ? "toolUse" : "stop",
+				stopReason: toolList.length ? "toolUse" : "stop",
 				timestamp: Date.now(),
 			};
 
 			return {
 				async *[Symbol.asyncIterator]() {
-					if (isWorker) await new Promise((resolve) => setTimeout(resolve, marker === "ALPHA" ? 500 : 800));
 					yield { type: "start", partial: { ...message, content: [] } };
-					if (next) yield { type: "toolcall_end", contentIndex: 0, toolCall: content, partial: message };
-					else yield { type: "text_end", contentIndex: 0, content: content.text, partial: message };
+					if (toolList.length) {
+						for (let i = 0; i < toolContents.length; i += 1) {
+							yield { type: "toolcall_end", contentIndex: i, toolCall: toolContents[i], partial: message };
+						}
+					} else {
+						yield { type: "text_end", contentIndex: 0, content: content[0].text, partial: message };
+					}
 					yield { type: "done", reason: message.stopReason, message };
 				},
 				result: () => Promise.resolve(message),

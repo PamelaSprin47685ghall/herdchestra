@@ -4,6 +4,7 @@
 
 import { normalizeRole } from "./domain/roles.mjs";
 import { preloadPrompts } from "./prompts.mjs";
+import { isSubagentContext } from "./domain/tool-policy.mjs";
 import { StewardStation } from "./station/steward-station.mjs";
 import { WorkerStation } from "./station/worker-station.mjs";
 import { spawnQaTicket } from "./tickets/spawn-qa-ticket.mjs";
@@ -130,7 +131,11 @@ export function createEngine({
 
 	const deliverWakeNow = (station, ctx) => {
 		cancelWake(station);
-		if (station.flight?.phase !== "parked" || !station.flight?.wakePending) {
+		// The wake right is claimed only from `parked` or from an open
+		// same-session sync scope; both leave `wakePending` set until drained.
+		// A sync yield during the coalesce window keeps the claim, so the
+		// settled report is still steered in rather than stranded.
+		if (!station.flight?.wakePending) {
 			flushPendingJobReleases(station);
 			return;
 		}
@@ -259,16 +264,7 @@ export function createEngine({
 					host,
 					chinese: station.features?.chinese ?? "on",
 					materializePrefix: host?.prefix?.materialize ?? null,
-					onLaunchQa: (childSpec, childCtx) => launchQa(workerStation, childSpec, childCtx),
-					onPrefixCaptured: resolvePrefixCaptures,
-					onWakeSteward: scheduleWake,
-					onWakeFlush: flushWake,
-					onCancelWake: (st) => {
-						cancelWake(st);
-						flushPendingJobReleases(st);
-					},
-					onAbortWorkers: abortWorkers,
-				});
+					});
 				shared.workers.set(scopeId, workerStation);
 				const factory = tickets?.createWorkerSubSession ?? tickets?.createQaSubSession;
 				if (typeof factory !== "function") {
@@ -410,11 +406,21 @@ export function createEngine({
 		return shared.workers.get(id) ?? null;
 	};
 
-	const stationFor = (ctx) => workerForContext(ctx) ?? getOrCreateSteward(ctx);
+	// Unregistered native subagents are not Herd workers and get no station:
+	// returning null keeps them transparent (native yield/wait/readOnly
+	// unchanged) while the gateway refuses their task by context identity.
+	// They must never borrow the root steward's dispatch authority.
+	const stationFor = (ctx) => {
+		const worker = workerForContext(ctx);
+		if (worker) return worker;
+		if (isSubagentContext(ctx)) return null;
+		return getOrCreateSteward(ctx);
+	};
 
 	const peekStation = (ctx) => {
 		const worker = workerForContext(ctx);
 		if (worker) return worker;
+		if (isSubagentContext(ctx)) return null;
 		const key = sessionKeyOf(host, ctx);
 		return stewards.get(key) ?? null;
 	};
@@ -422,6 +428,7 @@ export function createEngine({
 	const hasStation = (ctx) => peekStation(ctx) !== null;
 
 	const resetSession = (ctx) => {
+		if (isSubagentContext(ctx)) return;
 		const key = sessionKeyOf(host, ctx);
 		const existing = stewards.get(key);
 		if (existing) {

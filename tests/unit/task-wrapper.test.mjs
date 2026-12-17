@@ -7,10 +7,9 @@ import { formatSubscopeWakePrompt } from "../../src/core/domain/transplant.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
-import { createToolGateway, prepareToolWrappers, WAIT_UNAVAILABLE_TEXT } from "../../src/host/tool-gateway.mjs";
-import * as toolGatewayModule from "../../src/host/tool-gateway.mjs";
+import { createToolGateway, prepareToolWrappers, WAIT_NOOP_TEXT } from "../../src/host/tool-gateway.mjs";
 import { injectSystemPrompt } from "../../src/core/prompts.mjs";
-import { resolveModelSelection } from "../../src/host/sub-session.mjs";
+import { resolveModelSelection, stopAfterBreak } from "../../src/host/sub-session.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
 
@@ -29,11 +28,13 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(registered.has("break")).toBe(false);
 	});
 
-	test("task schema mirrors native omp batch `{ context, tasks[] }` with strictly {scout, qa, devops} and no model overrides", () => {
+	test("task schema mirrors native omp batch `{ context, tasks[] }` with strictly {scout, qa, devops, side}, optional mode, and no model overrides", () => {
 		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
+		expect(stewardControlSpecs.task.parameters.properties.mode.enum).toEqual(["async", "sync"]);
 		const itemProps = stewardControlSpecs.task.parameters.properties.tasks.items.properties;
 		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
+		expect(itemProps.mode.enum).toEqual(["async", "sync"]);
 		expect(Object.hasOwn(itemProps, "model")).toBe(false);
 		expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
 		expect(Object.hasOwn(itemProps, "effort")).toBe(false);
@@ -248,27 +249,92 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(wired[1]).toBe(wakeUserMsg);
 	});
 
-	test("nested subagents can dispatch sub-subagents (including `side`), native `todo` stays intact, and workflow cards project all 4 roles", () => {
+	test("only root dispatches: nested worker task is rejected, native `todo` stays intact, and workflow cards project all 4 roles", async () => {
+		// Station level: a worker must never open a new scope. The refusal happens
+		// atomically before any launch callback fires or ledger entry is created.
 		const launched = [];
 		const worker = new WorkerStation({
 			scopeId: "qa-1",
 			workerRole: "qa",
 			onLaunchQa: (spec) => launched.push(spec),
 		});
-		const nested = worker.beginTask({
-			context: "sub context",
-			tasks: [{ agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" }],
-		});
-		expect(nested.kind).toBe("async");
-		expect(nested.scopeId).toBe("qa-1.side-helper");
-		expect(nested.role).toBe("side");
-		expect(launched).toHaveLength(1);
-		expect(launched[0].scopeId).toBe("qa-1.side-helper");
-		expect(launched[0].workerModel).toBe("@task");
-		expect(stewardToolPolicy("task", {}, "worker", "QA")).toBeNull();
-		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")).toBeNull();
-		expect(stewardToolPolicy("task", {}, "worker", "SIDE")).toBeNull();
-		expect(projectCapabilities({ stewardMode: "worker", workerRole: "side", hostToolNames: ["read", "write"] }).tools).toContain("task");
+		for (const args of [
+			{ context: "sub context", tasks: [{ agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" }] },
+			{ context: "sub context", tasks: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
+			{ agent: "devops", task: "flat nested", mode: "async" },
+			{ agent: "devops", task: "flat nested sync", mode: "sync" },
+		]) {
+			const refused = worker.beginTask(args, {});
+			expect(refused.kind, JSON.stringify(args)).toBe("error");
+			expect(refused.result?.isError, JSON.stringify(args)).toBe(true);
+			expect(typeof refused.result?.details?.code, JSON.stringify(args)).toBe("string");
+		}
+		expect(launched).toHaveLength(0);
+		expect(worker.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
+
+		for (const mode of ["INVESTIGATE", "QA", "DEVOPS", "SIDE"]) {
+			const policy = stewardToolPolicy("task", {}, "worker", mode);
+			expect(policy?.denied, mode).toBe(true);
+			expect(policy?.warning, mode).toMatch(/Only MAIN may dispatch task/);
+			expect(policy?.warning, mode).toMatch(/yield to MAIN first/);
+		}
+		for (const workerRole of ["scout", "qa", "devops", "side"]) {
+			const proj = projectCapabilities({ stewardMode: "worker", workerRole, hostToolNames: ["read", "write", "task", "yield"] });
+			expect(proj.tools, workerRole).not.toContain("task");
+			expect(proj.tools, workerRole).toContain("yield");
+		}
+		// Root/native projection keeps task (outer compatibility).
+		expect(projectCapabilities({ stewardMode: "dispatch", hostToolNames: ["read", "write"] }).tools).toContain("task");
+		expect(projectCapabilities({ stewardMode: "native", hostToolNames: ["read", "write"] }).tools).toContain("task");
+
+		// Direct + gateway inside a worker must both refuse before raw/native.
+		{
+			let rawCalls = 0;
+			let invokeCalls = 0;
+			const stubWorker = { stewardMode: () => "worker", isTurnTerminated: () => false };
+			const getEngine = () => ({
+				hasStation: () => true,
+				peekStation: () => stubWorker,
+				station: () => stubWorker,
+			});
+			const taskTool = {
+				name: "task",
+				description: "task sentinel",
+				execute: async (callId) => {
+					rawCalls += 1;
+					return { content: [{ type: "text", text: `task-sentinel:${callId}` }] };
+				},
+			};
+			const fakeAgent = { state: { tools: [taskTool] } };
+			const ctx = {
+				agent: fakeAgent,
+				sessionManager: { id: "worker-root-only" },
+				invokeTool: async () => {
+					invokeCalls += 1;
+					throw new Error("worker must never reach ctx.invokeTool for task");
+				},
+			};
+			prepareToolWrappers(getEngine, ctx);
+			for (const args of [
+				{ context: "c", tasks: [{ agent: "scout", task: "builtin", solutionSpace: "narrow" }] },
+				{ context: "c", tasks: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
+			]) {
+				const direct = await taskTool.execute("worker-direct-task", args, undefined, undefined, ctx);
+				expect(direct.isError, JSON.stringify(args)).toBe(true);
+				const viaGateway = await createToolGateway(getEngine).execute(
+					"task",
+					"worker-gateway-task",
+					args,
+					undefined,
+					undefined,
+					ctx,
+				);
+				expect(viaGateway.isError, JSON.stringify(args)).toBe(true);
+				expect(viaGateway.details.code).toBe("DISPATCH_OUTSIDE_ONLY");
+			}
+			expect(rawCalls).toBe(0);
+			expect(invokeCalls).toBe(0);
+		}
 
 		const hostTools = ["read", "write", "bash", "todo", "goal", "task"];
 		expect(projectCapabilities({ stewardMode: "native", hostToolNames: hostTools }).tools).toContain("todo");
@@ -408,13 +474,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(pierced.content[0].text).toBe("yield-sentinel:c-yield");
 	});
 
-	test("wait has no tool status: stale direct/gateway calls hard-fail TOOL_UNAVAILABLE in every mode and never reach native wait", async () => {
-		expect(WAIT_UNAVAILABLE_TEXT).toBe(
-			"There is no `wait` tool. If running/ready subagents, a pending wake, or other host background work can wake you, end your reply and let the host steer-wake you on settlement; do not poll. If an active Goal has no background work, keep working or complete the Goal. Otherwise finish normally.",
-		);
-		expect(Object.hasOwn(toolGatewayModule, "WAIT_NOOP_TEXT")).toBe(false);
-		expect(WAIT_UNAVAILABLE_TEXT.split("").some((ch) => ch.codePointAt(0) >= 0x4e00 && ch.codePointAt(0) <= 0x9fff)).toBe(false);
-
+	test("wait is an engaged immediate no-op (v4.2 contract): never blocks on native wait, native/no-station stays transparent", async () => {
 		const makeSetup = ({ mode = "dispatch", terminated = false } = {}) => {
 			let rawCalls = 0;
 			let invokeCalls = 0;
@@ -450,25 +510,46 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			return { waitTool, ctx, getEngine, rawCalls: () => rawCalls, invokeCalls: () => invokeCalls };
 		};
 
-		const expectWaitUnavailable = (res, setup, label) => {
-			expect(res.isError, label).toBe(true);
-			expect(res.content, label).toEqual([{ type: "text", text: WAIT_UNAVAILABLE_TEXT }]);
-			expect(res.details?.code, label).toBe("TOOL_UNAVAILABLE");
+		const expectWaitNoop = (res, setup, label) => {
+			expect(res.isError, label).toBeUndefined();
+			expect(res.content, label).toEqual([{ type: "text", text: WAIT_NOOP_TEXT }]);
+			expect(res.details?.noOp, label).toBe(true);
 			expect(res.details?.tool, label).toBe("wait");
+			expect(res.details?.code, label).toBeUndefined();
+			expect(res.details?.stopLoop, label).not.toBe(true);
 			expect(setup.rawCalls(), label).toBe(0);
 			expect(setup.invokeCalls(), label).toBe(0);
 		};
 
-		// Direct path hard-fails in every mode, arbitrary args included.
-		for (const mode of ["dispatch", "worker", "native"]) {
+		// Direct engaged path is an immediate no-op in main dispatch and worker
+		// scopes, for arbitrary args, and never reaches blocking native wait.
+		for (const mode of ["dispatch", "worker", "sync"]) {
 			for (const args of [{}, { timeout: 5000 }]) {
 				const setup = makeSetup({ mode });
 				const res = await setup.waitTool.execute(`w-direct-${mode}`, args, undefined, undefined, setup.ctx);
-				expectWaitUnavailable(res, setup, `direct:${mode}`);
+				expectWaitNoop(res, setup, `direct:${mode}`);
 			}
 		}
 
-		// Terminated turn: TOOL_UNAVAILABLE wins over TURN_TERMINATED.
+		// Native mode is completely transparent: the wrapped direct call reaches
+		// the raw native wait exactly once with its original args.
+		{
+			const setup = makeSetup({ mode: "native" });
+			const res = await setup.waitTool.execute(
+				"w-direct-native",
+				{ timeout: 1234 },
+				undefined,
+				undefined,
+				setup.ctx,
+			);
+			expect(res.isError).toBeUndefined();
+			expect(res.content).toEqual([{ type: "text", text: "native-wait:w-direct-native" }]);
+			expect(setup.rawCalls()).toBe(1);
+			expect(setup.invokeCalls()).toBe(0);
+		}
+
+		// Terminated turn: wait still pierces as a harmless no-op instead of
+		// surfacing TURN_TERMINATED or reaching native wait.
 		const terminatedSetup = makeSetup({ terminated: true });
 		const terminatedRes = await terminatedSetup.waitTool.execute(
 			"w-terminated",
@@ -477,16 +558,17 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			undefined,
 			terminatedSetup.ctx,
 		);
-		expectWaitUnavailable(terminatedRes, terminatedSetup, "direct:terminated");
+		expectWaitNoop(terminatedRes, terminatedSetup, "direct:terminated");
 
-		// listSpecs never advertises wait even when the roster contains it.
+		// listSpecs advertises the native wait declaration again (the wrapper is
+		// execution-only; removing it from specs would break the eval probe).
 		{
-			const setup = makeSetup({ mode: "native" });
+			const setup = makeSetup({ mode: "dispatch" });
 			const specs = createToolGateway(setup.getEngine).listSpecs(setup.ctx);
-			expect(specs.map((s) => s.name)).not.toContain("wait");
+			expect(specs.map((s) => s.name)).toContain("wait");
 		}
 
-		// No station bound: direct wait still hard-fails (Loaded extension = no wait).
+		// No station bound: direct wait is fully transparent (raw native once).
 		{
 			let rawCalls = 0;
 			let invokeCalls = 0;
@@ -521,16 +603,15 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			};
 			prepareToolWrappers(() => noStationEngine, ctx);
 			const res = await waitTool.execute("w-none", {}, undefined, undefined, ctx);
-			expect(res.isError).toBe(true);
-			expect(res.content).toEqual([{ type: "text", text: WAIT_UNAVAILABLE_TEXT }]);
-			expect(res.details?.code).toBe("TOOL_UNAVAILABLE");
-			expect(res.details?.tool).toBe("wait");
-			expect(rawCalls).toBe(0);
+			expect(res.isError).toBeUndefined();
+			expect(res.content).toEqual([{ type: "text", text: "native-wait:w-none" }]);
+			expect(rawCalls).toBe(1);
 			expect(invokeCalls).toBe(0);
 		}
 
-		// Gateway (eval/tool.*) path hard-fails in every mode, no raw, no invokeTool.
-		for (const mode of ["dispatch", "worker", "native"]) {
+		// Gateway (eval/tool.*) engaged path returns the same immediate no-op
+		// without raw native wait or ctx.invokeTool.
+		for (const mode of ["dispatch", "worker", "sync"]) {
 			const setup = makeSetup({ mode });
 			const res = await createToolGateway(setup.getEngine).execute(
 				"wait",
@@ -540,10 +621,27 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 				undefined,
 				setup.ctx,
 			);
-			expectWaitUnavailable(res, setup, `gateway:${mode}`);
+			expectWaitNoop(res, setup, `gateway:${mode}`);
 		}
 
-		// Gateway with no station bound also hard-fails before any raw/invoke.
+		// Gateway native mode is transparent to the raw native wait.
+		{
+			const setup = makeSetup({ mode: "native" });
+			const res = await createToolGateway(setup.getEngine).execute(
+				"wait",
+				"w-gateway-native",
+				{},
+				undefined,
+				undefined,
+				setup.ctx,
+			);
+			expect(res.isError).toBeUndefined();
+			expect(res.content).toEqual([{ type: "text", text: "native-wait:w-gateway-native" }]);
+			expect(setup.rawCalls()).toBe(1);
+			expect(setup.invokeCalls()).toBe(0);
+		}
+
+		// Gateway with no station bound is also transparent to raw native wait.
 		{
 			const setup = makeSetup({ mode: "native" });
 			const gateway = createToolGateway(() => ({
@@ -552,20 +650,63 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 				station: () => null,
 			}));
 			const res = await gateway.execute("wait", "w-gateway-none", {}, undefined, undefined, setup.ctx);
-			expect(res.isError).toBe(true);
-			expect(res.content).toEqual([{ type: "text", text: WAIT_UNAVAILABLE_TEXT }]);
-			expect(res.details?.code).toBe("TOOL_UNAVAILABLE");
-			expect(res.details?.tool).toBe("wait");
-			expect(setup.rawCalls()).toBe(0);
+			expect(res.isError).toBeUndefined();
+			expect(res.content).toEqual([{ type: "text", text: "native-wait:w-gateway-none" }]);
+			expect(setup.rawCalls()).toBe(1);
 			expect(setup.invokeCalls()).toBe(0);
 		}
 
-		// Steward intro teaches natural stop (only with wakeable background).
+		// System prompt teaches the v4.2 no-op plus the sole-call natural end,
+		// while keeping the Goal-without-background guard.
 		const prompt = injectSystemPrompt("base");
-		expect(prompt).toContain("There is no `wait` tool");
-		expect(prompt).toContain("If an active Goal has no background work, keep working or complete the Goal");
+		expect(prompt).toContain("`wait` is a no-op while Herdchestra is engaged");
+		expect(prompt).toContain("only tool call");
+		expect(prompt).toContain("an active Goal with no background work");
+		expect(prompt).toContain("keep working or complete the Goal");
 		expect(prompt).toContain("do not poll");
-		expect(prompt).not.toContain("`wait` is a no-op");
-		expect(prompt).not.toContain("immediate no-op");
+		expect(prompt).not.toContain("There is no `wait` tool");
+	});
+
+	test("only a successful sole wait ends the reply, without discarding pending input", async () => {
+		const wait = { type: "toolCall", id: "w", name: "wait" };
+		const read = { type: "toolCall", id: "r", name: "read" };
+		const result = { details: { noOp: true, tool: "wait" } };
+		const terminal = Symbol.for("pi-agent-core.terminal-tool-result");
+		for (const { content = [wait], call = wait, error, queued, override, aborting, ends = false } of [
+			{ content: [{ type: "text", text: "Waiting" }, { type: "thinking" }, wait], ends: true },
+			{ content: [wait, read] }, { content: [read, wait] }, { content: [wait, wait] },
+			{ content: [{ ...wait, name: "eval" }] }, { call: { ...wait, id: "other" } },
+			{ content: null }, { content: [] }, { call: null }, { queued: true }, { aborting: true },
+			{ error: true }, { override: { isError: true } }, { override: { details: {} } },
+		]) {
+			const events = [];
+			const agent = {
+				abort: reason => events.push(reason), isAborting: aborting,
+				hasQueuedMessages: () => queued, clearAllQueues: () => events.push("cleared"),
+				afterToolCall: async () => override,
+			};
+			stopAfterBreak(agent, { clearQueue: () => events.push("cleared") });
+			const returned = await agent.afterToolCall({ assistantMessage: { content }, toolCall: call, result, isError: error });
+			expect(returned).toBe(override);
+			expect(events).toEqual(ends ? [terminal] : []);
+		}
+	});
+
+	test("delivered worker yield still clears the worker queues before stopping", () => {
+		const events = [];
+		const agent = { abort: reason => events.push(reason), clearAllQueues: () => events.push("agent") };
+		stopAfterBreak(agent, { clearQueue: () => events.push("session") });
+		agent.afterToolCall({ result: { details: { stopLoop: true, result: { delivered: true } } } });
+		expect(events).toEqual(["agent", "session", Symbol.for("pi-agent-core.terminal-tool-result")]);
+	});
+
+	test("a native tool without an extension context uses its bound roster, but explicit sessions win", async () => {
+		const engine = createEngine();
+		const wait = { name: "wait", execute: async () => "native" };
+		const ctx = { sessionManager: {}, agent: { state: { tools: [wait] } } };
+		prepareToolWrappers(() => engine, ctx);
+		engine.station(ctx).beginTask({ agent: "qa", mode: "sync", task: "check" }, ctx);
+		expect((await wait.execute("w", {})).details).toEqual({ noOp: true, tool: "wait" });
+		expect(await wait.execute("w", {}, undefined, undefined, { sessionManager: {} })).toBe("native");
 	});
 });

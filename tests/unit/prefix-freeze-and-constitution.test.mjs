@@ -12,7 +12,6 @@ import {
 	inspectWireTool,
 	planFrozenToolWindow,
 	resetToolWindowState,
-	withoutRemovedWireTools,
 } from "../../src/core/domain/tool-window.mjs";
 import {
 	applyQaToolPrefix,
@@ -82,7 +81,7 @@ function makeWirePayload(api, toolSpecs) {
 }
 
 describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn receipts", () => {
-	test("injectSystemPrompt carries both core and pure-async steward constitution once idempotently", () => {
+	test("injectSystemPrompt carries both core and async/sync steward constitution once idempotently", () => {
 		const { core, steward } = loadConstitution();
 		const sys = injectSystemPrompt("Host base");
 		expect(sys).toContain(core);
@@ -94,8 +93,8 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(steward).toContain("#### Mode: QA");
 		expect(steward).toContain("#### Mode: DEVOPS");
 		expect(steward).toContain("#### Mode: SIDE");
-		expect(steward).not.toContain("sync Steward");
-		expect(steward).not.toContain("sync DevOps");
+		expect(steward).toContain("sync scout");
+		expect(steward).toContain("Only MAIN may dispatch `task`—built-in, custom, or native, in either mode");
 		expect(injectSystemPrompt(sys)).toBe(sys);
 
 		const block = stewardConstitutionBlock();
@@ -280,27 +279,11 @@ describe("Slice 2.2 — Compaction-window wire tool freeze", () => {
 	});
 });
 
-describe("wait removal — wire strip, frozen-window reset, QA-cache prefix", () => {
+describe("wait restored — wire-visible, frozen-window keeps wait, QA-cache prefix keeps wait", () => {
 	const wireNames = (tools) => tools.map((t) => inspectWireTool(t)?.name);
 	const APIS = ["openai-completions", "anthropic-messages", "openai-responses"];
 
-	test("withoutRemovedWireTools strips wait in every wire shape and preserves other/malformed entries", () => {
-		for (const api of APIS) {
-			const tools = makeWirePayload(api, [
-				["read", "Read"],
-				["wait", "Wait"],
-				["task", "Task"],
-			]).tools;
-			const stripped = withoutRemovedWireTools(tools);
-			expect(wireNames(stripped), api).toEqual(["read", "task"]);
-			const withJunk = withoutRemovedWireTools([tools[1], { bogus: true }, tools[0]]);
-			expect(withJunk).toHaveLength(2);
-			expect(withJunk[0]).toEqual({ bogus: true });
-			expect(wireNames(withJunk)).toEqual([undefined, "read"]);
-		}
-	});
-
-	test("frozen window strips wait on start, never resurrects a pre-seeded wait, and stays wait-free next turn", () => {
+	test("frozen window keeps wait on start and stays wait-visible next turn", () => {
 		for (const api of APIS) {
 			const withWait = makeWirePayload(api, [
 				["read", "Read"],
@@ -308,30 +291,29 @@ describe("wait removal — wire strip, frozen-window reset, QA-cache prefix", ()
 			]).tools;
 			const win = createToolWindowState();
 			const t1 = planFrozenToolWindow(win, { routeKey: "route-a", tools: withWait });
-			expect(wireNames(t1.tools), `${api}:turn1`).not.toContain("wait");
-			expect(win.order, `${api}:turn1`).not.toContain("wait");
+			expect(wireNames(t1.tools), `${api}:turn1`).toContain("wait");
+			expect(win.order, `${api}:turn1`).toContain("wait");
 			const t2 = planFrozenToolWindow(win, { routeKey: "route-a", tools: withWait });
-			expect(wireNames(t2.tools), `${api}:turn2`).not.toContain("wait");
-			expect(win.order, `${api}:turn2`).not.toContain("wait");
+			expect(wireNames(t2.tools), `${api}:turn2`).toContain("wait");
+			expect(win.order, `${api}:turn2`).toContain("wait");
 
-			// Pre-seeded frozen window that still carries wait must rebuild wait-free.
+			// A frozen window that already carries wait is valid: a wait-free
+			// live payload continues it (wait declaration stays frozen and a
+			// removal notice is emitted); it is not force-reset for wait alone.
 			const seeded = createToolWindowState();
-			seeded.routeKey = "route-a";
-			seeded.order = ["read", "wait"];
-			seeded.byName = new Map([
-				["read", { tool: structuredClone(withWait[0]), contractSig: "stale-read-sig" }],
-				["wait", { tool: structuredClone(withWait[1]), contractSig: "stale-wait-sig" }],
-			]);
+			planFrozenToolWindow(seeded, { routeKey: "route-a", tools: withWait });
 			const liveNoWait = makeWirePayload(api, [["read", "Read"]]).tools;
 			const t3 = planFrozenToolWindow(seeded, { routeKey: "route-a", tools: liveNoWait });
-			expect(wireNames(t3.tools), `${api}:seeded`).not.toContain("wait");
-			expect(seeded.order, `${api}:seeded`).not.toContain("wait");
+			expect(t3.event, `${api}:seeded`).toBe("continued");
+			expect(wireNames(t3.tools), `${api}:seeded`).toContain("wait");
+			expect(consumeToolWindowNotice(seeded), `${api}:seeded-notice`).toContain("wait");
 			const t4 = planFrozenToolWindow(seeded, { routeKey: "route-a", tools: withWait });
-			expect(wireNames(t4.tools), `${api}:seeded-next`).not.toContain("wait");
+			expect(t4.event, `${api}:seeded-next`).toBe("continued");
+			expect(wireNames(t4.tools), `${api}:seeded-next`).toContain("wait");
 		}
 	});
 
-	test("qa-cache prefix stores and applies wait-free frames; wait presence/absence alone never breaks matching", () => {
+	test("qa-cache prefix stores and applies wait-inclusive frames; wait presence mismatch breaks matching", () => {
 		const api = "openai-completions";
 		const model = { api, provider: "openai", id: "gpt-5.4", baseUrl: "https://api.example.test" };
 		const specs = (withWait, readDesc = "Parent read") => [
@@ -341,16 +323,18 @@ describe("wait removal — wire strip, frozen-window reset, QA-cache prefix", ()
 			["yield", "Parent yield"],
 		];
 
-		// Owner frame WITH wait is stored wait-free.
+		// Owner frame WITH wait is stored wait-inclusive (wire declaration only;
+		// worker execution of task remains refused by gateway/root policy).
 		const ownerA = {};
 		const qaA = {};
 		observeStewardToolPrefix(ownerA, makeWirePayload(api, specs(true)), model);
 		const pinnedA = stewardToolPrefix(ownerA);
 		expect(pinnedA).not.toBeNull();
-		expect(wireNames(pinnedA.tools)).not.toContain("wait");
+		expect(wireNames(pinnedA.tools)).toContain("wait");
 		pinQaToolPrefix(qaA, pinnedA);
 
-		// Worker payload WITH wait (reordered, own descriptions) applies wait-free parent frame.
+		// Worker payload WITH wait (reordered, own descriptions) applies the
+		// wait-inclusive parent frame in parent order.
 		const workerWithWait = makeWirePayload(api, [
 			["yield", "Worker yield"],
 			["wait", "Worker wait"],
@@ -359,24 +343,25 @@ describe("wait removal — wire strip, frozen-window reset, QA-cache prefix", ()
 		]);
 		const patchedA = applyQaToolPrefix(qaA, workerWithWait, model);
 		expect(patchedA).toBeDefined();
-		expect(wireNames(patchedA.tools)).toEqual(["read", "task", "yield"]);
+		expect(wireNames(patchedA.tools)).toEqual(["read", "wait", "task", "yield"]);
 
-		// Owner frame WITHOUT wait still matches a worker payload WITH wait.
+		// Owner frame WITHOUT wait no longer matches a worker payload WITH wait:
+		// the extra wait declaration is a real contract difference now.
 		const ownerB = {};
 		const qaB = {};
 		observeStewardToolPrefix(ownerB, makeWirePayload(api, specs(false)), model);
 		pinQaToolPrefix(qaB, stewardToolPrefix(ownerB));
 		const patchedB = applyQaToolPrefix(qaB, workerWithWait, model);
-		expect(patchedB).toBeDefined();
-		expect(wireNames(patchedB.tools)).not.toContain("wait");
+		expect(patchedB).toBeUndefined();
 	});
 
-	test("system prompt teaches natural stop only with wakeable background and Goal-no-background work", () => {
+	test("system prompt teaches v4.2 wait no-op, sole-call natural end, and Goal-no-background work", () => {
 		const sys = injectSystemPrompt("Host base");
-		expect(sys).toContain("There is no `wait` tool");
-		expect(sys).toContain("If an active Goal has no background work, keep working or complete the Goal");
+		expect(sys).toContain("`wait` is a no-op while Herdchestra is engaged");
+		expect(sys).toContain("only tool call");
+		expect(sys).toContain("an active Goal with no background work");
+		expect(sys).toContain("keep working or complete the Goal");
 		expect(sys).toContain("do not poll");
-		expect(sys).not.toContain("`wait` is a no-op");
-		expect(sys).not.toContain("immediate no-op");
+		expect(sys).not.toContain("There is no `wait` tool");
 	});
 });

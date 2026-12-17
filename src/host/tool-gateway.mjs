@@ -1,20 +1,22 @@
 // Direct-call tool gateway.
 //
 // Host and MCP tools retain their native descriptions so native mode is 100%
-// transparent, with one intentional exception: `wait` has no tool status while
-// Herdchestra is loaded. When Steward is engaged, every direct tool call shares
-// the exact same admission policy, Goal wrapping, write serialization, and
-// outer-Steward read warning.
+// transparent. While Herdchestra is engaged, `wait` is an immediate no-op
+// (never the blocking native wait). When Steward is engaged, every direct
+// tool call shares the exact same admission policy, Goal wrapping, write
+// serialization, and outer-Steward read warning.
 
 import {
 	roleRestrictionWarning,
 	stewardToolPolicy,
 	withStewardWarning,
+	isSubagentContext,
+	taskRefusal,
 } from "../core/domain/tool-policy.mjs";
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
-import { sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
+import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
@@ -22,6 +24,7 @@ const WAIT_TOOL_NAME = "wait";
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
+const BOUND_CONTEXTS = new WeakMap();
 const WRAPPED_DIRECT = new WeakSet();
 const WRAPPED_WRITE = new WeakSet();
 const WRAPPED_EXECUTES = new WeakSet();
@@ -34,11 +37,24 @@ function errorToolResult(code, text, extra = {}) {
 	};
 }
 
-export const WAIT_UNAVAILABLE_TEXT =
-	"There is no `wait` tool. If running/ready subagents, a pending wake, or other host background work can wake you, end your reply and let the host steer-wake you on settlement; do not poll. If an active Goal has no background work, keep working or complete the Goal. Otherwise finish normally.";
+export const WAIT_NOOP_TEXT =
+	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
 
-function waitUnavailableResult() {
-	return errorToolResult("TOOL_UNAVAILABLE", WAIT_UNAVAILABLE_TEXT, { tool: "wait" });
+// Engaged `wait` must never block on native wait. It deliberately does NOT
+// use `stopLoop`, which only herd's own yield/park results may carry; the
+// sole-call natural end is decided in afterToolCall from the success shape.
+function waitNoopResult() {
+	return {
+		content: [{ type: "text", text: WAIT_NOOP_TEXT }],
+		details: { noOp: true, tool: "wait" },
+	};
+}
+
+// Native tools may have no extension context. Only use the roster owner
+// when the caller supplied no session or agent identity of its own.
+function ownerContext(ctx, tool) {
+	if (ctx?.sessionManager || ctx?.session || ctx?.agent?.id || isSubagentContext(ctx)) return ctx;
+	return BOUND_CONTEXTS.get(tool) ?? ctx;
 }
 
 function toolsOf(agent) {
@@ -93,14 +109,18 @@ function runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, c
 }
 
 function resolveStation(getEngine, ctx) {
-	try {
-		const engine = getEngine?.();
-		if (!engine) return null;
-		if (typeof engine.hasStation === "function" && !engine.hasStation(ctx)) return null;
-		if (typeof engine.peekStation === "function") return engine.peekStation(ctx) ?? null;
-		if (typeof engine.station === "function") return engine.station(ctx) ?? null;
-	} catch {
-		// No station bound yet.
+	return getEngine()?.peekStation?.(ctx) ?? null;
+}
+
+function intercept(name, station, ctx) {
+	const mode = station?.stewardMode();
+	if (name === "task" && (mode === "worker" || mode === "sync" || isSubagentContext(ctx))) {
+		return taskRefusal();
+	}
+	if (!station || mode === "native") return null;
+	if (name === WAIT_TOOL_NAME) return waitNoopResult();
+	if (name !== "yield" && station.isTurnTerminated?.()) {
+		return errorToolResult("TURN_TERMINATED", `Turn already terminated by yield: "${name}" is no longer available.`, { tool: name });
 	}
 	return null;
 }
@@ -122,9 +142,6 @@ function admissionPolicyFor(name, args, phase, projection) {
 	if (typeof policy?.warning === "string" && policy.warning !== "") return policy;
 	const tools = Array.isArray(projection?.tools) ? projection.tools : null;
 	if (tools !== null && !tools.includes(name)) {
-		return { denied: false, warning: roleRestrictionWarning(name, mode) };
-	}
-	if (policy?.denied === true) {
 		return { denied: false, warning: roleRestrictionWarning(name, mode) };
 	}
 	return policy ?? { denied: false, warning: null };
@@ -187,33 +204,22 @@ function wrapDirectTool(tool, getEngine) {
 	if (typeof rawExecute !== "function") return false;
 
 	const wrapped = async function execute(callId, args, signal, onUpdate, ctx) {
-		if (name === WAIT_TOOL_NAME) return waitUnavailableResult();
-		const station = resolveStation(getEngine, ctx);
-		if (!station || station.stewardMode?.() === "native") {
-			return await nativeGoalCall(station, name, args, () =>
+		const owner = ownerContext(ctx, tool);
+		const station = resolveStation(getEngine, owner);
+		const intercepted = intercept(name, station, owner);
+		if (intercepted) return intercepted;
+		// The registered control tools already resolve the station and call the
+		// control ticket. Keep the host-provided native invoker on their context.
+		if (CONTROL_TOOL_NAMES.has(name)) {
+			return rawExecute.call(this, callId, args, signal, onUpdate, ctx);
+		}
+		if (!station || station.stewardMode() === "native") {
+			return nativeGoalCall(station, name, args, () =>
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
 			);
 		}
-		// `yield` itself must pierce this gate so a retry reaches the control
-		// ticket and receives the structured ALREADY_DELIVERED verdict instead
-		// of a host-side ReferenceError (missing `errorResult` import).
-		if (station.isTurnTerminated?.() && name !== "yield") {
-			return errorToolResult(
-				"TURN_TERMINATED",
-				`Turn already terminated by yield: "${name}" is no longer available.`,
-				{ tool: name },
-			);
-		}
-
-		// Control tools (`task`, `yield`) route directly to their station commands.
-		// In a worker, `task` returns an optimistic role reminder without dispatching;
-		// `yield` exits subscopes or applies context relaxation outside a scope, and
-		// delegates native structured payloads to `ctx.invokeTool`.
-		const projection = projectionForAdmission(station, ctx);
+		const projection = projectionForAdmission(station, owner);
 		const phase = phaseOf(station, projection);
-		if (CONTROL_TOOL_NAMES.has(name)) {
-			return await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
-		}
 
 		// Role restrictions are optimistic: run the tool and attach a reminder
 		// instead of failing the call closed.
@@ -221,7 +227,7 @@ function wrapDirectTool(tool, getEngine) {
 		if (name === "goal") {
 			const result = await executeWrappedGoalTool(
 				args,
-				ctx,
+				owner,
 				station,
 				{ execute: (...rest) => rawExecute.apply(this, rest) },
 				{ callId, signal, onUpdate },
@@ -243,15 +249,19 @@ function wrapDirectTool(tool, getEngine) {
 	return true;
 }
 
-function wrapRoster(agent, getEngine) {
+function wrapRoster(agent, getEngine, ctx) {
 	if (!agent) return null;
 	const tools = toolsOf(agent);
 	if (!tools) return null;
 	const hasControl = tools.some((tool) => tool && CONTROL_TOOL_NAMES.has(tool.name));
 	if (!hasControl) {
+		// Roster-less sessions still need the engaged `wait` noop interceptor;
+		// other tools keep only write serialization here.
 		for (const tool of tools) {
-			if (tool?.name === WAIT_TOOL_NAME) wrapDirectTool(tool, getEngine);
-			else wrapWriteTool(tool);
+			if (tool?.name === WAIT_TOOL_NAME) {
+				BOUND_CONTEXTS.set(tool, ctx);
+				wrapDirectTool(tool, getEngine);
+			} else wrapWriteTool(tool);
 		}
 		return null;
 	}
@@ -267,6 +277,7 @@ function wrapRoster(agent, getEngine) {
 			continue;
 		}
 		visible.add(tool.name);
+		BOUND_CONTEXTS.set(tool, ctx);
 		const original = captureOriginal(tool);
 		wrapDirectTool(tool, getEngine);
 		snapshot.set(tool.name, { tool, original });
@@ -280,12 +291,12 @@ function wrapRoster(agent, getEngine) {
 function snapshotFor(getEngine, ctx) {
 	const agent = agentOf(ctx);
 	if (!agent) return null;
-	return SNAPSHOTS.get(agent) ?? wrapRoster(agent, getEngine);
+	return SNAPSHOTS.get(agent) ?? wrapRoster(agent, getEngine, ctx);
 }
 
 export function prepareToolWrappers(getEngine, ctx) {
 	try {
-		return wrapRoster(agentOf(ctx), getEngine);
+		return wrapRoster(agentOf(ctx), getEngine, ctx);
 	} catch (error) {
 		record("activation", error, { phase: "tool-gateway" });
 		return null;
@@ -322,7 +333,7 @@ export function createToolGateway(getEngine = () => null) {
 		const specs = [];
 		if (!snapshot) return specs;
 		for (const [name, entry] of snapshot) {
-			if (CONTROL_TOOL_NAMES.has(name) || name === WAIT_TOOL_NAME) continue;
+			if (CONTROL_TOOL_NAMES.has(name)) continue;
 			specs.push({
 				name,
 				description: entry?.original?.description ?? "",
@@ -337,14 +348,16 @@ export function createToolGateway(getEngine = () => null) {
 		if (typeof name !== "string" || name === "") {
 			throw new Error("Tool dispatch requires a tool name.");
 		}
-		if (name === WAIT_TOOL_NAME) return Promise.resolve(waitUnavailableResult());
-		const engine = getEngine?.() ?? null;
+		const station = resolveStation(getEngine, ctx);
+		const intercepted = intercept(name, station, ctx);
+		if (intercepted) return Promise.resolve(intercepted);
+		if (station && CONTROL_TOOL_NAMES.has(name)) {
+			return executeControlTicket(station, name, args, { callId, ctx, signal, onUpdate });
+		}
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;
 		const rawExecute = entry?.original?.execute ?? tool?.execute;
-
 		if (name === "goal") {
-			const station = engine?.peekStation?.(ctx) ?? null;
 			let policy = null;
 			if (station && station.stewardMode?.() !== "native") {
 				const projection = projectionForAdmission(station, ctx);
@@ -381,7 +394,6 @@ export function createToolGateway(getEngine = () => null) {
 			throw new Error(`Tool "${name}" is not available in this turn.`);
 		}
 
-		const station = resolveStation(getEngine, ctx);
 		let policy = null;
 		if (station && station.stewardMode?.() !== "native") {
 			const projection = projectionForAdmission(station, ctx);
