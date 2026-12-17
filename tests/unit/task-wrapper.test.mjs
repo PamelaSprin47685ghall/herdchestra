@@ -28,21 +28,22 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(registered.has("break")).toBe(false);
 	});
 
-	test("task schema mirrors native omp batch `{ context, tasks[] }` with strictly {scout, qa, devops, side}, optional mode, and no model overrides", () => {
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
+	test("task schema is clean-break `{ context, sync?, async? }` with strictly {scout, qa, devops, side} and no model overrides", () => {
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.task.parameters.properties.mode.enum).toEqual(["async", "sync"]);
-		const itemProps = stewardControlSpecs.task.parameters.properties.tasks.items.properties;
-		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
-		expect(itemProps.mode.enum).toEqual(["async", "sync"]);
-		expect(Object.hasOwn(itemProps, "model")).toBe(false);
-		expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
-		expect(Object.hasOwn(itemProps, "effort")).toBe(false);
+		expect(Object.keys(stewardControlSpecs.task.parameters.properties).sort()).toEqual(["async", "context", "sync"]);
+		for (const itemProps of [stewardControlSpecs.task.parameters.properties.sync.properties, stewardControlSpecs.task.parameters.properties.async.items.properties]) {
+			expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
+			expect(Object.hasOwn(itemProps, "mode")).toBe(false);
+			expect(Object.hasOwn(itemProps, "model")).toBe(false);
+			expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
+			expect(Object.hasOwn(itemProps, "effort")).toBe(false);
+		}
 
 		// Batch with {scout, qa, devops, side} prepends shared context.
 		const batch = classifyTaskCall({
 			context: "Goal: harden parser",
-			tasks: [
+			async: [
 				{ agent: "scout", name: "recon", task: "map callers", solutionSpace: "open" },
 				{ agent: "qa", name: "red", task: "adversarial cases", solutionSpace: "narrow" },
 				{ agent: "devops", name: "impl", task: "fix parser", solutionSpace: "one fix" },
@@ -50,8 +51,8 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			],
 		});
 		expect(batch.kind).toBe("herd");
-		expect(batch.nativeArgs).toBeNull();
-		expect(batch.items).toEqual([
+		expect(batch.sync).toBeNull();
+		expect(batch.async).toEqual([
 			{ role: "scout", task: "Goal: harden parser\n\nmap callers", name: "recon" },
 			{ role: "qa", task: "Goal: harden parser\n\nadversarial cases", name: "red" },
 			{ role: "devops", task: "Goal: harden parser\n\nfix parser", name: "impl" },
@@ -63,7 +64,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			expect(
 				classifyTaskCall({
 					context: "ctx",
-					tasks: [{ agent: banned, task: "do work", solutionSpace: "narrow" }],
+					async: [{ agent: banned, task: "do work", solutionSpace: "narrow" }],
 				}).kind,
 			).toBe("invalid");
 		}
@@ -72,25 +73,29 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(
 			classifyTaskCall({
 				context: "ctx",
-				tasks: [{ agent: "scout", task: "recon", solutionSpace: "open", model: "openai/gpt-5" }],
+				async: [{ agent: "scout", task: "recon", solutionSpace: "open", model: "openai/gpt-5" }],
 			}),
 		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 		expect(
 			classifyTaskCall({
 				context: "ctx",
-				tasks: [{ agent: "qa", task: "test", solutionSpace: "open", effort: "hi" }],
+				async: [{ agent: "qa", task: "test", solutionSpace: "open", effort: "hi" }],
 			}),
 		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 
-		// Custom non-built-in agents pass through transparently to native `ctx.invokeTool`.
-		const custom = classifyTaskCall({
-			context: "ctx",
-			tasks: [{ agent: "my-custom-agent", task: "do custom", solutionSpace: "narrow" }],
-		});
-		expect(custom.kind).toBe("native");
+		// Clean break: custom agents and every legacy shape are rejected, never forwarded.
+		for (const custom of [
+			classifyTaskCall({ context: "ctx", async: [{ agent: "my-custom-agent", task: "do custom", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", tasks: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", mode: "async", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ agent: "qa", task: "flat", solutionSpace: "narrow" }),
+			classifyTaskCall({ context: "ctx", solutionSpace: "top-level", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+		]) {
+			expect(custom.kind).toBe("invalid");
+		}
 	});
 
-	test("custom non-built-in `task` delegates via ctx.invokeTool without engaging Herdchestra, and fails clearly when invokeTool is absent", async () => {
+	test("custom non-built-in `task` is rejected without engaging Herdchestra or forwarding natively", async () => {
 		const engine = createEngine({ host: {}, tickets: {} });
 		const taskTool = engine.tools.find((t) => t.name === "task");
 		const nativeCalls = [];
@@ -110,28 +115,27 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const onUpdate = () => {};
 		const res = await taskTool.execute(
 			"call-native",
-			{ context: "bg", tasks: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			{ context: "bg", async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
 			signal,
 			onUpdate,
 			ctx,
 		);
-		expect(res.isError).toBeUndefined();
-		expect(res.content[0].text).toContain("Spawned custom agent");
-		expect(nativeCalls).toHaveLength(1);
-		expect(nativeCalls[0].opts.signal).toBe(signal);
-		expect(nativeCalls[0].opts.onUpdate).toBe(onUpdate);
+		expect(res.isError).toBe(true);
+		expect(res.details.code).toBe("INVALID_TASK");
+		expect(nativeCalls).toHaveLength(0);
 		expect(engine.station(ctx).stewardMode()).toBe("native");
 
 		const noNativeCtx = { sessionManager: { id: "no-native" }, agent: { id: "Main" } };
 		const err = await taskTool.execute(
 			"call-missing",
-			{ context: "bg", tasks: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			{ context: "bg", async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
 			undefined,
 			undefined,
 			noNativeCtx,
 		);
 		expect(err.isError).toBe(true);
-		expect(err.details.code).toBe("NATIVE_TASK_UNAVAILABLE");
+		expect(err.details.code).toBe("INVALID_TASK");
+		expect(nativeCalls).toHaveLength(0);
 	});
 
 	test("subscopes always resolve omp's `task` role model (never smol/slow) and fall back to owner model", () => {
@@ -203,7 +207,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		// lazy transplant BEFORE the final wake prompt containing the structured JSON block.
 		const station = new StewardStation({ host: {} });
 		const started = station.beginTask(
-			{ context: "bg", tasks: [{ agent: "scout", name: "auth", task: "trace auth", solutionSpace: "narrow" }] },
+			{ context: "bg", async: [{ agent: "scout", name: "auth", task: "trace auth", solutionSpace: "narrow" }] },
 			{},
 		);
 		const worker = new WorkerStation({ scopeId: started.scopeId, workerRole: "scout" });
@@ -259,10 +263,11 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			onLaunchQa: (spec) => launched.push(spec),
 		});
 		for (const args of [
-			{ context: "sub context", tasks: [{ agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" }] },
-			{ context: "sub context", tasks: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
-			{ agent: "devops", task: "flat nested", mode: "async" },
-			{ agent: "devops", task: "flat nested sync", mode: "sync" },
+			{ context: "sub context", async: [{ agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" }] },
+			{ context: "sub context", sync: { agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" } },
+			{ context: "sub context", sync: { agent: "devops", task: "front", solutionSpace: "narrow" }, async: [{ agent: "qa", task: "back", solutionSpace: "narrow" }] },
+			{ context: "sub context", async: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
+			{ context: "sub context", tasks: [{ agent: "side", task: "legacy", solutionSpace: "narrow" }] },
 		]) {
 			const refused = worker.beginTask(args, {});
 			expect(refused.kind, JSON.stringify(args)).toBe("error");
@@ -316,8 +321,9 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			};
 			prepareToolWrappers(getEngine, ctx);
 			for (const args of [
-				{ context: "c", tasks: [{ agent: "scout", task: "builtin", solutionSpace: "narrow" }] },
-				{ context: "c", tasks: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
+				{ context: "c", async: [{ agent: "scout", task: "builtin", solutionSpace: "narrow" }] },
+				{ context: "c", sync: { agent: "scout", task: "builtin sync", solutionSpace: "narrow" } },
+				{ context: "c", async: [{ agent: "custom-analyzer", task: "native custom", solutionSpace: "narrow" }] },
 			]) {
 				const direct = await taskTool.execute("worker-direct-task", args, undefined, undefined, ctx);
 				expect(direct.isError, JSON.stringify(args)).toBe(true);
@@ -342,7 +348,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		const sideCard = describeWorkflowCall(
 			"task",
-			{ context: "ctx", tasks: [{ agent: "side", name: "docs", task: "Independent side track", solutionSpace: "open" }] },
+			{ context: "ctx", async: [{ agent: "side", name: "docs", task: "Independent side track", solutionSpace: "open" }] },
 			"Side started: side-docs",
 		);
 		expect(sideCard?.kind).toBe("workflow");
@@ -352,7 +358,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(
 			describeWorkflowCall(
 				"task",
-				{ context: "ctx", tasks: [{ agent: "custom-ext", task: "run", solutionSpace: "narrow" }] },
+				{ context: "ctx", async: [{ agent: "custom-ext", task: "run", solutionSpace: "narrow" }] },
 				"Spawned",
 			),
 		).toBeNull();
@@ -360,7 +366,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 	test("unchanged turn receipts skip repeating the full tool probe, keeping only the Simplified Chinese reminder when enabled", () => {
 		const station = new StewardStation({ host: {} });
-		station.beginTask({ context: "ctx", tasks: [{ agent: "qa", name: "a", task: "test", solutionSpace: "narrow" }] }, {});
+		station.beginTask({ context: "ctx", async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "narrow" }] }, {});
 
 		const first = station.prepareReceipt({});
 		expect(first.content[0].text).toContain("mode: MAIN");
@@ -705,7 +711,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const wait = { name: "wait", execute: async () => "native" };
 		const ctx = { sessionManager: {}, agent: { state: { tools: [wait] } } };
 		prepareToolWrappers(() => engine, ctx);
-		engine.station(ctx).beginTask({ agent: "qa", mode: "sync", task: "check" }, ctx);
+		engine.station(ctx).beginTask({ context: "", sync: { agent: "qa", task: "check", solutionSpace: "" } }, ctx);
 		expect((await wait.execute("w", {})).details).toEqual({ noOp: true, tool: "wait" });
 		expect(await wait.execute("w", {}, undefined, undefined, { sessionManager: {} })).toBe("native");
 	});

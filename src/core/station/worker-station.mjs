@@ -282,6 +282,7 @@ export class WorkerStation extends ScopeStation {
 	onSessionSwitch(_event, _ctx) {
 		this.prefixRetired = true;
 		this.clearSyncScope();
+		this._prefixExcludeIds.clear();
 		this._soleWaitPending = false;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();

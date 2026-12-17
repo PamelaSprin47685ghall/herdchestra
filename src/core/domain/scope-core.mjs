@@ -89,6 +89,7 @@ export class ScopeStation {
 		// persisted, and cleared only by a successful sync `yield`, user abort,
 		// or session switch. Steering and compaction keep it open.
 		this.syncScope = null;
+		this._prefixExcludeIds = new Set();
 		this._soleWaitPending = false;
 		this.ledger = ledger ?? createScopeLedger();
 		this.relaxRules = normalizeRelaxRules(relaxRules);
@@ -116,6 +117,10 @@ export class ScopeStation {
 
 	parkedGoalIdsForPrefix() {
 		return new Set();
+	}
+
+	prefixExcludeIds() {
+		return new Set([...this.parkedGoalIdsForPrefix(), ...this._prefixExcludeIds]);
 	}
 
 	isGoalActiveForParking() {
@@ -332,8 +337,11 @@ export class ScopeStation {
 			return { kind: "error", result: taskRefusal() };
 		}
 		const classified = classifyTaskCall(args);
-		if (classified.kind === "native") {
-			return { kind: "native", nativeArgs: classified.nativeArgs };
+		if (classified.kind === "invalid") {
+			return {
+				kind: "error",
+				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
+			};
 		}
 
 		// Drain ready child reports before opening new work.
@@ -355,46 +363,17 @@ export class ScopeStation {
 			};
 		}
 
-		if (classified.kind === "invalid") {
-			return {
-				kind: "error",
-				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
-			};
-		}
+		const { sync: syncItem, async: asyncItems } = classified;
 
-		if (classified.kind === "sync") {
-			// Same-session overlay: commit the role switch before returning so
-			// the next receipt/projection already reflects the sync role. No
-			// fork pointer, no ledger entry, no worker launch, no model switch.
-			const item = classified.item;
-			this.syncScope = item;
-			const resumed = resumeDispatch(this.flight);
-			this.flight = resumed.state;
-			this.onTaskDispatched();
-			this.resetTurnProjection();
-			this.resetReceiptDedup();
-			return {
-				kind: "sync",
-				item,
-				role: item.role,
-				result: textResult(syncEntryText(item), {
-					result: {
-						mode: "sync",
-						role: item.role,
-						sameSession: true,
-						scope: this.scopeId(),
-					},
-				}),
-			};
-		}
-
+		// Compute the whole batch before committing anything. A registration
+		// failure discards the local ledger, so neither the sync overlay nor
+		// any async scope is partially committed.
 		const parentCapKeys = this.projectionState?.lastCapKeys?.length > 0
 			? [...this.projectionState.lastCapKeys]
 			: [...this.peekProjection(ctx).tools];
-
 		let nextLedger = this.ledger;
 		const launchSpecs = [];
-		for (const item of classified.items) {
+		for (const item of asyncItems) {
 			const registered = registerScope(nextLedger, {
 				task: item.task,
 				name: item.name,
@@ -407,15 +386,13 @@ export class ScopeStation {
 				};
 			}
 			nextLedger = registered.ledger;
-			const childScopeId = registered.scopeId;
-			const birthReceipt = workerBirthReceipt(childScopeId, item.task, item.role);
 			launchSpecs.push(
 				Object.freeze({
-					scopeId: childScopeId,
+					scopeId: registered.scopeId,
 					role: item.role,
 					task: item.task,
 					label: registered.record.label,
-					birthReceipt,
+					birthReceipt: workerBirthReceipt(registered.scopeId, item.task, item.role),
 					parentCapKeys,
 					workerModel: "@task",
 					workerThinking: null,
@@ -423,54 +400,58 @@ export class ScopeStation {
 			);
 		}
 
-		const resumed = resumeDispatch(this.flight);
-		this.flight = resumed.state;
+		const scopes = launchSpecs.map(({ scopeId, role }) => ({ scope: scopeId, role, model: "@task" }));
+		const lines = scopes.map(({ scope, role }) => roleSpec(role).label + " started: " + scope);
+		if (scopes.some(s => s.role === "scout")) lines.push(DIRECT_PRODUCT_HINT);
+		const foreground = syncItem && { role: syncItem.role, sameSession: true, scope: this.scopeId() };
+		if (syncItem) lines.push(syncEntryText(syncItem));
+		const details = syncItem
+			? scopes.length ? { sync: foreground, async: scopes } : { mode: "sync", ...foreground }
+			: scopes.length === 1 ? { started: true, ...scopes[0] } : { started: true, scopes };
+		const result = textResult(lines.join("\n"), { result: details });
+
+		const previousLedger = this.ledger;
+		const previousFlight = this.flight;
+
+		const excludedId = syncItem && callId ? callId.split("#")[0] : null;
+		const previousOptedIn = this.optedIn;
+		const previousTurnProjection = this.turnProjection;
+		const previousReceiptSig = this.lastEmittedReceiptSig;
+
+		// Commit all roles before even the synchronous prefix of a launch can run.
+		this.flight = resumeDispatch().state;
 		this.ledger = nextLedger;
+		this.syncScope = syncItem;
 		this.onTaskDispatched();
-		this.onLedgerMutated();
-
-		const single = launchSpecs.length === 1 ? launchSpecs[0] : null;
-		const text = single
-			? `${roleSpec(single.role).label} started: ${single.scopeId}${single.role === "scout" ? `\n\n${DIRECT_PRODUCT_HINT}` : ""}`
-			: [
-					...launchSpecs.map((spec) => `${roleSpec(spec.role).label} started: ${spec.scopeId}`),
-					...(launchSpecs.some((spec) => spec.role === "scout") ? ["", DIRECT_PRODUCT_HINT] : []),
-				].join("\n");
-
-		const detailsResult = single
-			? { started: true, scope: single.scopeId, role: single.role, model: "@task" }
-			: {
-					started: true,
-					scopes: launchSpecs.map((spec) => ({
-						scope: spec.scopeId,
-						role: spec.role,
-						model: "@task",
-					})),
-				};
-
-		const result = textResult(text, { result: detailsResult });
-		const tickets = [];
-		if (typeof this.onLaunchQa === "function") {
-			for (const spec of launchSpecs) {
-				tickets.push(this.onLaunchQa(spec, ctx));
-			}
+		if (syncItem) {
+			this.resetTurnProjection();
+			this.resetReceiptDedup();
+			if (excludedId && this.hasPendingPrefixCaptures()) this._prefixExcludeIds.add(excludedId);
 		}
-
+		if (!scopes.length) return { kind: "sync", item: syncItem, role: syncItem.role, result };
+		const tickets = [];
+		try {
+			this.onLedgerMutated();
+			if (this.onLaunchQa) {
+				for (const spec of launchSpecs) tickets.push(this.onLaunchQa(spec, ctx));
+			}
+		} catch {
+			this.flight = previousFlight;
+			this.ledger = previousLedger;
+			this.syncScope = null;
+			if (excludedId) this._prefixExcludeIds.delete(excludedId);
+			if ("optedIn" in this) this.optedIn = previousOptedIn;
+			this.turnProjection = previousTurnProjection;
+			this.lastEmittedReceiptSig = previousReceiptSig;
+			this.onLedgerMutated();
+			if (tickets.length) this.onAbortWorkers?.(scopes.slice(0, tickets.length).map(s => s.scope), "Batch launch failed", ctx);
+			return { kind: "error", result: errorResult("INVALID_TASK", "Failed to launch asynchronous worker scope.") };
+		}
 		return {
-			kind: "async",
-			scopeId: single?.scopeId ?? launchSpecs[0].scopeId,
-			role: single?.role ?? launchSpecs[0].role,
-			launchSpec: single ?? launchSpecs[0],
-			launchSpecs: Object.freeze(launchSpecs),
-			nativeArgs: classified.nativeArgs,
-			ticket: tickets[0] ?? null,
-			tickets,
-			result,
+			kind: syncItem ? "mixed" : "async", result,
+			scopeId: launchSpecs[0].scopeId, role: syncItem?.role ?? launchSpecs[0].role,
+			launchSpec: launchSpecs[0], launchSpecs, ticket: tickets[0] ?? null, tickets,
 		};
-	}
-
-	beginTodo(args, ctx = null, options = {}) {
-		return this.beginTask(args, ctx, options);
 	}
 
 	// -- Unified prefix capture, settlement, draining, and abort ------------
@@ -480,16 +461,19 @@ export class ScopeStation {
 		if (pendingIds.length === 0 || typeof capturePointerFn !== "function") return [];
 		const relaxSnapshot = this.relaxRulesSnapshot();
 		const transplantsSnapshot = this.transplantsSnapshot();
+		const excludedIds = this.prefixExcludeIds();
 		const rawPointer = capturePointerFn({
 			scopeIds: pendingIds,
-			parkedGoalIds: this.parkedGoalIdsForPrefix(),
+			parkedGoalIds: excludedIds,
 			relaxRules: relaxSnapshot,
 			transplants: transplantsSnapshot,
 		});
 		if (!rawPointer) return [];
 		const rawTransplants = Array.isArray(rawPointer.transplants) ? rawPointer.transplants : [];
+		// Apply at the common boundary for receipt, context and end-of-turn captures.
 		const pointer = Object.freeze({
 			...rawPointer,
+			excludeToolCallIds: Object.freeze([...new Set([...(rawPointer.excludeToolCallIds ?? []), ...excludedIds])]),
 			relaxRules: mergeRelaxRules(rawPointer.relaxRules, relaxSnapshot),
 			transplants:
 				rawTransplants.length >= transplantsSnapshot.length
@@ -499,6 +483,7 @@ export class ScopeStation {
 		const attached = attachPrefixPointer(this.ledger, pendingIds, pointer);
 		this.ledger = attached.ledger;
 		if (attached.attachedIds.length === 0) return [];
+		this._prefixExcludeIds.clear();
 		const captures = attached.attachedIds.map((id) => ({
 			scopeId: id,
 			pointer,
@@ -515,7 +500,7 @@ export class ScopeStation {
 			capture(
 				ctx,
 				liveMessages,
-				this.parkedGoalIdsForPrefix(),
+				this.prefixExcludeIds(),
 				this.relaxRulesSnapshot(),
 				this.transplantsSnapshot(),
 			),
@@ -579,6 +564,7 @@ export class ScopeStation {
 
 	abortRunningChildren(reason, ctx = null) {
 		this.clearSyncScope();
+		this._prefixExcludeIds.clear();
 		this._soleWaitPending = false;
 		this.wakeTokens.clear();
 		this.flight = resetFlight();

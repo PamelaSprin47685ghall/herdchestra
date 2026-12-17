@@ -126,21 +126,23 @@ class FakeOwnerSession {
 }
 
 describe("User-only /herd model routing & LLM poka-yoke", () => {
-	test("task wrapper and yield tool schemas expose native batch params with zero LLM model/thinking controls and required yield fields", () => {
+	test("task wrapper exposes disjoint sync/async fields with zero LLM model/thinking controls and required yield fields", () => {
 		const props = stewardControlSpecs.task.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
-		expect(props.mode.type).toBe("string");
-		expect(props.mode.enum).toEqual(["async", "sync"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
-		expect(Object.keys(props).sort()).toEqual(["context", "mode", "tasks"]);
-		const itemProps = props.tasks.items.properties;
-		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
-		expect(itemProps.mode.type).toBe("string");
-		expect(itemProps.mode.enum).toEqual(["async", "sync"]);
-		expect(props.tasks.items.required).toEqual(["agent", "task", "solutionSpace"]);
-		expect(Object.hasOwn(itemProps, "model")).toBe(false);
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context"]);
+		expect(Object.keys(props).sort()).toEqual(["async", "context", "sync"]);
+		for (const itemProps of [props.sync.properties, props.async.items.properties]) {
+			expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
+			expect(Object.hasOwn(itemProps, "mode")).toBe(false);
+			expect(Object.hasOwn(itemProps, "model")).toBe(false);
+			expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
+			expect(Object.hasOwn(itemProps, "effort")).toBe(false);
+		}
+		expect(props.sync.required).toEqual(["agent", "task", "solutionSpace"]);
+		expect(props.async.type).toBe("array");
+		expect(props.async.items.required).toEqual(["agent", "task", "solutionSpace"]);
 
 		const yieldProps = stewardControlSpecs.yield.parameters.properties;
 		expect(stewardControlSpecs.yield.parameters.additionalProperties).toBe(false);
@@ -265,11 +267,15 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 			// Adversarial LLM-supplied model/thinking args are explicitly rejected.
 			const rejected = station.beginTask(
 				{
-					agent: c.role,
-					name: c.name,
-					task: `task-${c.role}`,
-					model: "anthropic/claude-opus-4-6",
-					thinking: "max",
+					context: "",
+					async: [{
+						agent: c.role,
+						name: c.name,
+						task: `task-${c.role}`,
+						solutionSpace: "",
+						model: "anthropic/claude-opus-4-6",
+						thinking: "max",
+					}],
 				},
 				{},
 			);
@@ -278,9 +284,13 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 
 			const verdict = station.beginTask(
 				{
-					agent: c.role,
-					name: c.name,
-					task: `task-${c.role}`,
+					context: "",
+					async: [{
+						agent: c.role,
+						name: c.name,
+						task: `task-${c.role}`,
+						solutionSpace: "",
+					}],
 				},
 				{},
 			);
@@ -390,8 +400,8 @@ describe("Asynchronous worker roles", () => {
 
 		// Invalid role and missing task are rejected cleanly.
 		const station = new StewardStation({ host: makeFakeHost() });
-		expect(station.beginTodo({ role: "bogus", task: "x" }, {}).kind).toBe("error");
-		expect(station.beginTodo({ role: "qa", task: "  " }, {}).kind).toBe("error");
+		expect(station.beginTask({ context: "", async: [{ agent: "bogus", task: "x", solutionSpace: "" }] }, {}).kind).toBe("error");
+		expect(station.beginTask({ context: "", async: [{ agent: "qa", task: "  ", solutionSpace: "" }] }, {}).kind).toBe("error");
 	});
 
 	test("resolveModelSelection + deriveSubSessionConfig isolate promptCacheKey for async workers across all roles", () => {
@@ -703,7 +713,7 @@ describe("Asynchronous worker roles", () => {
 		for (const role of ROLES) {
 			const startRes = await taskTool.execute(
 				`enter-${role}`,
-				{ agent: role, name: `slice-${role}`, task: `work ${role}` },
+				{ context: "", async: [{ agent: role, name: `slice-${role}`, task: `work ${role}`, solutionSpace: "" }] },
 				undefined,
 				undefined,
 				ctx,
@@ -879,9 +889,9 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(station.onHerdCommand("model openai/gpt-5-mini:medium").ok).toBe(true);
 
 		const taskTool = engine.tools.find((t) => t.name === "task");
-		const r0 = await taskTool.execute("t0", { agent: "scout", name: "recon", task: "conclusions only" }, undefined, undefined, ctx);
-		const r1 = await taskTool.execute("t1", { agent: "qa", name: "a", task: "task a" }, undefined, undefined, ctx);
-		const r2 = await taskTool.execute("t2", { agent: "devops", name: "b", task: "task b" }, undefined, undefined, ctx);
+		const r0 = await taskTool.execute("t0", { context: "", async: [{ agent: "scout", name: "recon", task: "conclusions only", solutionSpace: "" }] }, undefined, undefined, ctx);
+		const r1 = await taskTool.execute("t1", { context: "", async: [{ agent: "qa", name: "a", task: "task a", solutionSpace: "" }] }, undefined, undefined, ctx);
+		const r2 = await taskTool.execute("t2", { context: "", async: [{ agent: "devops", name: "b", task: "task b", solutionSpace: "" }] }, undefined, undefined, ctx);
 		const [s0, s1, s2] = [r0, r1, r2].map((r) => r.details.result.scope);
 		expect([s0, s1, s2]).toEqual(["scout-recon", "qa-a", "devops-b"]);
 		station.onSessionStop(ctx, { officialGoalActive: false });
@@ -940,8 +950,8 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const ctxStation = engine.station(ctx);
 		const taskTool = engine.tools.find((t) => t.name === "task");
 
-		const r1 = await taskTool.execute("t1", { agent: "scout", name: "fast", task: "fast" }, undefined, undefined, ctx);
-		const r2 = await taskTool.execute("t2", { agent: "devops", name: "slow", task: "slow" }, undefined, undefined, ctx);
+		const r1 = await taskTool.execute("t1", { context: "", async: [{ agent: "scout", name: "fast", task: "fast", solutionSpace: "" }] }, undefined, undefined, ctx);
+		const r2 = await taskTool.execute("t2", { context: "", async: [{ agent: "devops", name: "slow", task: "slow", solutionSpace: "" }] }, undefined, undefined, ctx);
 		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
 
 		const finishFast = await waitForGate(gates, r1.details.result.scope);
@@ -957,8 +967,8 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const abortHarness = createControlledEngine(55);
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
 		const abortTask = abortHarness.engine.tools.find((t) => t.name === "task");
-		const a1 = await abortTask.execute("a1", { agent: "qa", name: "x", task: "x" }, undefined, undefined, abortCtx);
-		const a2 = await abortTask.execute("a2", { agent: "scout", name: "y", task: "y" }, undefined, undefined, abortCtx);
+		const a1 = await abortTask.execute("a1", { context: "", async: [{ agent: "qa", name: "x", task: "x", solutionSpace: "" }] }, undefined, undefined, abortCtx);
+		const a2 = await abortTask.execute("a2", { context: "", async: [{ agent: "scout", name: "y", task: "y", solutionSpace: "" }] }, undefined, undefined, abortCtx);
 		abortHarness.engine.station(abortCtx).onSessionStop(abortCtx, { officialGoalActive: false });
 
 		const finishX = await waitForGate(abortHarness.gates, a1.details.result.scope);

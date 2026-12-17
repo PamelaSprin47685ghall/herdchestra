@@ -1,18 +1,12 @@
-// Behavior contract for same-session `sync` tasks (task mode defaults to
-// async; a single built-in item with mode "sync" continues in the current
-// session under a role overlay and exits with a local, non-terminal yield).
-//
-// Only the root outer session may dispatch: workers refuse every task shape
-// (sync, async, custom-native; batch and flat) with no side effects, and an
-// open sync scope refuses nested dispatch too.
-//
-// Driven through the real `task`/`yield` wrappers (engine tools and the
-// control ticket) plus direct Station entry points where the verdict shape
-// itself is the contract. Legacy `todo`/`break` shapes are not used here.
+// Behavior contract for the clean-break `task({ context, sync?, async? })`
+// protocol: `sync` is one foreground item in the current session; each
+// `async[]` item runs in its own session. Both may be combined in one atomic
+// call. Only MAIN may dispatch—workers and an open sync role refuse every
+// shape before classification, draining, launching, or native forwarding.
 
 import { describe, expect, test } from "bun:test";
 import { createEngine } from "../../src/core/engine.mjs";
-import { classifyTaskCall, isHerdTaskArgs } from "../../src/core/domain/task-dispatch.mjs";
+import { classifyTaskCall } from "../../src/core/domain/task-dispatch.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
 import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
@@ -65,13 +59,24 @@ function makeEngine() {
 	return { engine, taskTool, yieldTool, nativeCalls, makeCtx };
 }
 
+function item(agent, extra = {}) {
+	return { agent, task: `do ${agent} work`, solutionSpace: "narrow", ...extra };
+}
+
 function syncTaskArgs(role, extra = {}) {
 	return {
 		context: "shared background",
-		tasks: [{ agent: role, name: "inline", task: `do ${role} work inline`, solutionSpace: "narrow" }],
-		mode: "sync",
+		sync: { agent: role, name: "inline", task: `do ${role} work inline`, solutionSpace: "narrow" },
 		...extra,
 	};
+}
+
+function asyncTaskArgs(items = [item("qa", { name: "bg" })], extra = {}) {
+	return { context: "shared background", async: items, ...extra };
+}
+
+function mixedTaskArgs(syncRole = "devops", asyncItems = [item("qa", { name: "bg" })]) {
+	return { context: "shared background", sync: item(syncRole, { name: "front", task: "foreground work" }), async: asyncItems };
 }
 
 function validYield(extra = {}) {
@@ -82,201 +87,149 @@ function validYield(extra = {}) {
 // host-loop behavior (no abort on afterToolCall) is covered through the
 // shared host harness in goal-background-suppression.test.mjs.
 
-describe("sync task classification (mode resolution & atomic rejection)", () => {
-	test("schema exposes optional top-level and per-item `mode` without making it required", () => {
+describe("task classification ({ context, sync?, async? })", () => {
+	test("schema has only context plus optional sync/async, with no mode/tasks fields", () => {
 		const params = stewardControlSpecs.task.parameters;
-		expect(params.required).toEqual(["context", "tasks"]);
-		expect(params.properties.mode.enum).toEqual(["async", "sync"]);
-		const itemProps = params.properties.tasks.items.properties;
-		expect(itemProps.mode.enum).toEqual(["async", "sync"]);
-		expect(params.properties.tasks.items.required).not.toContain("mode");
+		expect(params.required).toEqual(["context"]);
+		expect(params.additionalProperties).toBe(false);
+		expect(Object.keys(params.properties).sort()).toEqual(["async", "context", "sync"]);
+		expect(params.properties.sync.required).toEqual(["agent", "task", "solutionSpace"]);
+		expect(params.properties.sync.properties.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
+		expect(params.properties.async.items.properties).toEqual(params.properties.sync.properties);
+		expect(Object.hasOwn(params.properties, "mode")).toBe(false);
+		expect(Object.hasOwn(params.properties, "tasks")).toBe(false);
+		for (const props of [params.properties.sync.properties, params.properties.async.items.properties]) {
+			expect(Object.hasOwn(props, "mode")).toBe(false);
+			expect(Object.hasOwn(props, "model")).toBe(false);
+			expect(Object.hasOwn(props, "thinking")).toBe(false);
+			expect(Object.hasOwn(props, "effort")).toBe(false);
+		}
 		expect(stewardControlSpecs.task.description).toContain("sync");
 		expect(stewardControlSpecs.yield.description).toContain("sync");
 	});
 
-	test("top-level, per-item, and flat sync each classify as one sync item with shared context applied", () => {
+	test("sync-only classifies each role with shared context applied and no async work", () => {
 		for (const role of Object.keys(ROLE_MODES)) {
-			const top = classifyTaskCall(syncTaskArgs(role));
-			expect(top.kind).toBe("sync");
-			expect(top.item).toEqual({ role, task: "shared background\n\ndo " + role + " work inline", name: "inline" });
-			expect(isHerdTaskArgs(syncTaskArgs(role))).toBe(true);
-
-			const perItem = classifyTaskCall({
-				context: "ctx",
-				tasks: [{ agent: role, task: "inline work", solutionSpace: "narrow", mode: "sync" }],
+			const args = syncTaskArgs(role);
+			const classified = classifyTaskCall(args);
+			expect(classified).toEqual({
+				kind: "herd",
+				sync: { role, task: "shared background\n\ndo " + role + " work inline", name: "inline" },
+				async: [],
 			});
-			expect(perItem.kind).toBe("sync");
-			expect(perItem.item.role).toBe(role);
-			expect(perItem.item.task).toContain("inline work");
-
-			const flat = classifyTaskCall({ agent: role, task: "flat inline", solutionSpace: "narrow", mode: "sync" });
-			expect(flat.kind).toBe("sync");
-			expect(flat.item).toEqual({ role, task: "flat inline", name: null });
 		}
 	});
 
-	test("agreeing top-level and item modes are accepted; defaults stay async herd/native", () => {
-		const agree = classifyTaskCall({
-			mode: "sync",
-			tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "sync" }],
-		});
-		expect(agree.kind).toBe("sync");
+	test("async-only, sync with empty async[], and mixed sync+async all classify", () => {
+		const background = classifyTaskCall(asyncTaskArgs([item("scout"), item("qa")]));
+		expect(background.kind).toBe("herd");
+		expect(background.sync).toBeNull();
+		expect(background.async.map((entry) => entry.role)).toEqual(["scout", "qa"]);
+		expect(background.async[0].task).toBe("shared background\n\ndo scout work");
 
-		const noMode = classifyTaskCall({
-			context: "ctx",
-			tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow" }],
-		});
-		expect(noMode.kind).toBe("herd");
-		expect(noMode.items).toHaveLength(1);
+		const emptyAsync = classifyTaskCall(syncTaskArgs("qa", { async: [] }));
+		expect(emptyAsync.kind).toBe("herd");
+		expect(emptyAsync.sync.role).toBe("qa");
+		expect(emptyAsync.async).toEqual([]);
 
-		const explicitAsync = classifyTaskCall({
-			mode: "async",
-			tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "async" }],
-		});
-		expect(explicitAsync.kind).toBe("herd");
+		const mixed = classifyTaskCall(mixedTaskArgs("devops", [item("qa"), item("side")]));
+		expect(mixed.kind).toBe("herd");
+		expect(mixed.sync).toEqual({ role: "devops", task: "shared background\n\nforeground work", name: "front" });
+		expect(mixed.async.map((entry) => entry.role)).toEqual(["qa", "side"]);
 
-		// Custom agents stay native and never see the herd-only `mode` field.
-		const custom = classifyTaskCall({
-			mode: "async",
-			tasks: [{ agent: "my-custom-agent", task: "run", solutionSpace: "narrow" }],
-		});
-		expect(custom.kind).toBe("native");
-		expect(Object.hasOwn(custom.nativeArgs, "mode")).toBe(false);
-		expect(isHerdTaskArgs({ tasks: [{ agent: "my-custom-agent", task: "run", solutionSpace: "narrow" }] })).toBe(false);
+		// Blank shared context is allowed and adds no separator.
+		const blank = classifyTaskCall({ context: "  ", sync: item("qa") });
+		expect(blank.sync.task).toBe("do qa work");
+		// Blank solutionSpace is allowed; only its presence/string type is required.
+		expect(classifyTaskCall({ context: "", async: [{ agent: "qa", task: "t", solutionSpace: "" }] }).kind).toBe("herd");
 	});
 
-	test("frozen item-only async custom mode is stripped only in copies (source and forwarding stay mode-free)", async () => {
+	test("frozen valid mixed input is classified without mutation", () => {
 		const source = Object.freeze({
 			context: "frozen context",
-			tasks: Object.freeze([
-				Object.freeze({ agent: "custom-x", mode: "async", task: "run frozen custom", solutionSpace: "narrow" }),
-			]),
+			sync: Object.freeze(item("devops", { name: "front" })),
+			async: Object.freeze([Object.freeze(item("qa", { name: "bg" }))]),
 		});
 		const before = JSON.stringify(source);
-
 		const classified = classifyTaskCall(source);
-		expect(classified.kind).toBe("native");
-		expect(classified.nativeArgs).not.toBe(source);
-		expect(classified.nativeArgs.tasks).not.toBe(source.tasks);
-		expect(classified.nativeArgs.tasks[0]).not.toBe(source.tasks[0]);
-		expect(Object.hasOwn(classified.nativeArgs, "mode")).toBe(false);
-		expect(Object.hasOwn(classified.nativeArgs.tasks[0], "mode")).toBe(false);
-		expect(JSON.stringify(classified.nativeArgs)).not.toContain('"mode"');
+		expect(classified.kind).toBe("herd");
+		expect(classified.sync.task).toContain("frozen context");
+		expect(classified.async[0].task).toContain("frozen context");
 		expect(JSON.stringify(source)).toBe(before);
-		expect(source.tasks[0].mode).toBe("async");
-
-		const { taskTool, nativeCalls, makeCtx } = makeEngine();
-		const forwarded = await taskTool.execute("frozen-custom", source, undefined, undefined, makeCtx());
-		expect(forwarded.isError).toBeUndefined();
-		expect(nativeCalls).toHaveLength(1);
-		expect(nativeCalls[0].params).toEqual(classified.nativeArgs);
-		expect(JSON.stringify(nativeCalls[0].params)).not.toContain('"mode"');
-		expect(JSON.stringify(source)).toBe(before);
-	});
-
-	test("mixed native+herd batches forward only the custom native task and never rewrite source (both orders, no mode and item-only mode)", async () => {
-		const cases = [
-			{ label: "native-first / no mode", nativeFirst: true, itemMode: false },
-			{ label: "herd-first / no mode", nativeFirst: false, itemMode: false },
-			{ label: "native-first / item-only mode", nativeFirst: true, itemMode: true },
-			{ label: "herd-first / item-only mode", nativeFirst: false, itemMode: true },
-		];
-		for (const { label, nativeFirst, itemMode } of cases) {
-			const custom = Object.freeze({
-				agent: "custom-x",
-				task: "native custom work",
-				solutionSpace: "narrow",
-				...(itemMode ? { mode: "async" } : {}),
-			});
-			const herd = Object.freeze({
-				agent: "qa",
-				name: "inline",
-				task: "herd work",
-				solutionSpace: "narrow",
-			});
-			const source = Object.freeze({
-				context: "mixed ctx",
-				tasks: Object.freeze(nativeFirst ? [custom, herd] : [herd, custom]),
-			});
-			const before = JSON.stringify(source);
-
-			const classified = classifyTaskCall(source);
-			expect(classified.kind, label).toBe("herd");
-			expect(classified.items, label).toEqual([
-				{ role: "qa", task: "mixed ctx\n\nherd work", name: "inline" },
-			]);
-			expect(classified.nativeArgs?.tasks, label).toHaveLength(1);
-			expect(classified.nativeArgs.tasks[0], label).toMatchObject({
-				agent: "custom-x",
-				task: "native custom work",
-				solutionSpace: "narrow",
-			});
-			expect(JSON.stringify(classified.nativeArgs), label).not.toContain('"mode"');
-			if (itemMode) {
-				expect(classified.nativeArgs.tasks[0], label).not.toBe(custom);
-			} else {
-				expect(classified.nativeArgs.tasks[0], label).toBe(custom);
-			}
-			expect(JSON.stringify(source), label).toBe(before);
-
-			const { taskTool, nativeCalls, makeCtx } = makeEngine();
-			const forwarded = await taskTool.execute(`mixed-${label}`, source, undefined, undefined, makeCtx());
-			expect(forwarded.isError, label).toBeUndefined();
-			expect(nativeCalls, label).toHaveLength(1);
-			expect(nativeCalls[0].params, label).toEqual(classified.nativeArgs);
-			expect(nativeCalls[0].params.tasks, label).toHaveLength(1);
-			expect(JSON.stringify(nativeCalls[0].params), label).not.toContain('"mode"');
-			expect(JSON.stringify(source), label).toBe(before);
-		}
 	});
 
 	const invalidCases = [
-		["conflicting top sync / item async", { mode: "sync", tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "async" }] }],
-		["conflicting top async / item sync", { mode: "async", tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "sync" }] }],
-		["invalid top mode", { mode: "sideways", tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow" }] }],
-		["invalid item mode", { tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "later" }] }],
-		["invalid flat mode", { agent: "qa", task: "t", solutionSpace: "narrow", mode: "eventually" }],
-		[
-			"sync mixed with an async item",
-			{
-				tasks: [
-					{ agent: "qa", task: "a", solutionSpace: "narrow", mode: "sync" },
-					{ agent: "devops", task: "b", solutionSpace: "narrow" },
-				],
-			},
-		],
-		[
-			"two sync items",
-			{
-				mode: "sync",
-				tasks: [
-					{ agent: "qa", task: "a", solutionSpace: "narrow" },
-					{ agent: "devops", task: "b", solutionSpace: "narrow" },
-				],
-			},
-		],
-		["custom agent with item sync", { tasks: [{ agent: "custom-x", task: "t", solutionSpace: "narrow", mode: "sync" }] }],
-		["custom agent with top sync", { mode: "sync", tasks: [{ agent: "custom-x", task: "t", solutionSpace: "narrow" }] }],
-		["custom agent flat sync", { agent: "custom-x", task: "t", solutionSpace: "narrow", mode: "sync" }],
-		["builtin sync with empty task", { mode: "sync", tasks: [{ agent: "qa", task: "  ", solutionSpace: "narrow" }] }],
+		["missing context and tasks", {}],
+		["non-string context", { context: 3, sync: item("qa") }],
+		["unknown top-level field", { context: "c", sync: item("qa"), extra: true }],
+		["old tasks field", { context: "c", tasks: [item("qa")] }],
+		["old top-level mode", { context: "c", mode: "sync", sync: item("qa") }],
+		["old item mode", { context: "c", sync: item("qa", { mode: "sync" }) }],
+		["flat item at top level", item("qa")],
+		["role instead of agent", { context: "c", sync: { role: "qa", task: "t", solutionSpace: "narrow" } }],
+		["custom sync agent", { context: "c", sync: item("custom-x") }],
+		["custom async agent", { context: "c", async: [item("custom-x")] }],
+		["banned built-in agent", { context: "c", async: [item("reviewer")] }],
+		["sync is null", { context: "c", sync: null }],
+		["sync is an array", { context: "c", sync: [item("qa")] }],
+		["async is not an array", { context: "c", async: item("qa") }],
+		["async is null", { context: "c", async: null }],
+		["no sync and empty async", { context: "c", async: [] }],
+		["missing agent", { context: "c", sync: { task: "t", solutionSpace: "narrow" } }],
+		["missing solutionSpace", { context: "c", sync: { agent: "qa", task: "t" } }],
+		["non-string solutionSpace", { context: "c", sync: { agent: "qa", task: "t", solutionSpace: 3 } }],
+		["empty task", { context: "c", sync: { agent: "qa", task: "  ", solutionSpace: "narrow" } }],
+		["non-string name", { context: "c", sync: item("qa", { name: 3 }) }],
+		["unknown item field", { context: "c", async: [item("qa", { extra: 1 })] }],
+		["second async item invalid", { context: "c", sync: item("devops"), async: [item("qa"), item("custom-x")] }],
+		["mixed async item missing task", { context: "c", sync: item("devops"), async: [{ agent: "qa", solutionSpace: "narrow" }] }],
 	];
 	for (const [label, args] of invalidCases) {
 		test(`rejects atomically: ${label}`, () => {
 			const classified = classifyTaskCall(args);
-			expect(classified.kind).toBe("invalid");
-			expect(typeof classified.message).toBe("string");
-			expect(classified.message).not.toBe("");
+			expect(classified.kind, label).toBe("invalid");
+			expect(classified.code, label).toBe("INVALID_TASK");
+			expect(typeof classified.message, label).toBe("string");
+			expect(classified.message, label).not.toBe("");
+			expect(classified.sync, label).toBeUndefined();
+			expect(classified.async, label).toBeUndefined();
 		});
 	}
 
-	test("model/thinking/effort overrides stay forbidden in sync mode (top and item)", () => {
+	test("model/thinking/effort overrides stay forbidden at every level", () => {
 		for (const args of [
-			{ mode: "sync", model: "openai/gpt-5", tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow" }] },
-			{ tasks: [{ agent: "qa", task: "t", solutionSpace: "narrow", mode: "sync", effort: "high" }] },
-			{ agent: "devops", task: "t", solutionSpace: "narrow", mode: "sync", thinking: "high" },
+			{ context: "c", model: "openai/gpt-5", sync: item("qa") },
+			{ context: "c", sync: item("qa", { effort: "high" }) },
+			{ context: "c", async: [item("devops", { thinking: "high" })] },
 		]) {
 			expect(classifyTaskCall(args)).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 		}
+	});
+
+	test("model overrides take precedence over unknown fields at any depth", () => {
+		expect(classifyTaskCall({
+			context: "c",
+			extra: true,
+			async: [item("devops", { thinking: "high" })],
+		})).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
+		expect(classifyTaskCall({
+			context: "c",
+			unknown: { nested: { effort: "high" } },
+			sync: item("qa"),
+		})).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
+	});
+
+	test("explicit empty lane values and cyclic inputs are invalid", () => {
+		for (const args of [
+			{ context: "c", sync: undefined },
+			{ context: "c", async: undefined },
+			{ context: "c", sync: item("qa", { name: undefined }) },
+		]) {
+			expect(classifyTaskCall(args)).toMatchObject({ kind: "invalid", code: "INVALID_TASK" });
+		}
+		const cyclic = { context: "c", sync: item("qa") };
+		cyclic.self = cyclic;
+		expect(classifyTaskCall(cyclic)).toMatchObject({ kind: "invalid", code: "INVALID_TASK" });
 	});
 });
 
@@ -309,42 +262,86 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		});
 	}
 
-	test("direct station verdict for sync carries mode/role/sameSession and launches nothing", () => {
+	test("direct station verdicts: sync-only and async-only keep their existing shapes and launch behavior", () => {
 		const launched = [];
 		const station = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
-		const verdict = station.beginTask(syncTaskArgs("devops"), {});
-		expect(verdict.kind).toBe("sync");
-		expect(verdict.result.details.result).toMatchObject({ mode: "sync", role: "devops", sameSession: true });
+		const syncVerdict = station.beginTask(syncTaskArgs("devops"), {});
+		expect(syncVerdict.kind).toBe("sync");
+		expect(syncVerdict.result.details.result).toMatchObject({ mode: "sync", role: "devops", sameSession: true });
 		expect(launched).toHaveLength(0);
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 		expect(station.stewardMode()).toBe("sync");
 
-		// Default (no mode) still dispatches async through the same entry point.
 		const asyncStation = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
-		const asyncVerdict = asyncStation.beginTask({
-			context: "ctx",
-			tasks: [{ agent: "qa", task: "async work", solutionSpace: "narrow" }],
-		}, {});
+		const asyncVerdict = asyncStation.beginTask(asyncTaskArgs([item("qa", { task: "async work" })]), {});
 		expect(asyncVerdict.kind).toBe("async");
+		expect(asyncVerdict.result.details.result).toMatchObject({ started: true, scope: asyncVerdict.scopeId, role: "qa", model: "@task" });
 		expect(launched).toHaveLength(1);
+		expect(asyncStation.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
 	});
 
-	test("invalid sync calls through the wrapper mutate nothing (atomic)", async () => {
+	test("mixed batch commits sync and async scopes together before tickets launch", () => {
+		const launches = [];
+		const station = new StewardStation({
+			host: makeFakeHost(),
+			onLaunchQa: (spec) => launches.push({
+				scopeId: spec.scopeId,
+				syncRole: station.syncScopeRole(),
+				running: station.workSummary().runningCount,
+			}),
+		});
+		const verdict = station.beginTask(mixedTaskArgs("devops", [item("qa", { name: "one" }), item("side", { name: "two" })]), {}, { callId: "mixed-1" });
+		expect(verdict.kind).toBe("mixed");
+		expect(verdict.launchSpecs).toHaveLength(2);
+		expect(launches).toEqual(verdict.launchSpecs.map((spec) => ({ scopeId: spec.scopeId, syncRole: "devops", running: 2 })));
+		expect(verdict.result.details.result).toEqual({
+			sync: { role: "devops", sameSession: true, scope: "main" },
+			async: verdict.launchSpecs.map((spec) => ({ scope: spec.scopeId, role: spec.role, model: "@task" })),
+		});
+		for (const spec of verdict.launchSpecs) expect(verdict.result.content[0].text).toContain(spec.scopeId);
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.projectionFor({}).state).toMatchObject({ stewardMode: "sync", role: "devops", running: 2, ready: 0 });
+		expect(station.workSummary()).toEqual({ runningCount: 2, readyCount: 0 });
+	});
+
+	test("invalid mixed batch mutates nothing and does not drain ready reports; a later valid call drains first", () => {
+		const launched = [];
+		const station = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
+		const first = station.beginTask(asyncTaskArgs([item("qa", { name: "first" })]), {});
+		expect(first.kind).toBe("async");
+		station.settleQaResult(first.scopeId, { report: "FIRST_REPORT" });
+		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 1 });
+
+		const invalid = station.beginTask(mixedTaskArgs("devops", [item("custom-x")]), {}, { callId: "bad-mixed" });
+		expect(invalid.kind).toBe("error");
+		expect(invalid.result.isError).toBe(true);
+		expect(station.stewardMode()).toBe("dispatch");
+		expect(station.syncScopeRole()).toBeNull();
+		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 1 });
+		expect(launched).toHaveLength(1);
+
+		const drained = station.beginTask(asyncTaskArgs([item("devops", { name: "next" })]), {}, { callId: "next-task" });
+		expect(drained.kind).toBe("drain");
+		expect(launched).toHaveLength(1);
+		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
+	});
+
+	test("invalid calls through the wrapper mutate nothing (atomic)", async () => {
 		const { engine, taskTool, nativeCalls, makeCtx } = makeEngine();
 		const ctx = makeCtx();
 		for (const args of [
-			{ mode: "sync", tasks: [
-				{ agent: "qa", task: "a", solutionSpace: "narrow" },
-				{ agent: "devops", task: "b", solutionSpace: "narrow" },
-			] },
-			{ mode: "bogus", tasks: [{ agent: "qa", task: "a", solutionSpace: "narrow" }] },
-			{ tasks: [{ agent: "custom-x", task: "t", solutionSpace: "narrow", mode: "sync" }] },
+			{ context: "c", async: [item("qa"), item("custom-x")] },
+			{ context: "c", mode: "sync", sync: item("qa") },
+			{ context: "c", sync: item("custom-x") },
+			{ context: "c" },
 		]) {
 			const res = await taskTool.execute("sync-bad", args, undefined, undefined, ctx);
 			expect(res.isError).toBe(true);
+			expect(res.details.code).toBe("INVALID_TASK");
 		}
 		const station = engine.station(ctx);
 		expect(station.stewardMode()).toBe("native");
+		expect(station.syncScopeRole()).toBeNull();
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 		expect(nativeCalls).toHaveLength(0);
 	});
@@ -357,21 +354,17 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		const station = engine.station(ctx);
 		expect(station.stewardMode()).toBe("sync");
 
-		const nestedAsync = await taskTool.execute("sync-nested", {
-			context: "ctx",
-			tasks: [{ agent: "devops", task: "spawn", solutionSpace: "narrow" }],
-		}, undefined, undefined, ctx);
-		expect(nestedAsync.isError).toBe(true);
-
-		const nestedSync = await taskTool.execute("sync-again", syncTaskArgs("devops"), undefined, undefined, ctx);
-		expect(nestedSync.isError).toBe(true);
-
-		// Custom native dispatch is refused inside sync too (no native forward).
-		const nestedCustom = await taskTool.execute("sync-nested-custom", {
-			context: "ctx",
-			tasks: [{ agent: "custom-x", task: "run native", solutionSpace: "narrow" }],
-		}, undefined, undefined, ctx);
-		expect(nestedCustom.isError).toBe(true);
+		for (const args of [
+			syncTaskArgs("devops"),
+			asyncTaskArgs([item("devops")]),
+			mixedTaskArgs("devops"),
+			{ context: "ctx", tasks: [item("devops")] },
+			{ context: "ctx", async: [item("custom-x")] },
+		]) {
+			const refused = await taskTool.execute("sync-nested", args, undefined, undefined, ctx);
+			expect(refused.isError).toBe(true);
+			expect(refused.details.code).toBe("DISPATCH_OUTSIDE_ONLY");
+		}
 		expect(nativeCalls).toHaveLength(0);
 
 		// Still in the original sync overlay, nothing launched.
@@ -386,10 +379,7 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		// A fresh native station emits no MAIN receipt; engage it first with a
 		// real async dispatch, then enter sync from that MAIN state.
 		expect(station.prepareReceipt(ctx, null, [])?.content?.[0]?.text ?? "").not.toContain("mode: MAIN");
-		const asyncVerdict = station.beginTask({
-			context: "ctx",
-			tasks: [{ agent: "qa", task: "async first", solutionSpace: "narrow" }],
-		}, ctx);
+		const asyncVerdict = station.beginTask(asyncTaskArgs([item("qa", { task: "async first" })]), ctx);
 		expect(asyncVerdict.kind).toBe("async");
 		const before = station.prepareReceipt(ctx, null, []);
 		expect(before.content[0].text).toContain("mode: MAIN");
@@ -488,20 +478,22 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		};
 		expect(engine.station(ctx)).toBe(worker);
 
-		// Only the root outer session may dispatch. Sync, async, and custom
-		// native tasks — batch or flat — are all refused by a worker.
+		// Only the root outer session may dispatch. New sync/async/mixed
+		// shapes, custom agents, and every legacy shape are refused.
 		const shapes = [
-			["batch-sync", { context: "ctx", mode: "sync", tasks: [{ agent: "devops", task: "nested", solutionSpace: "narrow" }] }],
-			["batch-item-sync", { context: "ctx", tasks: [{ agent: "devops", task: "nested", solutionSpace: "narrow", mode: "sync" }] }],
-			["batch-async", { context: "ctx", tasks: [{ agent: "devops", task: "nested", solutionSpace: "narrow" }] }],
-			["batch-custom", { context: "ctx", tasks: [{ agent: "custom-x", task: "nested", solutionSpace: "narrow" }] }],
-			["flat-sync", { agent: "devops", task: "nested", solutionSpace: "narrow", mode: "sync" }],
-			["flat-async", { agent: "devops", task: "nested", solutionSpace: "narrow" }],
-			["flat-custom", { agent: "custom-x", task: "nested", solutionSpace: "narrow" }],
+			["sync-only", syncTaskArgs("devops")],
+			["async-only", asyncTaskArgs([item("devops")])],
+			["mixed", mixedTaskArgs("devops")],
+			["custom-async", { context: "ctx", async: [item("custom-x")] }],
+			["old-tasks", { context: "ctx", tasks: [item("devops")] }],
+			["old-mode", { context: "ctx", mode: "sync", sync: item("devops") }],
+			["flat", item("devops")],
+			["role-field", { context: "ctx", sync: { role: "devops", task: "nested", solutionSpace: "narrow" } }],
 		];
 		for (const [label, args] of shapes) {
 			const res = await taskTool.execute(`w-refuse-${label}`, args, undefined, undefined, ctx);
-			expect(res.isError).toBe(true);
+			expect(res.isError, label).toBe(true);
+			expect(res.details.code, label).toBe("DISPATCH_OUTSIDE_ONLY");
 		}
 
 		// Direct station entry refuses sync too, without opening any scope.

@@ -442,7 +442,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		const taskTool = host.tools.get("task");
 		const qaStart = await taskTool.execute(
 			"t1",
-			{ role: "qa", name: "adversarial", task: "Write failing tests" },
+			{ context: "pure async QA", async: [{ agent: "qa", name: "adversarial", task: "Write failing tests", solutionSpace: "" }] },
 			undefined,
 			undefined,
 			host.rootCtx,
@@ -556,7 +556,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		await host.fire("goal_updated", { goal: { id: "g-park", status: "active" }, state: { enabled: true } }, host.rootCtx);
 
 		const taskTool = host.tools.get("task");
-		await taskTool.execute("t-park", { role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
+		await taskTool.execute("t-park", { context: "shared", async: [{ agent: "qa", task: "Quick check", solutionSpace: "" }] }, undefined, undefined, host.rootCtx);
 
 		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
@@ -593,7 +593,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
 		const taskTool = host.tools.get("task");
-		await taskTool.execute("t-ab", { mode: "async", role: "qa", task: "Long task" }, undefined, undefined, host.rootCtx);
+		await taskTool.execute("t-ab", { context: "shared", async: [{ agent: "qa", task: "Long task", solutionSpace: "" }] }, undefined, undefined, host.rootCtx);
 		await host.runModelCall(host.rootSession, host.rootCtx);
 		await new Promise((resolve) => setTimeout(resolve, 15));
 
@@ -680,7 +680,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		const taskTool = host.tools.get("task");
 		await taskTool.execute(
 			"t-compact",
-			{ mode: "async", role: "qa", name: "compact", task: "Audit across compaction" },
+			{ context: "shared", async: [{ agent: "qa", name: "compact", task: "Audit across compaction", solutionSpace: "" }] },
 			undefined,
 			undefined,
 			host.rootCtx,
@@ -749,11 +749,11 @@ describe("activate(pi) end-to-end host integration", () => {
 		const taskTool = host.tools.get("task");
 
 		const shapes = [
-			["async-batch", { context: "ctx", tasks: [{ agent: "qa", name: "nested", task: "orphan async work", solutionSpace: "narrow" }] }],
-			["sync-batch", { context: "ctx", mode: "sync", tasks: [{ agent: "devops", name: "nested-sync", task: "orphan sync work", solutionSpace: "narrow", mode: "sync" }] }],
-			["flat-async", { agent: "qa", name: "flat", task: "orphan flat async", solutionSpace: "narrow" }],
-			["flat-sync", { agent: "devops", name: "flat-sync", task: "orphan flat sync", solutionSpace: "narrow", mode: "sync" }],
-			["native-custom", { context: "ctx", tasks: [{ agent: "custom-orphan-agent", name: "custom", task: "orphan custom work", solutionSpace: "narrow" }] }],
+			["async-batch", { context: "ctx", async: [{ agent: "qa", name: "nested", task: "orphan async work", solutionSpace: "narrow" }] }],
+			["sync-batch", { context: "ctx", sync: { agent: "devops", name: "nested-sync", task: "orphan sync work", solutionSpace: "narrow" } }],
+			["mixed-batch", { context: "ctx", sync: { agent: "devops", name: "front", task: "orphan front work", solutionSpace: "narrow" }, async: [{ agent: "qa", name: "back", task: "orphan back work", solutionSpace: "narrow" }] }],
+			["native-custom", { context: "ctx", async: [{ agent: "custom-orphan-agent", name: "custom", task: "orphan custom work", solutionSpace: "narrow" }] }],
+			["legacy-flat", { agent: "qa", name: "flat", task: "orphan flat async", solutionSpace: "narrow" }],
 		];
 		const expectRefused = (res, label) => {
 			expect(res.isError, `${label} must be refused`).toBe(true);
@@ -808,7 +808,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		// Positive control: the real root session can still dispatch async.
 		const rootStart = await taskTool.execute(
 			"root-after-orphan",
-			{ context: "ctx", tasks: [{ agent: "qa", name: "control", task: "root control work", solutionSpace: "narrow" }] },
+			{ context: "ctx", async: [{ agent: "qa", name: "control", task: "root control work", solutionSpace: "narrow" }] },
 			undefined,
 			undefined,
 			host.rootCtx,
@@ -981,16 +981,12 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// Same-session sync DevOps task -> yield back to MAIN.
 		const syncArgs = {
 			context: "shared wire context",
-			mode: "sync",
-			tasks: [
-				{
-					agent: "devops",
-					name: "wire",
-					task: "Exercise the sync scope.",
-					solutionSpace: "single sync step",
-					mode: "sync",
-				},
-			],
+			sync: {
+				agent: "devops",
+				name: "wire",
+				task: "Exercise the sync scope.",
+				solutionSpace: "single sync step",
+			},
 		};
 		appendParent(toolCallMessage("sync-task", "task", syncArgs, 10));
 		const syncResult = await taskTool.execute("sync-task", syncArgs, undefined, undefined, host.rootCtx);
@@ -1023,7 +1019,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// Dispatch async QA; R4 captures the fork pointer before its own receipt.
 		const qaArgs = {
 			context: "wire QA fork",
-			tasks: [
+			async: [
 				{
 					agent: "qa",
 					name: "wire",

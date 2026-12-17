@@ -468,8 +468,8 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 			onPrefixCaptured: (caps) => captured.push(...caps),
 		});
 
-		const first = station.beginTodo({ role: "qa", name: "a", task: "a" }, {}, { callId: "t1" });
-		const second = station.beginTodo({ role: "devops", name: "b", task: "b" }, {}, { callId: "t2" });
+		const first = station.beginTask({ context: "", async: [{ agent: "qa", name: "a", task: "a", solutionSpace: "" }] }, {}, { callId: "t1" });
+		const second = station.beginTask({ context: "", async: [{ agent: "devops", name: "b", task: "b", solutionSpace: "" }] }, {}, { callId: "t2" });
 		expect(first.kind).toBe("async");
 		expect(second.kind).toBe("async");
 
@@ -563,7 +563,7 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		expect(projectedJson).toContain("DevOps work");
 
 		// Next wave's PrefixPointer inherits the intersected relax rules and the transplant batches.
-		const third = station.beginTask({ agent: "scout", name: "c", task: "c" }, {}, { callId: "t3" });
+		const third = station.beginTask({ context: "", async: [{ agent: "scout", name: "c", task: "c", solutionSpace: "" }] }, {}, { callId: "t3" });
 		expect(third.kind).toBe("async");
 		station.onContext(conversation, {});
 		expect(captured).toHaveLength(1);
@@ -858,7 +858,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			const initialDiskRaw = disk.raw();
 
 			// Main dispatches wave1 QA; context hook captures disk pointer before any relax/transplant.
-			const wave1 = station.beginTodo({ role: "qa", name: "wave1", task: "recon auth" }, {}, { callId: "todo-1" });
+			const wave1 = station.beginTask({ context: "", async: [{ agent: "qa", name: "wave1", task: "recon auth", solutionSpace: "" }] }, {}, { callId: "todo-1" });
 			expect(wave1.kind).toBe("async");
 			station.onContext([u0, a0, r0, r1], {});
 			expect(captured).toHaveLength(1);
@@ -983,7 +983,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			);
 
 			// Model calls todo while wave1 is ready -> drain branch anchors at the todo toolResult.
-			const drainVerdict = station.beginTodo({ role: "devops", name: "wave2", task: "implement" }, {}, { callId: "todo-2" });
+			const drainVerdict = station.beginTask({ context: "", async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }] }, {}, { callId: "todo-2" });
 			expect(drainVerdict.kind).toBe("drain");
 			const drainToolText = drainVerdict.result.content[0].text;
 			expect(drainToolText).toContain("working record");
@@ -1042,7 +1042,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			expect(JSON.stringify(outbound1)).not.toContain("Exited subscope qa-wave1");
 
 			// Now wave2 dispatch happens on the next turn; its pointer inherits relaxRules + wave1 transplant.
-			const wave2 = station.beginTodo({ role: "devops", name: "wave2", task: "implement" }, {}, { callId: "todo-3" });
+			const wave2 = station.beginTask({ context: "", async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }] }, {}, { callId: "todo-3" });
 			expect(wave2.kind).toBe("async");
 			station.onContext(mainMessages, {});
 			expect(captured.length).toBe(2);
@@ -1250,7 +1250,7 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 	test("onSessionStop drain returns exit/wake prompt as additionalContext and splices the subscope record before it on outbound context", () => {
 		const host = makeFakeHost();
 		const station = new StewardStation({ host, env: {} });
-		const started = station.beginTodo({ role: "qa", name: "drain", task: "check" }, {}, { callId: "todo-start" });
+		const started = station.beginTask({ context: "", async: [{ agent: "qa", name: "drain", task: "check", solutionSpace: "" }] }, {}, { callId: "todo-start" });
 		expect(started.kind).toBe("async");
 		// Capture prefix for the running scope so settling is realistic.
 		station.onContext([], {});
@@ -1413,7 +1413,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 						name: "task",
 						arguments: {
 							context: "Nested dispatch attempt from inside a worker.",
-							tasks: [
+							async: [
 								{
 									agent: "devops",
 									name: "Grandchild",

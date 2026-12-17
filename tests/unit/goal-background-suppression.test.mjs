@@ -677,7 +677,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Running async scope suppresses immediately.
-		const a1 = station.beginTodo({ role: "qa", name: "one", task: "check 1" }, {});
+		const a1 = station.beginTask({ context: "shared", async: [{ agent: "qa", name: "one", task: "check 1", solutionSpace: "" }] }, {});
 		expect(station.shouldSuppressGoalContinuation()).toBe(true);
 
 		// Parked phase suppresses.
@@ -723,7 +723,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 
 	test("onSessionStop returns undefined and preserves optedIn on hostAwaitingAsyncWork, while still nudging when host is idle", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
-		const started = station.beginTask({ agent: "scout", name: "recon", task: "recon" }, {});
+		const started = station.beginTask({ context: "shared", async: [{ agent: "scout", name: "recon", task: "recon", solutionSpace: "" }] }, {});
 		station.settleQaResult(started.scopeId, { report: "", failed: false });
 		station.drainReadyReports();
 		expect(station.stewardEngaged()).toBe(true);
@@ -761,7 +761,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 			host: makeFakeCoreHost(),
 			onWakeSteward: (payload) => dispatchWakes.push(payload),
 		});
-		const started = dispatchStation.beginTodo({ role: "qa", task: "bg qa" }, {});
+		const started = dispatchStation.beginTask({ context: "shared", async: [{ agent: "qa", task: "bg qa", solutionSpace: "" }] }, {});
 		dispatchStation.onAgentEnd(
 			{},
 			{
@@ -779,7 +779,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 			host: makeFakeCoreHost(),
 			onWakeSteward: (payload) => readyWakes.push(payload),
 		});
-		const qa = readyStation.beginTodo({ role: "qa", task: "fast qa" }, {});
+		const qa = readyStation.beginTask({ context: "shared", async: [{ agent: "qa", task: "fast qa", solutionSpace: "" }] }, {});
 		readyStation.settleQaResult(qa.scopeId, { report: "READY_NOW", failed: false });
 		expect(readyStation.flight.phase).toBe("dispatch");
 		expect(readyWakes).toHaveLength(0);
@@ -797,8 +797,8 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 			onWakeSteward: (payload) => dupWakes.push(payload),
 		});
 		dupStation.onOfficialGoalUpdated({ id: "g-dup", status: "active" }, { enabled: true });
-		const qFast = dupStation.beginTodo({ role: "qa", name: "fast", task: "fast qa" }, {});
-		dupStation.beginTodo({ role: "qa", name: "slow", task: "slow qa" }, {});
+		const qFast = dupStation.beginTask({ context: "shared", async: [{ agent: "qa", name: "fast", task: "fast qa", solutionSpace: "" }] }, {});
+		dupStation.beginTask({ context: "shared", async: [{ agent: "qa", name: "slow", task: "slow qa", solutionSpace: "" }] }, {});
 		expect(dupStation.checkGoalToolCall("complete", {})).toEqual({ allowed: false, park: true });
 		expect(dupStation.flight).toEqual({ phase: "parked", wakePending: false });
 		dupStation.settleQaResult(qFast.scopeId, { report: "FAST_DONE", failed: false });
@@ -1154,7 +1154,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		const taskTool = harness.tools.get("task");
 		const startRes = await taskTool.execute(
 			"t-gap",
-			{ role: "qa", name: "slow", task: "Run adversarial checks" },
+			{ context: "shared", async: [{ agent: "qa", name: "slow", task: "Run adversarial checks", solutionSpace: "" }] },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -1241,8 +1241,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		const goalTool = harness.rootSession.agent.state.tools.find((t) => t.name === "goal");
 
 		// Fan out 2 async QA workers in same turn.
-		await taskTool.execute("t1", { role: "qa", name: "alpha", task: "check alpha" }, undefined, undefined, harness.rootCtx);
-		await taskTool.execute("t2", { role: "qa", name: "beta", task: "check beta" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("t1", { context: "shared", async: [{ agent: "qa", name: "alpha", task: "check alpha", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("t2", { context: "shared", async: [{ agent: "qa", name: "beta", task: "check beta", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 
 		// Outer break applies relax while both workers still run -> Goal continuation stays suppressed.
 		await breakTool.execute("b-dev", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, harness.rootCtx);
@@ -1322,8 +1322,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const taskTool = harness.tools.get("task");
-		await taskTool.execute("c1", { role: "qa", name: "victim", task: "task victim" }, undefined, undefined, harness.rootCtx);
-		await taskTool.execute("c2", { role: "qa", name: "survivor", task: "task survivor" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("c1", { context: "shared", async: [{ agent: "qa", name: "victim", task: "task victim", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("c2", { context: "shared", async: [{ agent: "qa", name: "survivor", task: "task survivor", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-victim") && workerGates.has("qa-survivor"))).toBe(true);
 
@@ -1383,8 +1383,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const taskA = harnessA.tools.get("task");
-		await taskA.execute("sg-1", { role: "qa", name: "early", task: "cancelled early" }, undefined, undefined, harnessA.rootCtx);
-		await taskA.execute("sg-2", { role: "qa", name: "keep", task: "runs to completion" }, undefined, undefined, harnessA.rootCtx);
+		await taskA.execute("sg-1", { context: "shared", async: [{ agent: "qa", name: "early", task: "cancelled early", solutionSpace: "" }] }, undefined, undefined, harnessA.rootCtx);
+		await taskA.execute("sg-2", { context: "shared", async: [{ agent: "qa", name: "keep", task: "runs to completion", solutionSpace: "" }] }, undefined, undefined, harnessA.rootCtx);
 		// Cancel qa-early BEFORE any context/agent_end captures prefix!
 		expect(harnessA.asyncJobManager.cancel("qa-early", { ownerId: "Main" })).toBe(true);
 		const stationA = harnessA.engine.station(harnessA.rootCtx);
@@ -1430,7 +1430,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 		await harnessB.tools
 			.get("task")
-			.execute("lc-1", { role: "qa", name: "late", task: "succeed then slow steer" }, undefined, undefined, harnessB.rootCtx);
+			.execute("lc-1", { context: "shared", async: [{ agent: "qa", name: "late", task: "succeed then slow steer", solutionSpace: "" }] }, undefined, undefined, harnessB.rootCtx);
 		await harnessB.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessB.rootCtx);
 		workerGate.resolve();
 		expect(await waitUntil(() => harnessB.steered.length === 1)).toBe(true);
@@ -1482,8 +1482,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const taskTool = harness.tools.get("task");
-		await taskTool.execute("ua-1", { role: "qa", name: "one", task: "bg 1" }, undefined, undefined, harness.rootCtx);
-		await taskTool.execute("ua-2", { role: "qa", name: "two", task: "bg 2" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("ua-1", { context: "shared", async: [{ agent: "qa", name: "one", task: "bg 1", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("ua-2", { context: "shared", async: [{ agent: "qa", name: "two", task: "bg 2", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-one") && workerGates.has("qa-two"))).toBe(true);
 
@@ -1522,7 +1522,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const taskTool = harness.tools.get("task");
-		await taskTool.execute("sw-1", { role: "qa", name: "old", task: "old task" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("sw-1", { context: "shared", async: [{ agent: "qa", name: "old", task: "old task", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(1);
 
@@ -1537,7 +1537,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Session switch freshness");
 
 		// New station dispatches a new async worker -> guard dynamically tracks the NEW station and suppresses again!
-		await taskTool.execute("sw-2", { role: "qa", name: "fresh", task: "new task" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("sw-2", { context: "shared", async: [{ agent: "qa", name: "fresh", task: "new task", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Cleanup via userAbort.
@@ -1578,7 +1578,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 
 			const res = await harness.tools
 				.get("task")
-				.execute("t-deg", { role: "qa", name: "deg", task: "check" }, undefined, undefined, harness.rootCtx);
+				.execute("t-deg", { context: "shared", async: [{ agent: "qa", name: "deg", task: "check", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 			expect(res.isError, label).toBeUndefined();
 			// Even without asyncJobManager support, layer-2 guard suppresses Goal continuation immediately!
 			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toBeUndefined();
@@ -1677,7 +1677,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			const taskTool = engine.tools.find((t) => t.name === "task");
 			const res = await taskTool.execute(
 				`t-${mode}`,
-				{ role: "qa", name: "case", task: `run ${mode}` },
+				{ context: "shared", async: [{ agent: "qa", name: "case", task: `run ${mode}`, solutionSpace: "" }] },
 				undefined,
 				undefined,
 				ctx,
@@ -1771,7 +1771,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 
 		await harness.tools
 			.get("task")
-			.execute("sm-1", { role: "qa", name: "old-sm", task: "old session work" }, undefined, undefined, harness.rootCtx);
+			.execute("sm-1", { context: "shared", async: [{ agent: "qa", name: "old-sm", task: "old session work", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Swap session.sessionManager to a brand-new SessionManager BEFORE the new station has been created!
@@ -1819,7 +1819,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		const taskTool = harness.tools.get("task");
-		await taskTool.execute("w1", { role: "qa", name: "wave1", task: "wave 1" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("w1", { context: "shared", async: [{ agent: "qa", name: "wave1", task: "wave 1", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Pause & resume Goal while wave1 is still running -> continuation stays suppressed after resume!
@@ -1846,7 +1846,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.asyncJobManager.jobs.get("qa-wave1").status).toBe("running");
 
 		// While steer1 is STILL in flight, Steward starts wave2!
-		await taskTool.execute("w2", { role: "qa", name: "wave2", task: "wave 2" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("w2", { context: "shared", async: [{ agent: "qa", name: "wave2", task: "wave 2", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		expect(harness.asyncJobManager.jobs.get("qa-wave2").status).toBe("running");
 
 		// Now steer1 finishes -> releases wave1's job ONLY; wave2 MUST stay running and Goal MUST stay suppressed!
@@ -1914,7 +1914,7 @@ describe("steer wake delivery — termination content must use steer semantics, 
 		);
 		await harness.tools
 			.get("task")
-			.execute("t-steer-opts", { role: "qa", name: "opts", task: "settle and wake via steer" }, undefined, undefined, harness.rootCtx);
+			.execute("t-steer-opts", { context: "shared", async: [{ agent: "qa", name: "opts", task: "settle and wake via steer", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		workerGate.resolve();
 		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
@@ -2030,7 +2030,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const id = `qa-${name}`;
 		const res = await harness.tools.get("task").execute(
 			`t-${name}`,
-			{ context: "shared", tasks: [{ agent: "qa", name, task: `gated ${name}`, solutionSpace: "narrow" }] },
+			{ context: "shared", async: [{ agent: "qa", name, task: `gated ${name}`, solutionSpace: "narrow" }] },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2086,7 +2086,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 			const ctx = harness.rootCtx;
 			const station = harness.engine.station(ctx);
 			const id = await startGatedWorker(harness, gates, "park");
-			if (sync) expect(station.beginTask({ agent: "qa", mode: "sync", task: "review" }, ctx).kind).toBe("sync");
+			if (sync) expect(station.beginTask({ context: "shared", sync: { agent: "qa", task: "review", solutionSpace: "" } }, ctx).kind).toBe("sync");
 			const receipt = station.projectionFor(ctx).state;
 			expect(receipt).toMatchObject({ running: 1, ready: 0 });
 			expect(receipt.scheduling).toContain("end your reply normally");
@@ -2113,9 +2113,9 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 
 	test("ready takes priority over parking in sync even when the total count is unchanged", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
-		const first = station.beginTask({ agent: "qa", task: "first" });
-		station.beginTask({ agent: "qa", task: "second" });
-		station.beginTask({ agent: "devops", mode: "sync", task: "apply" });
+		const first = station.beginTask({ context: "shared", async: [{ agent: "qa", task: "first", solutionSpace: "" }] });
+		station.beginTask({ context: "shared", async: [{ agent: "qa", task: "second", solutionSpace: "" }] });
+		station.beginTask({ context: "shared", sync: { agent: "devops", task: "apply", solutionSpace: "" } });
 		const running = station.prepareReceipt({});
 		expect(running.content[0].text).toContain("running: 2");
 		station.settleQaResult(first.scopeId, { report: "FIRST_REPORT" });
@@ -2130,6 +2130,65 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(station.stewardMode()).toBe("sync");
 	});
 
+	test("same-call sync+async: background report steers into sync before yield, with exactly one worker session", async () => {
+		const { harness, gates } = gatedHarness();
+		await boot(harness);
+		const station = harness.engine.station(harness.rootCtx);
+		const spawnedBefore = harness.spawnedSubSessions.length;
+
+		const res = await harness.tools.get("task").execute(
+			"t-mixed-wake",
+			{
+				context: "shared",
+				sync: { agent: "devops", name: "front", task: "foreground work", solutionSpace: "narrow" },
+				async: [{ agent: "qa", name: "mixedback", task: "background work", solutionSpace: "narrow" }],
+			},
+			undefined,
+			undefined,
+			harness.rootCtx,
+		);
+		expect(res.isError).toBeUndefined();
+		const scopeId = res.details?.result?.async?.[0]?.scope;
+		expect(scopeId).toBe("qa-mixedback");
+		expect(res.details?.result?.sync).toEqual({ role: "devops", sameSession: true, scope: "main" });
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
+
+		await harness.runModelCall(harness.rootSession, harness.rootCtx);
+		expect(await waitUntil(() => gates.has(scopeId))).toBe(true);
+		expect(harness.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
+
+		gates.get(scopeId).resolve("MIXED_WAKE_REPORT");
+		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
+		expect(steersFor(harness, scopeId)).toHaveLength(1);
+		expect(harness.steered[0].opts).toEqual({ deliverAs: "steer", triggerTurn: true, attribution: "agent" });
+		expect(harness.steered[0].text).toContain(scopeId);
+		expect(harness.steered[0].text).toContain("MIXED_WAKE_REPORT");
+		expect(harness.steered[0].text).toContain(WAKE_PAYLOAD);
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.projectionFor(harness.rootCtx).state.role).toBe("devops");
+		expect(await waitUntil(() => station.workSummary().readyCount === 0)).toBe(true);
+		await flushMicrotasks();
+		expect(steersFor(harness, scopeId)).toHaveLength(1);
+		expect(harness.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
+
+		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: Date.now() };
+		const wire = await harness.runModelCall(harness.rootSession, harness.rootCtx, [wakeMsg]);
+		const wakeIdx = wire.indexOf(wakeMsg);
+		expect(wakeIdx).toBeGreaterThan(0);
+		const beforeWake = wire.slice(0, wakeIdx);
+		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
+		const slice = beforeWake.slice(lastReceiptIdx + 1);
+		const sliceJson = JSON.stringify(slice);
+		expect(sliceJson).toContain("MIXED_WAKE_REPORT");
+		expect(sliceJson).not.toContain(WAKE_PAYLOAD);
+		const sliceYieldCalls = slice.flatMap((m) =>
+			Array.isArray(m.content) ? m.content.filter((b) => b?.type === "toolCall" && b.name === "yield") : [],
+		);
+		expect(sliceYieldCalls).toHaveLength(0);
+		expect(station.stewardMode()).toBe("sync");
+	});
+
 	test("async settle inside sync: steer arrives before yield, role survives, delivered once, transplant has no yield call or payload duplicate", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
@@ -2141,9 +2200,8 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const enter = await harness.tools.get("task").execute(
 			"t-sync",
 			{
-				mode: "sync",
 				context: "shared",
-				tasks: [{ agent: "devops", name: "mainline", task: "critical path edits", solutionSpace: "narrow" }],
+				sync: { agent: "devops", name: "mainline", task: "critical path edits", solutionSpace: "narrow" },
 			},
 			undefined,
 			undefined,
@@ -2196,7 +2254,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 
 		await harness.tools.get("task").execute(
 			"t-sync-race",
-			{ agent: "devops", mode: "sync", task: "race critical path", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "devops", task: "race critical path", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2234,7 +2292,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-user",
-			{ agent: "qa", mode: "sync", task: "verify inline", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "qa", task: "verify inline", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2262,7 +2320,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-yield",
-			{ agent: "devops", mode: "sync", task: "yield contract", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "devops", task: "yield contract", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2337,7 +2395,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 
 		const asyncAttempt = await harness.tools.get("task").execute(
 			"t-worker-async",
-			{ context: "shared", tasks: [{ agent: "qa", name: "nested", task: "worker must not dispatch", solutionSpace: "narrow" }] },
+			{ context: "shared", async: [{ agent: "qa", name: "nested", task: "worker must not dispatch", solutionSpace: "narrow" }] },
 			undefined,
 			undefined,
 			subCtx,
@@ -2345,7 +2403,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(asyncAttempt.isError).toBe(true);
 		const syncAttempt = await harness.tools.get("task").execute(
 			"t-worker-sync",
-			{ agent: "devops", mode: "sync", task: "worker must not enter sync dispatch", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "devops", task: "worker must not enter sync dispatch", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			subCtx,
@@ -2372,7 +2430,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		await startGatedWorker(harness, gates, "victim");
 		await harness.tools.get("task").execute(
 			"t-sync-abort",
-			{ agent: "devops", mode: "sync", task: "abort me", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "devops", task: "abort me", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2507,7 +2565,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-wait",
-			{ agent: "devops", mode: "sync", task: "wait inside sync", solutionSpace: "narrow" },
+			{ context: "shared", sync: { agent: "devops", task: "wait inside sync", solutionSpace: "narrow" } },
 			undefined,
 			undefined,
 			harness.rootCtx,

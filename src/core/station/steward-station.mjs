@@ -491,6 +491,7 @@ export class StewardStation extends ScopeStation {
 
 	onSessionSwitch(event, _ctx) {
 		this.clearSyncScope();
+		this._prefixExcludeIds.clear();
 		this._soleWaitPending = false;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();

@@ -94,7 +94,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(steward).toContain("#### Mode: DEVOPS");
 		expect(steward).toContain("#### Mode: SIDE");
 		expect(steward).toContain("sync scout");
-		expect(steward).toContain("Only MAIN may dispatch `task`—built-in, custom, or native, in either mode");
+		expect(steward).toContain("Only MAIN may dispatch `task`; workers and sync roles never dispatch");
 		expect(injectSystemPrompt(sys)).toBe(sys);
 
 		const block = stewardConstitutionBlock();
@@ -104,7 +104,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 	test("only Scout task starts add the Direct-Product Algorithm G pointer without duplicating prose", () => {
 		for (const role of ["scout", "qa", "devops"]) {
 			const station = new StewardStation({ host: makeFakeHost() });
-			const start = station.beginTask({ agent: role, task: "Collect evidence" }, {});
+			const start = station.beginTask({ context: "", async: [{ agent: role, task: "Collect evidence", solutionSpace: "" }] }, {});
 			expect(start.kind).toBe("async");
 			const receipts = [start.result.content[0].text, start.launchSpec.birthReceipt];
 			for (const receipt of receipts) {
@@ -118,7 +118,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		}
 
 		const station = new StewardStation({ host: makeFakeHost() });
-		const invalid = station.beginTask({ agent: "scout", task: "" }, {});
+		const invalid = station.beginTask({ context: "", async: [{ agent: "scout", task: "", solutionSpace: "" }] }, {});
 		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
@@ -130,7 +130,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(station.prepareReceipt({})).toBeNull();
 
 		// Enter dispatch via QA todo -> receipt stays compact, keeps Chinese requirement, points to §Mode: STEWARD, never copies constitution.
-		station.beginTodo({ role: "qa", name: "a", task: "test" }, {});
+		station.beginTask({ context: "", async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "" }] }, {});
 		const first = station.prepareReceipt({});
 		const text = first.content[0].text;
 		expect(text).toContain("mode: MAIN");
@@ -262,7 +262,7 @@ describe("Slice 2.2 — Compaction-window wire tool freeze", () => {
 
 		// Turn 6: StewardStation integrates tool-window notice into prepareReceipt.
 		const station = new StewardStation({ host: makeFakeHost() });
-		station.beginTodo({ role: "devops", task: "freeze test" }, {});
+		station.beginTask({ context: "", async: [{ agent: "devops", task: "freeze test", solutionSpace: "" }] }, {});
 		const payload1 = makeWirePayload("openai-completions", [
 			["read", "Read"],
 			["mcp_a", "A"],

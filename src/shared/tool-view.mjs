@@ -120,45 +120,68 @@ export function describeWorkflowCall(name, args, output) {
 	const textOutput = typeof output === "string" ? output : "";
 
 	if (name === "task") {
-		const isHerdRole = (value) =>
-			value === "scout" || value === "steward" || value === "qa" || value === "devops" || value === "side";
-		if (Array.isArray(spec.tasks)) {
-			const herdItems = spec.tasks.filter(
-				(item) => item && typeof item === "object" && (isHerdRole(item.agent) || isHerdRole(item.role)),
-			);
-			if (herdItems.length === 0) return null;
-			const first = herdItems[0];
-			const role = isHerdRole(first.agent) ? first.agent : first.role;
-			const task = cleanString(first.task);
-			const scopeName = cleanString(first.name) || undefined;
-			const title =
-				herdItems.length === 1
-					? [role.toUpperCase(), scopeName ?? ""].filter(Boolean).join(" · ")
-					: `TASK · ${herdItems.length} scopes`;
-			return {
-				kind: "workflow",
-				action: "task",
-				role,
-				scopeName,
-				task,
-				title,
-				summary: firstLine(task) || firstLine(textOutput) || "已派发工作流子域",
-				result: textOutput,
-			};
+		// The current workflow protocol is expressed by lane, not by a legacy
+		// `mode` or `tasks` field: one foreground item under `sync`, and zero
+		// or more background items under `async`.
+		if (Object.hasOwn(spec, "tasks") || Object.hasOwn(spec, "mode") || Object.hasOwn(spec, "agent") || Object.hasOwn(spec, "role")) {
+			return null;
 		}
-		const role = isHerdRole(spec.agent) ? spec.agent : isHerdRole(spec.role) ? spec.role : "";
-		if (!role) return null;
-		const task = cleanString(spec.task);
-		const scopeName = cleanString(spec.name) || cleanString(spec.label) || undefined;
-		const titleParts = [role.toUpperCase(), scopeName ?? ""].filter(Boolean);
+		const taskRoles = new Set(["scout", "qa", "devops", "side"]);
+		const taskItem = (item, lane) => {
+			if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+			if (!Object.keys(item).every((key) => ["agent", "name", "task", "solutionSpace"].includes(key))) return null;
+			const role = typeof item.agent === "string" ? item.agent.trim().toLowerCase() : "";
+			if (!taskRoles.has(role)) return null;
+			if (typeof item.task !== "string" || cleanString(item.task) === "") return null;
+			if (typeof item.solutionSpace !== "string") return null;
+			if (item.name !== undefined && item.name !== null && typeof item.name !== "string") return null;
+			const scopeName = cleanString(item.name) || undefined;
+			return {
+				lane,
+				role,
+				...(scopeName ? { scopeName } : {}),
+				task: cleanString(item.task),
+			};
+		};
+		const sync = spec.sync === undefined || spec.sync === null ? null : taskItem(spec.sync, "sync");
+		if (spec.sync !== undefined && spec.sync !== null && !sync) return null;
+		if (spec.async !== undefined && spec.async !== null && !Array.isArray(spec.async)) return null;
+		const asyncItems = [];
+		for (const item of spec.async ?? []) {
+			const normalized = taskItem(item, "async");
+			if (!normalized) return null;
+			asyncItems.push(normalized);
+		}
+		if (!sync && asyncItems.length === 0) return null;
+		const tasks = [...(sync ? [sync] : []), ...asyncItems];
+		const execution = sync && asyncItems.length ? "mixed" : sync ? "sync" : "async";
+		const primary = tasks.length === 1 ? tasks[0] : null;
+		const title = sync && asyncItems.length
+			? `同步 ${sync.role.toUpperCase()} · 异步 × ${asyncItems.length}`
+			: sync
+				? ["同步", sync.role.toUpperCase(), sync.scopeName ?? ""].filter(Boolean).join(" · ")
+				: asyncItems.length === 1
+					? [asyncItems[0].role.toUpperCase(), asyncItems[0].scopeName ?? ""].filter(Boolean).join(" · ")
+					: `异步任务 · ${asyncItems.length}`;
 		return {
 			kind: "workflow",
 			action: "task",
-			role,
-			scopeName,
-			task,
-			title: titleParts.join(" · "),
-			summary: firstLine(task) || firstLine(textOutput) || "已派发工作流子域",
+			execution,
+			...(sync ? { sync } : {}),
+			async: asyncItems,
+			tasks,
+			...(primary
+				? {
+						role: primary.role,
+						...(primary.scopeName ? { scopeName: primary.scopeName } : {}),
+						task: primary.task,
+					}
+				: {}),
+			title,
+			summary:
+				firstLine(tasks[0].task) ||
+				firstLine(textOutput) ||
+				"已派发工作流子域",
 			result: textOutput,
 		};
 	}

@@ -4,65 +4,16 @@
 import { isSubagentContext, taskRefusal } from "../domain/tool-policy.mjs";
 import { errorResult } from "../results.mjs";
 
-const TASK_MODE_SCHEMA = Object.freeze({
-	type: "string",
-	enum: ["async", "sync"],
-	description:
-		"`async` (default) spawns a separate session; `sync` stays in the current MAIN session. Only MAIN may dispatch task; sync needs exactly one built-in item.",
-});
-
-const TASK_ITEM_SCHEMA = Object.freeze({
-	type: "object",
-	additionalProperties: false,
-	required: ["agent", "task", "solutionSpace"],
-	properties: Object.freeze({
-		agent: Object.freeze({
-			type: "string",
-			enum: ["scout", "qa", "devops", "side"],
-			description:
-				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), or `side` (independent work orthogonal to the main thread).",
-		}),
-		mode: TASK_MODE_SCHEMA,
-		name: Object.freeze({
-			type: "string",
-			description: "Optional short CamelCase agent label (≤32 chars).",
-		}),
-		task: Object.freeze({
-			type: "string",
-			minLength: 1,
-			description: "Self-contained instructions for this subagent.",
-		}),
-		solutionSpace: Object.freeze({
-			type: "string",
-			description: "How open-ended the child's problem is (e.g. `one fix: rename, names given`; `deadlock cause open, no repro`).",
-		}),
-	}),
-});
+import { taskParameters } from "../domain/task-dispatch.mjs";
 
 export const stewardControlSpecs = Object.freeze({
 	task: Object.freeze({
 		description: [
-			"Dispatch from the outer MAIN session only; workers and sync roles must `yield` to MAIN before any further `task`.",
-			"`async` (default) runs each item in its own session on the `task` model (never pass `model`, `thinking`, or `effort`); a batch may run independent items side by side. `sync` continues the single built-in item in this MAIN session and model, with no fork; exit with `yield({ data, error, key, relax })` back to MAIN. Async reports and user steering can arrive during sync without exiting it. Transplanted async records omit the `yield` call and result; the structured payload appears once in the wake prompt.",
+			"Only MAIN can dispatch. Provide context and at least one of sync (one foreground item) or async (background items). Use both in one call to start them together. The whole batch is validated first.",
+			"Use scout for read-only discovery, qa for adversarial tests, devops for implementation or integration, side for independent work. Never pass model, thinking, or effort.",
+			"Background roles run on the task model. The foreground stays in this session and model, accepts steering and background reports, and returns to MAIN via yield. Neither role can dispatch more work.",
 		].join("\n"),
-		parameters: Object.freeze({
-			type: "object",
-			additionalProperties: false,
-			required: ["context", "tasks"],
-			properties: Object.freeze({
-				context: Object.freeze({
-					type: "string",
-					description: "Shared background prepended to every item in `tasks[]`.",
-				}),
-				mode: TASK_MODE_SCHEMA,
-				tasks: Object.freeze({
-					type: "array",
-					minItems: 1,
-					items: TASK_ITEM_SCHEMA,
-					description: "Items to dispatch concurrently (async) or the single sync overlay item.",
-				}),
-			}),
-		}),
+		parameters: taskParameters,
 	}),
 	yield: Object.freeze({
 		description: [
@@ -116,7 +67,7 @@ export function endsScopeTurn(name) {
 	return name === "yield";
 }
 
-function mergeNativeAndHerdResults(herdResult, nativeResult, detailsKey = "nativeTask") {
+function mergeNativeYield(herdResult, nativeResult) {
 	if (!nativeResult) return herdResult;
 	const herdContent = Array.isArray(herdResult?.content) ? herdResult.content : [];
 	const nativeContent = Array.isArray(nativeResult?.content) ? nativeResult.content : [];
@@ -125,7 +76,7 @@ function mergeNativeAndHerdResults(herdResult, nativeResult, detailsKey = "nativ
 		content: [...herdContent, ...nativeContent],
 		details: {
 			...(herdResult?.details ?? {}),
-			[detailsKey]: nativeResult?.details ?? null,
+			nativeYield: nativeResult?.details ?? null,
 		},
 	};
 }
@@ -136,17 +87,6 @@ function resolveNativeInvoker(ctx, invokeNative) {
 		return (params, opts) => ctx.invokeTool(params, opts);
 	}
 	return null;
-}
-
-async function delegateNativeTask(nativeArgs, { ctx = null, signal = null, onUpdate = null, invokeNative = null } = {}) {
-	const invoker = resolveNativeInvoker(ctx, invokeNative);
-	if (!invoker) {
-		return errorResult(
-			"NATIVE_TASK_UNAVAILABLE",
-			'Native omp "task" tool is unavailable in this context (ctx.invokeTool is missing). Use agent "scout", "qa", or "devops".',
-		);
-	}
-	return await invoker(nativeArgs, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
 }
 
 // Native omp YieldTool only declares {type, data, error} (see
@@ -224,40 +164,11 @@ export async function executeControlTicket(
 			return errorResult("NO_STATION", "No station is bound to this context.");
 		}
 		if (name === "task") {
-			const begin = typeof station.beginTask === "function" ? station.beginTask : station.beginTodo;
-			const verdict = begin.call(station, args, ctx, { callId });
-			if (verdict.kind === "native") {
-				return await delegateNativeTask(verdict.nativeArgs, {
-					ctx,
-					signal,
-					onUpdate,
-					invokeNative,
-				});
-			}
-			if (verdict.kind === "async") {
-				const specs = Array.isArray(verdict.launchSpecs)
-					? verdict.launchSpecs
-					: verdict.launchSpec
-						? [verdict.launchSpec]
-						: [];
-				const hasTickets = Array.isArray(verdict.tickets)
-					? verdict.tickets.length > 0
-					: Boolean(verdict.ticket);
-				if (!hasTickets && typeof onLaunchQa === "function") {
-					for (const spec of specs) {
-						const launched = await onLaunchQa(spec, ctx, { callId, signal });
-						if (launched?.isError) return launched;
-					}
-				}
-				if (verdict.nativeArgs) {
-					const nativeResult = await delegateNativeTask(verdict.nativeArgs, {
-						ctx,
-						signal,
-						onUpdate,
-						invokeNative,
-					});
-					return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeTask");
-				}
+			const verdict = station.beginTask(args, ctx, { callId });
+			if (verdict.launchSpecs && !verdict.tickets.length && onLaunchQa) {
+				const results = await Promise.all(verdict.launchSpecs.map(spec => onLaunchQa(spec, ctx, { callId, signal })));
+				const failed = results.find(result => result?.isError);
+				if (failed) return failed;
 			}
 			return verdict.result;
 		}
@@ -298,7 +209,7 @@ export async function executeControlTicket(
 						if (nativeResult?.isError) {
 							return withNativeYieldError(verdict.result, nativeYieldErrorText(nativeResult));
 						}
-						return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeYield");
+						return mergeNativeYield(verdict.result, nativeResult);
 					} catch (error) {
 						return withNativeYieldError(verdict.result, String(error?.message ?? error));
 					}
@@ -307,7 +218,7 @@ export async function executeControlTicket(
 					signal: signal ?? undefined,
 					onUpdate: onUpdate ?? undefined,
 				});
-				return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeYield");
+				return mergeNativeYield(verdict.result, nativeResult);
 			}
 
 			return verdict.result;

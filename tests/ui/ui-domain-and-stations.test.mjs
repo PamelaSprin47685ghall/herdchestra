@@ -128,6 +128,114 @@ describe("shared/tool-view isomorphic primitives", () => {
 
 		expect(describeWorkflowCall("bash", { command: "ls" }, "")).toBeNull();
 	});
+
+	test("describeWorkflowCall maps current task lanes and rejects legacy task shapes", () => {
+		const syncOnly = describeWorkflowCall(
+			"task",
+			{
+				context: "共享背景",
+				sync: { agent: "devops", name: "feature", task: "实现当前功能\n补充细节", solutionSpace: "narrow" },
+			},
+			"Entered sync devops",
+		);
+		expect(syncOnly).toMatchObject({
+			kind: "workflow",
+			action: "task",
+			execution: "sync",
+			role: "devops",
+			scopeName: "feature",
+			task: "实现当前功能\n补充细节",
+			title: "同步 · DEVOPS · feature",
+			summary: "实现当前功能",
+		});
+		expect(syncOnly.sync).toEqual({
+			lane: "sync",
+			role: "devops",
+			scopeName: "feature",
+			task: "实现当前功能\n补充细节",
+		});
+		expect(syncOnly.async).toEqual([]);
+		expect(syncOnly.tasks).toEqual([syncOnly.sync]);
+
+		const asyncSingle = describeWorkflowCall(
+			"task",
+			{
+				context: "共享背景",
+				async: [{ agent: "qa", name: "auth", task: "验证认证边界", solutionSpace: "" }],
+			},
+			"QA started: qa-auth",
+		);
+		expect(asyncSingle).toMatchObject({
+			kind: "workflow",
+			action: "task",
+			execution: "async",
+			role: "qa",
+			scopeName: "auth",
+			task: "验证认证边界",
+			title: "QA · auth",
+		});
+		expect(asyncSingle.tasks).toEqual([
+			{ lane: "async", role: "qa", scopeName: "auth", task: "验证认证边界" },
+		]);
+
+		const asyncMulti = describeWorkflowCall(
+			"task",
+			{
+				context: "共享背景",
+				async: [
+					{ agent: "scout", name: "recon", task: "调查调用方", solutionSpace: "open" },
+					{ agent: "side", task: "整理独立说明", solutionSpace: "" },
+				],
+			},
+			"started",
+		);
+		expect(asyncMulti).toMatchObject({
+			kind: "workflow",
+			action: "task",
+			execution: "async",
+			title: "异步任务 · 2",
+			summary: "调查调用方",
+		});
+		expect(asyncMulti.role).toBeUndefined();
+		expect(asyncMulti.scopeName).toBeUndefined();
+		expect(asyncMulti.task).toBeUndefined();
+		expect(asyncMulti.tasks.map((item) => [item.lane, item.role, item.task])).toEqual([
+			["async", "scout", "调查调用方"],
+			["async", "side", "整理独立说明"],
+		]);
+
+		const mixed = describeWorkflowCall(
+			"task",
+			{
+				context: "共享背景",
+				sync: { agent: "devops", name: "mainline", task: "实现主路径", solutionSpace: "narrow" },
+				async: [
+					{ agent: "qa", name: "tests", task: "编写对抗测试", solutionSpace: "narrow" },
+					{ agent: "scout", name: "compat", task: "检查兼容性", solutionSpace: "open" },
+				],
+			},
+			"mixed started",
+		);
+		expect(mixed).toMatchObject({
+			kind: "workflow",
+			action: "task",
+			execution: "mixed",
+			title: "同步 DEVOPS · 异步 × 2",
+			summary: "实现主路径",
+		});
+		expect(mixed.role).toBeUndefined();
+		expect(mixed.scopeName).toBeUndefined();
+		expect(mixed.task).toBeUndefined();
+		expect(mixed.tasks.map((item) => item.lane)).toEqual(["sync", "async", "async"]);
+		expect(mixed.async.map((item) => item.scopeName)).toEqual(["tests", "compat"]);
+
+		// Legacy task protocol shapes are not workflow cards; native fallback owns them.
+		expect(describeWorkflowCall("task", { context: "c", tasks: [{ agent: "qa", task: "旧任务", solutionSpace: "" }] }, "")).toBeNull();
+		expect(describeWorkflowCall("task", { context: "c", mode: "sync", sync: { agent: "qa", task: "旧模式", solutionSpace: "" } }, "")).toBeNull();
+		expect(describeWorkflowCall("task", { agent: "qa", task: "平铺旧任务", solutionSpace: "" }, "")).toBeNull();
+		expect(describeWorkflowCall("task", { context: "c", async: [{ agent: "custom", task: "原生任务", solutionSpace: "" }] }, "")).toBeNull();
+		expect(describeWorkflowCall("task", { context: "c" }, "")).toBeNull();
+	});
 });
 
 describe("ui/domain/subagents invariants", () => {

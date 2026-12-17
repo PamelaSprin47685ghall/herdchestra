@@ -457,7 +457,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			);
 
 			// 2. Dispatch an independent async worker after break -> disk prefix pointer inherits relaxRules.
-			const asyncStart = station.beginTodo({ role: "qa", name: "check", task: "verify" }, ctx);
+			const asyncStart = station.beginTask({ context: "", async: [{ agent: "qa", name: "check", task: "verify", solutionSpace: "" }] }, ctx);
 			expect(asyncStart.kind).toBe("async");
 			station.onContext(messages, ctx);
 			expect(capturedPointers).toHaveLength(1);
@@ -608,7 +608,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(missing.details.code).toBe("INVALID_YIELD");
 
 		// Dispatch async subscope -> main stays in dispatch; yield applies relax without changing mode.
-		await taskTool.execute("t1", { agent: "scout", task: "recon" }, undefined, undefined, ctx);
+		await taskTool.execute("t1", { context: "", async: [{ agent: "scout", task: "recon", solutionSpace: "" }] }, undefined, undefined, ctx);
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		const inDispatch = await breakTool.execute(
 			"b1",

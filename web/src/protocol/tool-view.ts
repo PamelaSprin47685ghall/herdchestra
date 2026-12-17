@@ -374,13 +374,24 @@ export type WebView = ToolViewBase & {
 	query: string;
 	links: string[];
 };
+export type WorkflowTaskItem = {
+	lane: "sync" | "async";
+	role: "scout" | "qa" | "devops" | "side";
+	scopeName?: string;
+	task: string;
+};
 export type WorkflowView = ToolViewBase & {
 	kind: "workflow";
-	action: "todo" | "break" | "goal";
+	action: "task" | "todo" | "break" | "goal";
 	/** Legacy read-only compatibility for historical transcripts that recorded sync mode. */
 	mode?: "sync";
-	role?: "steward" | "qa" | "devops";
+	execution?: "sync" | "async" | "mixed";
+	sync?: WorkflowTaskItem;
+	async?: WorkflowTaskItem[];
+	tasks?: WorkflowTaskItem[];
+	role?: "steward" | "scout" | "qa" | "devops" | "side";
 	scopeName?: string;
+	allocatedScopes?: string[];
 	task?: string;
 	relax?: string;
 	op?: string;
@@ -611,12 +622,32 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 	if (workflowView) {
 		const details = asRecord(asRecord(tool.result)?.details ?? tool.details);
 		const resultObj = asRecord(details?.result);
-		const allocatedScope =
-			typeof resultObj?.scope === "string" && resultObj.scope ? resultObj.scope : undefined;
+		const entries = resultObj?.async ?? resultObj?.scopes;
+		const allocatedScopes: string[] = [];
+		if (workflowView.execution !== "sync" && typeof resultObj?.scope === "string") allocatedScopes.push(resultObj.scope);
+		if (Array.isArray(entries)) {
+			for (const entry of entries) {
+				const id = asRecord(entry)?.scope;
+				if (typeof id === "string") allocatedScopes.push(id);
+			}
+		}
+		const asyncItems = workflowView.async?.map((item, index) => {
+			const scopeName = allocatedScopes[index];
+			return scopeName ? { ...item, scopeName } : item;
+		});
+		const tasks = asyncItems && workflowView.sync ? [workflowView.sync, ...asyncItems] : asyncItems;
+		const primaryScope =
+			workflowView.action === "todo" ||
+			(workflowView.tasks?.length === 1 && workflowView.tasks[0].lane === "async")
+				? allocatedScopes[0]
+				: undefined;
 		return {
 			...base,
 			...workflowView,
-			scopeName: allocatedScope ?? workflowView.scopeName,
+			...(tasks ? { tasks } : {}),
+			...(asyncItems ? { async: asyncItems } : {}),
+			...(allocatedScopes.length ? { allocatedScopes } : {}),
+			scopeName: primaryScope ?? workflowView.scopeName,
 			title: titleOf(name, args, workflowView.title),
 		} as WorkflowView;
 	}

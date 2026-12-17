@@ -351,8 +351,8 @@ export function createToolGateway(getEngine = () => null) {
 		const station = resolveStation(getEngine, ctx);
 		const intercepted = intercept(name, station, ctx);
 		if (intercepted) return Promise.resolve(intercepted);
-		if (station && CONTROL_TOOL_NAMES.has(name)) {
-			return executeControlTicket(station, name, args, { callId, ctx, signal, onUpdate });
+		if (name === "task" || (station && name === "yield")) {
+			return executeControlTicket(station ?? getEngine()?.station?.(ctx), name, args, { callId, ctx, signal, onUpdate });
 		}
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;
@@ -380,13 +380,8 @@ export function createToolGateway(getEngine = () => null) {
 			return Promise.resolve(goalPromise).then((result) => withStewardWarning(result, policy));
 		}
 
-		if ((name === "task" || name === "yield") && typeof ctx?.invokeTool === "function") {
-			// When `js` (`api.task(...)` / `api.yield(...)`) delegates a plain native
-			// call back through `host.tools.execute`, prefer the host's official
-			// `ctx.invokeTool` seam so we invoke the shadowed built-in. Herd's
-			// `yield` carries herd-only `key`/`relax` roots the native tool
-			// rejects, so sanitize before invoking; `task` passes through.
-			const nativeArgs = name === "yield" ? sanitizeNativeYieldArgs(args) : args;
+		if (name === "yield" && typeof ctx?.invokeTool === "function") {
+			const nativeArgs = sanitizeNativeYieldArgs(args);
 			return ctx.invokeTool(nativeArgs, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
 		}
 

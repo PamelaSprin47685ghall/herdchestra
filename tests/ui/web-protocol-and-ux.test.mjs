@@ -167,6 +167,58 @@ describe("web/src/protocol/tool-view modern workflow, diff, ANSI & mergeToolBloc
 		}
 	});
 
+	test("describeTool maps current task sync/async lanes and allocated async scopes", () => {
+		const mixed = describeTool({
+			id: "t-task-mixed",
+			name: "task",
+			status: "completed",
+			args: {
+				context: "共享背景",
+				sync: { agent: "devops", name: "mainline", task: "实现主路径", solutionSpace: "narrow" },
+				async: [
+					{ agent: "qa", name: "tests", task: "编写测试", solutionSpace: "narrow" },
+					{ agent: "scout", task: "检查兼容性", solutionSpace: "open" },
+				],
+			},
+			details: {
+				result: {
+					sync: { role: "devops", sameSession: true, scope: "main" },
+					async: [
+						{ scope: "qa-tests", role: "qa", model: "@task" },
+						{ scope: "scout-1", role: "scout", model: "@task" },
+					],
+				},
+			},
+			result: "mixed started",
+		});
+		expect(mixed.kind).toBe("workflow");
+		if (mixed.kind === "workflow") {
+			expect(mixed.action).toBe("task");
+			expect(mixed.execution).toBe("mixed");
+			expect(mixed.scopeName).toBeUndefined();
+			expect(mixed.allocatedScopes).toEqual(["qa-tests", "scout-1"]);
+			expect(mixed.tasks?.map((item) => [item.lane, item.role, item.scopeName])).toEqual([
+				["sync", "devops", "mainline"],
+				["async", "qa", "qa-tests"],
+				["async", "scout", "scout-1"],
+			]);
+			expect(mixed.async?.map((item) => item.scopeName)).toEqual(["qa-tests", "scout-1"]);
+		}
+
+		const legacy = describeTool({
+			id: "t-task-legacy",
+			name: "task",
+			status: "completed",
+			args: { agent: "qa", task: "旧平铺任务", solutionSpace: "" },
+			result: "native result",
+		});
+		expect(legacy.kind).toBe("task");
+		if (legacy.kind === "task") {
+			expect(legacy.agent).toBe("qa");
+			expect(legacy.result).toBe("native result");
+		}
+	});
+
 	test("ansiSegments handles carriage-return overwrite and 256/RGB colors; lineDiff handles large fallback", () => {
 		const segments = ansiSegments("loading...\r\x1b[38;2;10;20;30mdone\x1b[0m");
 		expect(segments.map((s) => s.text).join("")).toBe("doneing...");

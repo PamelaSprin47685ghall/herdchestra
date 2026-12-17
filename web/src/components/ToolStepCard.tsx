@@ -231,18 +231,23 @@ function ToolBody({
 				<p className="text-muted-foreground px-3.5 py-2.5 text-xs">没有可显示的外链。</p>
 			);
 		case "workflow": {
+			const executionLabel = view.execution === "mixed" ? "sync+async" : view.execution;
 			const canInspectSubscope = Boolean(
-				view.action === "todo" && view.mode !== "sync" && view.scopeName && onInspectSubagent,
+				view.action === "todo" && view.mode !== "sync" &&
+					view.scopeName &&
+					onInspectSubagent,
 			);
 			const hasMeta = Boolean(
-				view.mode || view.role || view.op || view.scopeName || canInspectSubscope,
+				view.mode || executionLabel || view.role || view.op || view.scopeName || canInspectSubscope,
 			);
+			const taskItems = view.tasks;
 			return (
 				<div>
 					{hasMeta && (
 						<div className="border-border/60 flex flex-wrap items-center gap-1.5 border-b px-3.5 py-2">
 							<span className="tool-chip" data-tone="accent">{view.action}</span>
 							{view.mode && <span className="tool-chip">{view.mode}</span>}
+							{executionLabel && <span className="tool-chip">{executionLabel}</span>}
 							{view.role && <span className="tool-chip uppercase">{view.role}</span>}
 							{view.op && <span className="tool-chip">{view.op}</span>}
 							{view.scopeName && <span className="tool-chip" data-tone="accent">{view.scopeName}</span>}
@@ -257,10 +262,42 @@ function ToolBody({
 							)}
 						</div>
 					)}
-					{view.task && <FlatSection label="任务说明" text={view.task} maxHeightClass="max-h-56" first={!hasMeta} />}
-					{view.relax && <FlatSection label="上下文压缩" text={view.relax} maxHeightClass="max-h-56" first={!hasMeta && !view.task} />}
-					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !view.relax} />}
-					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !view.relax && !view.objective} />}
+					{taskItems ? (
+						<div className="space-y-2 px-3.5 py-2.5">
+							{taskItems.map((item, index) => (
+								<section key={`${item.lane}-${index}`} aria-label={`${item.lane} ${item.role}`}>
+									<p className="text-muted-foreground mb-1 text-xs">
+										<span className="font-medium uppercase">{item.lane}</span>
+										{" · "}
+										<span className="uppercase">{item.role}</span>
+										{item.scopeName && (
+											<>
+												{" · "}
+												<span>{item.scopeName}</span>
+											</>
+										)}
+									</p>
+									<p className="text-sm break-words whitespace-pre-wrap">{item.task}</p>
+									{item.lane === "async" && item.scopeName && view.allocatedScopes?.includes(item.scopeName) && onInspectSubagent && (
+										<button
+											type="button"
+											onClick={() => onInspectSubagent(item.scopeName!)}
+											className="clearlooks-btn text-brand mt-1 inline-flex h-6 items-center gap-1 px-2 text-[11px]"
+										>
+											<GitForkIcon className="size-3" /> 查看子会话轨迹
+										</button>
+									)}
+								</section>
+							))}
+						</div>
+					) : (
+						view.task && (
+							<FlatSection label="任务说明" text={view.task} maxHeightClass="max-h-56" first={!hasMeta} />
+						)
+					)}
+					{view.relax && <FlatSection label="上下文压缩" text={view.relax} maxHeightClass="max-h-56" first={!hasMeta && !view.task && !taskItems} />}
+					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !taskItems && !view.relax} />}
+					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !taskItems && !view.relax && !view.objective} />}
 				</div>
 			);
 		}

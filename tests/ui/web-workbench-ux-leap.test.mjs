@@ -62,6 +62,99 @@ describe("web/protocol/tool-view allocatedScope priority fix", () => {
 		});
 		expect(running.scopeName).toBe("auth-edge");
 	});
+
+	test("maps allocated scopes onto current single and multiple async task items", () => {
+		const single = describeTool({
+			id: "tc-task-1",
+			name: "task",
+			status: "completed",
+			args: {
+				context: "共享背景",
+				async: [{ agent: "qa", name: "auth-edge", task: "验证认证边界", solutionSpace: "" }],
+			},
+			details: { result: { scope: "qa-auth-edge", role: "qa", model: "@task" } },
+			result: { content: [{ type: "text", text: "QA started: qa-auth-edge" }] },
+		});
+		expect(single.kind).toBe("workflow");
+		if (single.kind === "workflow") {
+			expect(single.action).toBe("task");
+			expect(single.execution).toBe("async");
+			expect(single.scopeName).toBe("qa-auth-edge");
+			expect(single.allocatedScopes).toEqual(["qa-auth-edge"]);
+			expect(single.tasks?.[0].scopeName).toBe("qa-auth-edge");
+			expect(single.async?.[0].scopeName).toBe("qa-auth-edge");
+		}
+
+		const multi = describeTool({
+			id: "tc-task-2",
+			name: "task",
+			status: "completed",
+			args: {
+				context: "共享背景",
+				async: [
+					{ agent: "qa", name: "one", task: "第一项", solutionSpace: "" },
+					{ agent: "devops", name: "two", task: "第二项", solutionSpace: "" },
+				],
+			},
+			details: {
+				result: {
+					scopes: [
+						{ scope: "qa-one", role: "qa", model: "@task" },
+						{ scope: "devops-two", role: "devops", model: "@task" },
+					],
+				},
+			},
+			result: { content: [{ type: "text", text: "started" }] },
+		});
+		expect(multi.kind).toBe("workflow");
+		if (multi.kind === "workflow") {
+			expect(multi.execution).toBe("async");
+			expect(multi.scopeName).toBeUndefined();
+			expect(multi.allocatedScopes).toEqual(["qa-one", "devops-two"]);
+			expect(multi.tasks?.map((item) => item.scopeName)).toEqual(["qa-one", "devops-two"]);
+			expect(multi.async?.map((item) => item.scopeName)).toEqual(["qa-one", "devops-two"]);
+		}
+	});
+
+	test("maps mixed async allocated scopes without inventing a single top-level scope", () => {
+		const mixed = describeTool({
+			id: "tc-task-3",
+			name: "task",
+			status: "completed",
+			args: {
+				context: "共享背景",
+				sync: { agent: "devops", name: "mainline", task: "实现主路径", solutionSpace: "narrow" },
+				async: [{ agent: "qa", name: "tests", task: "编写测试", solutionSpace: "narrow" }],
+			},
+			details: {
+				result: {
+					sync: { role: "devops", sameSession: true, scope: "main" },
+					async: [{ scope: "qa-tests", role: "qa", model: "@task" }],
+				},
+			},
+			result: { content: [{ type: "text", text: "mixed started" }] },
+		});
+		expect(mixed.kind).toBe("workflow");
+		if (mixed.kind === "workflow") {
+			expect(mixed.execution).toBe("mixed");
+			expect(mixed.scopeName).toBeUndefined();
+			expect(mixed.allocatedScopes).toEqual(["qa-tests"]);
+			expect(mixed.tasks?.map((item) => item.scopeName)).toEqual(["mainline", "qa-tests"]);
+			expect(mixed.async?.[0].scopeName).toBe("qa-tests");
+		}
+
+		const legacy = describeTool({
+			id: "tc-task-4",
+			name: "task",
+			status: "completed",
+			args: { context: "c", tasks: [{ agent: "qa", task: "旧协议", solutionSpace: "" }] },
+			result: "native task result",
+		});
+		expect(legacy.kind).toBe("task");
+		if (legacy.kind === "task") {
+			expect(legacy.result).toBe("native task result");
+		}
+	});
 });
 
 describe("web/protocol/store artifact.update, subagent recentTools/tokens, and session subagentCount", () => {
