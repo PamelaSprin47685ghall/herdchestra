@@ -1130,6 +1130,93 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			cleanup(dir);
 		}
 	});
+
+	test("StewardStation splices transplants before compaction, retires them at the state layer on session_compact, and does not resurrect them from snapshots", () => {
+		const transplantBatch = {
+			anchorKind: "toolResult",
+			anchorToolCallId: "todo-steward-compact",
+			anchorText: "STEWARD_COMPACT_DRAIN_WAKE",
+			exitPromptText: "STEWARD_COMPACT_DRAIN_WAKE",
+			scopes: [
+				{
+					scopeId: "qa-steward-compact",
+					role: "qa",
+					messages: [
+						{
+							role: "assistant",
+							content: [{ type: "text", text: "STEWARD_COMPACT_TRANSPLANT_TEXT" }],
+							stopReason: "stop",
+							timestamp: 201,
+						},
+					],
+				},
+			],
+		};
+		const persisted = [];
+		const station = new StewardStation({
+			host: makeFakeHost(),
+			env: {},
+			restoredState: {
+				relax: { "steward-compact-read": "NONE" },
+				transplants: [transplantBatch],
+			},
+			onPersist: (state) => persisted.push(state),
+		});
+		const anchoredMessages = [
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 200,
+				content: [
+					{
+						type: "toolCall",
+						id: "todo-steward-compact",
+						name: "todo",
+						arguments: { role: "qa", task: "audit" },
+					},
+				],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "todo-steward-compact",
+				toolName: "todo",
+				content: [{ type: "text", text: "Settled subscope working record(s) drained." }],
+				timestamp: 202,
+			},
+			{ role: "user", content: [{ type: "text", text: "continue after drain" }], timestamp: 203 },
+		];
+
+		const beforeCompact = station.onContext(anchoredMessages, {}).messages;
+		expect(JSON.stringify(beforeCompact)).toContain("STEWARD_COMPACT_TRANSPLANT_TEXT");
+		expect(station.transplantsSnapshot()).toHaveLength(1);
+		expect(station.relaxRulesSnapshot()).toEqual({ "steward-compact-read": "NONE" });
+
+		station.onSessionCompact({});
+		expect(station.transplants).toEqual([]);
+		expect(station.transplantsSnapshot()).toEqual([]);
+		expect(station.relaxRulesSnapshot()).toEqual({ "steward-compact-read": "NONE" });
+		expect(persisted.at(-1)?.transplants).toEqual([]);
+
+		// The anchor still exists in the caller-supplied messages; retirement is a Station-state
+		// transition, not merely materializer anchor-loss skipping.
+		const afterCompact = station.onContext(anchoredMessages, {}).messages;
+		expect(JSON.stringify(afterCompact)).not.toContain("STEWARD_COMPACT_TRANSPLANT_TEXT");
+		expect(JSON.stringify(afterCompact)).toContain("Settled subscope working record(s) drained.");
+
+		const restored = new StewardStation({
+			host: makeFakeHost(),
+			env: {},
+			restoredState: persisted.at(-1),
+		});
+		expect(restored.transplants).toEqual([]);
+		expect(JSON.stringify(restored.onContext(anchoredMessages, {}).messages)).not.toContain(
+			"STEWARD_COMPACT_TRANSPLANT_TEXT",
+		);
+
+		station.onSessionCompact({});
+		expect(station.transplants).toEqual([]);
+		expect(persisted.at(-1)?.transplants).toEqual([]);
+	});
 });
 
 describe("Settlement delivery paths anchor and splice transplanted records", () => {

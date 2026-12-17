@@ -848,6 +848,8 @@ export class StewardStation {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		resetToolWindowState(this.toolWindow);
+		this.transplants = normalizeTransplants(null);
+		this.persist();
 		return undefined;
 	}
 

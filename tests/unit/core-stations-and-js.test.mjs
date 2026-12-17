@@ -328,6 +328,81 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);
 	});
 
+	test("StewardStation compaction retirement keeps stale transplants out of later fork pointers while handoff switch still clears both state families", () => {
+		const makeRestoredState = () => ({
+			relax: { "fork-read": "NONE" },
+			transplants: [
+				{
+					anchorKind: "toolResult",
+					anchorToolCallId: "todo-fork-compact",
+					anchorText: "FORK_COMPACT_DRAIN_WAKE",
+					exitPromptText: "FORK_COMPACT_DRAIN_WAKE",
+					scopes: [
+						{
+							scopeId: "qa-fork-compact",
+							role: "qa",
+							messages: [
+								{
+									role: "assistant",
+									content: [{ type: "text", text: "STALE_FORK_TRANSPLANT_TEXT" }],
+									stopReason: "stop",
+									timestamp: 301,
+								},
+							],
+						},
+					],
+				},
+			],
+		});
+		const captured = [];
+		const station = new StewardStation({
+			host: makeFakeHost(
+				{ read: () => ({}) },
+				{
+					prefix: {
+						capture: (_ctx, live, parkedIds, relaxRules, transplants) =>
+							createMemoryPointer({
+								messages: live ?? [],
+								excludeToolCallIds: [...(parkedIds ?? [])],
+								relaxRules: relaxRules ?? {},
+								transplants: transplants ?? [],
+							}),
+						materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
+					},
+				},
+			),
+			env: {},
+			restoredState: makeRestoredState(),
+			onPrefixCaptured: (items) => captured.push(...items),
+		});
+
+		expect(station.transplantsSnapshot()).toHaveLength(1);
+		station.onSessionCompact({});
+		const started = station.beginTodo(
+			{ role: "steward", name: "next-wave", task: "follow up" },
+			{},
+			{ callId: "todo-next-wave" },
+		);
+		expect(started.kind).toBe("async");
+		station.onContext(
+			[{ role: "user", content: [{ type: "text", text: "post-compact parent" }], timestamp: 302 }],
+			{},
+		);
+		expect(captured).toHaveLength(1);
+		expect(captured[0].pointer.transplants).toEqual([]);
+		expect(JSON.stringify(captured[0].pointer)).not.toContain("STALE_FORK_TRANSPLANT_TEXT");
+		expect(captured[0].pointer.relaxRules).toEqual({ "fork-read": "NONE" });
+
+		const handoffStation = new StewardStation({
+			host: makeFakeHost({ read: () => ({}) }),
+			env: {},
+			restoredState: makeRestoredState(),
+		});
+		handoffStation.onSessionSwitch({ reason: "handoff" }, {});
+		expect(handoffStation.transplants).toEqual([]);
+		expect(handoffStation.relaxRulesSnapshot()).toEqual({});
+	});
+
 	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
 		const prompts = [];
 		const delivered = [];
