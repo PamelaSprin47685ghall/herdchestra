@@ -141,7 +141,13 @@ function sendSteerMessage(pi, ctx, text) {
 	const target = typeof session?.sendUserMessage === "function" ? session : pi;
 	if (typeof target?.sendUserMessage !== "function") return false;
 	try {
-		const pending = target.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" });
+		// steer+triggerTurn wakes a parked/idle owner immediately; a busy owner
+		// consumes it at the next loop boundary (never the followup queue).
+		const pending = target.sendUserMessage(text, {
+			deliverAs: "steer",
+			triggerTurn: true,
+			attribution: "agent",
+		});
 		if (pending && typeof pending.then === "function") {
 			return pending.then(
 				() => true,

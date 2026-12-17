@@ -1,16 +1,17 @@
 # Herdchestra
 
-Zero-new-tool native `omp` wrappers for `task`, `yield`, and `goal`—adding lazy-prefix subagent inheritance, non-destructive `relax` context compression, outbound transcript transplanting, and a DeerFlow-powered local Web Workbench.
+Zero-new-tool native `omp` wrappers for `task`, `yield`, `goal`, and `wait`—adding lazy-prefix subagent inheritance, non-destructive `relax` context compression, outbound transcript transplanting, and a DeerFlow-powered local Web Workbench.
 
 ## Mental Model
 
-Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-lifecycle lens over four native `omp` primitives:
+Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-lifecycle lens over five native `omp` primitives:
 
 | Native `omp` Primitive | Herdchestra Overlay |
 |---|---|
 | **`task`** | Accepts native `{ context, tasks: [{ agent, name?, task, solutionSpace }] }` with four built-in roles—`scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), and `side` (independent work orthogonal to the main thread)—all running on the `task` model, from either the main session or nested subagents. Each subagent runs in its own `AgentSession` with zero-copy lazy disk-prefix inheritance. |
 | **`yield`** | Requires `{ data, error, key, relax }`. Applies monotonic non-destructive context relaxation (`NONE < summary < FULL`). Inside a subagent, ends the scope, lazily transplants its cleaned working record right before the final wake prompt, and places the structured `{ key, data, error }` payload inside that final wake prompt; forwards `{ data, error, key }` to native `ctx.invokeTool` when native `yield` is active. |
 | **`goal`** | Suppresses premature Goal continuation and parks cleanly while asynchronous subagents are in flight, delegating all state transitions to native `goalRuntime`. |
+| **`wait`** | No-op while Herdchestra is engaged: returns immediately so the agent can end its reply and let the host wake it when subagents settle — no polling. |
 | **`eval` (capability probe)** | Renders per-turn capability receipts as `eval` probes (`> delete tool.<name>` and `> eval("({ tool: Object.keys(tool), ...state })")`), framing direct tools as shortcuts for `eval`'s `tool.<name>(args)` so the model tracks bound and revoked tools unambiguously per mode. |
 
 All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched.

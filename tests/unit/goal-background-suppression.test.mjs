@@ -1150,6 +1150,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		workerFinishGate.resolve();
 		expect(await waitUntil(() => harness.steered.length === 1)).toBe(true);
 		expect(harness.steered[0].text).toContain("qa-slow");
+		// Wake delivery MUST be immediate steer semantics, never followUp queueing.
+		expect(harness.steered[0].opts?.deliverAs).toBe("steer");
+		expect(harness.steered[0].opts?.triggerTurn).toBe(true);
 		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1150 };
 		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeMsg], harness.rootCtx).messages)).toContain(
 			"QA_ADVERSARIAL_REPORT",
@@ -1850,5 +1853,97 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		harness.rootSession._extraWakeSources = undefined;
 		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Overlapping waves & pause/resume");
+	});
+});
+
+describe("steer wake delivery — termination content must use steer semantics, never followUp", () => {
+	test("worker settle wakes owner via sendUserMessage opts {deliverAs:steer, triggerTurn:true, attribution:agent} and no steered entry is followUp", async () => {
+		const dir = makeTempDir();
+		const workerGate = createDeferred();
+		const harness = createHostHarness({
+			cwd: dir,
+			onWorkerPrompt: async (subSessionObj) => {
+				await workerGate.promise;
+				pushWorkerProse(subSessionObj, "STEER_OPTS_REPORT");
+				const subCtx = subSessionObj.extensionRunner.createContext();
+				await harness.tools
+					.get("yield")
+					.execute("brk-steer-opts", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
+			},
+		});
+		await harness.fire("session_start", {}, harness.rootCtx);
+		await harness.rootSession.goalRuntime.createGoal({ objective: "Steer opts wake" });
+		await harness.fire(
+			"goal_updated",
+			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
+			harness.rootCtx,
+		);
+		await harness.tools
+			.get("task")
+			.execute("t-steer-opts", { role: "qa", name: "opts", task: "settle and wake via steer" }, undefined, undefined, harness.rootCtx);
+		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
+		workerGate.resolve();
+		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
+		expect(harness.steered[0].text).toContain("qa-opts");
+		// Seam: createHostHarness -> activate(wiring) -> sendSteerMessage -> HarnessAgentSession.sendUserMessage records {text, opts}.
+		expect(harness.steered[0].opts).toEqual({ deliverAs: "steer", triggerTurn: true, attribution: "agent" });
+		for (const entry of harness.steered) {
+			expect(entry.opts?.deliverAs).toBe("steer");
+			expect(entry.opts?.deliverAs).not.toBe("followUp");
+		}
+		await harness.asyncJobManager.records[0].promise;
+		await flushMicrotasks();
+		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
+	});
+
+	test("companion job callback returns empty string, release acks before callback resolves, cancel acks before onCancel; no deliveryGroup/holdsRun delay variants", async () => {
+		const manager = new FakeAsyncJobManager();
+		let callbackResult = "__unset__";
+		const origRegister = manager.register.bind(manager);
+		manager.register = (type, label, run, opts) =>
+			origRegister(type, label, async (...args) => {
+				const value = await run(...args);
+				callbackResult = value;
+				return value;
+			}, opts);
+		const owner = { getAgentId: () => "Main", asyncJobManager: manager };
+		const handle = subSession.registerWorkerJob({ ownerSession: owner, scopeId: "qa-steer-inv", role: "qa" });
+		expect(handle.jobId).toBe("qa-steer-inv");
+		const rec = manager.records[0];
+		// Delay/passive variants that would reintroduce lazy followUp delivery MUST stay absent.
+		expect(rec.opts.deliveryGroup).toBeUndefined();
+		expect(rec.opts.holdsRun).toBeUndefined();
+		expect(rec.opts.foreground).not.toBe(true);
+		handle.release();
+		await rec.promise;
+		await flushMicrotasks();
+		expect(callbackResult).toBe("");
+		expect(manager.suppressed.has(handle.jobId)).toBe(true);
+		const ackIdx = manager.timeline.indexOf(`ack:${handle.jobId}`);
+		const resIdx = manager.timeline.indexOf(`resolve:${handle.jobId}`);
+		expect(ackIdx).toBeGreaterThan(-1);
+		expect(resIdx).toBeGreaterThan(ackIdx);
+		expect(manager.duplicateNativeDeliveries).toEqual([]);
+
+		// Cancel path: acknowledgeDeliveries MUST run before onCancel.
+		const order = [];
+		const cancelManager = new FakeAsyncJobManager();
+		const origAck = cancelManager.acknowledgeDeliveries.bind(cancelManager);
+		cancelManager.acknowledgeDeliveries = (ids) => {
+			order.push("ack");
+			return origAck(ids);
+		};
+		const h2 = subSession.registerWorkerJob({
+			ownerSession: { getAgentId: () => "Main", asyncJobManager: cancelManager },
+			scopeId: "qa-steer-cancel",
+			role: "qa",
+			onCancel: () => order.push("onCancel"),
+		});
+		expect(cancelManager.cancel(h2.jobId, { ownerId: "Main" })).toBe(true);
+		expect(order.indexOf("ack")).toBeGreaterThan(-1);
+		expect(order.indexOf("onCancel")).toBeGreaterThan(order.indexOf("ack"));
+		h2.release();
+		await cancelManager.records[0].promise;
+		expect(cancelManager.duplicateNativeDeliveries).toEqual([]);
 	});
 });

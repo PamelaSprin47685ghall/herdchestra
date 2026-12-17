@@ -7,7 +7,8 @@ import { formatSubscopeWakePrompt } from "../../src/core/domain/transplant.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
-import { prepareToolWrappers } from "../../src/host/tool-gateway.mjs";
+import { createToolGateway, prepareToolWrappers, WAIT_NOOP_TEXT } from "../../src/host/tool-gateway.mjs";
+import { injectSystemPrompt } from "../../src/core/prompts.mjs";
 import { resolveModelSelection } from "../../src/host/sub-session.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
@@ -404,5 +405,141 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(pierced.isError).toBeUndefined();
 		expect(pierced.details?.code).not.toBe("TURN_TERMINATED");
 		expect(pierced.content[0].text).toBe("yield-sentinel:c-yield");
+	});
+
+	test("wait is an immediate English no-op while engaged (direct + gateway), stays no-op after turn termination, and remains transparent in native mode", async () => {
+		expect(WAIT_NOOP_TEXT).toBe(
+			"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.",
+		);
+		expect(WAIT_NOOP_TEXT.split("").some((ch) => ch.codePointAt(0) >= 0x4e00 && ch.codePointAt(0) <= 0x9fff)).toBe(false);
+
+		const makeSetup = ({ mode = "dispatch", terminated = false } = {}) => {
+			let rawCalls = 0;
+			const station = { stewardMode: () => mode, isTurnTerminated: () => terminated };
+			const getEngine = () => ({
+				hasStation: () => true,
+				peekStation: () => station,
+				station: () => station,
+			});
+			const waitTool = {
+				name: "wait",
+				description: "native wait",
+				execute: async (callId) => {
+					rawCalls += 1;
+					return { content: [{ type: "text", text: `native-wait:${callId}` }] };
+				},
+			};
+			const taskTool = {
+				name: "task",
+				description: "",
+				execute: async () => ({ content: [{ type: "text", text: "task-sentinel" }] }),
+			};
+			const fakeAgent = { state: { tools: [taskTool, waitTool] } };
+			const ctx = {
+				agent: fakeAgent,
+				sessionManager: { id: `wait-${mode}-${terminated}-${rawCalls}` },
+				invokeTool: async () => {
+					throw new Error("invokeTool must not be called for wait");
+				},
+			};
+			prepareToolWrappers(getEngine, ctx);
+			return { waitTool, ctx, getEngine, rawCalls: () => rawCalls };
+		};
+
+		// Engaged direct path: arbitrary args never reach the native blocking wait.
+		for (const args of [{}, { timeout: 5000 }]) {
+			const setup = makeSetup();
+			const res = await setup.waitTool.execute("w-engaged", args, undefined, undefined, setup.ctx);
+			expect(res.isError).toBeUndefined();
+			expect(res.content).toEqual([{ type: "text", text: WAIT_NOOP_TEXT }]);
+			expect(res.details).toEqual({ noOp: true, tool: "wait" });
+			expect(setup.rawCalls()).toBe(0);
+		}
+
+		// Terminated turn: wait pierces TURN_TERMINATED as a harmless no-op.
+		const terminatedSetup = makeSetup({ terminated: true });
+		const terminatedRes = await terminatedSetup.waitTool.execute(
+			"w-terminated",
+			{},
+			undefined,
+			undefined,
+			terminatedSetup.ctx,
+		);
+		expect(terminatedRes.content).toEqual([{ type: "text", text: WAIT_NOOP_TEXT }]);
+		expect(terminatedRes.details).toEqual({ noOp: true, tool: "wait" });
+		expect(terminatedSetup.rawCalls()).toBe(0);
+
+		// Native transparency on the direct path.
+		const nativeSetup = makeSetup({ mode: "native" });
+		const nativeRes = await nativeSetup.waitTool.execute("w-native", {}, undefined, undefined, nativeSetup.ctx);
+		expect(nativeRes.content[0].text).toBe("native-wait:w-native");
+		expect(nativeSetup.rawCalls()).toBe(1);
+
+		// No station bound: direct wait also passes through untouched.
+		{
+			let rawCalls = 0;
+			const noStationEngine = {
+				hasStation: () => false,
+				peekStation: () => null,
+				station: () => null,
+			};
+			const waitTool = {
+				name: "wait",
+				description: "native wait",
+				execute: async (callId) => {
+					rawCalls += 1;
+					return { content: [{ type: "text", text: `native-wait:${callId}` }] };
+				},
+			};
+			const fakeAgent = {
+				state: {
+					tools: [
+						{ name: "task", description: "", execute: async () => ({ content: [{ type: "text", text: "task" }] }) },
+						waitTool,
+					],
+				},
+			};
+			const ctx = { agent: fakeAgent, sessionManager: { id: "wait-no-station" } };
+			prepareToolWrappers(() => noStationEngine, ctx);
+			const res = await waitTool.execute("w-none", {}, undefined, undefined, ctx);
+			expect(res.content[0].text).toBe("native-wait:w-none");
+			expect(rawCalls).toBe(1);
+		}
+
+		// Engaged gateway (eval/tool.*) path: same no-op, no raw, no invokeTool.
+		{
+			const setup = makeSetup();
+			const res = await createToolGateway(setup.getEngine).execute(
+				"wait",
+				"w-gateway-engaged",
+				{},
+				undefined,
+				undefined,
+				setup.ctx,
+			);
+			expect(res.content).toEqual([{ type: "text", text: WAIT_NOOP_TEXT }]);
+			expect(res.details).toEqual({ noOp: true, tool: "wait" });
+			expect(setup.rawCalls()).toBe(0);
+		}
+
+		// Native gateway path: sentinel passes through verbatim.
+		{
+			const setup = makeSetup({ mode: "native" });
+			const res = await createToolGateway(setup.getEngine).execute(
+				"wait",
+				"w-gateway-native",
+				{},
+				undefined,
+				undefined,
+				setup.ctx,
+			);
+			expect(res.content[0].text).toBe("native-wait:w-gateway-native");
+			expect(setup.rawCalls()).toBe(1);
+		}
+
+		// Steward intro teaches non-polling parking.
+		const prompt = injectSystemPrompt("base");
+		expect(prompt).toContain("`wait` is a no-op while Herdchestra is engaged");
+		expect(prompt).toContain("do not poll");
 	});
 });

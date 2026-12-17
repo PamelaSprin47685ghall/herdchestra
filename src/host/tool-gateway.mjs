@@ -17,6 +17,7 @@ import { sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
+const WAIT_TOOL_NAME = "wait";
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
@@ -30,6 +31,13 @@ function errorToolResult(code, text, extra = {}) {
 		content: [{ type: "text", text }],
 		details: { code, ...extra },
 	};
+}
+
+export const WAIT_NOOP_TEXT =
+	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+
+function waitNoopResult() {
+	return { content: [{ type: "text", text: WAIT_NOOP_TEXT }], details: { noOp: true, tool: "wait" } };
 }
 
 function toolsOf(agent) {
@@ -184,6 +192,11 @@ function wrapDirectTool(tool, getEngine) {
 				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
 			);
 		}
+		// `wait` must never block under Herdchestra: it is an immediate no-op
+		// so the agent can end its reply and let the host wake it when
+		// subagents settle (same natural parking as Goal suppression). It
+		// stays a harmless return even after a terminated turn.
+		if (name === WAIT_TOOL_NAME) return waitNoopResult();
 		// `yield` itself must pierce this gate so a retry reaches the control
 		// ticket and receives the structured ALREADY_DELIVERED verdict instead
 		// of a host-side ReferenceError (missing `errorResult` import).
@@ -328,6 +341,13 @@ export function createToolGateway(getEngine = () => null) {
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;
 		const rawExecute = entry?.original?.execute ?? tool?.execute;
+
+		if (name === WAIT_TOOL_NAME) {
+			const station = engine?.peekStation?.(ctx) ?? null;
+			if (station && station.stewardMode?.() !== "native") {
+				return Promise.resolve(waitNoopResult());
+			}
+		}
 
 		if (name === "goal") {
 			const station = engine?.peekStation?.(ctx) ?? null;

@@ -799,6 +799,8 @@ export function registerWorkerJob({ ownerSession, scopeId, role = "qa", onCancel
 					const handleAbort = () => {
 						if (finished) return;
 						finished = true;
+						// Ack before resolving: the empty companion result must never
+						// enqueue OMP's lazy async-result/followup delivery.
 						ack(effectiveId);
 						try {
 							onCancel(signal.reason);
@@ -833,6 +835,9 @@ export function registerWorkerJob({ ownerSession, scopeId, role = "qa", onCancel
 		const release = () => {
 			if (finished) return;
 			finished = true;
+			// Ack before resolving (same invariant as handleAbort): companion result
+			// stays empty+acked so OMP never enqueues a lazy async-result/followup;
+			// the Herdchestra steer in wiring is the sole wake.
 			ack(registeredJobId ?? scopeId);
 			resolveJob?.();
 		};
