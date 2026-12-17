@@ -10,10 +10,8 @@
 
 import { continueFeedback, errorResult, textResult } from "../results.mjs";
 import {
-	advanceCapKeys,
 	createProjectionState,
 	projectCapabilities,
-	renderConsoleReceipt,
 } from "../domain/capabilities.mjs";
 import {
 	defaultFeatures,
@@ -25,7 +23,6 @@ import {
 	decideStop,
 	resumeDispatch,
 } from "../domain/flight.mjs";
-import { stewardReceiptGuide } from "../domain/guidance.mjs";
 import {
 	applyRelax,
 	formatRelaxSummary,
@@ -338,38 +335,16 @@ export class StewardStation extends ScopeStation {
 	prepareReceipt(ctx, previous = null, historyPrefix = null) {
 		if (this.isReadOnlySubagent(ctx)) return null;
 		if (!this.stewardEngaged()) {
+			this.resetReceiptDedup();
 			const messages = Array.isArray(historyPrefix) ? historyPrefix : [];
 			return nativeStewardBoundary(messages);
 		}
-		const projection = this.projectionFor(ctx);
-		this.freezeTurnProjection(projection);
 		const toolNotice = consumeToolWindowNotice(this.toolWindow);
-		if (
-			!toolNotice &&
-			previous?.herdSkill === true &&
-			typeof previous.capSig === "string" &&
-			previous.capSig === projection.signature
-		) {
-			return previous;
-		}
-		const removedKeys = advanceCapKeys(this.projectionState, projection.tools);
-		const baseText = renderConsoleReceipt(projection, {
-			removedKeys,
+		return this.buildTurnReceipt(ctx, {
+			previous,
+			toolNotice,
 			chinese: this.features.chinese,
 		});
-		const guide = stewardReceiptGuide(projection.mode);
-		const parts = [baseText];
-		if (guide) parts.push(guide);
-		if (toolNotice) parts.push(toolNotice);
-		return {
-			role: "user",
-			content: [{ type: "text", text: parts.join("\n") }],
-			attribution: "agent",
-			timestamp: Date.now(),
-			herdSkill: true,
-			capSig: projection.signature,
-			capKeys: [...projection.tools],
-		};
 	}
 
 	onContext(messages, ctx, options = null) {
@@ -447,6 +422,7 @@ export class StewardStation extends ScopeStation {
 	onSessionSwitch(event, _ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
+		this.resetReceiptDedup();
 		resetToolWindowState(this.toolWindow);
 		if (event?.reason === "handoff" || event?.handoff === true) {
 			this.relaxRules = normalizeRelaxRules(null);
@@ -461,6 +437,7 @@ export class StewardStation extends ScopeStation {
 	onSessionCompact(_ctx) {
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
+		this.resetReceiptDedup();
 		resetToolWindowState(this.toolWindow);
 		this.transplants = normalizeTransplants(null);
 		this.persist();

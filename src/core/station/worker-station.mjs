@@ -9,12 +9,9 @@
 
 import { errorResult, textResult } from "../results.mjs";
 import {
-	advanceCapKeys,
 	createProjectionState,
 	projectCapabilities,
-	renderConsoleReceipt,
 } from "../domain/capabilities.mjs";
-import { stewardReceiptGuide } from "../domain/guidance.mjs";
 import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import {
 	applyRelax,
@@ -244,30 +241,10 @@ export class WorkerStation extends ScopeStation {
 	// -- Receipts & host event gatekeepers ----------------------------------
 
 	prepareReceipt(ctx, previous = null) {
-		const projection = this.projectionFor(ctx);
-		this.freezeTurnProjection(projection);
-		if (
-			previous?.herdSkill === true &&
-			typeof previous.capSig === "string" &&
-			previous.capSig === projection.signature
-		) {
-			return previous;
-		}
-		const removedKeys = advanceCapKeys(this.projectionState, projection.tools);
-		const baseText = renderConsoleReceipt(projection, {
-			removedKeys,
+		return this.buildTurnReceipt(ctx, {
+			previous,
 			chinese: this.chinese,
 		});
-		const guide = stewardReceiptGuide(projection.mode);
-		return {
-			role: "user",
-			content: [{ type: "text", text: guide ? `${baseText}\n${guide}` : baseText }],
-			attribution: "agent",
-			timestamp: Date.now(),
-			herdSkill: true,
-			capSig: projection.signature,
-			capKeys: [...projection.tools],
-		};
 	}
 
 	materializeParentPrefix(materializePrefixFn = null) {
@@ -314,6 +291,7 @@ export class WorkerStation extends ScopeStation {
 		this.prefixRetired = true;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
+		this.resetReceiptDedup();
 		return undefined;
 	}
 
@@ -321,6 +299,7 @@ export class WorkerStation extends ScopeStation {
 		this.prefixRetired = true;
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
+		this.resetReceiptDedup();
 		return undefined;
 	}
 

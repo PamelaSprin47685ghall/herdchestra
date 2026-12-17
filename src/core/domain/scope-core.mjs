@@ -10,6 +10,11 @@
 import { injectSystemPrompt } from "../prompts.mjs";
 import { errorResult, textResult } from "../results.mjs";
 import {
+	advanceCapKeys,
+	CHINESE_REMINDER_LINE,
+	renderConsoleReceipt,
+} from "./capabilities.mjs";
+import {
 	claimWake,
 	createFlightState,
 	decideStop,
@@ -19,6 +24,7 @@ import {
 import {
 	DIRECT_PRODUCT_HINT,
 	formatReports,
+	stewardReceiptGuide,
 	workerBirthReceipt,
 } from "./guidance.mjs";
 import {
@@ -83,6 +89,7 @@ export class ScopeStation {
 		this.transplants = normalizeTransplants(transplants);
 		this.turnProjection = null;
 		this.terminatedTurn = false;
+		this.lastEmittedReceiptSig = null;
 		this.wakeTokens = new Set();
 	}
 
@@ -215,6 +222,58 @@ export class ScopeStation {
 
 	resetTurnTerminated() {
 		this.terminatedTurn = false;
+	}
+
+	resetReceiptDedup() {
+		this.lastEmittedReceiptSig = null;
+	}
+
+	buildTurnReceipt(ctx, { previous = null, toolNotice = null, chinese = "on" } = {}) {
+		const projection = this.projectionFor(ctx);
+		this.freezeTurnProjection(projection);
+		if (
+			!toolNotice &&
+			previous?.herdSkill === true &&
+			typeof previous.capSig === "string" &&
+			previous.capSig === projection.signature
+		) {
+			return previous;
+		}
+		if (
+			!toolNotice &&
+			typeof this.lastEmittedReceiptSig === "string" &&
+			this.lastEmittedReceiptSig === projection.signature
+		) {
+			if (chinese === "off") return null;
+			return {
+				role: "user",
+				content: [{ type: "text", text: CHINESE_REMINDER_LINE }],
+				attribution: "agent",
+				timestamp: Date.now(),
+				herdSkill: true,
+				capSig: projection.signature,
+				capKeys: [...projection.tools],
+			};
+		}
+		const removedKeys = advanceCapKeys(this.projectionState, projection.tools);
+		const baseText = renderConsoleReceipt(projection, {
+			removedKeys,
+			chinese,
+		});
+		const guide = stewardReceiptGuide(projection.mode);
+		const parts = [baseText];
+		if (guide) parts.push(guide);
+		if (toolNotice) parts.push(toolNotice);
+		this.lastEmittedReceiptSig = projection.signature;
+		return {
+			role: "user",
+			content: [{ type: "text", text: parts.join("\n") }],
+			attribution: "agent",
+			timestamp: Date.now(),
+			herdSkill: true,
+			capSig: projection.signature,
+			capKeys: [...projection.tools],
+		};
 	}
 
 	onBeforeAgentStart(event, ctx) {

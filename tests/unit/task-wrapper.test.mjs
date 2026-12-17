@@ -288,4 +288,30 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			),
 		).toBeNull();
 	});
+
+	test("unchanged turn receipts skip repeating the full tool probe, keeping only the Simplified Chinese reminder when enabled", () => {
+		const station = new StewardStation({ host: {} });
+		station.beginTask({ context: "ctx", tasks: [{ agent: "qa", name: "a", task: "test", solutionSpace: "narrow" }] }, {});
+
+		const first = station.prepareReceipt({});
+		expect(first.content[0].text).toContain("mode: MAIN");
+		expect(first.content[0].text).toContain("强制以简体中文思考");
+
+		// Next turn with identical state (previous is a non-receipt toolResult): only Chinese reminder is sent.
+		const nextTurn = station.prepareReceipt({}, { role: "toolResult", content: [{ type: "text", text: "ok" }] });
+		expect(nextTurn.content[0].text).toBe("# System Requirement: 强制以简体中文思考，以简体中文词开头，简体中文回答。");
+		expect(nextTurn.content[0].text).not.toContain("mode: MAIN");
+
+		// With chinese off, unchanged turn emits null (nothing repeated).
+		station.onHerdCommand("chinese off");
+		const fullNoCn = station.prepareReceipt({});
+		expect(fullNoCn.content[0].text).toContain("mode: MAIN");
+		const skipped = station.prepareReceipt({}, { role: "toolResult", content: [{ type: "text", text: "ok" }] });
+		expect(skipped).toBeNull();
+
+		// After compaction, full receipt is emitted again.
+		station.onSessionCompact({});
+		const postCompact = station.prepareReceipt({});
+		expect(postCompact.content[0].text).toContain("mode: MAIN");
+	});
 });
