@@ -10,9 +10,9 @@ const TASK_ITEM_SCHEMA = Object.freeze({
 	properties: Object.freeze({
 		agent: Object.freeze({
 			type: "string",
-			enum: ["scout", "qa", "devops"],
+			enum: ["scout", "qa", "devops", "side"],
 			description:
-				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), or `devops` (disjoint implementation & integration).",
+				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), or `side` (independent side-track work orthogonal to the main thread).",
 		}),
 		name: Object.freeze({
 			type: "string",
@@ -33,9 +33,9 @@ const TASK_ITEM_SCHEMA = Object.freeze({
 export const stewardControlSpecs = Object.freeze({
 	task: Object.freeze({
 		description: [
-			"Spawn asynchronous subagents (`tasks[]`) on the `task` model with lazy-prefix context inheritance.",
-			"Only three agents are built in: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), and `devops` (disjoint implementation & integration). All subagents run on the `task` model—do not specify `model`, `thinking`, or `effort`.",
-			"Each subagent lazily inherits outer Steward's relaxed context prefix and finishes with `yield({ data, error, key, relax })`, lazily transplanting its relaxed working record right before the final structured wake prompt.",
+			"Spawn asynchronous subagents (`tasks[]`) on the `task` model with lazy-prefix context inheritance (allowed from both the main session and nested subagents).",
+			"Four built-in agents are available: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), `devops` (disjoint implementation & integration), and `side` (independent work orthogonal to the main thread). All subagents run on the `task` model—do not specify `model`, `thinking`, or `effort`.",
+			"Each subagent lazily inherits its parent's relaxed context prefix and finishes with `yield({ data, error, key, relax })`, lazily transplanting its relaxed working record right before the final structured wake prompt.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",

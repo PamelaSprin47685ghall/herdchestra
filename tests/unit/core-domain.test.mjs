@@ -340,9 +340,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			["edit", {}, "worker", "INVESTIGATE"],
 			["lsp", { action: "rename" }, "dispatch", "STEWARD"],
 			["lsp", { action: "code_actions", apply: true }, "worker", "INVESTIGATE"],
-			["todo", {}, "worker", "INVESTIGATE"],
 			["goal", {}, "worker", "QA"],
-			["task", {}, "worker", "DEVOPS"],
 		]) {
 			const policy = stewardToolPolicy(name, args, phase, mode);
 			expect(policy.denied).toBe(false);
@@ -351,7 +349,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			expect(policy.warning).toContain("do not use");
 			expect(policy.warning).toContain("next time");
 		}
-		expect(stewardToolPolicy("write", {}, "dispatch").warning).toContain("STEWARD");
+		expect(stewardToolPolicy("write", {}, "dispatch").warning).toContain("MAIN");
 		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "native")).toBeNull();
@@ -367,7 +365,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	});
 
 	test("projects capabilities, computes removed keys, and keeps per-turn guides as DRY pointers to system prompt", () => {
-		const state = createProjectionState(["read", "write", "task", "yield"]);
+		const state = createProjectionState(["read", "write", "edit", "task", "yield"]);
 		const disp = projectCapabilities({
 			stewardMode: "dispatch",
 			stewardRunning: 2,
@@ -375,28 +373,31 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			unreceived: 2,
 			hostToolNames: ["read", "write", "bash", "goal"],
 		});
-		expect(disp.mode).toBe("STEWARD");
+		expect(disp.mode).toBe("MAIN");
 		expect(disp.tools).toContain("task");
 		expect(disp.tools).toContain("yield");
-		expect(disp.tools).not.toContain("write");
+		expect(disp.tools).toContain("write");
 		expect(disp.tools).not.toContain("relax");
 		expect(disp.state.scopes_summary).toContain("8 of 10");
 
 		const removed = advanceCapKeys(state, disp.tools);
-		expect(removed).toEqual(["write"]);
+		expect(removed).toEqual(["edit"]);
 		const receipt = renderConsoleReceipt(disp, { removedKeys: removed, chinese: "on" });
 		expect(receipt).not.toContain("> delete tool.yield");
-		expect(receipt).toContain("> delete tool.write");
+		expect(receipt).toContain("> delete tool.edit");
+		expect(receipt).toContain("  - read # management & agent:// / proc:// / local:// inspection only");
+		expect(receipt).toContain("  - write # management & agent:// / proc:// messaging only");
 		expect(receipt).toContain('> eval("({ tool: Object.keys(tool), ...state })")');
 		expect(receipt).toContain("强制以简体中文思考");
 		expect(renderConsoleReceipt(disp, { removedKeys: [], chinese: "off" })).not.toContain("强制以简体中文思考");
 
 		// Per-turn guides stay crisp one-line pointers referencing system prompt sections.
 		for (const [mode, anchor] of [
-			["STEWARD", "§Mode: STEWARD"],
+			["MAIN", "§Mode: MAIN"],
 			["INVESTIGATE", "§Mode: SCOUT"],
 			["QA", "§Mode: QA"],
 			["DEVOPS", "§Mode: DEVOPS"],
+			["SIDE", "§Mode: SIDE"],
 		]) {
 			const g = stewardReceiptGuide(mode);
 			expect(g).toContain(anchor);

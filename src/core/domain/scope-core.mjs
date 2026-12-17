@@ -1,0 +1,507 @@
+// ScopeStation base class moved into src/core/domain/scope-core.mjs.
+// Pure synchronous domain helper (zero async/await, zero I/O, zero upward imports).
+//
+// Ticket Station Method (AGENTS.md §2.1 & §3):
+// - Strictly synchronous: zero async/await, zero disk I/O.
+// - Unifies child-scope dispatch (`beginTask`), lazy prefix capture, settlement,
+//   wake coordination, monotonic `relax` merging, and lazy transplant splicing
+//   so main and nested subagents share one state machine without duplication.
+
+import { injectSystemPrompt } from "../prompts.mjs";
+import { errorResult, textResult } from "../results.mjs";
+import {
+	claimWake,
+	createFlightState,
+	decideStop,
+	resetFlight,
+	resumeDispatch,
+} from "./flight.mjs";
+import {
+	DIRECT_PRODUCT_HINT,
+	formatReports,
+	workerBirthReceipt,
+} from "./guidance.mjs";
+import {
+	mergeRelaxRules,
+	normalizeRelaxRules,
+} from "./relax.mjs";
+import { roleSpec } from "./roles.mjs";
+import {
+	abortAllRunning,
+	attachPrefixPointer,
+	createScopeLedger,
+	drainReadyReports as drainLedgerReports,
+	markScopeReady,
+	peekReadyReports,
+	pendingPrefixScopeIds,
+	registerScope,
+	workCounts,
+} from "./scope-ledger.mjs";
+import { classifyTaskCall } from "./task-dispatch.mjs";
+import { normalizeTransplants } from "./transplant.mjs";
+
+export function listHostToolNames(host, ctx) {
+	try {
+		const specs = typeof host?.tools?.listSpecs === "function" ? host.tools.listSpecs(ctx) : [];
+		if (!Array.isArray(specs)) return [];
+		const names = [];
+		for (const spec of specs) {
+			if (typeof spec?.name === "string" && spec.name !== "") names.push(spec.name);
+		}
+		return names;
+	} catch {
+		return [];
+	}
+}
+
+export class ScopeStation {
+	constructor({
+		scopeId = "main",
+		host = {},
+		relaxRules = null,
+		transplants = null,
+		ledger = null,
+		onLaunchQa = null,
+		onPrefixCaptured = null,
+		onWakeSteward = null,
+		onWakeFlush = null,
+		onCancelWake = null,
+		onAbortWorkers = null,
+	} = {}) {
+		this._scopeId = scopeId;
+		this.host = host;
+		this.onLaunchQa = onLaunchQa;
+		this.onPrefixCaptured = onPrefixCaptured;
+		this.onWakeSteward = onWakeSteward;
+		this.onWakeFlush = onWakeFlush;
+		this.onCancelWake = onCancelWake;
+		this.onAbortWorkers = onAbortWorkers;
+
+		this.flight = createFlightState();
+		this.ledger = ledger ?? createScopeLedger();
+		this.relaxRules = normalizeRelaxRules(relaxRules);
+		this.transplants = normalizeTransplants(transplants);
+		this.turnProjection = null;
+		this.terminatedTurn = false;
+		this.wakeTokens = new Set();
+	}
+
+	// -- Hooks overridden by root vs child subclasses -----------------------
+
+	isRootScope() {
+		return this._scopeId === "main";
+	}
+
+	qualifyChildScopeId(localScopeId) {
+		return this.isRootScope() ? localScopeId : `${this._scopeId}.${localScopeId}`;
+	}
+
+	unqualifyChildScopeId(scopeId) {
+		if (this.isRootScope() || typeof scopeId !== "string") return scopeId;
+		const prefix = `${this._scopeId}.`;
+		return scopeId.startsWith(prefix) ? scopeId.slice(prefix.length) : scopeId;
+	}
+
+	parkedGoalIdsForPrefix() {
+		return new Set();
+	}
+
+	isGoalActiveForParking() {
+		return false;
+	}
+
+	onTaskDispatched() {}
+
+	onLedgerMutated() {}
+
+	// -- Shared queries & turn-projection helpers ---------------------------
+
+	scopeId() {
+		return this._scopeId;
+	}
+
+	relaxRulesSnapshot() {
+		return Object.freeze({ ...this.relaxRules });
+	}
+
+	transplantsSnapshot() {
+		return this.transplants;
+	}
+
+	workSummary() {
+		return workCounts(this.ledger);
+	}
+
+	hasPendingPrefixCaptures() {
+		return pendingPrefixScopeIds(this.ledger).length > 0;
+	}
+
+	get wakeInFlight() {
+		return this.wakeTokens.size;
+	}
+
+	beginWakeDelivery() {
+		const token = Symbol("wake");
+		this.wakeTokens.add(token);
+		return token;
+	}
+
+	endWakeDelivery(token = null) {
+		if (token !== null && token !== undefined) {
+			this.wakeTokens.delete(token);
+		} else {
+			const first = this.wakeTokens.values().next().value;
+			if (first !== undefined) this.wakeTokens.delete(first);
+		}
+		return this.wakeTokens.size;
+	}
+
+	resumeDispatchFromWake() {
+		const resumed = resumeDispatch(this.flight);
+		if (resumed.ok) this.flight = resumed.state;
+		return resumed.ok;
+	}
+
+	resolveSessionMessages(ctx) {
+		try {
+			const fromHost = this.host?.session?.messagesOf?.(ctx);
+			if (Array.isArray(fromHost)) return fromHost;
+		} catch {
+			// Fall through to direct ctx inspection.
+		}
+		if (Array.isArray(ctx?.messages)) return ctx.messages;
+		return [];
+	}
+
+	peekProjection(ctx) {
+		return this.projectionFor(ctx);
+	}
+
+	admittedProjection(ctx) {
+		const live = this.peekProjection(ctx);
+		if (!this.turnProjection) return live;
+		return Object.freeze({
+			...live,
+			mode: this.turnProjection.mode,
+			tools: this.turnProjection.tools,
+			signature: this.turnProjection.signature,
+		});
+	}
+
+	liveState(ctx) {
+		return this.peekProjection(ctx).state;
+	}
+
+	freezeTurnProjection(projection) {
+		if (!projection || typeof projection !== "object") return;
+		this.turnProjection = Object.freeze({
+			mode: projection.mode,
+			tools: Object.freeze([...projection.tools]),
+			signature: projection.signature,
+		});
+	}
+
+	resetTurnProjection() {
+		this.turnProjection = null;
+	}
+
+	noteTurnTerminated() {
+		this.terminatedTurn = true;
+	}
+
+	isTurnTerminated() {
+		return this.terminatedTurn === true;
+	}
+
+	resetTurnTerminated() {
+		this.terminatedTurn = false;
+	}
+
+	onBeforeAgentStart(event, ctx) {
+		const prompt = injectSystemPrompt(event?.systemPrompt);
+		const result = prompt !== event?.systemPrompt ? { systemPrompt: prompt } : undefined;
+		if (this.isReadOnlySubagent?.(ctx)) return result;
+		this.resetTurnTerminated();
+		this.resetTurnProjection();
+		return result;
+	}
+
+	// -- Unified child-scope dispatch (Compute -> Commit -> Tail Dispatch) --
+
+	beginTask(args, ctx = null, { callId = null } = {}) {
+		const classified = classifyTaskCall(args);
+		if (classified.kind === "native") {
+			return { kind: "native", nativeArgs: classified.nativeArgs };
+		}
+
+		// Drain ready child reports before opening new work.
+		const hasTransplant = peekReadyReports(this.ledger).some(
+			(report) => Array.isArray(report.transplantMessages) && report.transplantMessages.length > 0,
+		);
+		const drained = this.drainReadyReports({
+			anchorKind: "toolResult",
+			anchorToolCallId: callId,
+		});
+		if (drained) {
+			const toolText =
+				hasTransplant && typeof callId === "string" && callId !== ""
+					? "Settled subscope working record(s) drained; continue with the working record and exit notice below."
+					: drained;
+			return {
+				kind: "drain",
+				result: textResult(toolText, { result: { ready: true, reports: drained } }),
+			};
+		}
+
+		if (classified.kind === "invalid") {
+			return {
+				kind: "error",
+				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
+			};
+		}
+
+		const parentCapKeys = this.projectionState?.lastCapKeys?.length > 0
+			? [...this.projectionState.lastCapKeys]
+			: [...this.peekProjection(ctx).tools];
+
+		let nextLedger = this.ledger;
+		const launchSpecs = [];
+		for (const item of classified.items) {
+			const registered = registerScope(nextLedger, {
+				task: item.task,
+				name: item.name,
+				role: item.role,
+			});
+			if (!registered.ok) {
+				return {
+					kind: "error",
+					result: errorResult("INVALID_TASK", "Failed to register asynchronous worker scope."),
+				};
+			}
+			nextLedger = registered.ledger;
+			const childScopeId = this.qualifyChildScopeId(registered.scopeId);
+			const birthReceipt = workerBirthReceipt(childScopeId, item.task, item.role);
+			launchSpecs.push(
+				Object.freeze({
+					scopeId: childScopeId,
+					role: item.role,
+					task: item.task,
+					label: registered.record.label,
+					birthReceipt,
+					parentCapKeys,
+					workerModel: "@task",
+					workerThinking: null,
+				}),
+			);
+		}
+
+		const resumed = resumeDispatch(this.flight);
+		this.flight = resumed.state;
+		this.ledger = nextLedger;
+		this.onTaskDispatched();
+		this.onLedgerMutated();
+
+		const single = launchSpecs.length === 1 ? launchSpecs[0] : null;
+		const text = single
+			? `${roleSpec(single.role).label} started: ${single.scopeId}${single.role === "scout" ? `\n\n${DIRECT_PRODUCT_HINT}` : ""}`
+			: [
+					...launchSpecs.map((spec) => `${roleSpec(spec.role).label} started: ${spec.scopeId}`),
+					...(launchSpecs.some((spec) => spec.role === "scout") ? ["", DIRECT_PRODUCT_HINT] : []),
+				].join("\n");
+
+		const detailsResult = single
+			? { started: true, scope: single.scopeId, role: single.role, model: "@task" }
+			: {
+					started: true,
+					scopes: launchSpecs.map((spec) => ({
+						scope: spec.scopeId,
+						role: spec.role,
+						model: "@task",
+					})),
+				};
+
+		const result = textResult(text, { result: detailsResult });
+		const tickets = [];
+		if (typeof this.onLaunchQa === "function") {
+			for (const spec of launchSpecs) {
+				tickets.push(this.onLaunchQa(spec, ctx));
+			}
+		}
+
+		return {
+			kind: "async",
+			scopeId: single?.scopeId ?? launchSpecs[0].scopeId,
+			role: single?.role ?? launchSpecs[0].role,
+			launchSpec: single ?? launchSpecs[0],
+			launchSpecs: Object.freeze(launchSpecs),
+			nativeArgs: classified.nativeArgs,
+			ticket: tickets[0] ?? null,
+			tickets,
+			result,
+		};
+	}
+
+	beginTodo(args, ctx = null, options = {}) {
+		return this.beginTask(args, ctx, options);
+	}
+
+	// -- Unified prefix capture, settlement, draining, and abort ------------
+
+	capturePendingPrefixes(capturePointerFn) {
+		const pendingIds = pendingPrefixScopeIds(this.ledger);
+		if (pendingIds.length === 0 || typeof capturePointerFn !== "function") return [];
+		const relaxSnapshot = this.relaxRulesSnapshot();
+		const transplantsSnapshot = this.transplantsSnapshot();
+		const rawPointer = capturePointerFn({
+			scopeIds: pendingIds,
+			parkedGoalIds: this.parkedGoalIdsForPrefix(),
+			relaxRules: relaxSnapshot,
+			transplants: transplantsSnapshot,
+		});
+		if (!rawPointer) return [];
+		const rawTransplants = Array.isArray(rawPointer.transplants) ? rawPointer.transplants : [];
+		const pointer = Object.freeze({
+			...rawPointer,
+			relaxRules: mergeRelaxRules(rawPointer.relaxRules, relaxSnapshot),
+			transplants:
+				rawTransplants.length >= transplantsSnapshot.length
+					? rawTransplants
+					: transplantsSnapshot,
+		});
+		const attached = attachPrefixPointer(this.ledger, pendingIds, pointer);
+		this.ledger = attached.ledger;
+		if (attached.attachedIds.length === 0) return [];
+		const captures = attached.attachedIds.map((id) => ({
+			scopeId: this.qualifyChildScopeId(id),
+			pointer,
+		}));
+		this.onPrefixCaptured?.(captures);
+		return captures;
+	}
+
+	capturePendingPrefixesFromHost(ctx, liveMessages = null) {
+		if (!this.hasPendingPrefixCaptures()) return [];
+		const capture = this.host?.prefix?.capture;
+		if (typeof capture !== "function") return [];
+		return this.capturePendingPrefixes(() =>
+			capture(
+				ctx,
+				liveMessages,
+				this.parkedGoalIdsForPrefix(),
+				this.relaxRulesSnapshot(),
+				this.transplantsSnapshot(),
+			),
+		);
+	}
+
+	settleQaResult(scopeId, outcome, ctx = null) {
+		const ledgerId = this.unqualifyChildScopeId(scopeId);
+		const marked = markScopeReady(this.ledger, ledgerId, outcome);
+		if (!marked.ok) return { ok: false, code: marked.code, woke: false };
+		this.ledger = marked.ledger;
+		const { runningCount, readyCount } = workCounts(this.ledger);
+		const claimed = claimWake(this.flight, readyCount > 0);
+		if (claimed.ok) this.flight = claimed.state;
+		this.onLedgerMutated();
+		if (claimed.ok) {
+			this.onWakeSteward?.({ ctx, station: this, runningCount });
+		} else if (runningCount === 0 && this.flight.phase === "parked" && this.flight.wakePending) {
+			this.onWakeFlush?.({ ctx, station: this });
+		}
+		return { ok: true, record: marked.record, woke: claimed.ok };
+	}
+
+	peekReadyReportText() {
+		return formatReports(peekReadyReports(this.ledger));
+	}
+
+	drainReadyReports({ anchorKind = "user", anchorText = null, anchorToolCallId = null } = {}) {
+		const resumed = resumeDispatch(this.flight);
+		if (resumed.ok) this.flight = resumed.state;
+		const { ledger, reports } = drainLedgerReports(this.ledger);
+		this.ledger = ledger;
+		if (reports.length === 0) return "";
+
+		let nextRelax = this.relaxRules;
+		const scopes = [];
+		for (const item of reports) {
+			if (item.relaxRules && Object.keys(item.relaxRules).length > 0) {
+				nextRelax = mergeRelaxRules(nextRelax, item.relaxRules);
+			}
+			if (Array.isArray(item.transplantMessages) && item.transplantMessages.length > 0) {
+				scopes.push({
+					scopeId: item.scope,
+					role: item.role,
+					messages: item.transplantMessages,
+				});
+			}
+		}
+		this.relaxRules = nextRelax;
+
+		const wakeText = formatReports(reports);
+		if (scopes.length > 0) {
+			const batch = normalizeTransplants([
+				{
+					anchorKind,
+					anchorText: typeof anchorText === "string" && anchorText.trim() !== "" ? anchorText : wakeText,
+					anchorToolCallId,
+					exitPromptText: wakeText,
+					scopes,
+				},
+			]);
+			if (batch.length > 0) {
+				this.transplants = Object.freeze([...this.transplants, ...batch]);
+			}
+		}
+
+		this.onLedgerMutated();
+		return wakeText;
+	}
+
+	parkForAwaitingAsyncWork(ctx, event) {
+		if (event?.awaitingAsyncWork !== true || !this.stewardEngaged?.()) return;
+		const { runningCount, readyCount } = workCounts(this.ledger);
+		if (readyCount > 0) {
+			if (this.flight.phase === "parked" && this.flight.wakePending === true) {
+				if (runningCount === 0) this.onWakeFlush?.({ ctx, station: this });
+				return;
+			}
+			if (this.flight.phase !== "parked") {
+				const parked = decideStop(this.flight, {
+					runningCount: Math.max(runningCount, 1),
+					readyCount: 0,
+					goalActive: this.isGoalActiveForParking(),
+					completeGoal: false,
+				});
+				this.flight = parked.state;
+			}
+			const claimed = claimWake(this.flight, true);
+			if (claimed.ok) {
+				this.flight = claimed.state;
+				this.onWakeSteward?.({ ctx, station: this, runningCount });
+			}
+		} else if (runningCount > 0 && this.flight.phase === "dispatch") {
+			const parked = decideStop(this.flight, {
+				runningCount,
+				readyCount: 0,
+				goalActive: this.isGoalActiveForParking(),
+				completeGoal: false,
+			});
+			this.flight = parked.state;
+		}
+	}
+
+	abortRunningChildren(reason, ctx = null) {
+		this.wakeTokens.clear();
+		this.flight = resetFlight();
+		const { ledger, abortedIds } = abortAllRunning(this.ledger, reason);
+		this.ledger = ledger;
+		this.onLedgerMutated();
+		this.onCancelWake?.(this);
+		const qualified = abortedIds.map((id) => this.qualifyChildScopeId(id));
+		if (qualified.length > 0) {
+			this.onAbortWorkers?.(qualified, reason, ctx);
+		}
+		return qualified;
+	}
+}

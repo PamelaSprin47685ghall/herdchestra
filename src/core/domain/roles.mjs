@@ -23,6 +23,13 @@ export const ROLE_SPECS = Object.freeze({
 		scopePrefix: "devops",
 		readOnly: false,
 	}),
+	side: Object.freeze({
+		role: "side",
+		label: "Side",
+		mode: "SIDE",
+		scopePrefix: "side",
+		readOnly: false,
+	}),
 });
 
 export const ROLES = Object.freeze(Object.keys(ROLE_SPECS));

@@ -1,12 +1,12 @@
-// WorkerStation: rich synchronous aggregate root for one asynchronous subscope.
+// WorkerStation: child-scope specialization of ScopeStation.
 //
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Completely decoupled from StewardStation (zero cross-station imports).
-// - Lazily prepends the parent's fork-point prefix on every context hook without
-//   copying parent history into this sub-session's own JSONL.
+// - Inherits unified child dispatch, prefix capture, settlement, and lazy
+//   transplant machinery from ScopeStation, adding only parent-prefix
+//   materialization, worker `yield` exit, and own-prose extraction.
 
-import { injectSystemPrompt } from "../prompts.mjs";
 import { errorResult, textResult } from "../results.mjs";
 import {
 	advanceCapKeys,
@@ -19,12 +19,10 @@ import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import {
 	applyRelax,
 	formatRelaxSummary,
-	normalizeRelaxRules,
 	planRelax,
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
 import { normalizeRole, roleSpec } from "../domain/roles.mjs";
-import { roleRestrictionWarning } from "../domain/tool-policy.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 import {
 	applyLazyTransplants,
@@ -35,24 +33,11 @@ import {
 	extractWorkerProseList,
 	stripInheritedWorkerPrefix,
 } from "../domain/worker-report.mjs";
+import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
-function listHostToolNames(host, ctx) {
-	try {
-		const specs = typeof host?.tools?.listSpecs === "function" ? host.tools.listSpecs(ctx) : [];
-		if (!Array.isArray(specs)) return [];
-		const names = [];
-		for (const spec of specs) {
-			if (typeof spec?.name === "string" && spec.name !== "") names.push(spec.name);
-		}
-		return names;
-	} catch {
-		return [];
-	}
-}
-
-export class WorkerStation {
+export class WorkerStation extends ScopeStation {
 	constructor({
 		scopeId,
 		workerRole = "qa",
@@ -62,23 +47,36 @@ export class WorkerStation {
 		host = {},
 		chinese = "on",
 		materializePrefix = null,
+		onLaunchQa = null,
+		onPrefixCaptured = null,
+		onWakeSteward = null,
+		onWakeFlush = null,
+		onCancelWake = null,
+		onAbortWorkers = null,
 	} = {}) {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
 		}
-		this._scopeId = scopeId;
+		super({
+			scopeId,
+			host,
+			relaxRules: prefixPointer?.relaxRules,
+			onLaunchQa,
+			onPrefixCaptured,
+			onWakeSteward,
+			onWakeFlush,
+			onCancelWake,
+			onAbortWorkers,
+		});
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
 		this.prefixRetired = false;
-		this.relaxRules = normalizeRelaxRules(prefixPointer?.relaxRules);
 		this.birthReceipt = typeof birthReceipt === "string" ? birthReceipt : "";
-		this.host = host;
 		this.chinese = chinese === "off" ? "off" : "on";
+		this.features = Object.freeze({ chinese: this.chinese });
 		this.materializePrefix = materializePrefix;
 
 		this.projectionState = createProjectionState(parentCapKeys);
-		this.turnProjection = null;
-		this.terminatedTurn = false;
 		this.returnNudges = 0;
 		this.delivered = false;
 		this._deliveredReport = null;
@@ -86,6 +84,10 @@ export class WorkerStation {
 		this._breakCallId = null;
 		this._ownAssistantRecords = [];
 		this.aborted = false;
+	}
+
+	isRootScope() {
+		return false;
 	}
 
 	// -- Identity & state queries -------------------------------------------
@@ -96,10 +98,6 @@ export class WorkerStation {
 
 	workerRole() {
 		return this._workerRole;
-	}
-
-	scopeId() {
-		return this._scopeId;
 	}
 
 	stewardEngaged() {
@@ -134,110 +132,26 @@ export class WorkerStation {
 		return this.prefixRetired === true;
 	}
 
-	relaxRulesSnapshot() {
-		return Object.freeze({ ...this.relaxRules });
-	}
-
-	resolveSessionMessages(ctx) {
-		try {
-			const fromHost = this.host?.session?.messagesOf?.(ctx);
-			if (Array.isArray(fromHost)) return fromHost;
-		} catch {
-			// Fall through to direct ctx inspection.
-		}
-		if (Array.isArray(ctx?.messages)) return ctx.messages;
-		return [];
-	}
-
 	// -- Capability projection ----------------------------------------------
 
 	projectionFor(ctx) {
+		const { runningCount, readyCount } = this.workSummary();
 		return projectCapabilities({
 			stewardMode: "worker",
 			workerRole: this._workerRole,
-			stewardRunning: 0,
+			stewardRunning: runningCount,
 			readOnly: false,
 			scopeId: this._scopeId,
-			unreceived: 0,
+			unreceived: runningCount + readyCount,
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.chinese,
 		});
 	}
 
-	peekProjection(ctx) {
-		return this.projectionFor(ctx);
-	}
-
-	admittedProjection(ctx) {
-		const live = this.peekProjection(ctx);
-		if (!this.turnProjection) return live;
-		return Object.freeze({
-			...live,
-			mode: this.turnProjection.mode,
-			tools: this.turnProjection.tools,
-			signature: this.turnProjection.signature,
-		});
-	}
-
-	liveState(ctx) {
-		return this.peekProjection(ctx).state;
-	}
-
-	freezeTurnProjection(projection) {
-		if (!projection || typeof projection !== "object") return;
-		this.turnProjection = Object.freeze({
-			mode: projection.mode,
-			tools: Object.freeze([...projection.tools]),
-			signature: projection.signature,
-		});
-	}
-
-	resetTurnProjection() {
-		this.turnProjection = null;
-	}
-
-	noteTurnTerminated() {
-		this.terminatedTurn = true;
-	}
-
-	isTurnTerminated() {
-		return this.terminatedTurn === true;
-	}
-
-	resetTurnTerminated() {
-		this.terminatedTurn = false;
-	}
-
-	// -- Worker control transitions -----------------------------------------
+	// -- Worker exit & lifecycle --------------------------------------------
 
 	roleLabel() {
 		return roleSpec(this._workerRole).label;
-	}
-
-	beginTask() {
-		const spec = roleSpec(this._workerRole);
-		return {
-			kind: "restricted",
-			result: textResult(
-				roleRestrictionWarning(
-					"task",
-					spec.mode,
-					`Only the outer Steward may dispatch. ${spec.label} workers cannot delegate; use yield({ data, error, key, relax }) to exit this subscope.`,
-				),
-				{
-					result: {
-						restricted: true,
-						allowed: false,
-						tool: "task",
-						role: this._workerRole,
-					},
-				},
-			),
-		};
-	}
-
-	beginTodo() {
-		return this.beginTask();
 	}
 
 	commitYield(args, ctx = null, options = {}) {
@@ -266,9 +180,6 @@ export class WorkerStation {
 			if (hashIdx > 0) excludeIds.add(callId.slice(0, hashIdx));
 		}
 
-		// Align against the full context visible to the worker (inherited parent
-		// prefix + worker's own turns) so common-prefix rules and subscope-own
-		// rules align identically to what the model saw.
 		const visibleMessages = this.composeContext(this.resolveSessionMessages(ctx));
 		const plan = planRelax(args?.relax, {
 			messages: visibleMessages,
@@ -314,8 +225,6 @@ export class WorkerStation {
 	}
 
 	checkGoalToolCall() {
-		// Optimistic role restriction: the gateway attaches the reminder warning
-		// after the call runs; do not block the goal operation here.
 		return { allowed: true };
 	}
 
@@ -329,6 +238,7 @@ export class WorkerStation {
 	markAborted() {
 		this.aborted = true;
 		this.terminatedTurn = true;
+		this.abortRunningChildren("parent subscope aborted");
 	}
 
 	// -- Receipts & host event gatekeepers ----------------------------------
@@ -360,14 +270,6 @@ export class WorkerStation {
 		};
 	}
 
-	onBeforeAgentStart(event) {
-		const prompt = injectSystemPrompt(event?.systemPrompt);
-		const result = prompt !== event?.systemPrompt ? { systemPrompt: prompt } : undefined;
-		this.resetTurnTerminated();
-		this.resetTurnProjection();
-		return result;
-	}
-
 	materializeParentPrefix(materializePrefixFn = null) {
 		if (this.prefixRetired) return [];
 		const resolver =
@@ -384,7 +286,7 @@ export class WorkerStation {
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
-		const ownMessages = Array.isArray(messages) ? messages : [];
+		const ownMessages = applyLazyTransplants(Array.isArray(messages) ? messages : [], this.transplants);
 		if (this.prefixRetired) return applyRelax(ownMessages, this.relaxRules);
 		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
 		if (parentPrefix.length === 0) return applyRelax(ownMessages, this.relaxRules);
@@ -397,8 +299,15 @@ export class WorkerStation {
 		return applyRelax(composed, this.relaxRules);
 	}
 
-	onContext(messages, _ctx, materializePrefixFn = null) {
+	onContext(messages, ctx = null, materializePrefixFn = null) {
+		this.capturePendingPrefixesFromHost(ctx, Array.isArray(messages) ? messages : []);
 		return { messages: this.composeContext(messages, materializePrefixFn) };
+	}
+
+	onAgentEnd(ctx, event = null) {
+		this.capturePendingPrefixesFromHost(ctx);
+		this.parkForAwaitingAsyncWork(ctx, event);
+		return undefined;
 	}
 
 	onSessionCompact(_ctx) {

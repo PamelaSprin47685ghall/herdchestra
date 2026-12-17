@@ -241,12 +241,9 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			materializePrefix: (p) => p.messages,
 		});
 
-		const workerTodo = worker.beginTodo();
-		expect(workerTodo.kind).toBe("restricted");
-		expect(workerTodo.result.isError).toBeUndefined();
-		expect(workerTodo.result.content[0].text).toContain("Role reminder");
-		expect(workerTodo.result.content[0].text).toContain("Only the outer Steward may dispatch");
-		expect(workerTodo.result.content[0].text).toContain("next time");
+		const nested = worker.beginTask({ agent: "side", name: "child", task: "nested work" });
+		expect(nested.kind).toBe("async");
+		expect(nested.scopeId).toBe("qa-1.side-child");
 		expect(worker.checkGoalToolCall().allowed).toBe(true);
 
 		const ctxResult = worker.onContext([{ role: "user", content: [{ type: "text", text: "qa own" }] }]);
@@ -376,8 +373,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 
 		expect(station.transplantsSnapshot()).toHaveLength(1);
 		station.onSessionCompact({});
-		const started = station.beginTodo(
-			{ role: "steward", name: "next-wave", task: "follow up" },
+		const started = station.beginTask(
+			{ agent: "scout", name: "next-wave", task: "follow up" },
 			{},
 			{ callId: "todo-next-wave" },
 		);

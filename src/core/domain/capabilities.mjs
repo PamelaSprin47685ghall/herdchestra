@@ -25,6 +25,46 @@ const STRICT_READ_ONLY_SUBAGENT_TOOLS = Object.freeze(
 );
 
 const PROBE_COMMAND = '> eval("({ tool: Object.keys(tool), ...state })")';
+const MAIN_TOOL_HINTS = Object.freeze({
+	read: "management & agent:// / proc:// / local:// inspection only — delegate codebase recon to scout",
+	write: "management & agent:// / proc:// messaging only — delegate file writes to qa/devops/side",
+	edit: "delegate source edits to qa/devops/side",
+	apply_patch: "delegate patches to qa/devops/side",
+	ast_edit: "delegate AST edits to qa/devops/side",
+	bash: "management/status only — delegate builds & tests to qa/devops/side",
+	grep: "delegate codebase search to scout",
+	glob: "delegate codebase discovery to scout",
+	find: "delegate codebase discovery to scout",
+	ast_grep: "delegate AST search to scout",
+	lsp: "read-only queries only — delegate edits/renames to devops",
+});
+
+const SCOUT_TOOL_HINTS = Object.freeze({
+	write: "management & agent:// / proc:// messaging only — scout does not edit repo files",
+	edit: "scout is read-only — report needed edits to parent instead",
+	apply_patch: "scout is read-only — report needed patches to parent instead",
+	ast_edit: "scout is read-only — report needed edits to parent instead",
+});
+
+function toolHintsForMode(mode) {
+	if (mode === "MAIN") return MAIN_TOOL_HINTS;
+	if (mode === "INVESTIGATE") return SCOUT_TOOL_HINTS;
+	return null;
+}
+
+function annotateToolYaml(yamlText, mode) {
+	const hints = toolHintsForMode(mode);
+	if (!hints) return yamlText;
+	return yamlText
+		.split("\n")
+		.map((line) => {
+			const match = /^  - ([a-zA-Z0-9_-]+)$/.exec(line);
+			if (!match) return line;
+			const hint = hints[match[1]];
+			return hint ? `${line} # ${hint}` : line;
+		})
+		.join("\n");
+}
 export const CHINESE_REMINDER_LINE =
 	"# System Requirement: 强制以简体中文思考，以简体中文词开头，简体中文回答。";
 
@@ -80,20 +120,16 @@ export function projectCapabilities({
 	} else {
 		const isWorker = stewardMode === "worker";
 		if (!isWorker) {
-			mode = "STEWARD";
-			role = "steward";
+			mode = "MAIN";
+			role = "main";
 		} else {
 			const spec = roleSpec(workerRole);
 			mode = spec.mode;
 			role = spec.role;
 		}
-		const readOnlyMode = mode === "STEWARD" || mode === "INVESTIGATE";
-		const set = new Set(mode === "STEWARD" ? ["task", "yield", "ask", "goal"] : ["yield"]);
+		const set = new Set(mode === "MAIN" ? ["task", "yield", "ask", "goal"] : ["task", "yield"]);
 		for (const name of hostNames) {
 			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
-			if (readOnlyMode && !READ_ONLY_STEWARD_TOOLS.has(name)) {
-				continue;
-			}
 			set.add(name);
 		}
 		tools = [...set].sort();
@@ -106,7 +142,7 @@ export function projectCapabilities({
 	const running = Number.isInteger(stewardRunning) && stewardRunning > 0 ? stewardRunning : 0;
 	const idle = Math.max(0, SUGGESTED_ASYNC_SLOTS - running);
 	const summary =
-		mode === "STEWARD" && idle > 0
+		mode === "MAIN" && idle > 0
 			? `${idle} of ${SUGGESTED_ASYNC_SLOTS} suggested slots idle (see §Herdchestra Workflow).`
 			: null;
 
@@ -143,7 +179,7 @@ export function renderConsoleReceipt(
 		lines.push(`> delete tool.${key}`, "true");
 	}
 	const view = { tool: projection?.tools ?? [], ...(projection?.state ?? {}) };
-	lines.push(PROBE_COMMAND, renderYamlView(view, { depth: 3 }));
+	lines.push(PROBE_COMMAND, annotateToolYaml(renderYamlView(view, { depth: 3 }), projection?.mode));
 	if (chinese !== "off") {
 		lines.push(CHINESE_REMINDER_LINE);
 	}

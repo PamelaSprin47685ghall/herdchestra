@@ -13,7 +13,7 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 	new Set(["read", "bash", "grep", "glob", "find", "ast_grep"]),
 );
 
-const WORKER_DENIED_TOOLS = Object.freeze(new Set(["goal", "task"]));
+const WORKER_DENIED_TOOLS = Object.freeze(new Set(["goal"]));
 
 export const OUTSIDE_SCOPE_NUDGE =
 	"Outside a scope: a directory or file peek here is not reconnaissance. Follow system prompt §Herdchestra Workflow—dispatch read-only `scout` task(s) for recon first, then fan out `qa` and `devops` subscopes.";
@@ -31,13 +31,13 @@ function restricted(name, mode, detail = "") {
 }
 
 export function stewardToolPolicy(name, args, phase, mode = null) {
-	const effectiveMode = mode ?? (phase === "dispatch" ? "STEWARD" : null);
+	const effectiveMode = mode ?? (phase === "dispatch" ? "MAIN" : null);
 	if (phase === "worker") {
 		if (WORKER_DENIED_TOOLS.has(name)) {
 			return restricted(
 				name,
 				effectiveMode,
-				"Only the outer Steward may call it in this role; workers exit with break.",
+				"Goal belongs to the main session; subagents exit with yield({ data, error, key, relax }).",
 			);
 		}
 		if (mode !== "INVESTIGATE") return null;
@@ -50,8 +50,8 @@ export function stewardToolPolicy(name, args, phase, mode = null) {
 			name,
 			effectiveMode,
 			phase === "dispatch"
-				? "Use todo to dispatch qa or devops for file changes."
-				: "Read-only investigation subscopes report the needed change to the outer Steward instead of editing files.",
+				? "Use task to dispatch qa, devops, or side for file changes."
+				: "Read-only scout subagents report the needed change to their parent instead of editing files.",
 		);
 	}
 	if (name === "lsp") {

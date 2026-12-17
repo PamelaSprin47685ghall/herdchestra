@@ -12,14 +12,16 @@ export const DIRECT_PRODUCT_HINT =
 	"Reminder: if the problem looks simpler than the evidence, apply system prompt §Algorithm G and pass the uncovered axes/constraints to QA (without skipping the Golden Workflow).";
 
 const MODE_POINTERS = Object.freeze({
-	STEWARD:
-		"Reminder: follow system prompt §Herdchestra Workflow & §Mode: STEWARD (read-only orchestrator; fan out disjoint subscopes, park when waiting, verify integration evidence before closing).",
+	MAIN:
+		"Reminder: follow system prompt §Herdchestra Workflow & §Mode: MAIN (read-only orchestrator; fan out disjoint subagents, park when waiting, verify integration evidence before closing).",
 	INVESTIGATE:
 		"Reminder: follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data, error, key, relax }) keeping key anchors and dropping noise).",
 	QA:
 		"Reminder: follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with yield({ data, error, key, relax })).",
 	DEVOPS:
 		"Reminder: follow system prompt §Mode: DEVOPS (reuse inherited prefix, edit assigned disjoint files only, DRY/KISS; finish with yield({ data, error, key, relax })).",
+	SIDE:
+		"Reminder: follow system prompt §Mode: SIDE (independent side-track work orthogonal to the main thread; reuse inherited prefix, finish with yield({ data, error, key, relax })).",
 });
 
 export function stewardReceiptGuide(mode) {

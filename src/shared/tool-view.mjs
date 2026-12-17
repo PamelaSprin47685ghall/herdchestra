@@ -121,7 +121,7 @@ export function describeWorkflowCall(name, args, output) {
 
 	if (name === "task") {
 		const isHerdRole = (value) =>
-			value === "scout" || value === "steward" || value === "qa" || value === "devops";
+			value === "scout" || value === "steward" || value === "qa" || value === "devops" || value === "side";
 		if (Array.isArray(spec.tasks)) {
 			const herdItems = spec.tasks.filter(
 				(item) => item && typeof item === "object" && (isHerdRole(item.agent) || isHerdRole(item.role)),

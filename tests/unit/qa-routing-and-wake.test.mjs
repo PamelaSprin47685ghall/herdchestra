@@ -135,7 +135,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
 		expect(Object.keys(props).sort()).toEqual(["context", "tasks"]);
 		const itemProps = props.tasks.items.properties;
-		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops"]);
+		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
 		expect(Object.hasOwn(itemProps, "model")).toBe(false);
 
 		const yieldProps = stewardControlSpecs.yield.parameters.properties;
@@ -314,7 +314,8 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			});
 			expect(workerCap.mode).toBe(spec.mode);
 			expect(workerCap.state.role).toBe(role);
-			expect(workerCap.tools.includes("write")).toBe(!spec.readOnly);
+			expect(workerCap.tools.includes("write")).toBe(true);
+			expect(workerCap.tools.includes("task")).toBe(true);
 			expect(workerCap.tools.includes("yield")).toBe(true);
 			expect(workerCap.tools.includes("todo")).toBe(false);
 
@@ -345,29 +346,32 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 
 		// Outer dispatch and native projections coexist without sync phases.
 		const dispatchCap = projectCapabilities({ stewardMode: "dispatch", hostToolNames });
-		expect(dispatchCap.mode).toBe("STEWARD");
-		expect(dispatchCap.state.role).toBe("steward");
+		expect(dispatchCap.mode).toBe("MAIN");
+		expect(dispatchCap.state.role).toBe("main");
 		expect(dispatchCap.tools).toContain("task");
 		expect(dispatchCap.tools).toContain("yield");
-		expect(dispatchCap.tools).not.toContain("write");
+		expect(dispatchCap.tools).toContain("write");
 		const nativeCap = projectCapabilities({ stewardMode: "native", hostToolNames });
 		expect(nativeCap.mode).toBe("NATIVE");
 		expect(nativeCap.tools).toContain("task");
 		expect(nativeCap.tools).toContain("yield");
 		expect(nativeCap.tools).toContain("write");
 
-		// Async worker role restrictions are optimistic warnings, never hard denials.
+		// Async worker role restrictions are optimistic warnings, never hard denials (task is allowed for nested sub-sub).
 		for (const [name, args, mode] of [
 			["write", {}, "INVESTIGATE"],
 			["edit", {}, "INVESTIGATE"],
 			["lsp", { action: "rename" }, "INVESTIGATE"],
-			["task", {}, "INVESTIGATE"],
+			["goal", {}, "INVESTIGATE"],
 		]) {
 			const policy = stewardToolPolicy(name, args, "worker", mode);
 			expect(policy.denied).toBe(false);
 			expect(policy.warning).toContain(`"${name}"`);
 			expect(policy.warning).toContain("do not use");
 		}
+		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")).toBeNull();
+		expect(stewardToolPolicy("task", {}, "worker", "QA")).toBeNull();
+		expect(stewardToolPolicy("task", {}, "worker", "SIDE")).toBeNull();
 		expect(stewardToolPolicy("lsp", { action: "diagnostics" }, "worker", "INVESTIGATE")).toEqual({ denied: false });
 		expect(stewardToolPolicy("write", {}, "worker", "DEVOPS")).toBeNull();
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();

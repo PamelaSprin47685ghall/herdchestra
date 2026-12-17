@@ -88,10 +88,11 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(sys).toContain(steward);
 		expect(core).toContain("# Direct-Product Problem Spaces");
 		expect(steward).toContain("### Herdchestra Workflow");
-		expect(steward).toContain("#### Mode: STEWARD");
+		expect(steward).toContain("#### Mode: MAIN");
 		expect(steward).toContain("#### Mode: SCOUT");
 		expect(steward).toContain("#### Mode: QA");
 		expect(steward).toContain("#### Mode: DEVOPS");
+		expect(steward).toContain("#### Mode: SIDE");
 		expect(steward).not.toContain("sync Steward");
 		expect(steward).not.toContain("sync DevOps");
 		expect(injectSystemPrompt(sys)).toBe(sys);
@@ -132,9 +133,9 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		station.beginTodo({ role: "qa", name: "a", task: "test" }, {});
 		const first = station.prepareReceipt({});
 		const text = first.content[0].text;
-		expect(text).toContain("mode: STEWARD");
+		expect(text).toContain("mode: MAIN");
 		expect(text).toContain("强制以简体中文思考");
-		expect(text).toContain("§Herdchestra Workflow & §Mode: STEWARD");
+		expect(text).toContain("§Herdchestra Workflow & §Mode: MAIN");
 		expect(text).not.toContain(steward);
 		expect(text).not.toContain("### Verification economy");
 
@@ -142,7 +143,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		station.onHerdCommand("chinese off");
 		const noCn = station.prepareReceipt({});
 		expect(noCn.content[0].text).not.toContain("强制以简体中文思考");
-		expect(noCn.content[0].text).toContain("§Herdchestra Workflow & §Mode: STEWARD");
+		expect(noCn.content[0].text).toContain("§Herdchestra Workflow & §Mode: MAIN");
 	});
 });
 

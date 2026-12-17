@@ -20,7 +20,7 @@ import { normalizeRole } from "./roles.mjs";
 import { withoutParkedGoal } from "./transcript.mjs";
 import { stripInheritedWorkerPrefix } from "./worker-report.mjs";
 
-const BREAK_NUDGE_RE = /^Use (?:yield\(\{[^}]*\}\)|break) to exit (?:Scout|Steward|QA|DevOps)\./;
+const BREAK_NUDGE_RE = /^Use (?:yield\(\{[^}]*\}\)|break) to exit (?:Scout|Steward|QA|DevOps|Side)\./;
 const HERD_PROBE_RE = /^(?:> delete (?:tool|api)\.|> eval\("\(\{ tool: Object\.keys\(tool\), \.\.\.state \}\)"\)|> \(\{ api: Object\.keys\(api\), \.\.\.state \}\)|mode: NATIVE\nEarlier Herdchestra receipts)/;
 
 function textFromContent(content) {

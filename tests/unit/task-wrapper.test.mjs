@@ -30,18 +30,19 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
 		const itemProps = stewardControlSpecs.task.parameters.properties.tasks.items.properties;
-		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops"]);
+		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
 		expect(Object.hasOwn(itemProps, "model")).toBe(false);
 		expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
 		expect(Object.hasOwn(itemProps, "effort")).toBe(false);
 
-		// Batch with {scout, qa, devops} prepends shared context.
+		// Batch with {scout, qa, devops, side} prepends shared context.
 		const batch = classifyTaskCall({
 			context: "Goal: harden parser",
 			tasks: [
 				{ agent: "scout", name: "recon", task: "map callers", solutionSpace: "open" },
 				{ agent: "qa", name: "red", task: "adversarial cases", solutionSpace: "narrow" },
 				{ agent: "devops", name: "impl", task: "fix parser", solutionSpace: "one fix" },
+				{ agent: "side", name: "docs", task: "independent changelog sweep", solutionSpace: "narrow" },
 			],
 		});
 		expect(batch.kind).toBe("herd");
@@ -50,6 +51,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			{ role: "scout", task: "Goal: harden parser\n\nmap callers", name: "recon" },
 			{ role: "qa", task: "Goal: harden parser\n\nadversarial cases", name: "red" },
 			{ role: "devops", task: "Goal: harden parser\n\nfix parser", name: "impl" },
+			{ role: "side", task: "Goal: harden parser\n\nindependent changelog sweep", name: "docs" },
 		]);
 
 		// Other built-in omp agents (reviewer, security-reviewer, sonic, task, legacy steward) are rejected.
@@ -243,28 +245,40 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(wired[1]).toBe(wakeUserMsg);
 	});
 
-	test("worker returns optimistic restriction on nested `task`, native `todo` stays intact, and workflow cards project {scout, qa, devops} tasks", () => {
-		const worker = new WorkerStation({ scopeId: "qa-1", workerRole: "qa" });
-		const restricted = worker.beginTask({ agent: "devops", task: "nested" });
-		expect(restricted.kind).toBe("restricted");
-		expect(restricted.result.details.result.restricted).toBe(true);
-		expect(stewardToolPolicy("task", {}, "worker", "QA")?.denied).toBe(false);
-		expect(stewardToolPolicy("task", {}, "worker", "QA")?.warning).toContain("do not use");
-		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")?.denied).toBe(false);
-		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")?.warning).toContain("do not use");
+	test("nested subagents can dispatch sub-subagents (including `side`), native `todo` stays intact, and workflow cards project all 4 roles", () => {
+		const launched = [];
+		const worker = new WorkerStation({
+			scopeId: "qa-1",
+			workerRole: "qa",
+			onLaunchQa: (spec) => launched.push(spec),
+		});
+		const nested = worker.beginTask({
+			context: "sub context",
+			tasks: [{ agent: "side", name: "helper", task: "independent check", solutionSpace: "narrow" }],
+		});
+		expect(nested.kind).toBe("async");
+		expect(nested.scopeId).toBe("qa-1.side-helper");
+		expect(nested.role).toBe("side");
+		expect(launched).toHaveLength(1);
+		expect(launched[0].scopeId).toBe("qa-1.side-helper");
+		expect(launched[0].workerModel).toBe("@task");
+		expect(stewardToolPolicy("task", {}, "worker", "QA")).toBeNull();
+		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")).toBeNull();
+		expect(stewardToolPolicy("task", {}, "worker", "SIDE")).toBeNull();
+		expect(projectCapabilities({ stewardMode: "worker", workerRole: "side", hostToolNames: ["read", "write"] }).tools).toContain("task");
 
 		const hostTools = ["read", "write", "bash", "todo", "goal", "task"];
 		expect(projectCapabilities({ stewardMode: "native", hostToolNames: hostTools }).tools).toContain("todo");
 		expect(projectCapabilities({ stewardMode: "dispatch", hostToolNames: hostTools }).tools).toContain("todo");
 
-		const scoutCard = describeWorkflowCall(
+		const sideCard = describeWorkflowCall(
 			"task",
-			{ context: "ctx", tasks: [{ agent: "scout", name: "recon", task: "Inspect surface", solutionSpace: "open" }] },
-			"Scout started: scout-recon",
+			{ context: "ctx", tasks: [{ agent: "side", name: "docs", task: "Independent side track", solutionSpace: "open" }] },
+			"Side started: side-docs",
 		);
-		expect(scoutCard?.kind).toBe("workflow");
-		expect(scoutCard?.role).toBe("scout");
-		expect(scoutCard?.title).toBe("SCOUT · recon");
+		expect(sideCard?.kind).toBe("workflow");
+		expect(sideCard?.role).toBe("side");
+		expect(sideCard?.title).toBe("SIDE · docs");
 
 		expect(
 			describeWorkflowCall(

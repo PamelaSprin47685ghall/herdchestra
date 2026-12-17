@@ -27,7 +27,7 @@ function normalizeFirstDifference(raw) {
 	};
 }
 
-const LEDGER_ROLES = Object.freeze({ root: true, scout: true, steward: true, qa: true, devops: true });
+const LEDGER_ROLES = Object.freeze({ root: true, scout: true, steward: true, qa: true, devops: true, side: true });
 
 function normalizeLedgerRow(raw) {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;

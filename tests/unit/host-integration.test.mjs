@@ -436,22 +436,6 @@ describe("activate(pi) end-to-end host integration", () => {
 		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
 		expect(warnedRead.content.some((b) => b.text.includes("Outside a scope"))).toBe(true);
 
-		// Restricted calls through `js` are optimistic too: api.write runs and returns the reminder in its envelope.
-		const jsTool = host.tools.get("js");
-		const jsRes = await jsTool.execute(
-			"js-write",
-			{ code: "const r = await api.write({ path: 'via-js.txt' }); return { ok: r.ok, output: r.output };" },
-			undefined,
-			undefined,
-			host.rootCtx,
-		);
-		expect(jsRes.isError).toBeUndefined();
-		expect(host.writeSpy).toHaveLength(2);
-		expect(host.writeSpy[1]).toEqual({ path: "via-js.txt" });
-		expect(jsRes.content[0].text).toContain("wrote:via-js.txt");
-		expect(jsRes.content[0].text).toContain("Role reminder");
-		expect(jsRes.content[0].text).toContain("next time");
-
 		// Dispatch an independent QA subscope (pure-async model).
 		const taskTool = host.tools.get("task");
 		const qaStart = await taskTool.execute(
@@ -463,9 +447,9 @@ describe("activate(pi) end-to-end host integration", () => {
 		);
 		expect(qaStart.content[0].text).toContain("adversarial");
 
-		// Parent prepares next LLM call: captures the DiskPrefixPointer BEFORE committing the parent's STEWARD receipt!
+		// Parent prepares next LLM call: captures the DiskPrefixPointer BEFORE committing the parent's MAIN receipt!
 		const parentStewardMessages = await host.runModelCall(host.rootSession, host.rootCtx);
-		expect(parentStewardMessages.some((m) => m.content?.[0]?.text?.includes("mode: STEWARD"))).toBe(true);
+		expect(parentStewardMessages.some((m) => m.content?.[0]?.text?.includes("mode: MAIN"))).toBe(true);
 
 		// Record root assistant usage as well.
 		await host.fire(

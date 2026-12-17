@@ -420,6 +420,7 @@ export async function discoverSessionSubagents(
 			{ role: "scout", prefix: "scout-", banner: /^You are Scout\b/m },
 			{ role: "steward", prefix: "steward-", banner: /^You are Steward\b/m },
 			{ role: "qa", prefix: "qa-", banner: /^You are QA\b/m },
+			{ role: "side", prefix: "side-", banner: /^You are Side\b/m },
 		];
 		const inferredRole =
 			ROLE_PATTERNS.find((entry) => stem.startsWith(entry.prefix) || entry.banner.test(task))?.role ??

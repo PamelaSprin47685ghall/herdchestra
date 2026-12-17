@@ -259,6 +259,15 @@ export function createEngine({
 					host,
 					chinese: station.features?.chinese ?? "on",
 					materializePrefix: host?.prefix?.materialize ?? null,
+					onLaunchQa: (childSpec, childCtx) => launchQa(workerStation, childSpec, childCtx),
+					onPrefixCaptured: resolvePrefixCaptures,
+					onWakeSteward: scheduleWake,
+					onWakeFlush: flushWake,
+					onCancelWake: (st) => {
+						cancelWake(st);
+						flushPendingJobReleases(st);
+					},
+					onAbortWorkers: abortWorkers,
 				});
 				shared.workers.set(scopeId, workerStation);
 				const factory = tickets?.createWorkerSubSession ?? tickets?.createQaSubSession;

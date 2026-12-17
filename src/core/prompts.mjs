@@ -18,8 +18,8 @@ export const SYSTEM_PROMPT_END = "<!-- /herdchestra:system-prompt -->";
 
 const STEWARD_INTRO = [
 	"Herdchestra adds zero new tools to omp: it wraps native `task`, `yield`, and `goal` as a context and role-lifecycle lens.",
-	"Ordinary requests use native tools and finish normally; Herdchestra engages when an active native Goal or a `task({ context, tasks: [{ agent, name?, task, solutionSpace }] })` dispatch (`agent` in `scout | qa | devops`, always running on the `task` model) starts.",
-	"Every subagent lazily inherits outer Steward's relaxed context prefix and exits via `yield({ data, error, key, relax })`: its relaxed working record transplants right before the final wake prompt, and its structured `{ key, data, error }` payload lands inside that final prompt.",
+	"Ordinary requests use native tools and finish normally; Herdchestra engages when an active native Goal or a `task({ context, tasks: [{ agent, name?, task, solutionSpace }] })` dispatch (`agent` in `scout | qa | devops | side`, always running on the `task` model; allowed from both main and nested subagents) starts.",
+	"Every subagent lazily inherits its parent's relaxed context prefix and exits via `yield({ data, error, key, relax })`: its relaxed working record transplants right before the final wake prompt, and its structured `{ key, data, error }` payload lands inside that final prompt.",
 	"Treat direct tool calls as shortcuts for `eval`'s `tool.<name>(args)`; each turn's `eval` probe (`> delete tool.<name>` and `> eval(\"({ tool: Object.keys(tool), ...state })\")`) shows the exact capabilities currently bound in this mode.",
 	"When Herdchestra is engaged, follow the current state receipt and §Herdchestra Workflow below.",
 ].join(" ");
