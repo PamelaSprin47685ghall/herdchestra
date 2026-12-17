@@ -73,6 +73,10 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 
 	/** @type {Map<string, Promise<object>>} */
 	const inFlight = new Map();
+	// One launch per conversation chain: two ids of one chain must not each
+	// start their own process.
+	/** @type {Map<string, Promise<object>>} */
+	const chainInFlight = new Map();
 	// Directories contributed by every concurrent request for one conversation.
 	// They are kept beside the flight so a later caller cannot be starved by the
 	// options of the request that happened to arrive first.
@@ -81,9 +85,17 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 
 	// A sync result is used without an await so that a caller that starts two
 	// requests in one turn reaches launch before the next microtask turn.
+	let liveLookup = typeof findLiveInstance === "function" ? findLiveInstance : null;
+
+	// The station that knows about running instances only exists after the
+	// runtime is built, so the lookup is attached then instead of at creation.
+	function useLiveLookup(fn) {
+		liveLookup = typeof fn === "function" ? fn : null;
+	}
+
 	function lookupLive(sessionId) {
-		if (typeof findLiveInstance !== "function") return null;
-		const value = findLiveInstance(sessionId);
+		if (!liveLookup) return null;
+		const value = liveLookup(sessionId);
 		return isThenable(value) ? Promise.resolve(value) : value;
 	}
 
@@ -126,30 +138,49 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 			if (!session) return { ok: false, code: "unknown_session" };
 
 			// Close the window between reading the catalog and launching: another
-			// process may have claimed the conversation in the meantime.
-			live = lookupLive(sessionId);
-			if (isThenable(live)) live = await live;
-			if (live && typeof live.instanceId === "string" && live.instanceId) return reused(live);
+			// process may have claimed the conversation in the meantime. Reuse is
+			// keyed by chain, not by the id the browser sent — resuming any file
+			// but the newest forks a full copy, so a sibling id must find the
+			// instance instead of starting a second copy of the same chat.
+			const chainIds = [session.id, ...(Array.isArray(session.alternateIds) ? session.alternateIds : [])];
+			const running = chainInFlight.get(session.id);
+			if (running) return await running;
 
-			let plan;
-			try {
-				plan = typeof buildPlan === "function" ? buildPlan(session) : buildResumeLaunch({ session });
-			} catch (error) {
-				return failure(error?.code === "missing_cwd" ? "missing_cwd" : "launch_failed", error);
-			}
+			// Two tabs naming two different ids of one chain both pass the scan
+			// above; the chain flight is what keeps them from launching twice.
+			const flight = (async () => {
+				for (const candidate of chainIds) {
+					const live = lookupLive(candidate);
+					const resolved = isThenable(live) ? await live : live;
+					if (resolved && typeof resolved.instanceId === "string" && resolved.instanceId) return reused(resolved);
+				}
 
-			let started;
+				let plan;
+				try {
+					plan = typeof buildPlan === "function" ? buildPlan(session) : buildResumeLaunch({ session });
+				} catch (error) {
+					return failure(error?.code === "missing_cwd" ? "missing_cwd" : "launch_failed", error);
+				}
+
+				let started;
+				try {
+					started = await launch(plan, session);
+				} catch (error) {
+					return failure("launch_failed", error);
+				}
+				if (started?.ok === false) return failure(started.code || "launch_failed", started.message);
+				const result = { ok: true, kind: "launched", ...(started?.instanceId ? { instanceId: started.instanceId } : {}) };
+				if (typeof started.tmuxSession === "string" && started.tmuxSession) {
+					result.tmuxSession = started.tmuxSession;
+				}
+				return result;
+			})();
+			chainInFlight.set(session.id, flight);
 			try {
-				started = await launch(plan, session);
-			} catch (error) {
-				return failure("launch_failed", error);
+				return await flight;
+			} finally {
+				if (chainInFlight.get(session.id) === flight) chainInFlight.delete(session.id);
 			}
-			if (started?.ok === false) return failure(started.code || "launch_failed", started.message);
-			const result = { ok: true, kind: "launched", ...(started?.instanceId ? { instanceId: started.instanceId } : {}) };
-			if (typeof started.tmuxSession === "string" && started.tmuxSession) {
-				result.tmuxSession = started.tmuxSession;
-			}
-			return result;
 		} catch (error) {
 			return failure("catalog_failed", error);
 		}
@@ -207,5 +238,5 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 		task.finally(() => { if (newFlights.get(cwd) === task) newFlights.delete(cwd); });
 		return task;
 	}
-	return { ensureSession, newSession };
+	return { ensureSession, newSession, useLiveLookup };
 }

@@ -1,16 +1,16 @@
-import { useState } from "react";
-import type { ArtifactItem, SubagentRun, SubagentTranscriptResponse } from "../protocol/types";
+import { useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import type { ArtifactItem, SubagentRun, SubagentTranscriptResponse, ToolExecution } from "../protocol/types";
 import {
+	artifactBadge,
+	buildArtifactDiff,
 	filterChangedArtifacts,
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
-import { CodeFrame } from "./tool/CodeFrame";
 import { DiffView } from "./tool/DiffView";
-import { describeTool, type EditView } from "../protocol/tool-view";
-import type { ToolExecution } from "../protocol/types";
 
-/** 改动面：只列 changed 文件点开看 diff；附子代理摘要（运行中/已完成可见 + 查看报告入口）。 */
+/** 改动面：按文件逐行展开 diff（Codex 式）；附子代理摘要。 */
 export function ChangesPanel({
 	open,
 	onClose,
@@ -34,14 +34,24 @@ export function ChangesPanel({
 }) {
 	const [report, setReport] = useState<string | null>(null);
 	const [reportLoading, setReportLoading] = useState(false);
-	if (!open) return null;
-	const changed = filterChangedArtifacts(artifacts);
+	const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+	const changed = useMemo(() => filterChangedArtifacts(artifacts), [artifacts]);
+	const rows = useMemo(
+		() => changed.map((item) => ({ item, diff: buildArtifactDiff(item, toolExecutions) })),
+		[changed, toolExecutions],
+	);
 	const summary = summarizeSubagents(subagents);
 	const selected =
 		changed.find((item) => item.path === state.selectedPath) ??
 		changed.find((item) => item.id === state.selectedPath) ??
 		changed[0] ??
 		null;
+	const totals = rows.reduce(
+		(acc, row) => ({ added: acc.added + row.diff.added, removed: acc.removed + row.diff.removed }),
+		{ added: 0, removed: 0 },
+	);
+
+	if (!open) return null;
 
 	const openReport = async (run: (typeof subagents)[number]) => {
 		if (!run.sessionFile || !onFetchSubagentTranscript) return;
@@ -60,10 +70,16 @@ export function ChangesPanel({
 	};
 
 	return (
-		<aside className="bg-sidebar flex w-[min(30rem,92vw)] shrink-0 flex-col border-l" aria-label="改动">
+		<aside className="bg-sidebar flex w-[min(42rem,94vw)] shrink-0 flex-col border-l" aria-label="改动">
 			<div className="clearlooks-chrome flex items-center gap-2 border-b px-3 py-2">
 				<span className="text-sm font-medium">改动</span>
 				<span className="tool-chip">{changed.length} 个文件变更</span>
+				{changed.length > 0 && (
+					<span className="tool-chip font-mono text-[11px]" aria-label="汇总行数">
+						<span style={{ color: "var(--diff-add-fg)" }}>+{totals.added}</span>{" "}
+						<span style={{ color: "var(--diff-del-fg)" }}>−{totals.removed}</span>
+					</span>
+				)}
 				<button
 					type="button"
 					onClick={onClose}
@@ -77,29 +93,78 @@ export function ChangesPanel({
 				{changed.length === 0 ? (
 					<p className="clearlooks-subframe text-muted-foreground py-6 text-center text-xs">暂无文件改动</p>
 				) : (
-					<>
-						<ul className="space-y-1">
-							{changed.map((item) => (
-								<li key={item.id}>
-									<button
-										type="button"
-										onClick={() => onSelectPath?.(item.path ?? item.id)}
-										data-active={selected?.id === item.id ? "true" : undefined}
-										className="clearlooks-btn flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs"
-										title={item.path ?? item.name ?? item.id}
-									>
-										<span className="min-w-0 flex-1 truncate font-mono">{item.path ?? item.name ?? item.id}</span>
-										<span className="text-muted-foreground shrink-0">{item.kind ?? "changed"}</span>
-									</button>
-								</li>
-							))}
-						</ul>
-						{selected && (
-							<div className="mt-3">
-								<ArtifactDiff artifact={selected} toolExecutions={toolExecutions} />
-							</div>
-						)}
-					</>
+					<ul className="clearlooks-frame divide-border/60 divide-y overflow-hidden">
+						{rows.map(({ item, diff }) => {
+								const path = item.path ?? item.name ?? item.id;
+								const slash = path.lastIndexOf("/");
+								const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
+								const base = slash >= 0 ? path.slice(slash + 1) : path;
+								// 选中即展开（首屏不需要等副作用），用户手动折叠后以折叠为准。
+								const isOpen = expanded[item.id] ?? selected?.id === item.id;
+								const badge = artifactBadge(item);
+								return (
+									<li key={item.id} data-open={isOpen ? "true" : undefined}>
+										<button
+											type="button"
+											onClick={() => {
+												onSelectPath?.(item.path ?? item.id);
+												setExpanded((prev) => ({ ...prev, [item.id]: !isOpen }));
+											}}
+											data-active={selected?.id === item.id ? "true" : undefined}
+											aria-expanded={isOpen}
+											className="clearlooks-btn flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs"
+											title={path}
+										>
+											<ChevronRight
+												className={`text-muted-foreground size-3 shrink-0 transition-transform ${
+													isOpen ? "rotate-90" : ""
+												}`}
+											/>
+											<span
+												className="shrink-0 font-mono text-[11px] font-semibold"
+												style={{
+													color:
+														badge === "A"
+															? "var(--diff-add-fg)"
+															: badge === "D"
+																? "var(--diff-del-fg)"
+																: "var(--muted-foreground)",
+												}}
+											>
+												{badge}
+											</span>
+											<span className="min-w-0 flex-1 truncate font-mono">
+												{dir && <span className="text-muted-foreground">{dir}</span>}
+												<span>{base}</span>
+											</span>
+											<span
+												className="shrink-0 font-mono text-[11px]"
+												style={{ color: "var(--diff-add-fg)" }}
+											>
+												+{diff.added}
+											</span>
+											<span
+												className="shrink-0 font-mono text-[11px]"
+												style={{ color: "var(--diff-del-fg)" }}
+											>
+												−{diff.removed}
+											</span>
+										</button>
+										{isOpen && (
+											<div className="clearlooks-well border-t">
+												{diff.view ? (
+													<DiffView view={diff.view} embedded />
+												) : (
+													<p className="text-muted-foreground px-3 py-2 text-[11px]">
+														该文件只有行数统计，没有可显示的差异内容。
+													</p>
+												)}
+											</div>
+										)}
+									</li>
+								);
+							})}
+					</ul>
 				)}
 				<div className="clearlooks-frame mt-4 overflow-hidden">
 					<div className="clearlooks-bar flex items-center justify-between border-b px-3 py-1.5">
@@ -163,37 +228,4 @@ export function ChangesPanel({
 			</div>
 		</aside>
 	);
-}
-
-function ArtifactDiff({
-	artifact,
-	toolExecutions,
-}: {
-	artifact: ArtifactItem;
-	toolExecutions: Record<string, ToolExecution>;
-}) {
-	// 优先用工具执行里的真实 edit view（含完整 diff 行）；否则退回 artifact 自带 diff/previous。
-	const match = Object.values(toolExecutions).find((tool) => {
-		const view = describeTool(tool);
-		return view.kind === "edit" && view.path === artifact.path;
-	});
-	if (match) {
-		const view = describeTool(match);
-		if (view.kind === "edit") return <DiffView view={view as EditView} />;
-	}
-	if (typeof artifact.previous === "string" && typeof artifact.content === "string") {
-		return (
-			<CodeFrame
-				code={artifact.content}
-				lang={artifact.path?.split(".").pop() || "text"}
-				header={
-					<>
-						<span className="truncate font-mono font-medium">{artifact.path || "当前内容"}</span>
-						<span className="tool-chip">先前 → 当前</span>
-					</>
-				}
-			/>
-		);
-	}
-	return <p className="text-muted-foreground text-xs">该改动暂无可对比的差异内容。</p>;
 }

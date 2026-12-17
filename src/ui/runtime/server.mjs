@@ -14,6 +14,7 @@ import {
 	closeInstanceTicket,
 } from "../tickets/manager-tickets.mjs";
 import { readSubagentTranscript } from "./subagent-reader.mjs";
+import { listDirectories } from "./fs-dirs.mjs";
 
 const MIME = {
 	".html": "text/html; charset=utf-8",
@@ -34,7 +35,9 @@ export async function createManagerServer({
 	keepaliveCwd = join(homedir(), "Desktop"),
 	onListSessions,
 	ensureSession,
+	attachLiveLookup,
 	newSession,
+	onListDirs,
 	onReadSubagentTranscript,
 	subagentAllowedDirs = [],
 	diagnostics,
@@ -58,6 +61,18 @@ export async function createManagerServer({
 		}
 	};
 	const station = createManagerStation({ send, schedule: setTimeout, clearTimer: clearTimeout });
+
+	// The routing station lives here, not in the instance that started the
+	// server: it is the only object that knows about every registered agent.
+	// Opening a conversation that is already running must find it here, or each
+	// click launches a second omp and omp answers by forking a full file copy.
+	if (typeof attachLiveLookup === "function") {
+		try {
+			attachLiveLookup((sessionId) => station.agentBySessionId(sessionId));
+		} catch {
+			// Diagnostics must never throw.
+		}
+	}
 
 	let nextClient = 0;
 	let idleTimer = null;
@@ -228,6 +243,13 @@ export async function createManagerServer({
 						return Response.json((await onListSessions?.(station.catalogOptions())) ?? []);
 					}
 					if (path === "/api/instances") return Response.json(station.list());
+					if (path === "/api/fs/dirs") {
+						const target = url.searchParams.get("path") ?? "~";
+						const resolved = await (typeof onListDirs === "function" ? onListDirs : listDirectories)(
+							target,
+						);
+						return Response.json(resolved ?? { ok: false, code: "unavailable" });
+					}
 					if (path === "/api/bootstrap") return Response.json({ instances: station.list() });
 					if (path === "/api/subagent-transcript") {
 						const file = url.searchParams.get("file") ?? "";

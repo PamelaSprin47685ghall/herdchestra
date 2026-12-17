@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+	ChevronRightIcon,
+	FolderIcon,
 	GitForkIcon,
 	Loader2Icon,
 	PanelLeftCloseIcon,
@@ -16,10 +18,13 @@ import {
 } from "@herd/deer-flow-ui/ui/sheet";
 import { modelNickname } from "../lib/model-display";
 import { resolveSessionTone } from "../lib/botanical-tone";
-import type { ConnectionState } from "../protocol/client";
+import { filterProjectGroups, normalizeCwd, type ProjectGroup } from "../lib/projects";
+import { ProjectPicker } from "./ProjectPicker";
+import type { ConnectionState, DirectoryListing } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const COLLAPSED_KEY = "herd.omp-ui.projects.collapsed";
 
 function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 	const [confirming, setConfirming] = useState(false);
@@ -100,8 +105,8 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 	);
 }
 
-function formatStamp(value: string | null | undefined): string {
-	if (!value) return "";
+function formatStamp(value: string | number | null | undefined): string {
+	if (value === null || value === undefined || value === "") return "";
 	const date = new Date(value);
 	if (Number.isNaN(date.getTime())) return "";
 	const pad = (n: number) => String(n).padStart(2, "0");
@@ -112,23 +117,6 @@ function dirLabel(cwd: string | null | undefined): string {
 	if (!cwd) return "";
 	const parts = cwd.split("/").filter(Boolean);
 	return parts[parts.length - 1] ?? cwd;
-}
-
-/**
- * Full project directory for display, elided in the middle only when it cannot
- * fit: `/Users/me/IdeaProject/app` stays intact, deep paths keep the trailing
- * segments that actually distinguish two projects.
- */
-function shortenPath(cwd: string | null | undefined, max = 40): string {
-	if (!cwd) return "";
-	if (cwd.length <= max) return cwd;
-	const parts = cwd.split("/").filter(Boolean);
-	if (parts.length <= 1) return cwd;
-	for (let keep = Math.min(3, parts.length); keep >= 1; keep -= 1) {
-		const short = `…/${parts.slice(-keep).join("/")}`;
-		if (short.length <= max || keep === 1) return short;
-	}
-	return cwd;
 }
 
 function modelTone(label: string): string {
@@ -150,9 +138,12 @@ type SidebarProps = {
 	connection?: ConnectionState;
 	liveIds?: string[];
 	startingInstances?: { instanceId: string; title?: string | null; cwd?: string | null }[];
-	availableCwds?: string[];
+	/** Sessions already folded into project directories, newest activity first. */
+	projects?: ProjectGroup[];
+	currentCwd?: string | null;
 	onOpen: (id: string) => void;
 	onNew?: (cwd?: string) => void;
+	onListDirectories?: (path?: string) => Promise<DirectoryListing>;
 	onRefresh?: () => void;
 	onClose?: () => void;
 	onCollapse?: () => void;
@@ -160,56 +151,83 @@ type SidebarProps = {
 	catalogStale?: boolean;
 };
 
+function readCollapsed(): Record<string, boolean> {
+	try {
+		const raw = localStorage.getItem(COLLAPSED_KEY);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object") return {};
+		const result: Record<string, boolean> = {};
+		for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+			if (typeof value === "boolean") result[key] = value;
+		}
+		return result;
+	} catch {
+		return {};
+	}
+}
+
 export function SessionSidebarContent({
 	state,
 	connection = "connected",
 	onOpen,
 	onRefresh,
 	onNew,
+	onListDirectories,
 	onClose,
 	onCollapse,
 	refreshing,
 	catalogStale,
+	projects = [],
+	currentCwd = null,
 	liveIds = [],
 	startingInstances = [],
-	availableCwds = [],
 }: SidebarProps) {
 	const [query, setQuery] = useState("");
-	const [dirMenuOpen, setDirMenuOpen] = useState(false);
+	const [pickerOpen, setPickerOpen] = useState(false);
+	const [collapsed, setCollapsed] = useState<Record<string, boolean>>(readCollapsed);
 	const liveId = state.liveSession.session?.id ?? null;
 
 	useEffect(() => {
-		if (!dirMenuOpen) return;
+		if (!pickerOpen) return;
 		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setDirMenuOpen(false);
+			if (event.key === "Escape") setPickerOpen(false);
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [dirMenuOpen]);
+	}, [pickerOpen]);
 
-	const sessions = useMemo(() => {
-		const seen = new Set<string>();
-		const list: SessionSummary[] = [];
-		const live = state.liveSession.session;
-		if (live?.id) {
-			list.push(live);
-			seen.add(live.id);
+	useEffect(() => {
+		try {
+			localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed));
+		} catch {
+			// A browser that refuses storage simply loses the fold state.
 		}
-		for (const session of state.sessions) {
-			if (!session.id || seen.has(session.id)) continue;
-			seen.add(session.id);
-			list.push(session);
-		}
-		return list;
-	}, [state.liveSession.session, state.sessions]);
+	}, [collapsed]);
 
-	const q = query.trim().toLowerCase();
+	const searching = query.trim().length > 0;
+	const groups = useMemo(
+		() => filterProjectGroups(projects, query),
+		[projects, query],
+	);
+
+	const isOpen = (group: ProjectGroup) => {
+		if (searching) return true;
+		const explicit = collapsed[group.cwd];
+		if (typeof explicit === "boolean") return !explicit;
+		return group.liveCount > 0;
+	};
+
+	const toggle = (group: ProjectGroup) => {
+		const open = isOpen(group);
+		setCollapsed((current) => ({ ...current, [group.cwd]: open }));
+	};
+
 	const matches = (title?: string | null, id?: string, cwd?: string | null) => {
-		if (!q) return true;
+		if (!searching) return true;
+		const q = query.trim().toLowerCase();
 		return `${title ?? ""} ${id ?? ""} ${cwd ?? ""}`.toLowerCase().includes(q);
 	};
-	const filtered = sessions.filter((session) => matches(session.title, session.id, session.cwd));
-	const uniqueCwds = Array.from(new Set(availableCwds.filter(Boolean)));
 
 	return (
 		<div className="bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col">
@@ -226,59 +244,35 @@ export function SessionSidebarContent({
 						<button
 							type="button"
 							className="clearlooks-btn inline-flex size-7 items-center justify-center"
-							onClick={() => {
-								if (uniqueCwds.length <= 1) onNew(uniqueCwds[0]);
-								else setDirMenuOpen((open) => !open);
-							}}
+							onClick={() => setPickerOpen((open) => !open)}
 							aria-label="新建会话"
-							aria-haspopup={uniqueCwds.length > 1 ? "menu" : undefined}
-							aria-expanded={uniqueCwds.length > 1 ? dirMenuOpen : undefined}
-							title={
-								uniqueCwds.length > 1
-									? "选择项目目录后新建会话"
-									: "在当前项目新建会话"
-							}
+							aria-haspopup="dialog"
+							aria-expanded={pickerOpen}
+							title="选择项目后新建会话"
 						>
 							<PlusIcon className="size-3.5" />
 						</button>
-						{dirMenuOpen && uniqueCwds.length > 1 && (
+						{pickerOpen && (
 							<>
 								<button
 									type="button"
-									aria-label="关闭目录选择"
+									aria-label="关闭项目选择"
 									tabIndex={-1}
 									className="fixed inset-0 z-40 cursor-default"
-									onClick={() => setDirMenuOpen(false)}
+									onClick={() => setPickerOpen(false)}
 								/>
-								<div
-									role="menu"
-									aria-label="选择项目目录"
-									className="clearlooks-frame absolute top-full right-0 z-50 mt-1 w-64 overflow-hidden p-1"
-								>
-									<p className="text-muted-foreground px-2 py-1 text-[10px] font-medium">
-										在哪个项目下新建会话
-									</p>
-									{uniqueCwds.map((cwd) => (
-										<button
-											key={cwd}
-											type="button"
-											role="menuitem"
-											title={cwd}
-											onClick={() => {
-												setDirMenuOpen(false);
-												onNew(cwd);
-											}}
-											className="hover:bg-accent hover:text-accent-foreground flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left"
-										>
-											<span className="text-foreground w-full truncate text-xs font-medium">
-												{dirLabel(cwd)}
-											</span>
-											<span className="text-muted-foreground w-full truncate font-mono text-[10px]">
-												{cwd}
-											</span>
-										</button>
-									))}
-								</div>
+								<ProjectPicker
+									projects={projects.map((group) => ({
+										cwd: group.cwd,
+										name: group.name,
+										latest: group.latest,
+										count: group.sessions.length,
+									})).filter((project) => project.cwd !== "")}
+									currentCwd={currentCwd}
+									fetchDirs={onListDirectories ?? (async () => ({ ok: false, code: "unavailable" }))}
+									onPick={(cwd) => onNew(cwd)}
+									onClose={() => setPickerOpen(false)}
+								/>
 							</>
 						)}
 					</div>
@@ -354,15 +348,6 @@ export function SessionSidebarContent({
 
 			<div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 [scrollbar-gutter:stable]">
 				{(() => {
-					const starting = startingInstances.filter((instance) =>
-						matches(instance.title, instance.instanceId, instance.cwd),
-					);
-					const liveSessions = filtered.filter(
-						(session) => session.id === liveId || liveIds.includes(session.id),
-					);
-					const recentSessions = filtered.filter(
-						(session) => !(session.id === liveId || liveIds.includes(session.id)),
-					);
 					const hasPendingInteraction = state.openInteractions.length > 0;
 					const hasError = Object.keys(state.interactionErrors).length > 0;
 					const hasFailedSubagent = state.subagents.some((run) => run.status === "failed");
@@ -451,62 +436,108 @@ export function SessionSidebarContent({
 											</span>
 										)}
 									</span>
-									{session.cwd && (
-										<span
-											className="text-muted-foreground/85 mt-0.5 block min-w-0 truncate font-mono text-[10px]"
-											title={session.cwd}
-										>
-											{shortenPath(session.cwd)}
-										</span>
-									)}
 								</span>
 								{isLive && <CloseInstanceButton sessionId={session.id} />}
 							</div>
 						);
 					};
 
-					if (!starting.length && !liveSessions.length && !recentSessions.length) {
+					if (!groups.length) {
 						return (
 							<p className="text-muted-foreground px-3 py-8 text-center text-xs">
-								没有匹配的会话
+								{projects.length === 0 ? "还没有项目，点击左上角 + 新建" : "没有匹配的会话"}
 							</p>
 						);
 					}
 
 					return (
-						<>
-							{(starting.length > 0 || liveSessions.length > 0) && (
-								<p className="text-muted-foreground/80 px-2 pt-2 pb-1 text-[11px] font-medium">
-									运行中
-								</p>
-							)}
-							<div className="space-y-1.5">
-								{starting.map((instance) => (
-									<div
-										key={instance.instanceId}
-										data-session-tone="orange"
-										data-tone="orange"
-										className="clearlooks-subframe bot-surface flex items-center gap-2 px-3 py-2 text-[13px]"
-										aria-disabled="true"
-									>
-										<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-										<span className="text-foreground min-w-0 flex-1 truncate">
-											{instance.title || dirLabel(instance.cwd) || instance.instanceId}
-										</span>
-										<span className="shrink-0 text-[10px] font-medium">启动中</span>
-									</div>
-								))}
-								{liveSessions.map((session) => renderSession(session, true))}
+						<div className="space-y-0.5">
+							<div className="flex items-center justify-between px-1.5 pt-1 pb-1">
+								<span className="text-muted-foreground/70 text-[11px] font-medium">项目</span>
+								<span className="text-muted-foreground/50 text-[10px] tabular-nums">
+									{projects.length}
+								</span>
 							</div>
-							{recentSessions.length > 0 && (
-								<p className="text-muted-foreground/80 px-2 pt-4 pb-1 text-[11px] font-medium">
-									最近
-								</p>
-							)}
-							<div className="space-y-1.5">
-								{recentSessions.map((session) => renderSession(session, false))}
-							</div>
-						</>
+							{groups.map((group) => {
+								const open = isOpen(group);
+								const starting = startingInstances.filter(
+									(instance) =>
+										normalizeCwd(instance.cwd) === group.cwd,
+								).filter((instance) => matches(instance.title, instance.instanceId, instance.cwd));
+								const count = group.sessions.length;
+								return (
+									<section key={group.cwd || "unassigned"} data-project={group.cwd}>
+										<div className="group/proj flex items-center gap-0.5">
+											<button
+												type="button"
+												aria-expanded={open}
+												onClick={() => toggle(group)}
+												title={group.cwd || "没有记录工作目录的会话"}
+												className="hover:bg-accent/60 flex min-w-0 flex-1 items-center gap-1 rounded px-1.5 py-1 text-left"
+											>
+												<ChevronRightIcon
+													className={`size-3 shrink-0 opacity-60 transition-transform ${open ? "rotate-90" : ""}`}
+												/>
+												<FolderIcon className="text-muted-foreground size-3.5 shrink-0" />
+												<span className="text-foreground/85 min-w-0 flex-1 truncate text-[11px] font-medium">
+													{group.name}
+												</span>
+												{group.liveCount > 0 && (
+													<span
+														data-tone="orange"
+														className="bot-dot size-1.5 shrink-0 rounded-full"
+													/>
+												)}
+												<span className="text-muted-foreground/60 shrink-0 text-[10px] tabular-nums">
+													{count || starting.length || ""}
+												</span>
+											</button>
+											{onNew && group.cwd && (
+												<button
+													type="button"
+													title={`在 ${group.name} 新建会话`}
+													aria-label={`在 ${group.name} 新建会话`}
+													onClick={() => onNew(group.cwd)}
+													className="clearlooks-btn inline-flex size-6 shrink-0 items-center justify-center opacity-0 group-hover/proj:opacity-100 focus-visible:opacity-100"
+												>
+													<PlusIcon className="size-3" />
+												</button>
+											)}
+										</div>
+										{open && (
+											<div className="mt-1 space-y-1 pb-1 pl-2">
+												{starting.map((instance) => (
+													<div
+														key={instance.instanceId}
+														data-session-tone="orange"
+														data-tone="orange"
+														className="clearlooks-subframe bot-surface flex items-center gap-2 px-3 py-2 text-[13px]"
+														aria-disabled="true"
+													>
+														<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+														<span className="text-foreground min-w-0 flex-1 truncate">
+															{instance.title || dirLabel(instance.cwd) || instance.instanceId}
+														</span>
+														<span className="shrink-0 text-[10px] font-medium">启动中</span>
+													</div>
+												))}
+												{group.sessions.map((session) =>
+													renderSession(
+														session,
+														session.id === liveId || liveIds.includes(session.id),
+													),
+												)}
+												{!count && !starting.length && (
+													<p className="text-muted-foreground/60 px-2 py-1 text-[10px]">
+														暂无会话
+													</p>
+												)}
+											</div>
+										)}
+									</section>
+								);
+							})}
+						</div>
 					);
 				})()}
 			</div>

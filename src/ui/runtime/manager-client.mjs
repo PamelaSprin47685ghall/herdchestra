@@ -117,6 +117,7 @@ export async function createManagerClient(options = {}) {
 						staticDir,
 						onListSessions: options.onListSessions,
 						ensureSession: options.ensureSession,
+						attachLiveLookup: options.attachLiveLookup,
 						newSession: options.newSession,
 						diagnostics,
 						onClose: async () => {

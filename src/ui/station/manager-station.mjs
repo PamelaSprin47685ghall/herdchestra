@@ -39,8 +39,6 @@ export function createManagerStation({
 		});
 	};
 
-	const cwdOf = (agent) => agent?.session?.cwd;
-
 	function list() {
 		return [...agents.values()].map(({ instanceId, pid, session, mode, capabilities }) => ({
 			instanceId,
@@ -433,7 +431,6 @@ export function createManagerStation({
 		agentCount: () => agents.size,
 		firstAgent: (exceptId) =>
 			[...agents.values()].find((candidate) => candidate.instanceId !== exceptId) ?? null,
-		hasAgentWithCwd: (cwd) => [...agents.values()].some((agent) => cwdOf(agent) === cwd),
 
 		beginOperation(client, requestId) {
 			cancelSelection(client);

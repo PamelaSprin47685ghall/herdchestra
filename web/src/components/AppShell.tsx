@@ -23,6 +23,7 @@ import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { ChangesPanel } from "./ChangesPanel";
 import { TodoInline } from "./TodoInline";
 import { TopHeader } from "./TopHeader";
+import { groupSessionsByProject, mergeInstanceSessions, seedOrderBook, type OrderBook } from "../lib/projects";
 import {
 	capabilitiesForSession,
 	normalizeManagerInstance,
@@ -273,7 +274,7 @@ export function AppShell() {
 			const instance = instances.find((item) => item.session?.id === previousId);
 			const cwd = explicitCwd || instance?.session?.cwd || instances[0]?.session?.cwd;
 			if (!cwd) {
-				toast.error("当前没有可用的运行中项目目录；请先在终端启动一个 Herdchestra 会话");
+				toast.error("请先选择一个项目目录");
 				return;
 			}
 			openingRef.current = { id: "", previousId, previousInstanceId: instance?.instanceId };
@@ -454,24 +455,13 @@ export function AppShell() {
 	}
 
 	const disabled = Boolean(opening);
-	const sidebarState = (() => {
-		const seen = new Set<string>();
-		const live = state.liveSession.session;
-		if (live?.id) seen.add(live.id);
-		const merged: typeof state.sessions = [];
-		for (const item of instances) {
-			const session = item.session;
-			if (!session?.id || seen.has(session.id)) continue;
-			seen.add(session.id);
-			merged.push({ ...session, id: session.id });
-		}
-		for (const session of state.sessions) {
-			if (!session.id || seen.has(session.id)) continue;
-			seen.add(session.id);
-			merged.push(session);
-		}
-		return { ...state, sessions: merged };
-	})();
+	// Catalog first, then whatever the live instances add: the catalog is the
+	// only source that knows a session's date, and the instance only knows the
+	// project it is running in.
+	const sidebarState: WebState = {
+		...state,
+		sessions: mergeInstanceSessions(state.sessions, instances, state.liveSession.session),
+	};
 
 	const startingInstances = instances
 		.filter((item) => instanceSessionState(item) === "starting")
@@ -480,10 +470,37 @@ export function AppShell() {
 			title: item.session?.title,
 			cwd: item.session?.cwd,
 		}));
-	const liveIds = instances.flatMap((item) => (item.session?.id ? [item.session.id] : []));
-	const availableCwds = instances
-		.map((item) => item.session?.cwd)
-		.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
+	// An instance can be registered under an older file of the same
+	// conversation (resuming a continued session forks a copy). The sidebar
+	// shows one row per conversation, so the live dot belongs on that row.
+	const liveIds = instances.flatMap((item) => {
+		const id = item.session?.id;
+		if (!id) return [];
+		const owner = sidebarState.sessions.find(
+			(session) => session.id === id || session.alternateIds?.includes(id),
+		);
+		return [owner?.id ?? id];
+	});
+	const orderRef = useRef<OrderBook>(new Map());
+	const projects = useMemo(() => {
+		// Freeze row order: opening a session appends to its jsonl, and an
+		// mtime-ordered list would jump the clicked row (and its project) to the
+		// top on every click.
+		const order = seedOrderBook(orderRef.current, sidebarState.sessions);
+		orderRef.current = order;
+		return groupSessionsByProject(sidebarState.sessions, {
+			liveIds,
+			order,
+			// A launching instance has no catalog session yet, but its project
+			// must already be visible and looking busy.
+			pendingCwds: instances.map((item) => item.session?.cwd),
+		});
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [sidebarState.sessions, instances]);
+	const listDirectories = useCallback(
+		(path?: string) => client.fetchDirectories(path),
+		[client],
+	);
 	const changedCount = filterChangedArtifacts(state.artifacts).length;
 	const subSummary = summarizeSubagents(state.subagents);
 	const connected = connection === "connected";
@@ -502,7 +519,9 @@ export function AppShell() {
 					onCollapse={() => setSidebarOpen(false)}
 					liveIds={liveIds}
 					startingInstances={startingInstances}
-					availableCwds={availableCwds}
+					projects={projects}
+					currentCwd={currentCwd}
+					onListDirectories={listDirectories}
 					refreshing={refreshing}
 					catalogStale={catalogStale}
 				/>
@@ -516,7 +535,9 @@ export function AppShell() {
 					onNew={newSession}
 					liveIds={liveIds}
 					startingInstances={startingInstances}
-					availableCwds={availableCwds}
+					projects={projects}
+					currentCwd={currentCwd}
+					onListDirectories={listDirectories}
 					refreshing={refreshing}
 					catalogStale={catalogStale}
 				/>
