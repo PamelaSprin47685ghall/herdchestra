@@ -1396,6 +1396,119 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 		expect(wake).toContain("DRY_PAYLOAD_MARKER");
 	});
 
+	test("nested-dry worker: bash evidence and nested-task refusal survive transplant while yield call/result and payload stay out", () => {
+		const scopeId = "qa-offline";
+		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
+		const workerMessages = deepFreeze([
+			{ role: "user", content: [{ type: "text", text: birthReceipt }], timestamp: 1 },
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 2,
+				content: [
+					{ type: "toolCall", id: "w-bash", name: "bash", arguments: { command: "printf 'WORKER_BASH_MARKER'" } },
+					{
+						type: "toolCall",
+						id: "w-nested",
+						name: "task",
+						arguments: {
+							context: "Nested dispatch attempt from inside a worker.",
+							tasks: [
+								{
+									agent: "devops",
+									name: "Grandchild",
+									task: "GRANDCHILD_SHOULD_NOT_RUN",
+									solutionSpace: "must be rejected: multi-level task is forbidden",
+								},
+							],
+						},
+					},
+				],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "w-bash",
+				toolName: "bash",
+				isError: false,
+				content: [{ type: "text", text: "WORKER_BASH_MARKER" }],
+				timestamp: 3,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "w-nested",
+				toolName: "task",
+				isError: true,
+				content: [{ type: "text", text: "Only MAIN may dispatch task. In a worker or sync role, yield to MAIN first." }],
+				details: { code: "DISPATCH_OUTSIDE_ONLY" },
+				timestamp: 4,
+			},
+			{
+				role: "assistant",
+				stopReason: "toolUse",
+				timestamp: 5,
+				content: [
+					{
+						type: "toolCall",
+						id: "w-yield",
+						name: "yield",
+						arguments: {
+							data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
+							error: null,
+							key: "offline-smoke",
+							relax: "1. bash, FULL\n2. task, FULL",
+						},
+					},
+				],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "w-yield",
+				toolName: "yield",
+				isError: false,
+				content: [{ type: "text", text: "QA subscope exited: qa-offline." }],
+				details: { stopLoop: true, result: { delivered: true } },
+				timestamp: 6,
+			},
+		]);
+
+		const transplant = buildWorkerTransplantMessages(workerMessages, {
+			birthReceipt,
+			scopeId,
+			role: "qa",
+			relaxRules: { "w-bash": "FULL", "w-nested": "FULL", "w-yield": "FULL" },
+			breakCallId: "w-yield",
+		});
+
+		expectPairing(transplant);
+		expect(allCalls(transplant).map((c) => c.id)).toEqual(["w-bash", "w-nested"]);
+		expect(allToolResults(transplant).map((r) => r.toolCallId)).toEqual(["w-bash", "w-nested"]);
+		const serialized = JSON.stringify(transplant);
+		expect(serialized).toContain("WORKER_BASH_MARKER");
+		expect(serialized).toContain("DISPATCH_OUTSIDE_ONLY");
+		expect(serialized).toContain("Only MAIN may dispatch task");
+		for (const leaked of ["w-yield", "DRY_PAYLOAD_MARKER", "QA subscope exited"]) {
+			expect(serialized, `transplant must not contain ${leaked}`).not.toContain(leaked);
+		}
+
+		const wake = formatSubscopeWakePrompt([
+			{
+				scope: scopeId,
+				role: "qa",
+				transplantMessages: transplant,
+				failed: false,
+				yieldPayload: {
+					key: "offline-smoke",
+					data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
+					error: null,
+				},
+			},
+		]);
+		const outbound = [...transplant, { role: "user", content: [{ type: "text", text: wake }] }];
+		expect(wake).toContain("Structured yield");
+		expect(wake).toContain("messages above are the relaxed working record");
+		expect(countOccurrences(JSON.stringify(outbound), "DRY_PAYLOAD_MARKER")).toBe(1);
+	});
+
 	test("legacy break, double yield and orphan yield result: every exit call/result vanishes, prose keeps order", () => {
 		const scopeId = "qa-orphan";
 		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;

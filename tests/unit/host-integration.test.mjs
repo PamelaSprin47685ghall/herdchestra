@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { activate } from "../../src/host/main.mjs";
 import { createToolGateway } from "../../src/host/tool-gateway.mjs";
+import { wireRouteKey } from "../../src/host/qa-cache-prefix.mjs";
 
 const tempDirs = [];
 
@@ -817,4 +818,306 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(rootJobsBefore + 1);
 		expect(host.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
 	});
+});
+
+
+describe("wire prefix parity & zero-copy isolation", () => {
+	const textMessage = (role, text, timestamp) => ({
+		role,
+		content: [{ type: "text", text }],
+		timestamp,
+	});
+	const toolCallMessage = (id, name, args, timestamp) => ({
+		role: "assistant",
+		stopReason: "toolUse",
+		timestamp,
+		content: [{ type: "toolCall", id, name, arguments: args }],
+	});
+	const toolResultMessage = (id, name, result, timestamp) => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: name,
+		timestamp,
+		...(result?.details !== undefined ? { details: result.details } : {}),
+		content: result?.content ?? [{ type: "text", text: String(result ?? "") }],
+	});
+	const wireTools = (session) =>
+		session.agent.state.tools.map((tool) => ({
+			type: "function",
+			function: {
+				name: tool.name,
+				description: typeof tool.description === "string" ? tool.description : "",
+				parameters:
+					tool.parameters && typeof tool.parameters === "object"
+						? tool.parameters
+						: { type: "object" },
+			},
+		}));
+
+	async function runWireScenario(cacheKeyEnabled) {
+		const dir = makeTempDir();
+		const parentFile = path.join(dir, "sessions", "main.jsonl");
+		let childWireRequest = null;
+		let childCtx = null;
+		let releaseChild;
+		const childGate = new Promise((resolve) => {
+			releaseChild = resolve;
+		});
+		let markChildDone;
+		const childDone = new Promise((resolve) => {
+			markChildDone = resolve;
+		});
+
+		const host = createFakeHost({
+			cwd: dir,
+			sessionFile: parentFile,
+			onQaPrompt: async (subSession, birthText) => {
+				await childGate;
+				const subCtx = subSession.extensionRunner.createContext();
+				const userMsg = textMessage("user", birthText, 300);
+				const messages = await host.runModelCall(subSession, subCtx, [userMsg]);
+				const config = host.spawnedSubSessions.find((entry) => entry.session === subSession)?.config;
+				childCtx = subCtx;
+				childWireRequest = await providerRequest({
+					session: subSession,
+					ctx: subCtx,
+					messages,
+					cacheKeyEnabled,
+					sessionId: config?.providerSessionId,
+					promptCacheKey: config?.providerPromptCacheKey,
+				});
+
+				subSession.sessionManager.appendMessage(userMsg);
+				subSession.agent.state.messages.push(userMsg);
+				const yieldArgs = {
+					data: { report: "QA-WITNESS-REPORT" },
+					error: null,
+					key: "wire",
+					relax: "1. read, FULL",
+				};
+				const assistant = toolCallMessage("qa-yield", "yield", yieldArgs, 301);
+				subSession.sessionManager.appendMessage(assistant);
+				subSession.agent.state.messages.push(assistant);
+				const yieldResult = await host.tools
+					.get("yield")
+					.execute("qa-yield", yieldArgs, undefined, undefined, subCtx);
+				const resultMsg = toolResultMessage("qa-yield", "yield", yieldResult, 302);
+				subSession.sessionManager.appendMessage(resultMsg);
+				subSession.agent.state.messages.push(resultMsg);
+				markChildDone();
+			},
+		});
+
+		const providerRequest = async ({
+			session,
+			ctx,
+			messages,
+			cacheKeyEnabled: enabled,
+			sessionId,
+			promptCacheKey,
+		}) => {
+			const payload = {
+				model: ctx.model.id,
+				stream: true,
+				max_tokens: 4096,
+				session_id: sessionId,
+				...(enabled ? { prompt_cache_key: promptCacheKey } : {}),
+				messages,
+				tools: wireTools(session),
+			};
+			const rewritten = await host.fire("before_provider_request", { payload }, ctx);
+			return rewritten ?? payload;
+		};
+
+		activate(host.pi);
+		await host.fire("session_start", {}, host.rootCtx);
+
+		const root = host.rootSession;
+		root.agent.promptCacheKey = "wire-cache-key";
+		const appendParent = (message) => {
+			root.sessionManager.appendMessage(message);
+			root.agent.state.messages.push(message);
+		};
+		const parentSessionId = root.sessionId;
+		const parentPromptCacheKey = root.agent.promptCacheKey;
+		const parentRequest = (messages) =>
+			providerRequest({
+				session: root,
+				ctx: host.rootCtx,
+				messages,
+				cacheKeyEnabled,
+				sessionId: parentSessionId,
+				promptCacheKey: parentPromptCacheKey,
+			});
+
+		// Parent-only history, including the exact read output the old smoke
+		// checked must never leak into the child JSONL.
+		appendParent(textMessage("user", "Exercise QA prefix parity offline.", 1));
+		appendParent(toolCallMessage("parent-read", "read", { path: "AGENTS.md" }, 2));
+		appendParent({
+			role: "toolResult",
+			toolCallId: "parent-read",
+			toolName: "read",
+			timestamp: 3,
+			content: [{ type: "text", text: "Ticket Station Method (工单服务站方法)\nParent-only read output." }],
+		});
+		appendParent(textMessage("assistant", "Parent seeded analysis.", 4));
+
+		const goal = {
+			id: "g-wire",
+			objective: "Verify QA and sync break preserve the wire prefix.",
+			status: "active",
+		};
+		root.goalRuntime.state = { enabled: true, goal };
+		await host.fire("goal_updated", { goal, state: { enabled: true, goal } }, host.rootCtx);
+
+		const taskTool = host.tools.get("task");
+		const yieldTool = host.tools.get("yield");
+		const goalTool = root.agent.state.tools.find((tool) => tool.name === "goal");
+
+		// R1: active Goal, outer MAIN turn.
+		const r1 = await parentRequest(await host.runModelCall(root, host.rootCtx));
+
+		// Same-session sync DevOps task -> yield back to MAIN.
+		const syncArgs = {
+			context: "shared wire context",
+			mode: "sync",
+			tasks: [
+				{
+					agent: "devops",
+					name: "wire",
+					task: "Exercise the sync scope.",
+					solutionSpace: "single sync step",
+					mode: "sync",
+				},
+			],
+		};
+		appendParent(toolCallMessage("sync-task", "task", syncArgs, 10));
+		const syncResult = await taskTool.execute("sync-task", syncArgs, undefined, undefined, host.rootCtx);
+		expect(syncResult.isError).toBeUndefined();
+		expect(syncResult.content[0].text).toContain("Entered sync devops");
+		appendParent(toolResultMessage("sync-task", "task", syncResult, 11));
+		const r2 = await parentRequest(await host.runModelCall(root, host.rootCtx));
+
+		const syncYieldArgs = {
+			data: { marker: "SYNC_YIELD_OK" },
+			error: null,
+			key: "wire",
+			relax: "1. read, FULL",
+		};
+		appendParent(toolCallMessage("sync-yield", "yield", syncYieldArgs, 12));
+		const syncYield = await yieldTool.execute(
+			"sync-yield",
+			syncYieldArgs,
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(syncYield.isError).toBeUndefined();
+		expect(syncYield.content[0].text).toContain("Exited sync devops");
+		appendParent(toolResultMessage("sync-yield", "yield", syncYield, 13));
+		// R3 is the parent frame immediately before the QA fork; its messages
+		// must be the exact prefix of the QA child's first wire request.
+		const p = await parentRequest(await host.runModelCall(root, host.rootCtx));
+
+		// Dispatch async QA; R4 captures the fork pointer before its own receipt.
+		const qaArgs = {
+			context: "wire QA fork",
+			tasks: [
+				{
+					agent: "qa",
+					name: "wire",
+					task: "QA-WITNESS-FORK",
+					solutionSpace: "verify wire prefix parity",
+				},
+			],
+		};
+		appendParent(toolCallMessage("qa-task", "task", qaArgs, 14));
+		const qaStart = await taskTool.execute("qa-task", qaArgs, undefined, undefined, host.rootCtx);
+		expect(qaStart.isError).toBeUndefined();
+		appendParent(toolResultMessage("qa-task", "task", qaStart, 15));
+		const r4 = await parentRequest(await host.runModelCall(root, host.rootCtx));
+
+		// Natural idle stop parks the parent while QA is still running.
+		appendParent(textMessage("assistant", "Waiting for QA.", 16));
+		await host.fire("session_stop", {}, host.rootCtx);
+		releaseChild();
+		await childDone;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(host.steered).toHaveLength(1);
+		expect(host.steered[0]).toContain("QA-WITNESS-REPORT");
+
+		// R5: QA wake arrives; parent history stays append-only.
+		const wakeMsg = textMessage("user", host.steered[0], 17);
+		const r5 = await parentRequest(await host.runModelCall(root, host.rootCtx, [wakeMsg]));
+		appendParent(wakeMsg);
+
+		// Goal completion through the wrapped native goal tool.
+		const completeArgs = { op: "complete" };
+		appendParent(toolCallMessage("goal-complete", "goal", completeArgs, 18));
+		const completeResult = await goalTool.execute(
+			"goal-complete",
+			completeArgs,
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(completeResult.isError).toBeUndefined();
+		expect(completeResult.content[0].text).toContain("Status: complete");
+		appendParent(toolResultMessage("goal-complete", "goal", completeResult, 19));
+		const r6 = await parentRequest(await host.runModelCall(root, host.rootCtx));
+
+		expect(childWireRequest).not.toBeNull();
+		expect(childCtx).not.toBeNull();
+		expect(root.goalRuntime.state?.goal?.status).toBe("complete");
+
+		// Parent history is append-only with stable tools and route fields across
+		// DevOps sync exit, QA fork/wake, and Goal completion.
+		const parentFrames = [r1, r2, p, r4, r5, r6];
+		const strip = ({ messages, tools, ...rest }) => rest;
+		const routeKeys = [];
+		for (let index = 0; index < parentFrames.length; index += 1) {
+			const frame = parentFrames[index];
+			routeKeys.push(wireRouteKey(frame, host.rootCtx.model));
+			if (index === 0) continue;
+			const before = parentFrames[index - 1];
+			expect(frame.messages.length).toBeGreaterThanOrEqual(before.messages.length);
+			expect(frame.messages.slice(0, before.messages.length)).toEqual(before.messages);
+			expect(frame.tools).toEqual(before.tools);
+			expect(strip(frame)).toEqual(strip(before));
+		}
+		expect(new Set(routeKeys).size).toBe(1);
+		expect(routeKeys[0]).not.toBeNull();
+		expect(JSON.stringify(p.messages)).toContain("Exited sync devops");
+		expect(JSON.stringify(p.messages)).not.toContain("QA-WITNESS-FORK");
+
+		// QA child wire request has the exact parent prefix, tools, and request
+		// configuration, including inherited prompt_cache_key route behavior.
+		expect(childWireRequest.messages.slice(0, p.messages.length)).toEqual(p.messages);
+		expect(childWireRequest.tools).toEqual(p.tools);
+		expect(strip(childWireRequest)).toEqual(strip(p));
+		expect(Boolean(p.prompt_cache_key)).toBe(cacheKeyEnabled);
+		expect(childWireRequest.prompt_cache_key).toBe(p.prompt_cache_key);
+		expect(childWireRequest.session_id).toBe(p.session_id);
+		expect(wireRouteKey(childWireRequest, childCtx.model)).toBe(routeKeys[0]);
+		expect(JSON.stringify(childWireRequest.messages)).toContain("Exercise QA prefix parity offline.");
+		expect(JSON.stringify(childWireRequest.messages)).toContain("Ticket Station Method");
+
+		// Exactly one independent child JSONL exists on disk and holds ZERO
+		// copied parent history.
+		const subDir = path.join(dir, "sessions", "main");
+		const subFiles = fs.readdirSync(subDir);
+		expect(subFiles).toEqual(["qa-wire.jsonl"]);
+		const childDisk = fs.readFileSync(path.join(subDir, subFiles[0]), "utf8");
+		expect(childDisk).not.toContain("Exercise QA prefix parity offline.");
+		expect(childDisk).not.toContain("Ticket Station Method");
+		expect(host.spawnedSubSessions).toHaveLength(1);
+		expect(host.spawnedSubSessions[0].session.disposed).toBe(true);
+	}
+
+	for (const cacheKeyEnabled of [false, true]) {
+		test(`parent/child wire parity, append-only transitions, and zero-copy JSONL (cache_key=${Number(cacheKeyEnabled)})`, async () => {
+			await runWireScenario(cacheKeyEnabled);
+		});
+	}
 });
