@@ -19,6 +19,7 @@ import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
 import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { mergePersistedStateRecords } from "../../src/core/domain/state-delta.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "../../src/host/prefix-store.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
@@ -377,7 +378,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			writeFileSync(sessionFile, jsonlLines, "utf8");
 			const rawDiskBefore = readFileSync(sessionFile, "utf8");
 
-			let persistedSnapshot = null;
+			const persistedRecords = [];
 			const fakeManager = {
 				getSessionFile: () => sessionFile,
 				getLeafId: () => `m${messages.length}`,
@@ -407,8 +408,8 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			const ctx = { sessionManager: fakeManager, agent: { id: "Main" } };
 			const station = new StewardStation({
 				host,
-				onPersist: (snap) => {
-					persistedSnapshot = snap;
+				onPersist: (record) => {
+					persistedRecords.push(record);
 				},
 				onPrefixCaptured: (caps) => capturedPointers.push(...caps),
 			});
@@ -506,7 +507,12 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			});
 
 			// 3. Reloading from persisted snapshot restores relax rules faithfully.
-			const restored = new StewardStation({ host, restoredState: persistedSnapshot });
+			//    onPersist now receives checkpoint/delta records (state-delta.mjs);
+			//    the journal fold (mergePersistedStateRecords) is the restore input.
+			const restored = new StewardStation({
+				host,
+				restoredState: mergePersistedStateRecords(persistedRecords),
+			});
 			expect(restored.relaxRulesSnapshot()).toEqual({
 				c1: "NONE",
 				c2: "NONE",

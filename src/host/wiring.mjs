@@ -24,6 +24,7 @@ import {
 	preloadOfficialGoalTool,
 	shouldActivatePrintGoal,
 } from "./goal-adapter.mjs";
+import { mergePersistedStateRecords } from "../core/domain/state-delta.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
@@ -47,12 +48,17 @@ function readPersistedState(ctx) {
 	try {
 		const branch = managerOf(ctx)?.getBranch?.();
 		if (!Array.isArray(branch)) return null;
-		for (let index = branch.length - 1; index >= 0; index -= 1) {
-			const entry = branch[index];
+		// Fold every persisted record in branch order: checkpoints replace the
+		// base, deltas apply on top (see domain/state-delta.mjs). Legacy v1
+		// full snapshots fold as checkpoints, so old session files restore
+		// unchanged and self-heal to the delta format on the next persist.
+		const records = [];
+		for (const entry of branch) {
 			if (entry?.type === "custom" && entry.customType === STATE_CUSTOM_TYPE && entry.data) {
-				return entry.data;
+				records.push(entry.data);
 			}
 		}
+		return mergePersistedStateRecords(records);
 	} catch (error) {
 		record("restore", error);
 	}

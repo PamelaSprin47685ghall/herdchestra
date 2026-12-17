@@ -42,6 +42,7 @@ import {
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
 import { roleSpec } from "../domain/roles.mjs";
+import { planStateRecord } from "../domain/state-delta.mjs";
 import {
 	abortAllRunning,
 	attachPrefixPointer,
@@ -131,6 +132,14 @@ export class StewardStation {
 			: createScopeLedger();
 		this.relaxRules = normalizeRelaxRules(restoredState?.relax);
 		this.transplants = normalizeTransplants(restoredState?.transplants);
+		// Incremental persistence bookkeeping (see domain/state-delta.mjs):
+		// persist() appends deltas against this baseline instead of a fresh
+		// full snapshot per mutation. A legacy restored snapshot has no
+		// delta baseline (`hasDeltaBase=false`) and forces a checkpoint.
+		this.persistBaseline = null;
+		this.persistSeq = 0;
+		this.persistSinceCheckpoint = 0;
+		this.hasDeltaBase = false;
 		this.projectionState = createProjectionState();
 		this.toolWindow = createToolWindowState();
 		this.turnProjection = null;
@@ -925,7 +934,20 @@ export class StewardStation {
 	persist() {
 		if (typeof this.onPersist !== "function") return false;
 		try {
-			this.onPersist(this.serializeState());
+			const snapshot = this.serializeState();
+			const planned = planStateRecord(this.persistBaseline, snapshot, {
+				seq: this.persistSeq + 1,
+				sinceCheckpoint: this.persistSinceCheckpoint,
+				hasBase: this.hasDeltaBase,
+			});
+			if (planned.record === null) return true; // nothing changed
+			this.onPersist(planned.record);
+			// Commit bookkeeping only after a successful append: a failed
+			// persist retries as a bigger delta (or checkpoint) next time.
+			this.persistBaseline = snapshot;
+			this.hasDeltaBase = true;
+			this.persistSeq += 1;
+			this.persistSinceCheckpoint = planned.checkpoint ? 0 : this.persistSinceCheckpoint + 1;
 			return true;
 		} catch (error) {
 			this.lastError = String(error?.message ?? error);
