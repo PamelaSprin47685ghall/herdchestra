@@ -417,6 +417,7 @@ export async function discoverSessionSubagents(
 		const stem = basename(realCandidate).replace(/\.jsonl$/i, "");
 		const ROLE_PATTERNS = [
 			{ role: "devops", prefix: "devops-", banner: /^You are DevOps\b/m },
+			{ role: "scout", prefix: "scout-", banner: /^You are Scout\b/m },
 			{ role: "steward", prefix: "steward-", banner: /^You are Steward\b/m },
 			{ role: "qa", prefix: "qa-", banner: /^You are QA\b/m },
 		];

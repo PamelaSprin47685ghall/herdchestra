@@ -269,8 +269,8 @@ describe("write-serialization, qa-cache-prefix, and cache-policy", () => {
 		const qa = {};
 		const model = { api: "openai-completions", provider: "p", id: "m", baseUrl: "http://127.0.0.1" };
 		const parentTools = [
-			{ type: "function", function: { name: "todo", description: "parent todo", parameters: { type: "object" } } },
-			{ type: "function", function: { name: "break", description: "parent break", parameters: { type: "object" } } },
+			{ type: "function", function: { name: "task", description: "parent task", parameters: { type: "object" } } },
+			{ type: "function", function: { name: "yield", description: "parent yield", parameters: { type: "object" } } },
 			{ type: "function", function: { name: "goal", description: "parent goal", parameters: { type: "object" } } },
 		];
 		observeStewardToolPrefix(owner, { model: "m", messages: [], tools: parentTools }, model);
@@ -280,8 +280,8 @@ describe("write-serialization, qa-cache-prefix, and cache-policy", () => {
 			model: "m",
 			messages: [],
 			tools: [
-				{ type: "function", function: { name: "break", description: "child break", parameters: { type: "object" } } },
-				{ type: "function", function: { name: "todo", description: "child todo", parameters: { type: "object" } } },
+				{ type: "function", function: { name: "yield", description: "child yield", parameters: { type: "object" } } },
+				{ type: "function", function: { name: "task", description: "child task", parameters: { type: "object" } } },
 			],
 		};
 		const rewritten = applyQaToolPrefix(qa, childPayload, model);

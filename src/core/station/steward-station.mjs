@@ -18,7 +18,6 @@ import {
 	mergeFeatures,
 	parseFeatureEnv,
 	parseHerdCommand,
-	parseModelSpec,
 } from "../domain/features.mjs";
 import {
 	claimWake,
@@ -33,6 +32,7 @@ import {
 	stewardReceiptGuide,
 	workerBirthReceipt,
 } from "../domain/guidance.mjs";
+import { classifyTaskCall } from "../domain/task-dispatch.mjs";
 import {
 	applyRelax,
 	formatRelaxSummary,
@@ -41,7 +41,7 @@ import {
 	planRelax,
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
-import { isValidRole, roleSpec } from "../domain/roles.mjs";
+import { roleSpec } from "../domain/roles.mjs";
 import {
 	abortAllRunning,
 	attachPrefixPointer,
@@ -72,8 +72,8 @@ import {
 
 const MAX_PARKED_GOAL_IDS = 256;
 
-function todoStartText(text, role) {
-	return role === "steward" ? `${text}\n\n${DIRECT_PRODUCT_HINT}` : text;
+function taskStartText(text, role) {
+	return role === "scout" ? `${text}\n\n${DIRECT_PRODUCT_HINT}` : text;
 }
 
 function isOfficialGoalActive(status, enabled) {
@@ -169,7 +169,7 @@ export class StewardStation {
 	}
 
 	modelSpec() {
-		return this.features.model ?? "inherit";
+		return "@task";
 	}
 
 	relaxRulesSnapshot() {
@@ -315,21 +315,19 @@ export class StewardStation {
 		this.terminatedTurn = false;
 	}
 
-	beginJsCall(ctx) {
-		const live = this.projectionFor(ctx);
-		if (!this.turnProjection) return live;
-		return Object.freeze({
-			...live,
-			mode: this.turnProjection.mode,
-			tools: this.turnProjection.tools,
-			signature: this.turnProjection.signature,
-		});
-	}
-
 	// -- Control-plane domain commands (Compute -> Commit -> Dispatch) ------
 
-	beginTodo(args, ctx, { callId = null } = {}) {
-		// Drain ready reports before opening any new work.
+	beginTask(args, ctx, { callId = null } = {}) {
+		// Classify first: plain native omp `task` calls (no Herdchestra role)
+		// pass straight through to native `ctx.invokeTool` without engaging
+		// Herdchestra or draining Steward's ledger unless Herdchestra scopes
+		// are actually being dispatched.
+		const classified = classifyTaskCall(args);
+		if (classified.kind === "native") {
+			return { kind: "native", nativeArgs: classified.nativeArgs };
+		}
+
+		// Drain ready reports before opening any new Herdchestra subscope.
 		const hasTransplant = peekReadyReports(this.ledger).some(
 			(report) => Array.isArray(report.transplantMessages) && report.transplantMessages.length > 0,
 		);
@@ -348,74 +346,107 @@ export class StewardStation {
 			};
 		}
 
-		const role = args?.role;
-		const task = typeof args?.task === "string" ? args.task.trim() : "";
-		if (!task) {
+		if (classified.kind === "invalid") {
 			return {
 				kind: "error",
-				result: errorResult("INVALID_TODO", "Provide a non-empty task for todo."),
+				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
 			};
 		}
 
-		if (!isValidRole(role)) {
-			return {
-				kind: "error",
-				result: errorResult("INVALID_TODO", "Todo requires role steward, qa, or devops."),
-			};
-		}
+		const normalizedModel = "@task";
+		const workerThinking = null;
 
-		const rawModel = this.modelSpec();
-		const parsedModel = parseModelSpec(rawModel);
-		const normalizedModel = parsedModel.ok ? parsedModel.normalized : "inherit";
-		const workerThinking = parsedModel.ok ? parsedModel.thinking : null;
-
-		const requestedName =
-			typeof args?.name === "string" && args.name.trim() !== ""
-				? args.name
-				: typeof args?.label === "string" && args.label.trim() !== ""
-					? args.label
-					: typeof args?.path === "string" && args.path.trim() !== ""
-						? args.path
-						: null;
-
-		const registered = registerScope(this.ledger, { task, name: requestedName, role });
-		if (!registered.ok) {
-			return {
-				kind: "error",
-				result: errorResult("INVALID_TODO", "Failed to register asynchronous worker scope."),
-			};
-		}
-
-		// Commit state atomically before tail-dispatching the async worker ticket.
-		const resumed = resumeDispatch(this.flight);
-		this.flight = resumed.state;
-		this.ledger = registered.ledger;
-		this.optedIn = true;
-		this.persist();
-
-		const scopeId = registered.scopeId;
-		const birthReceipt = workerBirthReceipt(scopeId, task, role);
 		const parentCapKeys = this.projectionState.lastCapKeys.length > 0
 			? [...this.projectionState.lastCapKeys]
 			: [...this.peekProjection(ctx).tools];
-		const launchSpec = Object.freeze({
-			scopeId,
-			role,
-			task,
-			label: registered.record.label,
-			birthReceipt,
-			parentCapKeys,
-			workerModel: normalizedModel,
-			workerThinking,
-		});
 
-		const result = textResult(todoStartText(`${roleSpec(role).label} started: ${scopeId}`, role), {
-			result: { started: true, scope: scopeId, role, model: normalizedModel },
-		});
+		// Phase 1 (Compute): register every Herdchestra item against a tentative ledger.
+		let nextLedger = this.ledger;
+		const launchSpecs = [];
+		for (const item of classified.items) {
+			const registered = registerScope(nextLedger, {
+				task: item.task,
+				name: item.name,
+				role: item.role,
+			});
+			if (!registered.ok) {
+				return {
+					kind: "error",
+					result: errorResult("INVALID_TASK", "Failed to register asynchronous worker scope."),
+				};
+			}
+			nextLedger = registered.ledger;
+			const scopeId = registered.scopeId;
+			const birthReceipt = workerBirthReceipt(scopeId, item.task, item.role);
+			launchSpecs.push(
+				Object.freeze({
+					scopeId,
+					role: item.role,
+					task: item.task,
+					label: registered.record.label,
+					birthReceipt,
+					parentCapKeys,
+					workerModel: normalizedModel,
+					workerThinking,
+				}),
+			);
+		}
 
-		// Tail position: notify launch capability if directly wired.
-		const ticket = typeof this.onLaunchQa === "function" ? this.onLaunchQa(launchSpec, ctx) : null;
-		return { kind: "async", scopeId, role, launchSpec, ticket, result };
+		// Phase 2 (Commit): commit state atomically before tail-dispatching tickets.
+		const resumed = resumeDispatch(this.flight);
+		this.flight = resumed.state;
+		this.ledger = nextLedger;
+		this.optedIn = true;
+		this.persist();
+
+		const single = launchSpecs.length === 1 ? launchSpecs[0] : null;
+		const text = single
+			? taskStartText(`${roleSpec(single.role).label} started: ${single.scopeId}`, single.role)
+			: [
+					...launchSpecs.map((spec) => `${roleSpec(spec.role).label} started: ${spec.scopeId}`),
+					...(launchSpecs.some((spec) => spec.role === "scout") ? ["", DIRECT_PRODUCT_HINT] : []),
+				].join("\n");
+
+		const detailsResult = single
+			? { started: true, scope: single.scopeId, role: single.role, model: normalizedModel }
+			: {
+					started: true,
+					scopes: launchSpecs.map((spec) => ({
+						scope: spec.scopeId,
+						role: spec.role,
+						model: normalizedModel,
+					})),
+				};
+
+		const result = textResult(text, { result: detailsResult });
+
+		// Phase 3 (Tail Dispatch): notify launch capability for each registered scope.
+		const tickets = [];
+		if (typeof this.onLaunchQa === "function") {
+			for (const spec of launchSpecs) {
+				tickets.push(this.onLaunchQa(spec, ctx));
+			}
+		}
+
+		return {
+			kind: "async",
+			scopeId: single?.scopeId ?? launchSpecs[0].scopeId,
+			role: single?.role ?? launchSpecs[0].role,
+			launchSpec: single ?? launchSpecs[0],
+			launchSpecs: Object.freeze(launchSpecs),
+			nativeArgs: classified.nativeArgs,
+			ticket: tickets[0] ?? null,
+			tickets,
+			result,
+		};
+	}
+
+	beginTodo(args, ctx, options = {}) {
+		return this.beginTask(args, ctx, options);
+	}
+
+	commitYield(args, ctx = null, options = {}) {
+		return this.commitBreak(args, ctx, options);
 	}
 
 	commitBreak(args, ctx = null, { callId = null } = {}) {

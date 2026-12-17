@@ -13,6 +13,15 @@ function normalizeReport(value) {
 	return typeof value === "string" ? value : "";
 }
 
+function normalizeYieldPayload(value) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	return Object.freeze({
+		key: value.key ?? null,
+		data: value.data !== undefined ? structuredClone(value.data) : null,
+		error: typeof value.error === "string" && value.error !== "" ? value.error : null,
+	});
+}
+
 function normalizeMessages(value) {
 	if (!Array.isArray(value) || value.length === 0) return Object.freeze([]);
 	return Object.freeze(
@@ -61,6 +70,7 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 		report: null,
 		relaxRules: null,
 		transplantMessages: null,
+		yieldPayload: null,
 		failed: false,
 		reason: null,
 		startedAt: Number.isFinite(now) ? now : Date.now(),
@@ -128,6 +138,7 @@ export function markScopeReady(
 		report = "",
 		relaxRules = null,
 		transplantMessages = null,
+		yieldPayload = null,
 		failed = false,
 		reason = null,
 		now = Date.now(),
@@ -148,6 +159,7 @@ export function markScopeReady(
 		report: normalizeReport(report),
 		relaxRules: normalizeRelaxRules(relaxRules),
 		transplantMessages: normalizeMessages(transplantMessages),
+		yieldPayload: normalizeYieldPayload(yieldPayload),
 		failed: failed === true,
 		reason: typeof reason === "string" && reason.trim() !== "" ? reason : null,
 		readyAt: Number.isFinite(now) ? now : Date.now(),
@@ -173,6 +185,7 @@ function projectReadyEntry(record) {
 		report: typeof record.report === "string" ? record.report : "",
 		relaxRules: normalizeRelaxRules(record.relaxRules),
 		transplantMessages: Array.isArray(record.transplantMessages) ? record.transplantMessages : Object.freeze([]),
+		yieldPayload: normalizeYieldPayload(record.yieldPayload),
 		failed: record.failed === true,
 		reason: record.reason ?? null,
 	};
@@ -207,6 +220,7 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 			report: null,
 			relaxRules: null,
 			transplantMessages: null,
+			yieldPayload: null,
 			deliveredAt: timestamp,
 		});
 	}
@@ -283,6 +297,10 @@ export function serializeScopeLedger(ledger) {
 				record.status === "ready" && Array.isArray(record.transplantMessages)
 					? record.transplantMessages.map((m) => structuredClone(m))
 					: null,
+			yieldPayload:
+				record.status === "ready" && record.yieldPayload
+					? structuredClone(record.yieldPayload)
+					: null,
 			failed: record.failed === true,
 			reason: record.reason ?? null,
 			startedAt: record.startedAt,
@@ -351,6 +369,10 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 			transplantMessages:
 				!isInterrupted && entry.status === "ready"
 					? normalizeMessages(entry.transplantMessages)
+					: null,
+			yieldPayload:
+				!isInterrupted && entry.status === "ready"
+					? normalizeYieldPayload(entry.yieldPayload)
 					: null,
 			failed: isInterrupted ? true : entry.failed === true,
 			reason: isInterrupted

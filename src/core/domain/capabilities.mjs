@@ -13,18 +13,18 @@ import { roleSpec } from "./roles.mjs";
 export const SUGGESTED_ASYNC_SLOTS = 10;
 
 export const EXCLUDED_HOST_TOOLS = Object.freeze(
-	new Set(["ask", "todo", "js", "goal", "task", "break"]),
+	new Set(["ask", "goal", "task", "yield"]),
 );
 
 export const READ_ONLY_STEWARD_TOOLS = Object.freeze(
-	new Set(["read", "bash", "grep", "glob", "find", "ast_grep", "lsp"]),
+	new Set(["read", "bash", "grep", "glob", "find", "ast_grep", "lsp", "todo"]),
 );
 
 const STRICT_READ_ONLY_SUBAGENT_TOOLS = Object.freeze(
 	new Set(["read", "grep", "glob", "find", "ast_grep", "lsp", "web_search"]),
 );
 
-const PROBE_COMMAND = "> ({ api: Object.keys(api), ...state })";
+const PROBE_COMMAND = '> eval("({ tool: Object.keys(tool), ...state })")';
 export const CHINESE_REMINDER_LINE =
 	"# System Requirement: 强制以简体中文思考，以简体中文词开头，简体中文回答。";
 
@@ -72,9 +72,9 @@ export function projectCapabilities({
 		mode = "NATIVE";
 		tools = [
 			...new Set([
-				"todo",
-				"break",
-				...hostNames.filter((name) => name !== "js" && name !== "break"),
+				"task",
+				"yield",
+				...hostNames.filter((name) => name !== "yield"),
 			]),
 		].sort();
 	} else {
@@ -88,7 +88,7 @@ export function projectCapabilities({
 			role = spec.role;
 		}
 		const readOnlyMode = mode === "STEWARD" || mode === "INVESTIGATE";
-		const set = new Set(mode === "STEWARD" ? ["todo", "break", "ask", "goal"] : ["break"]);
+		const set = new Set(mode === "STEWARD" ? ["task", "yield", "ask", "goal"] : ["yield"]);
 		for (const name of hostNames) {
 			if (EXCLUDED_HOST_TOOLS.has(name)) continue;
 			if (readOnlyMode && !READ_ONLY_STEWARD_TOOLS.has(name)) {
@@ -121,7 +121,7 @@ export function projectCapabilities({
 	};
 
 	const signature = createHash("sha256")
-		.update(JSON.stringify({ api: tools, ...state, chinese }))
+		.update(JSON.stringify({ tool: tools, ...state, chinese }))
 		.digest("hex");
 
 	return Object.freeze({
@@ -140,9 +140,9 @@ export function renderConsoleReceipt(
 	const lines = [];
 	for (const key of Array.isArray(removedKeys) ? removedKeys : []) {
 		if (typeof key !== "string" || key === "") continue;
-		lines.push(`> delete api.${key}`, "true");
+		lines.push(`> delete tool.${key}`, "true");
 	}
-	const view = { api: projection?.tools ?? [], ...(projection?.state ?? {}) };
+	const view = { tool: projection?.tools ?? [], ...(projection?.state ?? {}) };
 	lines.push(PROBE_COMMAND, renderYamlView(view, { depth: 3 }));
 	if (chinese !== "off") {
 		lines.push(CHINESE_REMINDER_LINE);

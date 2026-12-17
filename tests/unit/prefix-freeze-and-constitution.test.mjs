@@ -89,7 +89,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(core).toContain("# Direct-Product Problem Spaces");
 		expect(steward).toContain("### Herdchestra Workflow");
 		expect(steward).toContain("#### Mode: STEWARD");
-		expect(steward).toContain("#### Mode: INVESTIGATE");
+		expect(steward).toContain("#### Mode: SCOUT");
 		expect(steward).toContain("#### Mode: QA");
 		expect(steward).toContain("#### Mode: DEVOPS");
 		expect(steward).not.toContain("sync Steward");
@@ -100,14 +100,14 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(block).toBe(steward);
 	});
 
-	test("only Steward todo starts add the Direct-Product Algorithm G pointer without duplicating prose", () => {
-		for (const role of ["steward", "qa", "devops"]) {
+	test("only Scout task starts add the Direct-Product Algorithm G pointer without duplicating prose", () => {
+		for (const role of ["scout", "qa", "devops"]) {
 			const station = new StewardStation({ host: makeFakeHost() });
-			const start = station.beginTodo({ role, task: "Collect evidence" }, {});
+			const start = station.beginTask({ agent: role, task: "Collect evidence" }, {});
 			expect(start.kind).toBe("async");
 			const receipts = [start.result.content[0].text, start.launchSpec.birthReceipt];
 			for (const receipt of receipts) {
-				if (role === "steward") {
+				if (role === "scout") {
 					expect(receipt.split(DIRECT_PRODUCT_HINT)).toHaveLength(2);
 					expect(receipt).toContain("§Algorithm G");
 				} else {
@@ -117,7 +117,7 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		}
 
 		const station = new StewardStation({ host: makeFakeHost() });
-		const invalid = station.beginTodo({ role: "steward", task: "" }, {});
+		const invalid = station.beginTask({ agent: "scout", task: "" }, {});
 		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
@@ -162,8 +162,8 @@ describe("Slice 2.2 — Full-API qa-cache-prefix parity", () => {
 
 			const parentPayload = makeWirePayload(api, [
 				["read", "Parent read description"],
-				["todo", "Parent todo description"],
-				["break", "Parent break description"],
+				["task", "Parent task description"],
+				["yield", "Parent yield description"],
 			]);
 			expect(wireRouteKey(parentPayload, model)).not.toBeNull();
 
@@ -174,9 +174,9 @@ describe("Slice 2.2 — Full-API qa-cache-prefix parity", () => {
 
 			// Worker has different descriptions and reordered tools -> rewritten to exact parent tools.
 			const qaPayload = makeWirePayload(api, [
-				["break", "Worker break description"],
+				["yield", "Worker yield description"],
 				["read", "Worker read description"],
-				["todo", "Worker todo description"],
+				["task", "Worker task description"],
 			]);
 			const patched = applyQaToolPrefix(qa, qaPayload, model);
 			expect(patched).toBeDefined();
@@ -185,8 +185,8 @@ describe("Slice 2.2 — Full-API qa-cache-prefix parity", () => {
 			// Schema change on a shared tool refuses pinning (fail-closed).
 			const driftedPayload = makeWirePayload(api, [
 				["read", "Worker read", { extraField: { type: "string" } }],
-				["todo", "Worker todo"],
-				["break", "Worker break"],
+				["task", "Worker task"],
+				["yield", "Worker yield"],
 			]);
 			expect(applyQaToolPrefix(qa, driftedPayload, model)).toBeUndefined();
 

@@ -345,8 +345,8 @@ export function resolveModelSelection({
 	recordFallback = true,
 } = {}) {
 	const ownerModel = ownerModelOverride ?? readCurrentModel(ownerSession, ownerCtx);
-	const rawSpec = modelSpec ?? "inherit";
-	const parsed = parseModelSpec(typeof rawSpec === "string" ? rawSpec : "inherit");
+	const rawSpec = modelSpec ?? "@task";
+	const parsed = parseModelSpec(typeof rawSpec === "string" ? rawSpec : "@task");
 	const requestedThinking =
 		isNonEmptyString(thinkingLevel)
 			? thinkingLevel.trim().toLowerCase()
@@ -354,13 +354,18 @@ export function resolveModelSelection({
 				? parsed.thinking
 				: null;
 
-	if (!parsed.ok || parsed.kind === "inherit") {
+	// Default subscope routing: always resolve omp's `task` role model (falling back
+	// to the owner model when no `task` role model is configured).
+	if (!parsed.ok || parsed.kind === "inherit" || (parsed.kind === "role" && parsed.roleAlias === "task")) {
+		const taskRole = resolveOmpRoleModel({ ownerSession, ownerCtx, roleName: "task", env });
+		const resolved = isModelObject(taskRole.model) ? taskRole.model : ownerModel;
+		const effectiveThinking = requestedThinking ?? taskRole.thinkingLevel ?? null;
 		return {
-			model: ownerModel,
-			thinkingLevel: requestedThinking,
-			heterogeneous: false,
+			model: resolved,
+			thinkingLevel: effectiveThinking,
+			heterogeneous: !sameModelIdentity(ownerModel, resolved),
 			fallback: !parsed.ok,
-			spec: parsed.ok ? parsed.normalized : "inherit",
+			spec: "@task",
 		};
 	}
 

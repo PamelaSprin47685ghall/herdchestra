@@ -110,13 +110,58 @@ function cleanString(value) {
 }
 
 /**
- * Project modern workflow orchestration tools (`todo`, `break`, `goal`) into
- * one shared structured card view. Returns null for checklist-style `todo`
- * calls carrying `phases` and for every non-workflow tool.
+ * Project modern workflow orchestration tools (`task` with Herdchestra roles,
+ * legacy `todo` workflow calls, `break`, `goal`) into one shared structured
+ * card view. Returns null for checklist-style `todo` calls carrying `phases`,
+ * plain native `task` calls without Herdchestra roles, and non-workflow tools.
  */
 export function describeWorkflowCall(name, args, output) {
 	const spec = args && typeof args === "object" ? args : {};
 	const textOutput = typeof output === "string" ? output : "";
+
+	if (name === "task") {
+		const isHerdRole = (value) =>
+			value === "scout" || value === "steward" || value === "qa" || value === "devops";
+		if (Array.isArray(spec.tasks)) {
+			const herdItems = spec.tasks.filter(
+				(item) => item && typeof item === "object" && (isHerdRole(item.agent) || isHerdRole(item.role)),
+			);
+			if (herdItems.length === 0) return null;
+			const first = herdItems[0];
+			const role = isHerdRole(first.agent) ? first.agent : first.role;
+			const task = cleanString(first.task);
+			const scopeName = cleanString(first.name) || undefined;
+			const title =
+				herdItems.length === 1
+					? [role.toUpperCase(), scopeName ?? ""].filter(Boolean).join(" · ")
+					: `TASK · ${herdItems.length} scopes`;
+			return {
+				kind: "workflow",
+				action: "task",
+				role,
+				scopeName,
+				task,
+				title,
+				summary: firstLine(task) || firstLine(textOutput) || "已派发工作流子域",
+				result: textOutput,
+			};
+		}
+		const role = isHerdRole(spec.agent) ? spec.agent : isHerdRole(spec.role) ? spec.role : "";
+		if (!role) return null;
+		const task = cleanString(spec.task);
+		const scopeName = cleanString(spec.name) || cleanString(spec.label) || undefined;
+		const titleParts = [role.toUpperCase(), scopeName ?? ""].filter(Boolean);
+		return {
+			kind: "workflow",
+			action: "task",
+			role,
+			scopeName,
+			task,
+			title: titleParts.join(" · "),
+			summary: firstLine(task) || firstLine(textOutput) || "已派发工作流子域",
+			result: textOutput,
+		};
+	}
 
 	if (name === "todo") {
 		if (Array.isArray(spec.phases)) return null;
@@ -142,6 +187,22 @@ export function describeWorkflowCall(name, args, output) {
 			task,
 			title: titleParts.join(" · "),
 			summary: firstLine(task) || firstLine(textOutput) || "已派发工作流任务",
+			result: textOutput,
+		};
+	}
+
+	if (name === "yield") {
+		const relax = typeof spec.relax === "string" ? spec.relax.trim() : "";
+		if (!relax && (Object.hasOwn(spec, "data") || Object.hasOwn(spec, "error") || Object.hasOwn(spec, "key"))) {
+			return null;
+		}
+		const lineCount = relax ? relax.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
+		return {
+			kind: "workflow",
+			action: "yield",
+			relax,
+			title: lineCount > 0 ? `yield · ${lineCount} 项` : "yield",
+			summary: firstLine(textOutput) || firstLine(relax) || "退出当前作用域并压缩上下文视图",
 			result: textOutput,
 		};
 	}

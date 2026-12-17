@@ -1,0 +1,277 @@
+import { describe, expect, test } from "bun:test";
+import { createEngine } from "../../src/core/engine.mjs";
+import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
+import { classifyTaskCall } from "../../src/core/domain/task-dispatch.mjs";
+import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
+import { formatSubscopeWakePrompt } from "../../src/core/domain/transplant.mjs";
+import { StewardStation } from "../../src/core/station/steward-station.mjs";
+import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
+import { resolveModelSelection } from "../../src/host/sub-session.mjs";
+import { wireExtension } from "../../src/host/wiring.mjs";
+import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
+
+describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
+	test("wireExtension registers only `task` and `yield` wrappers (no `js`, `todo`, or `break`)", () => {
+		const registered = new Map();
+		const pi = {
+			registerTool: (tool) => registered.set(tool.name, tool),
+			registerCommand: () => {},
+			on: () => {},
+		};
+		wireExtension(pi, {});
+		expect([...registered.keys()].sort()).toEqual(["task", "yield"]);
+		expect(registered.has("js")).toBe(false);
+		expect(registered.has("todo")).toBe(false);
+		expect(registered.has("break")).toBe(false);
+	});
+
+	test("task schema mirrors native omp batch `{ context, tasks[] }` with strictly {scout, qa, devops} and no model overrides", () => {
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
+		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
+		const itemProps = stewardControlSpecs.task.parameters.properties.tasks.items.properties;
+		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops"]);
+		expect(Object.hasOwn(itemProps, "model")).toBe(false);
+		expect(Object.hasOwn(itemProps, "thinking")).toBe(false);
+		expect(Object.hasOwn(itemProps, "effort")).toBe(false);
+
+		// Batch with {scout, qa, devops} prepends shared context.
+		const batch = classifyTaskCall({
+			context: "Goal: harden parser",
+			tasks: [
+				{ agent: "scout", name: "recon", task: "map callers", solutionSpace: "open" },
+				{ agent: "qa", name: "red", task: "adversarial cases", solutionSpace: "narrow" },
+				{ agent: "devops", name: "impl", task: "fix parser", solutionSpace: "one fix" },
+			],
+		});
+		expect(batch.kind).toBe("herd");
+		expect(batch.nativeArgs).toBeNull();
+		expect(batch.items).toEqual([
+			{ role: "scout", task: "Goal: harden parser\n\nmap callers", name: "recon" },
+			{ role: "qa", task: "Goal: harden parser\n\nadversarial cases", name: "red" },
+			{ role: "devops", task: "Goal: harden parser\n\nfix parser", name: "impl" },
+		]);
+
+		// Other built-in omp agents (reviewer, security-reviewer, sonic, task, legacy steward) are rejected.
+		for (const banned of ["reviewer", "security-reviewer", "sonic", "task", "steward"]) {
+			expect(
+				classifyTaskCall({
+					context: "ctx",
+					tasks: [{ agent: banned, task: "do work", solutionSpace: "narrow" }],
+				}).kind,
+			).toBe("invalid");
+		}
+
+		// LLM model/thinking/effort overrides are rejected at both top-level and item-level.
+		expect(
+			classifyTaskCall({
+				context: "ctx",
+				tasks: [{ agent: "scout", task: "recon", solutionSpace: "open", model: "openai/gpt-5" }],
+			}),
+		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
+		expect(
+			classifyTaskCall({
+				context: "ctx",
+				tasks: [{ agent: "qa", task: "test", solutionSpace: "open", effort: "hi" }],
+			}),
+		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
+
+		// Custom non-built-in agents pass through transparently to native `ctx.invokeTool`.
+		const custom = classifyTaskCall({
+			context: "ctx",
+			tasks: [{ agent: "my-custom-agent", task: "do custom", solutionSpace: "narrow" }],
+		});
+		expect(custom.kind).toBe("native");
+	});
+
+	test("custom non-built-in `task` delegates via ctx.invokeTool without engaging Herdchestra, and fails clearly when invokeTool is absent", async () => {
+		const engine = createEngine({ host: {}, tickets: {} });
+		const taskTool = engine.tools.find((t) => t.name === "task");
+		const nativeCalls = [];
+		const ctx = {
+			sessionManager: { id: "native-pass" },
+			agent: { id: "Main" },
+			invokeTool: async (params, opts) => {
+				nativeCalls.push({ params, opts });
+				return {
+					content: [{ type: "text", text: "Spawned custom agent" }],
+					details: { async: { jobId: "j1", type: "task" } },
+				};
+			},
+		};
+
+		const signal = new AbortController().signal;
+		const onUpdate = () => {};
+		const res = await taskTool.execute(
+			"call-native",
+			{ context: "bg", tasks: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			signal,
+			onUpdate,
+			ctx,
+		);
+		expect(res.isError).toBeUndefined();
+		expect(res.content[0].text).toContain("Spawned custom agent");
+		expect(nativeCalls).toHaveLength(1);
+		expect(nativeCalls[0].opts.signal).toBe(signal);
+		expect(nativeCalls[0].opts.onUpdate).toBe(onUpdate);
+		expect(engine.station(ctx).stewardMode()).toBe("native");
+
+		const noNativeCtx = { sessionManager: { id: "no-native" }, agent: { id: "Main" } };
+		const err = await taskTool.execute(
+			"call-missing",
+			{ context: "bg", tasks: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			undefined,
+			undefined,
+			noNativeCtx,
+		);
+		expect(err.isError).toBe(true);
+		expect(err.details.code).toBe("NATIVE_TASK_UNAVAILABLE");
+	});
+
+	test("subscopes always resolve omp's `task` role model (never smol/slow) and fall back to owner model", () => {
+		const ownerModel = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
+		const taskModel = { provider: "openai", id: "gpt-5-task", api: "openai-responses" };
+		const ownerSession = {
+			model: ownerModel,
+			resolveRoleModelWithThinking: (role) =>
+				role === "task" ? { model: taskModel, thinkingLevel: "high", explicitThinkingLevel: true } : null,
+		};
+
+		const resolved = resolveModelSelection({ ownerSession });
+		expect(resolved.model).toBe(taskModel);
+		expect(resolved.thinkingLevel).toBe("high");
+		expect(resolved.heterogeneous).toBe(true);
+		expect(resolved.spec).toBe("@task");
+
+		const fallbackSession = {
+			model: ownerModel,
+			resolveRoleModelWithThinking: () => null,
+		};
+		const fallback = resolveModelSelection({ ownerSession: fallbackSession });
+		expect(fallback.model).toBe(ownerModel);
+		expect(fallback.heterogeneous).toBe(false);
+	});
+
+	test("`yield` requires all four fields { data, error, key, relax }, forwards native payload via ctx.invokeTool, and delivers structured yield in final wake prompt after lazy transplant", async () => {
+		const engine = createEngine({ host: {}, tickets: {} });
+		const yieldTool = engine.tools.find((t) => t.name === "yield");
+		const nativeCalls = [];
+		const ctx = {
+			sessionManager: { id: "yield-native" },
+			agent: { id: "Main" },
+			invokeTool: async (params, opts) => {
+				nativeCalls.push({ params, opts });
+				return {
+					content: [{ type: "text", text: "Native structured yield accepted" }],
+					details: { accepted: true },
+				};
+			},
+		};
+
+		// Missing any of the four required fields is rejected with INVALID_YIELD.
+		for (const partial of [
+			{ relax: "1. read, FULL" },
+			{ data: { ok: true }, error: null, relax: "1. read, FULL" },
+			{ data: { ok: true }, error: null, key: null },
+		]) {
+			const bad = await yieldTool.execute("y-bad", partial, undefined, undefined, ctx);
+			expect(bad.isError).toBe(true);
+			expect(bad.details.code).toBe("INVALID_YIELD");
+		}
+		expect(nativeCalls).toHaveLength(0);
+
+		// Complete `{ data, error, key, relax }` applies relax AND forwards stripped `{ data, error, key }`.
+		const ok = await yieldTool.execute(
+			"y-ok",
+			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "1. read, FULL" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(ok.isError).toBeUndefined();
+		expect(nativeCalls).toHaveLength(1);
+		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" }, error: null, key: "slice-1" });
+		expect(ok.details.nativeYield).toEqual({ accepted: true });
+
+		// Worker yield captures structured `{ key, data, error }`, and outer Steward splices
+		// lazy transplant BEFORE the final wake prompt containing the structured JSON block.
+		const station = new StewardStation({ host: {} });
+		const started = station.beginTask(
+			{ context: "bg", tasks: [{ agent: "scout", name: "auth", task: "trace auth", solutionSpace: "narrow" }] },
+			{},
+		);
+		const worker = new WorkerStation({ scopeId: started.scopeId, workerRole: "scout" });
+		const commit = worker.commitYield({
+			data: { files: ["src/auth.mjs"] },
+			error: null,
+			key: "recon-1",
+			relax: "1. read, FULL",
+		});
+		expect(commit.ok).toBe(true);
+		expect(worker.yieldPayload()).toEqual({
+			key: "recon-1",
+			data: { files: ["src/auth.mjs"] },
+			error: null,
+		});
+
+		const transplantMsg = { role: "assistant", content: [{ type: "text", text: "Found auth contract." }], timestamp: 10 };
+		station.settleQaResult(started.scopeId, {
+			report: "Found auth contract.",
+			relaxRules: worker.relaxRulesSnapshot(),
+			transplantMessages: [transplantMsg],
+			yieldPayload: worker.yieldPayload(),
+			failed: false,
+		});
+		const wakeText = formatSubscopeWakePrompt([
+			{
+				scope: started.scopeId,
+				role: "scout",
+				transplantMessages: [transplantMsg],
+				yieldPayload: worker.yieldPayload(),
+				failed: false,
+			},
+		]);
+		expect(wakeText).toContain("Structured yield (scout-auth):");
+		expect(wakeText).toContain('"key": "recon-1"');
+		expect(wakeText).toContain('"src/auth.mjs"');
+
+		station.drainReadyReports({ anchorKind: "user", anchorText: wakeText });
+		const wakeUserMsg = { role: "user", content: [{ type: "text", text: wakeText }], timestamp: 20 };
+		const wired = station.onContext([wakeUserMsg], {}).messages;
+		expect(wired).toHaveLength(2);
+		expect(wired[0]).toEqual(transplantMsg); // Lazy transplant sits BEFORE the final structured wake prompt!
+		expect(wired[1]).toBe(wakeUserMsg);
+	});
+
+	test("worker returns optimistic restriction on nested `task`, native `todo` stays intact, and workflow cards project {scout, qa, devops} tasks", () => {
+		const worker = new WorkerStation({ scopeId: "qa-1", workerRole: "qa" });
+		const restricted = worker.beginTask({ agent: "devops", task: "nested" });
+		expect(restricted.kind).toBe("restricted");
+		expect(restricted.result.details.result.restricted).toBe(true);
+		expect(stewardToolPolicy("task", {}, "worker", "QA")?.denied).toBe(false);
+		expect(stewardToolPolicy("task", {}, "worker", "QA")?.warning).toContain("do not use");
+		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")?.denied).toBe(false);
+		expect(stewardToolPolicy("task", {}, "worker", "INVESTIGATE")?.warning).toContain("do not use");
+
+		const hostTools = ["read", "write", "bash", "todo", "goal", "task"];
+		expect(projectCapabilities({ stewardMode: "native", hostToolNames: hostTools }).tools).toContain("todo");
+		expect(projectCapabilities({ stewardMode: "dispatch", hostToolNames: hostTools }).tools).toContain("todo");
+
+		const scoutCard = describeWorkflowCall(
+			"task",
+			{ context: "ctx", tasks: [{ agent: "scout", name: "recon", task: "Inspect surface", solutionSpace: "open" }] },
+			"Scout started: scout-recon",
+		);
+		expect(scoutCard?.kind).toBe("workflow");
+		expect(scoutCard?.role).toBe("scout");
+		expect(scoutCard?.title).toBe("SCOUT · recon");
+
+		expect(
+			describeWorkflowCall(
+				"task",
+				{ context: "ctx", tasks: [{ agent: "custom-ext", task: "run", solutionSpace: "narrow" }] },
+				"Spawned",
+			),
+		).toBeNull();
+	});
+});

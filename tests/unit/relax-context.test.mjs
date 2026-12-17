@@ -308,19 +308,25 @@ describe("relax domain: first-delimiter single-line parsing, NONE/FULL uppercase
 });
 
 describe("relax integration: unified break({ relax }) across all contexts, persistence, and async sub-session prefix inheritance", () => {
-	test("break tool schema exposes required relax parameter in every context and Web workflow card reflects it", () => {
+	test("yield tool schema exposes relax + native structured fields in every context and Web workflow card reflects it", () => {
 		expect(stewardControlSpecs.relax).toBeUndefined();
-		expect(stewardControlSpecs.break.parameters.required).toEqual(["relax"]);
-		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
-		expect(Object.keys(stewardControlSpecs.break.parameters.properties)).toEqual(["relax"]);
-		const relaxParam = stewardControlSpecs.break.parameters.properties.relax;
+		expect(stewardControlSpecs.break).toBeUndefined();
+		expect(stewardControlSpecs.yield.parameters.additionalProperties).toBe(false);
+		expect(stewardControlSpecs.yield.parameters.required).toEqual(["data", "error", "key", "relax"]);
+		expect(Object.keys(stewardControlSpecs.yield.parameters.properties).sort()).toEqual([
+			"data",
+			"error",
+			"key",
+			"relax",
+		]);
+		const relaxParam = stewardControlSpecs.yield.parameters.properties.relax;
 		expect(relaxParam.type).toBe("string");
 		expect(relaxParam.description).toContain("NONE");
 		expect(relaxParam.description).toContain("FULL");
 		expect(relaxParam.description).toContain(RELAX_REPLACE_PREFIX);
 		expect(relaxParam.description).toContain("Single-line-per-entry numbered list");
-		expect(stewardControlSpecs.break.description).not.toContain("report");
-		expect(stewardControlSpecs.break.description).not.toContain("next");
+		expect(stewardControlSpecs.yield.description).not.toContain("report");
+		expect(stewardControlSpecs.yield.description).not.toContain("next");
 
 		const hostTools = ["read", "write", "bash", "goal"];
 		for (const [mode, role] of [
@@ -331,20 +337,21 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			["worker", "devops"],
 		]) {
 			const projected = projectCapabilities({ stewardMode: mode, workerRole: role, hostToolNames: hostTools }).tools;
-			expect(projected).toContain("break");
+			expect(projected).toContain("yield");
+			expect(projected).not.toContain("break");
 			expect(projected).not.toContain("relax");
 		}
 
 		const card = describeWorkflowCall(
-			"break",
+			"yield",
 			{ relax: "1. bash, NONE\n2. read, exports Foo" },
 			"Relaxed 2/2",
 		);
 		expect(card).toEqual({
 			kind: "workflow",
-			action: "break",
+			action: "yield",
 			relax: "1. bash, NONE\n2. read, exports Foo",
-			title: "break · 2 项",
+			title: "yield · 2 项",
 			summary: "Relaxed 2/2",
 			result: "Relaxed 2/2",
 		});
@@ -556,12 +563,14 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 
 		const engine = wireExtension(fakePi, {});
 		expect(registeredTools.has("relax")).toBe(false);
-		expect(registeredTools.has("break")).toBe(true);
-		const todoTool = registeredTools.get("todo");
-		const breakTool = registeredTools.get("break");
-		expect(breakTool.parameters.required).toEqual(["relax"]);
-		expect(Object.keys(breakTool.parameters.properties)).toEqual(["relax"]);
-		fakeSession.agent.state.tools = [todoTool, breakTool, registeredTools.get("js")];
+		expect(registeredTools.has("todo")).toBe(false);
+		expect(registeredTools.has("break")).toBe(false);
+		expect(registeredTools.has("task")).toBe(true);
+		expect(registeredTools.has("yield")).toBe(true);
+		const taskTool = registeredTools.get("task");
+		const breakTool = registeredTools.get("yield");
+		expect(Object.keys(breakTool.parameters.properties).sort()).toEqual(["data", "error", "key", "relax"]);
+		fakeSession.agent.state.tools = [taskTool, breakTool];
 
 		const ctx = {
 			session: fakeSession,
@@ -571,7 +580,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 
 		const res = await breakTool.execute(
 			"call-rx",
-			{ relax: "1. bash, NONE\n2. read, a.mjs defines Foo, Bar\n3. read, FULL\n4. edit, FULL" },
+			{ data: null, error: null, key: null, relax: "1. bash, NONE\n2. read, a.mjs defines Foo, Bar\n3. read, FULL\n4. edit, FULL" },
 			undefined,
 			undefined,
 			ctx,
@@ -587,17 +596,17 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			"REPLACED BY RELAX -- a.mjs defines Foo, Bar",
 		);
 
-		// Missing required relax is rejected without side effects.
+		// Missing required fields are rejected without side effects.
 		const missing = await breakTool.execute("call-bad", {}, undefined, undefined, ctx);
 		expect(missing.isError).toBe(true);
-		expect(missing.details.code).toBe("INVALID_RELAX_LIST");
+		expect(missing.details.code).toBe("INVALID_YIELD");
 
-		// Dispatch async subscope -> main stays in dispatch; break applies relax without changing mode.
-		await todoTool.execute("t1", { role: "steward", task: "recon" }, undefined, undefined, ctx);
+		// Dispatch async subscope -> main stays in dispatch; yield applies relax without changing mode.
+		await taskTool.execute("t1", { agent: "scout", task: "recon" }, undefined, undefined, ctx);
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		const inDispatch = await breakTool.execute(
 			"b1",
-			{ relax: "1. read, NONE\n2. read, FULL" },
+			{ data: null, error: null, key: null, relax: "1. read, NONE\n2. read, FULL" },
 			undefined,
 			undefined,
 			ctx,
@@ -607,7 +616,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 
 		const outside = await breakTool.execute(
 			"b2",
-			{ relax: "1. read, NONE" },
+			{ data: null, error: null, key: null, relax: "1. read, NONE" },
 			undefined,
 			undefined,
 			ctx,

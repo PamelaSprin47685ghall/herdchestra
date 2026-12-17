@@ -342,7 +342,7 @@ describe("Worker transplant sanitization and break argument clearing", () => {
 		const wake = formatSubscopeWakePrompt([
 			{ scope: scopeId, role: "qa", transplantMessages: transplant, failed: false, report: "Prose:\n..." },
 		]);
-		expect(wake).toContain("messages above ending in `break`");
+		expect(wake).toContain("messages above ending in `yield`");
 		expect(wake).toContain("qa-auth");
 		expect(wake).toContain("back in outer Steward");
 		expect(wake).not.toContain("Prose:\n...");
@@ -540,7 +540,7 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		expect(projectedJson).toContain("DevOps work");
 
 		// Next wave's PrefixPointer inherits the intersected relax rules and the transplant batches.
-		const third = station.beginTodo({ role: "steward", name: "c", task: "c" }, {}, { callId: "t3" });
+		const third = station.beginTask({ agent: "scout", name: "c", task: "c" }, {}, { callId: "t3" });
 		expect(third.kind).toBe("async");
 		station.onContext(conversation, {});
 		expect(captured).toHaveLength(1);

@@ -397,9 +397,9 @@ describe("activate(pi) end-to-end host integration", () => {
 				subSession.sessionManager.appendMessage(childAssistant2);
 				subSession.agent.state.messages.push(childAssistant2);
 
-				// QA completes by calling break after stating its report in prose.
-				const breakTool = host.tools.get("break");
-				await breakTool.execute("qa-brk", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				// QA completes by calling yield after stating its report in prose.
+				const breakTool = host.tools.get("yield");
+				await breakTool.execute("qa-brk", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -453,8 +453,8 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(jsRes.content[0].text).toContain("next time");
 
 		// Dispatch an independent QA subscope (pure-async model).
-		const todoTool = host.tools.get("todo");
-		const qaStart = await todoTool.execute(
+		const taskTool = host.tools.get("task");
+		const qaStart = await taskTool.execute(
 			"t1",
 			{ role: "qa", name: "adversarial", task: "Write failing tests" },
 			undefined,
@@ -554,14 +554,14 @@ describe("activate(pi) end-to-end host integration", () => {
 			cwd: dir,
 			onQaPrompt: async (subSession) => {
 				const subCtx = subSession.extensionRunner.createContext();
-				const breakTool = host.tools.get("break");
+				const breakTool = host.tools.get("yield");
 				subSession.agent.state.messages.push({
 					role: "assistant",
 					content: [{ type: "text", text: "Fast QA report" }],
 					stopReason: "stop",
 					timestamp: 99,
 				});
-				await breakTool.execute("b-fast", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await breakTool.execute("b-fast", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -569,8 +569,8 @@ describe("activate(pi) end-to-end host integration", () => {
 		await host.fire("session_start", {}, host.rootCtx);
 		await host.fire("goal_updated", { goal: { id: "g-park", status: "active" }, state: { enabled: true } }, host.rootCtx);
 
-		const todoTool = host.tools.get("todo");
-		await todoTool.execute("t-park", { role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
+		const taskTool = host.tools.get("task");
+		await taskTool.execute("t-park", { role: "qa", task: "Quick check" }, undefined, undefined, host.rootCtx);
 
 		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
@@ -606,8 +606,8 @@ describe("activate(pi) end-to-end host integration", () => {
 
 		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
-		const todoTool = host.tools.get("todo");
-		await todoTool.execute("t-ab", { mode: "async", role: "qa", task: "Long task" }, undefined, undefined, host.rootCtx);
+		const taskTool = host.tools.get("task");
+		await taskTool.execute("t-ab", { mode: "async", role: "qa", task: "Long task" }, undefined, undefined, host.rootCtx);
 		await host.runModelCall(host.rootSession, host.rootCtx);
 		await new Promise((resolve) => setTimeout(resolve, 15));
 
@@ -671,8 +671,8 @@ describe("activate(pi) end-to-end host integration", () => {
 				const followUp = { role: "user", content: [{ type: "text", text: "Continue task" }], timestamp: 202 };
 				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
 
-				const breakTool = host.tools.get("break");
-				await breakTool.execute("qa-brk-compact", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				const breakTool = host.tools.get("yield");
+				await breakTool.execute("qa-brk-compact", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -691,8 +691,8 @@ describe("activate(pi) end-to-end host integration", () => {
 		host.rootSession.sessionManager.appendMessage(parentAssistant);
 		host.rootSession.agent.state.messages.push(parentAssistant);
 
-		const todoTool = host.tools.get("todo");
-		await todoTool.execute(
+		const taskTool = host.tools.get("task");
+		await taskTool.execute(
 			"t-compact",
 			{ mode: "async", role: "qa", name: "compact", task: "Audit across compaction" },
 			undefined,

@@ -2,11 +2,11 @@
 // Pure synchronous constants and total lookup helpers (zero I/O, zero upward imports).
 
 export const ROLE_SPECS = Object.freeze({
-	steward: Object.freeze({
-		role: "steward",
-		label: "Steward",
+	scout: Object.freeze({
+		role: "scout",
+		label: "Scout",
 		mode: "INVESTIGATE",
-		scopePrefix: "steward",
+		scopePrefix: "scout",
 		readOnly: true,
 	}),
 	qa: Object.freeze({

@@ -243,12 +243,12 @@ export function wireExtension(pi, env = process.env) {
 
 	engine = createEngine({ host, tickets, env });
 
-	// Register core tools (`js`, `todo`, `break`).
+	// Register core tools (`task` wrapper, `yield` wrapper).
 	for (const tool of engine.tools) {
 		pi.registerTool?.(tool);
 	}
 
-	// Install direct-call & JS tool wrappers.
+	// Install direct-call tool wrappers.
 	installToolGateway(pi, () => engine);
 
 	// Wire USER_ABORT capture from both AgentSession.prototype.abort and ctx.abort.

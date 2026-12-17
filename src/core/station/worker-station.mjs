@@ -82,6 +82,7 @@ export class WorkerStation {
 		this.returnNudges = 0;
 		this.delivered = false;
 		this._deliveredReport = null;
+		this._yieldPayload = null;
 		this._breakCallId = null;
 		this._ownAssistantRecords = [];
 		this.aborted = false;
@@ -115,6 +116,10 @@ export class WorkerStation {
 
 	deliveredReport() {
 		return this._deliveredReport;
+	}
+
+	yieldPayload() {
+		return this._yieldPayload;
 	}
 
 	breakCallId() {
@@ -203,43 +208,40 @@ export class WorkerStation {
 		this.terminatedTurn = false;
 	}
 
-	beginJsCall(ctx) {
-		const live = this.projectionFor(ctx);
-		if (!this.turnProjection) return live;
-		return Object.freeze({
-			...live,
-			mode: this.turnProjection.mode,
-			tools: this.turnProjection.tools,
-			signature: this.turnProjection.signature,
-		});
-	}
-
 	// -- Worker control transitions -----------------------------------------
 
 	roleLabel() {
 		return roleSpec(this._workerRole).label;
 	}
 
-	beginTodo() {
+	beginTask() {
 		const spec = roleSpec(this._workerRole);
 		return {
 			kind: "restricted",
 			result: textResult(
 				roleRestrictionWarning(
-					"todo",
+					"task",
 					spec.mode,
-					`Only the outer Steward may dispatch. ${spec.label} workers cannot delegate; use break to exit this subscope.`,
+					`Only the outer Steward may dispatch. ${spec.label} workers cannot delegate; use yield({ data, error, key, relax }) to exit this subscope.`,
 				),
 				{
 					result: {
 						restricted: true,
 						allowed: false,
-						tool: "todo",
+						tool: "task",
 						role: this._workerRole,
 					},
 				},
 			),
 		};
+	}
+
+	beginTodo() {
+		return this.beginTask();
+	}
+
+	commitYield(args, ctx = null, options = {}) {
+		return this.commitBreak(args, ctx, options);
 	}
 
 	commitBreak(args, ctx = null, { callId = null } = {}) {
@@ -283,9 +285,18 @@ export class WorkerStation {
 		this._breakCallId = typeof callId === "string" && callId !== "" ? callId : null;
 		this.delivered = true;
 		this._deliveredReport = "";
+		this._yieldPayload =
+			args && (Object.hasOwn(args, "data") || Object.hasOwn(args, "error") || Object.hasOwn(args, "key"))
+				? Object.freeze({
+						key: args.key ?? null,
+						data: args.data ?? null,
+						error: typeof args.error === "string" && args.error !== "" ? args.error : null,
+					})
+				: null;
 		this.terminatedTurn = true;
 		return {
 			ok: true,
+			yieldPayload: this._yieldPayload,
 			result: textResult(
 				`${label} subscope exited: ${this._scopeId}.\n${summary}`,
 				{
@@ -294,6 +305,7 @@ export class WorkerStation {
 						delivered: true,
 						scope: this._scopeId,
 						role: this._workerRole,
+						...(this._yieldPayload ? { yield: this._yieldPayload } : {}),
 						...outcome,
 					},
 				},

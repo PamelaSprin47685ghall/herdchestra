@@ -17,10 +17,11 @@ export const SYSTEM_PROMPT_START = "<!-- herdchestra:system-prompt v1 -->";
 export const SYSTEM_PROMPT_END = "<!-- /herdchestra:system-prompt -->";
 
 const STEWARD_INTRO = [
-	"Ordinary requests use native tools and finish with a normal reply.",
-	"Herdchestra is opt-in: only an active native Goal or a successful optional todo dispatch enters the workshop.",
-	"Every todo launches an asynchronous subscope; break({ relax }) is the only way to exit a subscope (outside a subscope, break relaxes context without changing mode).",
-	"If Herdchestra engages, follow its current state receipt and the §Herdchestra Workflow rules below.",
+	"Herdchestra adds zero new tools to omp: it wraps native `task`, `yield`, and `goal` as a context and role-lifecycle lens.",
+	"Ordinary requests use native tools and finish normally; Herdchestra engages when an active native Goal or a `task({ context, tasks: [{ agent, name?, task, solutionSpace }] })` dispatch (`agent` in `scout | qa | devops`, always running on the `task` model) starts.",
+	"Every subagent lazily inherits outer Steward's relaxed context prefix and exits via `yield({ data, error, key, relax })`: its relaxed working record transplants right before the final wake prompt, and its structured `{ key, data, error }` payload lands inside that final prompt.",
+	"Treat direct tool calls as shortcuts for `eval`'s `tool.<name>(args)`; each turn's `eval` probe (`> delete tool.<name>` and `> eval(\"({ tool: Object.keys(tool), ...state })\")`) shows the exact capabilities currently bound in this mode.",
+	"When Herdchestra is engaged, follow the current state receipt and §Herdchestra Workflow below.",
 ].join(" ");
 
 let cachedConstitution = null;

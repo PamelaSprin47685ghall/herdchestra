@@ -1,16 +1,27 @@
 # Herdchestra
 
-Flat Steward workflow, lazy-prefix asynchronous QA sub-sessions, and a DeerFlow-powered local Web Workbench for `omp`.
+Zero-new-tool native `omp` wrappers for `task`, `yield`, and `goal`—adding lazy-prefix subagent inheritance, non-destructive `relax` context compression, outbound transcript transplanting, and a DeerFlow-powered local Web Workbench.
+
+## Mental Model
+
+Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-lifecycle lens over four native `omp` primitives:
+
+| Native `omp` Primitive | Herdchestra Overlay |
+|---|---|
+| **`task`** | Accepts native `{ context, tasks: [{ agent, name?, task, solutionSpace }] }` with three built-in roles—`scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), and `devops` (disjoint implementation & integration)—all running on the `task` model. Each subagent runs in its own `AgentSession` with zero-copy lazy disk-prefix inheritance. |
+| **`yield`** | Requires `{ data, error, key, relax }`. Applies monotonic non-destructive context relaxation (`NONE < summary < FULL`). Inside a subagent, ends the scope, lazily transplants its cleaned working record right before the final wake prompt, and places the structured `{ key, data, error }` payload inside that final wake prompt; forwards `{ data, error, key }` to native `ctx.invokeTool` when native `yield` is active. |
+| **`goal`** | Suppresses premature Goal continuation and parks cleanly while asynchronous subagents are in flight, delegating all state transitions to native `goalRuntime`. |
+| **`eval` (capability probe)** | Renders per-turn capability receipts as `eval` probes (`> delete tool.<name>` and `> eval("({ tool: Object.keys(tool), ...state })")`), framing direct tools as shortcuts for `eval`'s `tool.<name>(args)` so the model tracks bound and revoked tools unambiguously per mode. |
+
+All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched.
 
 ## Architecture Highlights
 
-- **Independent QA Sub-Sessions (No Shared JSONL Interleaving)**: Each asynchronous QA worker runs in its own `omp` `AgentSession` and `SessionManager` (`<parentSessionDir>/<scopeId>.jsonl`, or `SessionManager.inMemory(cwd)` under `--no-session`), registered with `AgentRegistry.global()`, tracked on `owner.asyncJobManager`, and publishing native `task:subagent:lifecycle` / `task:subagent:progress` events.
-- **Zero-Copy Lazy Disk Prefix Inheritance & Compaction-Window Tool Freeze**: At fork time, the parent captures a lightweight `DiskPrefixPointer` (`{ sessionFile, byteOffset, leafId, relaxRules, transplants }`) before committing its next turn receipt. Subscopes write zero parent history into their own `.jsonl` and lazily materialize `[0, byteOffset)` (memoized in a `WeakMap`) in `beforeModelCall`, while `qa-cache-prefix` and `tool-window` keep wire tool declarations byte-identical across OpenAI Completions, Anthropic Messages, and OpenAI / Codex Responses within each compaction window (emitting trailing `<tool-availability-update>` notices on drift). Both `## core` and `## steward` live once in the static `systemPrompt` (shared identically across parent and child), while per-turn receipts stay minimal—emitting only dynamic state, the mandatory Simplified Chinese reminder (when enabled), and a one-line pointer to the system-prompt section.
-- **Clean-Break Programmatic Tool Calls (`js`)**: `api.<tool>(args)` settles to non-throwing structured envelopes `{ ok: true, value, output }` / `{ ok: false, error, code, output }` so `Promise.all` batches never lose sibling results; explicit returns never re-inject duplicate raw `read` bodies; and lenient wall-clock `timeout_ms` (default 120s, max 3600s) pauses automatically during interactive `park` waits (`ask`/`wait`).
-- **Unified Pure-Async `{steward, qa, devops}` Subscopes & User-Controlled Model Routing**: Every `todo({ role, task, name? })` launches an independent asynchronous subscope (`steward` read-only reconnaissance / `qa` / `devops`) with no separate sync mode (the Golden Workflow is the implementation floor: read-only `steward` recon → parallel adversarial `qa` RED + disjoint `devops` GREEN → `devops` integration). Users—never the LLM—control the subscope model via `/herd model <spec>` (or `HERD_MODEL`, with `HERD_MODEL_ASYNC` / `HERD_ASYNC_MODEL` aliases) supporting `inherit`, `smol[:thinking]`, or `[provider/]model[:thinking]` (with isolated `providerPromptCacheKey` on heterogeneous routes). Concurrent completions coalesce inside a short wake window (flushing immediately once the last worker finishes).
-- **Unified `break({ relax })` Tool with Shared-Prefix Intersection & Outbound Lazy Transplant**: A single control tool merges subscope exit with non-destructive context relaxation. `relax` is required on every `break` call: a single-line-per-entry numbered tool-retention list split at the first delimiter (`1. bash, NONE`, `2. read, exports verifyToken()`, `3. edit, FULL`). Exact uppercase `NONE` hides the call and result, exact uppercase `FULL` keeps both verbatim, and any other non-empty single-line text replaces the tool result with `REPLACED BY RELAX -- <text>`. Outside a subscope (outer Steward or native mode), `break` applies only the relaxation without changing mode. Inside a subscope, `break` aligns across the full visible prefix + subscope calls, intersects its `relax` rules monotonically (`NONE < replacement text < FULL`) into main, and lazily transplants the subscope's own cleaned record (stripped of `thinking`/`redacted_thinking` and Herd injections, filtered by `relax`, with the final `break` arguments cleared to `{}`) back into main on every outbound `context` hook right before the exit/wake user prompt—without mutating main JSONL and recursively inherited by subsequent subscope waves.
+- **Golden Workflow & Constitution (`resources/prompts/constitution.md`)**: Both `## core` and `## steward` live once in a byte-stable `systemPrompt` managed block shared across parent and subagents for KV-cache parity. Implementation follows the Golden Workflow floor: read-only `scout` recon → parallel adversarial `qa` RED + disjoint `devops` GREEN → `devops` integration.
+- **Zero-Copy Lazy Disk Prefix Inheritance & Compaction-Window Tool Freeze**: At fork time, the parent captures a lightweight `DiskPrefixPointer` (`{ sessionFile, byteOffset, leafId, relaxRules, transplants }`) before committing its next turn receipt. Subagents write zero parent history into their own `.jsonl` and lazily materialize `[0, byteOffset)` (memoized in a `WeakMap`) in `beforeModelCall`, while `qa-cache-prefix` and `tool-window` keep wire tool declarations byte-identical across OpenAI Completions, Anthropic Messages, and OpenAI / Codex Responses within each compaction window.
+- **Incremental Checkpoint + Delta State Persistence**: Session state persists via `checkpoint` + `delta` journal records (`src/core/domain/state-delta.mjs`) instead of re-appending full snapshots on every transition.
 - **Two Orthogonal Extensions in One Clean Layout**:
-  - `./src/host/main.mjs` + `src/core/**`: Orchestration engine (`todo`, `break` with required `relax`, `js`, lazy prefix inheritance, lazy subscope transplant, compaction-window tool freeze, subscope model routing).
+  - `./src/host/main.mjs` + `src/core/**`: Orchestration engine (`task` & `yield` wrappers, lazy prefix inheritance, lazy subagent transplant, compaction-window tool freeze).
   - `./src/ui/main.mjs` + `src/ui/**`: Machine-wide fixed-port Web manager and real-time bridge subscribing orthogonally over `pi.events`. Zero cross-imports between `src/core`/`src/host` and `src/ui`.
   - `src/shared/**`: Pure isomorphic tool-view and turn-grouping primitives shared by Node and Web.
   - `web/**`: Same-origin React 19 SPA reusing unmodified `vendor/deer-flow` UI components (`ai-elements/*`, `ui/*`, `workspace/*`) via `web/deerflow/`.
@@ -24,11 +35,9 @@ Flat Steward workflow, lazy-prefix asynchronous QA sub-sessions, and a DeerFlow-
 - **对话面**：正文常显、思考与工具过程折叠；agent 提问在对话流尾内联等待卡；生成中发送分「立即引导」/「排队跟进」双动作；断线明确拒绝发送不假成功。
 - **改动面**：只列 changed 文件点看 diff，子代理运行中/完成摘要与报告入口。
 
-遥测成本账、TUI 镜面、命令面板、浮动大纲等展示型功能已 clean-break 删除（后端帧到达前端安全丢弃）。
-
 ## Commands
 
-- `/herd [chinese [on|off] | model [inherit|smol[:thinking]|[provider/]model[:thinking]]] [text...]` — Inspect or toggle feature switches and subscope model routing (outer Steward always stays on the main model).
+- `/herd [chinese [on|off]]` — Inspect or toggle the Simplified Chinese reminder.
 - `/herd-diag` — Print bounded diagnostics and latest provider frame observations.
 - `/web` — Show the local Herdchestra Web Workbench URL and access token.
 

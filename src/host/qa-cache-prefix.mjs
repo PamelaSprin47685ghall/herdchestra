@@ -57,7 +57,7 @@ export function observeStewardToolPrefix(session, payload, model) {
 	if (!session || typeof session !== "object") return;
 	const key = wireRouteKey(payload, model);
 	const tools = key ? indexTools(payload.tools) : null;
-	if (!tools?.has("todo") || !tools.has("break")) return;
+	if (!tools?.has("task") || !tools.has("yield")) return;
 	ownerFrames.set(session, { key, tools: structuredClone(payload.tools) });
 }
 

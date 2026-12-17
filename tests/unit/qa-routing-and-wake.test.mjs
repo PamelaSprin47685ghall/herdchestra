@@ -126,19 +126,23 @@ class FakeOwnerSession {
 }
 
 describe("User-only /herd model routing & LLM poka-yoke", () => {
-	test("todo and break tool schemas expose zero LLM model or thinking controls and no sync mode", () => {
-		const props = stewardControlSpecs.todo.parameters.properties;
+	test("task wrapper and yield tool schemas expose native batch params with zero LLM model/thinking controls and required yield fields", () => {
+		const props = stewardControlSpecs.task.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
 		expect(Object.hasOwn(props, "mode")).toBe(false);
-		expect(stewardControlSpecs.todo.parameters.additionalProperties).toBe(false);
-		expect(Object.keys(props).sort()).toEqual(["name", "role", "task"]);
+		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "tasks"]);
+		expect(Object.keys(props).sort()).toEqual(["context", "tasks"]);
+		const itemProps = props.tasks.items.properties;
+		expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops"]);
+		expect(Object.hasOwn(itemProps, "model")).toBe(false);
 
-		const breakProps = stewardControlSpecs.break.parameters.properties;
-		expect(stewardControlSpecs.break.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.break.parameters.required).toEqual(["relax"]);
-		expect(Object.keys(breakProps).sort()).toEqual(["relax"]);
-		expect(breakProps.relax.type).toBe("string");
+		const yieldProps = stewardControlSpecs.yield.parameters.properties;
+		expect(stewardControlSpecs.yield.parameters.additionalProperties).toBe(false);
+		expect(stewardControlSpecs.yield.parameters.required).toEqual(["data", "error", "key", "relax"]);
+		expect(Object.keys(yieldProps).sort()).toEqual(["data", "error", "key", "relax"]);
+		expect(yieldProps.relax.type).toBe("string");
 	});
 
 	test("parseModelSpec handles inherit, smol, @role / pi/role aliases, provider/model, thinking suffix, and rejects malformed specs", () => {
@@ -249,43 +253,47 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		});
 
 		const cases = [
-			{ role: "steward", name: "recon", expectedScope: "steward-recon", mode: "INVESTIGATE" },
+			{ role: "scout", name: "recon", expectedScope: "scout-recon", mode: "INVESTIGATE" },
 			{ role: "qa", name: "tests", expectedScope: "qa-tests", mode: "QA" },
 			{ role: "devops", name: "impl", expectedScope: "devops-impl", mode: "DEVOPS" },
 		];
 		for (const c of cases) {
-			const verdict = station.beginTodo(
+			// Adversarial LLM-supplied model/thinking args are explicitly rejected.
+			const rejected = station.beginTask(
 				{
-					role: c.role,
+					agent: c.role,
 					name: c.name,
 					task: `task-${c.role}`,
-					// Adversarial LLM-supplied model/thinking args must be ignored by the station.
 					model: "anthropic/claude-opus-4-6",
 					thinking: "max",
+				},
+				{},
+			);
+			expect(rejected.kind).toBe("error");
+			expect(rejected.result.details.code).toBe("MODEL_OVERRIDE_FORBIDDEN");
+
+			const verdict = station.beginTask(
+				{
+					agent: c.role,
+					name: c.name,
+					task: `task-${c.role}`,
 				},
 				{},
 			);
 			expect(verdict.kind).toBe("async");
 			expect(verdict.scopeId).toBe(c.expectedScope);
 			expect(verdict.launchSpec.role).toBe(c.role);
-			expect(verdict.launchSpec.workerModel).toBe("openai/gpt-5-mini:medium");
-			expect(verdict.launchSpec.workerThinking).toBe("medium");
+			expect(verdict.launchSpec.workerModel).toBe("@task");
+			expect(verdict.launchSpec.workerThinking).toBeNull();
 			expect(verdict.launchSpec.birthReceipt).toContain("You are now in the scope");
 			expect(verdict.launchSpec.birthReceipt).toContain(`§Mode: ${c.mode}`);
 			expect(station.stewardMode()).toBe("dispatch");
 		}
 
-		// Persistence roundtrip preserves the single model spec, while explicit env overrides persisted state.
-		expect(station.onHerdCommand("model smol:high").ok).toBe(true);
+		// Subscope routing is fixed to `@task` regardless of /herd model or env overrides.
 		const snap = station.serializeState();
 		const restored = new StewardStation({ host: makeFakeHost(), env: {}, restoredState: snap });
-		expect(restored.modelSpec()).toBe("smol:high");
-		const overridden = new StewardStation({
-			host: makeFakeHost(),
-			env: { HERD_MODEL: "smol:medium" },
-			restoredState: snap,
-		});
-		expect(overridden.modelSpec()).toBe("smol:medium");
+		expect(restored.modelSpec()).toBe("@task");
 	});
 });
 
@@ -307,7 +315,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			expect(workerCap.mode).toBe(spec.mode);
 			expect(workerCap.state.role).toBe(role);
 			expect(workerCap.tools.includes("write")).toBe(!spec.readOnly);
-			expect(workerCap.tools.includes("break")).toBe(true);
+			expect(workerCap.tools.includes("yield")).toBe(true);
 			expect(workerCap.tools.includes("todo")).toBe(false);
 
 			// Scope ID + ledger persistence
@@ -326,7 +334,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			const receipt = worker.prepareReceipt({});
 			expect(receipt.content[0].text).toContain(`mode: ${spec.mode}`);
 			expect(receipt.content[0].text).toContain(`role: ${role}`);
-			expect(receipt.content[0].text).toContain(`§Mode: ${spec.mode}`);
+			expect(receipt.content[0].text).toContain(`§Mode: ${spec.mode === "INVESTIGATE" ? "SCOUT" : spec.mode}`);
 			expect(receipt.content[0].text).toContain("强制以简体中文思考");
 			const brk = worker.commitBreak({ relax: "1. read, FULL" });
 			expect(brk.ok).toBe(true);
@@ -339,21 +347,21 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		const dispatchCap = projectCapabilities({ stewardMode: "dispatch", hostToolNames });
 		expect(dispatchCap.mode).toBe("STEWARD");
 		expect(dispatchCap.state.role).toBe("steward");
-		expect(dispatchCap.tools).toContain("todo");
-		expect(dispatchCap.tools).toContain("break");
+		expect(dispatchCap.tools).toContain("task");
+		expect(dispatchCap.tools).toContain("yield");
 		expect(dispatchCap.tools).not.toContain("write");
 		const nativeCap = projectCapabilities({ stewardMode: "native", hostToolNames });
 		expect(nativeCap.mode).toBe("NATIVE");
-		expect(nativeCap.tools).toContain("todo");
-		expect(nativeCap.tools).toContain("break");
+		expect(nativeCap.tools).toContain("task");
+		expect(nativeCap.tools).toContain("yield");
 		expect(nativeCap.tools).toContain("write");
 
-		// Async steward worker role restrictions are optimistic warnings, never hard denials.
+		// Async worker role restrictions are optimistic warnings, never hard denials.
 		for (const [name, args, mode] of [
 			["write", {}, "INVESTIGATE"],
 			["edit", {}, "INVESTIGATE"],
 			["lsp", { action: "rename" }, "INVESTIGATE"],
-			["todo", {}, "INVESTIGATE"],
+			["task", {}, "INVESTIGATE"],
 		]) {
 			const policy = stewardToolPolicy(name, args, "worker", mode);
 			expect(policy.denied).toBe(false);
@@ -365,7 +373,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		expect(stewardToolPolicy("write", {}, "worker", "QA")).toBeNull();
 
 		// Per-turn guides are crisp DRY pointers; QA carries Algorithm G, DEVOPS does not.
-		expect(stewardReceiptGuide("INVESTIGATE")).toContain("§Mode: INVESTIGATE");
+		expect(stewardReceiptGuide("INVESTIGATE")).toContain("§Mode: SCOUT");
 		expect(stewardReceiptGuide("QA")).toContain("§Algorithm G");
 		expect(stewardReceiptGuide("DEVOPS")).not.toContain("§Algorithm G");
 
@@ -658,13 +666,11 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		};
 
 		const engine = wireExtension(fakePi, {});
-		const todoTool = registeredTools.get("todo");
-		const breakTool = registeredTools.get("break");
-		const herdCmd = commands.get("herd");
+		const taskTool = registeredTools.get("task");
+		const breakTool = registeredTools.get("yield");
 		ownerSession.agent.state.tools = [
-			todoTool,
+			taskTool,
 			breakTool,
-			registeredTools.get("js"),
 			{ name: "read", execute: async () => ({ content: [{ type: "text", text: "ok" }] }) },
 		];
 		const ctx = {
@@ -674,20 +680,19 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 			ui: { notify: () => {} },
 		};
 
-		// 1. Configure /herd model -> only subscope routing changes; main model/thinking stay untouched.
-		expect(herdCmd.handler("model smol:low", ctx).ok).toBe(true);
-		expect(engine.station(ctx).modelSpec()).toBe("smol:low");
+		// 1. Subscope routing is fixed to `@task`; main model/thinking stay untouched.
+		expect(engine.station(ctx).modelSpec()).toBe("@task");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 		expect(modelCalls).toEqual([]);
 		expect(thinkingCalls).toEqual([]);
 
-		// 2. Dispatch every role asynchronously -> each sub-session config resolves the configured smol/low model,
-		//    while the main session model/thinking stay completely untouched.
+		// 2. Dispatch every role asynchronously -> each sub-session derives the `task` model
+		//    (falling back to owner when no `task` role is configured), while main model/thinking stay untouched.
 		for (const role of ROLES) {
-			const startRes = await todoTool.execute(
+			const startRes = await taskTool.execute(
 				`enter-${role}`,
-				{ role, name: `slice-${role}`, task: `work ${role}` },
+				{ agent: role, name: `slice-${role}`, task: `work ${role}` },
 				undefined,
 				undefined,
 				ctx,
@@ -706,15 +711,20 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		}
 		expect(subConfigs).toHaveLength(ROLES.length);
 		for (const config of subConfigs) {
-			expect(config.model).toBe(mini);
-			expect(config.thinkingLevel).toBe("low");
+			expect(config.model).toBe(opus);
 		}
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
-		// 3. Outer break applies relax in dispatch without changing mode or main model.
-		const brk = await breakTool.execute("n2", { relax: "1. read, FULL" }, undefined, undefined, ctx);
+		// 3. Outer yield applies relax in dispatch without changing mode or main model.
+		const brk = await breakTool.execute(
+			"n2",
+			{ data: null, error: null, key: null, relax: "1. read, FULL" },
+			undefined,
+			undefined,
+			ctx,
+		);
 		expect(brk.isError).toBeUndefined();
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
@@ -737,7 +747,7 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 
 		const bucketsInput = [
 			{ ctx: { sessionManager: { getSessionId: () => "root-1", getBranch: () => [] }, model: { provider: "anthropic", id: "claude-opus-4-6" } }, cost: 0.05 },
-			{ ctx: { sessionManager: { getSessionId: () => "st-1", getBranch: () => [] }, agent: { id: "steward-recon", kind: "sub", depth: 1, role: "steward" }, model: { provider: "openai", id: "gpt-5-mini" } }, cost: 0.03 },
+			{ ctx: { sessionManager: { getSessionId: () => "st-1", getBranch: () => [] }, agent: { id: "scout-recon", kind: "sub", depth: 1, role: "scout" }, model: { provider: "openai", id: "gpt-5-mini" } }, cost: 0.03 },
 			{ ctx: { sessionManager: { getSessionId: () => "dv-1", getBranch: () => [] }, agent: { id: "devops-impl", kind: "sub", depth: 1, role: "devops" }, model: { provider: "aistudio2api", id: "gemini-3.8-flash" } }, cost: 0.02 },
 			{ ctx: { sessionManager: { getSessionId: () => "qa-1", getBranch: () => [] }, agent: { id: "qa-tests", kind: "sub", depth: 1, role: "qa" }, model: { provider: "openai", id: "gpt-5-mini" } }, cost: 0.01 },
 		];
@@ -746,9 +756,9 @@ describe("Pure-async 3-role {steward, qa, devops} subscopes", () => {
 		}
 
 		const snap = status.ledgerSnapshot();
-		expect(snap.buckets.map((b) => b.role)).toEqual(["root", "steward", "devops", "qa"]);
+		expect(snap.buckets.map((b) => b.role)).toEqual(["root", "scout", "devops", "qa"]);
 		const uiTelemetry = applyLedgerTelemetry(createTelemetryState(), snap);
-		expect(uiTelemetry.ledger.buckets.map((b) => b.role)).toEqual(["root", "steward", "devops", "qa"]);
+		expect(uiTelemetry.ledger.buckets.map((b) => b.role)).toEqual(["root", "scout", "devops", "qa"]);
 
 		const dir = mkdtempSync(join(tmpdir(), "herd-3roles-subagent-"));
 		try {
@@ -825,10 +835,14 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 								content: [{ type: "text", text: report }],
 								stopReason: "stop",
 							});
-							const brk = engine.tools.find((t) => t.name === "break");
-							await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
-								agent: { id: scopeId },
-							});
+							const brk = engine.tools.find((t) => t.name === "yield");
+							await brk.execute(
+								"call-brk",
+								{ data: null, error: null, key: null, relax: "1. read, FULL" },
+								undefined,
+								undefined,
+								{ agent: { id: scopeId } },
+							);
 						},
 					};
 					return { ok: true, session };
@@ -853,12 +867,12 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const station = engine.station(ctx);
 		expect(station.onHerdCommand("model openai/gpt-5-mini:medium").ok).toBe(true);
 
-		const todoTool = engine.tools.find((t) => t.name === "todo");
-		const r0 = await todoTool.execute("t0", { role: "steward", name: "recon", task: "conclusions only" }, undefined, undefined, ctx);
-		const r1 = await todoTool.execute("t1", { role: "qa", name: "a", task: "task a" }, undefined, undefined, ctx);
-		const r2 = await todoTool.execute("t2", { role: "devops", name: "b", task: "task b" }, undefined, undefined, ctx);
+		const taskTool = engine.tools.find((t) => t.name === "task");
+		const r0 = await taskTool.execute("t0", { agent: "scout", name: "recon", task: "conclusions only" }, undefined, undefined, ctx);
+		const r1 = await taskTool.execute("t1", { agent: "qa", name: "a", task: "task a" }, undefined, undefined, ctx);
+		const r2 = await taskTool.execute("t2", { agent: "devops", name: "b", task: "task b" }, undefined, undefined, ctx);
 		const [s0, s1, s2] = [r0, r1, r2].map((r) => r.details.result.scope);
-		expect([s0, s1, s2]).toEqual(["steward-recon", "qa-a", "devops-b"]);
+		expect([s0, s1, s2]).toEqual(["scout-recon", "qa-a", "devops-b"]);
 		station.onSessionStop(ctx, { officialGoalActive: false });
 
 		const [finish0, finish1, finish2] = await Promise.all([
@@ -868,21 +882,21 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		]);
 		expect(observedSpecs.find((s) => s.scopeId === s0)).toEqual({
 			scopeId: s0,
-			role: "steward",
-			workerModel: "openai/gpt-5-mini:medium",
-			workerThinking: "medium",
+			role: "scout",
+			workerModel: "@task",
+			workerThinking: null,
 		});
 		expect(observedSpecs.find((s) => s.scopeId === s1)).toEqual({
 			scopeId: s1,
 			role: "qa",
-			workerModel: "openai/gpt-5-mini:medium",
-			workerThinking: "medium",
+			workerModel: "@task",
+			workerThinking: null,
 		});
 		expect(observedSpecs.find((s) => s.scopeId === s2)).toEqual({
 			scopeId: s2,
 			role: "devops",
-			workerModel: "openai/gpt-5-mini:medium",
-			workerThinking: "medium",
+			workerModel: "@task",
+			workerThinking: null,
 		});
 
 		finish0("CONCLUSION_STEWARD");
@@ -895,7 +909,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		await new Promise((r) => setTimeout(r, 20));
 		expect(Date.now() - tFlushStart).toBeLessThan(95);
 		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("steward-recon");
+		expect(steered[0]).toContain("scout-recon");
 		expect(steered[0]).toContain("qa-a");
 		expect(steered[0]).toContain("devops-b");
 		// Lazy transplant: the wake prompt is the anchor, and the prose reports of all
@@ -913,10 +927,10 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const { engine, steered, gates } = createControlledEngine(35);
 		const ctx = { sessionManager: { id: "wake-2" }, agent: { id: "Main" } };
 		const ctxStation = engine.station(ctx);
-		const todoTool = engine.tools.find((t) => t.name === "todo");
+		const taskTool = engine.tools.find((t) => t.name === "task");
 
-		const r1 = await todoTool.execute("t1", { role: "steward", name: "fast", task: "fast" }, undefined, undefined, ctx);
-		const r2 = await todoTool.execute("t2", { role: "devops", name: "slow", task: "slow" }, undefined, undefined, ctx);
+		const r1 = await taskTool.execute("t1", { agent: "scout", name: "fast", task: "fast" }, undefined, undefined, ctx);
+		const r2 = await taskTool.execute("t2", { agent: "devops", name: "slow", task: "slow" }, undefined, undefined, ctx);
 		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
 
 		const finishFast = await waitForGate(gates, r1.details.result.scope);
@@ -925,15 +939,15 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		finishFast("FAST_DONE");
 		await new Promise((r) => setTimeout(r, 65));
 		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("steward-fast");
+		expect(steered[0]).toContain("scout-fast");
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 902 };
 		expect(JSON.stringify(ctxStation.onContext([wakeMsg], ctx).messages)).toContain("FAST_DONE");
 
 		const abortHarness = createControlledEngine(55);
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
-		const abortTodo = abortHarness.engine.tools.find((t) => t.name === "todo");
-		const a1 = await abortTodo.execute("a1", { role: "qa", name: "x", task: "x" }, undefined, undefined, abortCtx);
-		const a2 = await abortTodo.execute("a2", { role: "steward", name: "y", task: "y" }, undefined, undefined, abortCtx);
+		const abortTask = abortHarness.engine.tools.find((t) => t.name === "task");
+		const a1 = await abortTask.execute("a1", { agent: "qa", name: "x", task: "x" }, undefined, undefined, abortCtx);
+		const a2 = await abortTask.execute("a2", { agent: "scout", name: "y", task: "y" }, undefined, undefined, abortCtx);
 		abortHarness.engine.station(abortCtx).onSessionStop(abortCtx, { officialGoalActive: false });
 
 		const finishX = await waitForGate(abortHarness.gates, a1.details.result.scope);

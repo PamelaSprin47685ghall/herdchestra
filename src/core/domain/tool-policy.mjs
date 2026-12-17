@@ -13,10 +13,10 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 	new Set(["read", "bash", "grep", "glob", "find", "ast_grep"]),
 );
 
-const WORKER_DENIED_TOOLS = Object.freeze(new Set(["todo", "goal", "task"]));
+const WORKER_DENIED_TOOLS = Object.freeze(new Set(["goal", "task"]));
 
 export const OUTSIDE_SCOPE_NUDGE =
-	"Outside a scope: a directory or file peek here is not reconnaissance. Follow system prompt §Herdchestra Workflow—dispatch read-only `steward` todo(s) for recon first, then fan out `qa` and `devops` subscopes.";
+	"Outside a scope: a directory or file peek here is not reconnaissance. Follow system prompt §Herdchestra Workflow—dispatch read-only `scout` task(s) for recon first, then fan out `qa` and `devops` subscopes.";
 
 export function roleRestrictionWarning(name, mode = null, detail = "") {
 	const scope =

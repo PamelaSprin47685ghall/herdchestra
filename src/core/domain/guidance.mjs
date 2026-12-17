@@ -15,11 +15,11 @@ const MODE_POINTERS = Object.freeze({
 	STEWARD:
 		"Reminder: follow system prompt §Herdchestra Workflow & §Mode: STEWARD (read-only orchestrator; fan out disjoint subscopes, park when waiting, verify integration evidence before closing).",
 	INVESTIGATE:
-		"Reminder: follow system prompt §Mode: INVESTIGATE (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with break({ relax }) keeping key anchors and dropping noise).",
+		"Reminder: follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data, error, key, relax }) keeping key anchors and dropping noise).",
 	QA:
-		"Reminder: follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with break({ relax })).",
+		"Reminder: follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with yield({ data, error, key, relax })).",
 	DEVOPS:
-		"Reminder: follow system prompt §Mode: DEVOPS (reuse inherited prefix, edit assigned disjoint files only, DRY/KISS; finish with break({ relax })).",
+		"Reminder: follow system prompt §Mode: DEVOPS (reuse inherited prefix, edit assigned disjoint files only, DRY/KISS; finish with yield({ data, error, key, relax })).",
 });
 
 export function stewardReceiptGuide(mode) {
@@ -37,8 +37,8 @@ export function workerBirthReceipt(scopeId, task, role = "qa") {
 		`You are now in the scope ${scopeId},`,
 		`Role: ${spec.label} (${workerRole}). Follow system prompt §Herdchestra Workflow & §Mode: ${spec.mode}.`,
 		`Task: ${task}`,
-		"Finish with `break({ relax })`: your relax rules tighten the shared prefix and your relaxed working record transplants back to outer Steward.",
-		...(workerRole === "steward" ? [DIRECT_PRODUCT_HINT] : []),
+		"Finish with `yield({ data, error, key, relax })`: your relax rules tighten the shared prefix, your relaxed working record transplants before the final wake prompt, and your structured payload delivers in that prompt.",
+		...(workerRole === "scout" ? [DIRECT_PRODUCT_HINT] : []),
 	].join("\n");
 }
 

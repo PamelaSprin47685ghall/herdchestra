@@ -1,9 +1,9 @@
-// Direct-call tool gateway & `js` tool bridge.
+// Direct-call tool gateway.
 //
 // Host and MCP tools retain their native descriptions so native mode is 100%
-// transparent. When Steward is engaged, every direct tool call and every
-// `api.<name>()` call inside `js` shares the exact same admission policy,
-// Goal wrapping, write serialization, and outer-Steward read warning.
+// transparent. When Steward is engaged, every direct tool call shares the exact
+// same admission policy, Goal wrapping, write serialization, and outer-Steward
+// read warning.
 
 import {
 	roleRestrictionWarning,
@@ -15,8 +15,7 @@ import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
-const JS_TOOL_NAME = "js";
-const CONTROL_TOOL_NAMES = new Set(["todo", "break"]);
+const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
 
 const SNAPSHOTS = new WeakMap();
 const ORIGINALS = new WeakMap();
@@ -161,7 +160,7 @@ function wrapWriteTool(tool) {
 function wrapDirectTool(tool, getEngine) {
 	if (!tool || typeof tool !== "object") return false;
 	const name = tool.name;
-	if (typeof name !== "string" || name === "" || name === JS_TOOL_NAME) return false;
+	if (typeof name !== "string" || name === "") return false;
 	const original = captureOriginal(tool);
 	if (WRAPPED_DIRECT.has(tool)) return true;
 
@@ -185,15 +184,17 @@ function wrapDirectTool(tool, getEngine) {
 			);
 		}
 		if (station.isTurnTerminated?.()) {
-			return errorToolResult(
+			return errorResult(
 				"TURN_TERMINATED",
-				`Turn already terminated by break: "${name}" is no longer available.`,
+				`Turn already terminated by yield: "${name}" is no longer available.`,
 				{ tool: name },
 			);
 		}
 
-		// Control tools (`todo`, `break`) route directly to their station commands.
-		// In a worker, `todo` returns an optimistic role reminder without dispatching.
+		// Control tools (`task`, `yield`) route directly to their station commands.
+		// In a worker, `task` returns an optimistic role reminder without dispatching;
+		// `yield` exits subscopes or applies context relaxation outside a scope, and
+		// delegates native structured payloads to `ctx.invokeTool`.
 		const projection = projectionForAdmission(station, ctx);
 		const phase = phaseOf(station, projection);
 		if (CONTROL_TOOL_NAMES.has(name)) {
@@ -232,8 +233,8 @@ function wrapRoster(agent, getEngine) {
 	if (!agent) return null;
 	const tools = toolsOf(agent);
 	if (!tools) return null;
-	const hasJs = tools.some((tool) => tool?.name === JS_TOOL_NAME);
-	if (!hasJs) {
+	const hasControl = tools.some((tool) => tool && CONTROL_TOOL_NAMES.has(tool.name));
+	if (!hasControl) {
 		for (const tool of tools) wrapWriteTool(tool);
 		return null;
 	}
@@ -245,7 +246,7 @@ function wrapRoster(agent, getEngine) {
 	}
 	const visible = new Set();
 	for (const tool of tools) {
-		if (!tool || typeof tool.name !== "string" || tool.name === "" || tool.name === JS_TOOL_NAME) {
+		if (!tool || typeof tool.name !== "string" || tool.name === "") {
 			continue;
 		}
 		visible.add(tool.name);
@@ -346,6 +347,13 @@ export function createToolGateway(getEngine = () => null) {
 							{ callId, signal, onUpdate },
 						);
 			return Promise.resolve(goalPromise).then((result) => withStewardWarning(result, policy));
+		}
+
+		if ((name === "task" || name === "yield") && typeof ctx?.invokeTool === "function") {
+			// When `js` (`api.task(...)` / `api.yield(...)`) delegates a plain native
+			// call back through `host.tools.execute`, prefer the host's official
+			// `ctx.invokeTool` seam so we invoke the shadowed built-in.
+			return ctx.invokeTool(args, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
 		}
 
 		if (!tool || typeof rawExecute !== "function") {

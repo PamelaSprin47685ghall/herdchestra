@@ -1,39 +1,87 @@
-// Thin async coroutine for `todo` and `break` controls.
-// Shared identically by native tool invocations and `js` `api.*` calls.
+// Thin async coroutine for `task` (wrapping native omp `task`) and `yield`
+// (wrapping native omp `yield` with required `{ data, error, key, relax }`).
 
 import { errorResult } from "../results.mjs";
 
+const TASK_ITEM_SCHEMA = Object.freeze({
+	type: "object",
+	additionalProperties: false,
+	required: ["agent", "task", "solutionSpace"],
+	properties: Object.freeze({
+		agent: Object.freeze({
+			type: "string",
+			enum: ["scout", "qa", "devops"],
+			description:
+				"Subagent role: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), or `devops` (disjoint implementation & integration).",
+		}),
+		name: Object.freeze({
+			type: "string",
+			description: "Optional short CamelCase agent label (≤32 chars).",
+		}),
+		task: Object.freeze({
+			type: "string",
+			minLength: 1,
+			description: "Self-contained instructions for this subagent.",
+		}),
+		solutionSpace: Object.freeze({
+			type: "string",
+			description: "How open-ended the child's problem is (e.g. `one fix: rename, names given`; `deadlock cause open, no repro`).",
+		}),
+	}),
+});
+
 export const stewardControlSpecs = Object.freeze({
-	todo: Object.freeze({
-		description:
-			"Dispatch an asynchronous Herdchestra subscope (`steward`, `qa`, or `devops`) that lazily inherits the current relaxed prefix and transplants its relaxed working record back upon `break({ relax })`. Follow system prompt §Herdchestra Workflow (implementation floor: read-only `steward` recon -> parallel adversarial `qa` RED + disjoint `devops` GREEN -> `devops` integration).",
+	task: Object.freeze({
+		description: [
+			"Spawn asynchronous subagents (`tasks[]`) on the `task` model with lazy-prefix context inheritance.",
+			"Only three agents are built in: `scout` (read-only reconnaissance), `qa` (adversarial RED tests & verification), and `devops` (disjoint implementation & integration). All subagents run on the `task` model—do not specify `model`, `thinking`, or `effort`.",
+			"Each subagent lazily inherits outer Steward's relaxed context prefix and finishes with `yield({ data, error, key, relax })`, lazily transplanting its relaxed working record right before the final structured wake prompt.",
+		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
-			required: ["role", "task"],
+			required: ["context", "tasks"],
 			properties: Object.freeze({
-				role: Object.freeze({ type: "string", enum: ["steward", "qa", "devops"] }),
-				task: Object.freeze({ type: "string", minLength: 1 }),
-				name: Object.freeze({
+				context: Object.freeze({
 					type: "string",
-					description: "Optional short label for the subscope (for example: auth-recon, parser-tests, or router-impl).",
+					description: "Shared background prepended to every item in `tasks[]`.",
+				}),
+				tasks: Object.freeze({
+					type: "array",
+					minItems: 1,
+					items: TASK_ITEM_SCHEMA,
+					description: "Subagents to spawn concurrently.",
 				}),
 			}),
 		}),
 	}),
-	break: Object.freeze({
-		description:
-			"Exit the current subscope when inside one, and apply the required non-destructive context relaxation in every context (subscopes, outer Steward, and native mode). Inside a subscope (`steward`, `qa`, or `devops`), your `relax` rules monotonically tighten the shared prefix and your relaxed subscope working record (minus thinking and Herd injections, with final `break` args cleared) is lazily transplanted back into outer Steward right before the exit/wake prompt. Outside a subscope (outer Steward or native mode), `break` applies only the relaxation and leaves the mode unchanged.",
+	yield: Object.freeze({
+		description: [
+			"Finish a subagent or relax visible context with structured delivery (`data`, `error`, `key`) and non-destructive context compression (`relax`). All four fields are required.",
+			"- **Inside a subagent (`scout`, `qa`, or `devops`)**: ends the subagent, monotonically tightens the shared prefix (`NONE < replacement text < FULL`), lazily transplants the relaxed working record right before the wake prompt, and places the structured `{ key, data, error }` payload in that final wake prompt.",
+			"- **Outside a subagent (outer Steward or native mode)**: applies `relax` without changing mode, and forwards `{ data, error, key }` to native `ctx.invokeTool` when native `yield` is active.",
+		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",
 			additionalProperties: false,
-			required: ["relax"],
+			required: ["data", "error", "key", "relax"],
 			properties: Object.freeze({
+				data: Object.freeze({
+					description: "Structured result payload (any JSON value, or null when not applicable).",
+				}),
+				error: Object.freeze({
+					type: ["string", "null"],
+					description: "Error message on failure, or null / empty string on success.",
+				}),
+				key: Object.freeze({
+					type: ["string", "number", "null"],
+					description: "Optional section/item key, or null when not applicable.",
+				}),
 				relax: Object.freeze({
 					type: "string",
 					minLength: 1,
 					description: [
-						"Required on every break call. Compress future context presentation (including inherited and transplanted subscope context) without mutating stored history. Use FULL entries for calls downstream waves still need verbatim; use NONE for dead ends.",
+						"Required on every yield call. Compress future context presentation (including inherited and transplanted subagent context) without mutating stored history. Use FULL entries for calls downstream waves still need verbatim; use NONE for dead ends.",
 						"List every currently visible tool call in order, one entry per line (must be single-line), split at the first delimiter into `<tool>` and `NONE`, `FULL`, or any replacement text:",
 						"1. bash, NONE",
 						"2. read, exports verifyToken(jwt) and throws AuthError",
@@ -41,7 +89,7 @@ export const stewardControlSpecs = Object.freeze({
 						"- NONE (exact uppercase): hide both the tool call and its result from future context.",
 						"- FULL (exact uppercase): keep both call and result verbatim.",
 						"- any other non-empty single-line string: keep the tool call and replace its result with `REPLACED BY RELAX -- <text>`.",
-						"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated break calls merge monotonically under the restriction lattice (NONE < replacement text < FULL; a newer replacement text refines an earlier one without ever restoring dropped raw output).",
+						"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated yield calls merge monotonically under the restriction lattice (NONE < replacement text < FULL; a newer replacement text refines an earlier one without ever restoring dropped raw output).",
 						"Single-line-per-entry numbered list of visible tool calls split at the first delimiter: `<index>. <tool>, <NONE|FULL|replacement text>` (e.g. `1. bash, NONE\\n2. read, exports verifyToken()`).",
 					].join("\n"),
 				}),
@@ -55,7 +103,64 @@ export function isStewardControl(name) {
 }
 
 export function endsScopeTurn(name) {
-	return name === "break";
+	return name === "yield";
+}
+
+function mergeNativeAndHerdResults(herdResult, nativeResult, detailsKey = "nativeTask") {
+	if (!nativeResult) return herdResult;
+	const herdContent = Array.isArray(herdResult?.content) ? herdResult.content : [];
+	const nativeContent = Array.isArray(nativeResult?.content) ? nativeResult.content : [];
+	return {
+		...(nativeResult.isError ? { isError: true } : {}),
+		content: [...herdContent, ...nativeContent],
+		details: {
+			...(herdResult?.details ?? {}),
+			[detailsKey]: nativeResult?.details ?? null,
+		},
+	};
+}
+
+function resolveNativeInvoker(ctx, invokeNative) {
+	if (typeof invokeNative === "function") return invokeNative;
+	if (typeof ctx?.invokeTool === "function") {
+		return (params, opts) => ctx.invokeTool(params, opts);
+	}
+	return null;
+}
+
+async function delegateNativeTask(nativeArgs, { ctx = null, signal = null, onUpdate = null, invokeNative = null } = {}) {
+	const invoker = resolveNativeInvoker(ctx, invokeNative);
+	if (!invoker) {
+		return errorResult(
+			"NATIVE_TASK_UNAVAILABLE",
+			'Native omp "task" tool is unavailable in this context (ctx.invokeTool is missing). Use agent "scout", "qa", or "devops".',
+		);
+	}
+	return await invoker(nativeArgs, { signal: signal ?? undefined, onUpdate: onUpdate ?? undefined });
+}
+
+function stripRelaxField(args) {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return {};
+	const copy = { ...args };
+	delete copy.relax;
+	return copy;
+}
+
+function validateYieldFields(args) {
+	if (!args || typeof args !== "object" || Array.isArray(args)) {
+		return { ok: false, message: "yield requires an object with data, error, key, and relax." };
+	}
+	const missing = [];
+	for (const field of ["data", "error", "key", "relax"]) {
+		if (!Object.hasOwn(args, field)) missing.push(field);
+	}
+	if (missing.length > 0) {
+		return {
+			ok: false,
+			message: `yield requires all four fields (data, error, key, relax); missing: ${missing.join(", ")}.`,
+		};
+	}
+	return { ok: true };
 }
 
 export async function executeControlTicket(
@@ -66,6 +171,8 @@ export async function executeControlTicket(
 		callId = null,
 		ctx = null,
 		signal = null,
+		onUpdate = null,
+		invokeNative = null,
 		onLaunchQa = null,
 		onDeliverQa = null,
 	} = {},
@@ -74,19 +181,69 @@ export async function executeControlTicket(
 		if (!station || typeof station !== "object") {
 			return errorResult("NO_STATION", "No station is bound to this context.");
 		}
-		if (name === "todo") {
-			const verdict = station.beginTodo(args, ctx, { callId });
-			if (verdict.kind === "async" && !verdict.ticket && typeof onLaunchQa === "function") {
-				const launched = await onLaunchQa(verdict.launchSpec, ctx, { callId, signal });
-				if (launched?.isError) return launched;
+		if (name === "task") {
+			const begin = typeof station.beginTask === "function" ? station.beginTask : station.beginTodo;
+			const verdict = begin.call(station, args, ctx, { callId });
+			if (verdict.kind === "native") {
+				return await delegateNativeTask(verdict.nativeArgs, {
+					ctx,
+					signal,
+					onUpdate,
+					invokeNative,
+				});
+			}
+			if (verdict.kind === "async") {
+				const specs = Array.isArray(verdict.launchSpecs)
+					? verdict.launchSpecs
+					: verdict.launchSpec
+						? [verdict.launchSpec]
+						: [];
+				const hasTickets = Array.isArray(verdict.tickets)
+					? verdict.tickets.length > 0
+					: Boolean(verdict.ticket);
+				if (!hasTickets && typeof onLaunchQa === "function") {
+					for (const spec of specs) {
+						const launched = await onLaunchQa(spec, ctx, { callId, signal });
+						if (launched?.isError) return launched;
+					}
+				}
+				if (verdict.nativeArgs) {
+					const nativeResult = await delegateNativeTask(verdict.nativeArgs, {
+						ctx,
+						signal,
+						onUpdate,
+						invokeNative,
+					});
+					return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeTask");
+				}
 			}
 			return verdict.result;
 		}
-		if (name === "break") {
-			const verdict = station.commitBreak(args, ctx, { callId });
-			if (verdict.ok && station.role?.() === "worker" && typeof onDeliverQa === "function") {
+		if (name === "yield") {
+			const fieldsCheck = validateYieldFields(args);
+			if (!fieldsCheck.ok) {
+				return errorResult("INVALID_YIELD", fieldsCheck.message);
+			}
+
+			const nativeInvoker = resolveNativeInvoker(ctx, invokeNative);
+			const isWorker = station.role?.() === "worker";
+
+			const commit = typeof station.commitYield === "function" ? station.commitYield : station.commitBreak;
+			const verdict = commit.call(station, args, ctx, { callId });
+			if (!verdict.ok) return verdict.result;
+
+			if (isWorker && typeof onDeliverQa === "function") {
 				await onDeliverQa(station.scopeId(), verdict.report ?? "", ctx);
 			}
+
+			if (nativeInvoker) {
+				const nativeResult = await nativeInvoker(stripRelaxField(args), {
+					signal: signal ?? undefined,
+					onUpdate: onUpdate ?? undefined,
+				});
+				return mergeNativeAndHerdResults(verdict.result, nativeResult, "nativeYield");
+			}
+
 			return verdict.result;
 		}
 		return errorResult("UNKNOWN_CONTROL", "Unknown Steward control.");

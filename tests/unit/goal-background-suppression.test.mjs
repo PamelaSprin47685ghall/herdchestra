@@ -627,7 +627,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Engaged outer Steward with zero background work -> break applies relax and MUST NOT suppress.
-		expect(station.commitBreak({ relax: "1. read, FULL" }).ok).toBe(true);
+		expect(station.commitBreak({ data: null, error: null, key: null, relax: "1. read, FULL" }).ok).toBe(true);
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Underflow guard: extra endWakeDelivery() calls must clamp at 0 so the next beginWakeDelivery() yields > 0.
@@ -689,7 +689,7 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 
 	test("onSessionStop returns undefined and preserves optedIn on hostAwaitingAsyncWork, while still nudging when host is idle", () => {
 		const station = new StewardStation({ host: makeFakeCoreHost() });
-		const started = station.beginTodo({ role: "steward", name: "recon", task: "recon" }, {});
+		const started = station.beginTask({ agent: "scout", name: "recon", task: "recon" }, {});
 		station.settleQaResult(started.scopeId, { report: "", failed: false });
 		station.drainReadyReports();
 		expect(station.stewardEngaged()).toBe(true);
@@ -1099,8 +1099,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				pushWorkerProse(subSessionObj, "QA_ADVERSARIAL_REPORT");
 				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools
-					.get("break")
-					.execute("qa-brk-1", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+					.get("yield")
+					.execute("qa-brk-1", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1117,8 +1117,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Verify background goal suppression");
 
 		// 1. Startup gap: todo(async) returns BEFORE prefix capture and BEFORE createAgentSession resolves!
-		const todoTool = harness.tools.get("todo");
-		const startRes = await todoTool.execute(
+		const taskTool = harness.tools.get("task");
+		const startRes = await taskTool.execute(
 			"t-gap",
 			{ role: "qa", name: "slow", task: "Run adversarial checks" },
 			undefined,
@@ -1187,7 +1187,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1199,16 +1199,16 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		const todoTool = harness.tools.get("todo");
-		const breakTool = harness.tools.get("break");
+		const taskTool = harness.tools.get("task");
+		const breakTool = harness.tools.get("yield");
 		const goalTool = harness.rootSession.agent.state.tools.find((t) => t.name === "goal");
 
 		// Fan out 2 async QA workers in same turn.
-		await todoTool.execute("t1", { role: "qa", name: "alpha", task: "check alpha" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("t2", { role: "qa", name: "beta", task: "check beta" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("t1", { role: "qa", name: "alpha", task: "check alpha" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("t2", { role: "qa", name: "beta", task: "check beta" }, undefined, undefined, harness.rootCtx);
 
 		// Outer break applies relax while both workers still run -> Goal continuation stays suppressed.
-		await breakTool.execute("b-dev", { relax: "1. read, FULL" }, undefined, undefined, harness.rootCtx);
+		await breakTool.execute("b-dev", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Calling goal(complete) parks Steward -> captures prefixes -> still suppressed.
@@ -1271,7 +1271,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				if (res !== "ABORTED") {
 					pushWorkerProse(subSessionObj, res);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+					await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 				}
 			},
 		});
@@ -1284,9 +1284,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("c1", { role: "qa", name: "victim", task: "task victim" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("c2", { role: "qa", name: "survivor", task: "task survivor" }, undefined, undefined, harness.rootCtx);
+		const taskTool = harness.tools.get("task");
+		await taskTool.execute("c1", { role: "qa", name: "victim", task: "task victim" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("c2", { role: "qa", name: "survivor", task: "task survivor" }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-victim") && workerGates.has("qa-survivor"))).toBe(true);
 
@@ -1334,7 +1334,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessA.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await harnessA.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 		await harnessA.fire("session_start", {}, harnessA.rootCtx);
@@ -1345,9 +1345,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harnessA.rootCtx,
 		);
 
-		const todoA = harnessA.tools.get("todo");
-		await todoA.execute("sg-1", { role: "qa", name: "early", task: "cancelled early" }, undefined, undefined, harnessA.rootCtx);
-		await todoA.execute("sg-2", { role: "qa", name: "keep", task: "runs to completion" }, undefined, undefined, harnessA.rootCtx);
+		const taskA = harnessA.tools.get("task");
+		await taskA.execute("sg-1", { role: "qa", name: "early", task: "cancelled early" }, undefined, undefined, harnessA.rootCtx);
+		await taskA.execute("sg-2", { role: "qa", name: "keep", task: "runs to completion" }, undefined, undefined, harnessA.rootCtx);
 		// Cancel qa-early BEFORE any context/agent_end captures prefix!
 		expect(harnessA.asyncJobManager.cancel("qa-early", { ownerId: "Main" })).toBe(true);
 		const stationA = harnessA.engine.station(harnessA.rootCtx);
@@ -1380,7 +1380,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				await workerGate.promise;
 				pushWorkerProse(subSessionObj, "REAL_SUCCESS_REPORT");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessB.tools.get("break").execute("brk-ok", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await harnessB.tools.get("yield").execute("brk-ok", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1392,7 +1392,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harnessB.rootCtx,
 		);
 		await harnessB.tools
-			.get("todo")
+			.get("task")
 			.execute("lc-1", { role: "qa", name: "late", task: "succeed then slow steer" }, undefined, undefined, harnessB.rootCtx);
 		await harnessB.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessB.rootCtx);
 		workerGate.resolve();
@@ -1444,9 +1444,9 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("ua-1", { role: "qa", name: "one", task: "bg 1" }, undefined, undefined, harness.rootCtx);
-		await todoTool.execute("ua-2", { role: "qa", name: "two", task: "bg 2" }, undefined, undefined, harness.rootCtx);
+		const taskTool = harness.tools.get("task");
+		await taskTool.execute("ua-1", { role: "qa", name: "one", task: "bg 1" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("ua-2", { role: "qa", name: "two", task: "bg 2" }, undefined, undefined, harness.rootCtx);
 		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
 		expect(await waitUntil(() => workerGates.has("qa-one") && workerGates.has("qa-two"))).toBe(true);
 
@@ -1472,7 +1472,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				await workerGate.promise;
 				pushWorkerProse(subSessionObj, "late");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute("brk-late", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute("brk-late", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1484,8 +1484,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("sw-1", { role: "qa", name: "old", task: "old task" }, undefined, undefined, harness.rootCtx);
+		const taskTool = harness.tools.get("task");
+		await taskTool.execute("sw-1", { role: "qa", name: "old", task: "old task" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(1);
 
@@ -1500,7 +1500,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Session switch freshness");
 
 		// New station dispatches a new async worker -> guard dynamically tracks the NEW station and suppresses again!
-		await todoTool.execute("sw-2", { role: "qa", name: "fresh", task: "new task" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("sw-2", { role: "qa", name: "fresh", task: "new task" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Cleanup via userAbort.
@@ -1527,7 +1527,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 					await finishGate.promise;
 					pushWorkerProse(subSessionObj, `OK_${label}`);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("break").execute("brk-deg", { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+					await harness.tools.get("yield").execute("brk-deg", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 				},
 			});
 
@@ -1540,7 +1540,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			);
 
 			const res = await harness.tools
-				.get("todo")
+				.get("task")
 				.execute("t-deg", { role: "qa", name: "deg", task: "check" }, undefined, undefined, harness.rootCtx);
 			expect(res.isError, label).toBeUndefined();
 			// Even without asyncJobManager support, layer-2 guard suppresses Goal continuation immediately!
@@ -1622,7 +1622,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 									stopReason: "stop",
 								});
 								const brk = engine.tools.find((t) => t.name === "break");
-								await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
+								await brk.execute("call-brk", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, {
 									agent: { id: scopeId },
 								});
 							},
@@ -1637,8 +1637,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			const station = engine.station(ctx);
 			station.onOfficialGoalUpdated({ id: `g-${mode}`, status: "active" }, { enabled: true });
 
-			const todoTool = engine.tools.find((t) => t.name === "todo");
-			const res = await todoTool.execute(
+			const taskTool = engine.tools.find((t) => t.name === "task");
+			const res = await taskTool.execute(
 				`t-${mode}`,
 				{ role: "qa", name: "case", task: `run ${mode}` },
 				undefined,
@@ -1733,7 +1733,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		);
 
 		await harness.tools
-			.get("todo")
+			.get("task")
 			.execute("sm-1", { role: "qa", name: "old-sm", task: "old session work" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
@@ -1764,7 +1764,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("break").execute(`brk-${id}`, { relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => {
 				const g = createDeferred();
@@ -1781,8 +1781,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		const todoTool = harness.tools.get("todo");
-		await todoTool.execute("w1", { role: "qa", name: "wave1", task: "wave 1" }, undefined, undefined, harness.rootCtx);
+		const taskTool = harness.tools.get("task");
+		await taskTool.execute("w1", { role: "qa", name: "wave1", task: "wave 1" }, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Pause & resume Goal while wave1 is still running -> continuation stays suppressed after resume!
@@ -1809,7 +1809,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		expect(harness.asyncJobManager.jobs.get("qa-wave1").status).toBe("running");
 
 		// While steer1 is STILL in flight, Steward starts wave2!
-		await todoTool.execute("w2", { role: "qa", name: "wave2", task: "wave 2" }, undefined, undefined, harness.rootCtx);
+		await taskTool.execute("w2", { role: "qa", name: "wave2", task: "wave 2" }, undefined, undefined, harness.rootCtx);
 		expect(harness.asyncJobManager.jobs.get("qa-wave2").status).toBe("running");
 
 		// Now steer1 finishes -> releases wave1's job ONLY; wave2 MUST stay running and Goal MUST stay suppressed!

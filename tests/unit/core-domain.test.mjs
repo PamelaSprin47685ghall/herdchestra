@@ -367,7 +367,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 	});
 
 	test("projects capabilities, computes removed keys, and keeps per-turn guides as DRY pointers to system prompt", () => {
-		const state = createProjectionState(["read", "write", "todo", "break"]);
+		const state = createProjectionState(["read", "write", "task", "yield"]);
 		const disp = projectCapabilities({
 			stewardMode: "dispatch",
 			stewardRunning: 2,
@@ -376,8 +376,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			hostToolNames: ["read", "write", "bash", "goal"],
 		});
 		expect(disp.mode).toBe("STEWARD");
-		expect(disp.tools).toContain("todo");
-		expect(disp.tools).toContain("break");
+		expect(disp.tools).toContain("task");
+		expect(disp.tools).toContain("yield");
 		expect(disp.tools).not.toContain("write");
 		expect(disp.tools).not.toContain("relax");
 		expect(disp.state.scopes_summary).toContain("8 of 10");
@@ -385,15 +385,16 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		const removed = advanceCapKeys(state, disp.tools);
 		expect(removed).toEqual(["write"]);
 		const receipt = renderConsoleReceipt(disp, { removedKeys: removed, chinese: "on" });
-		expect(receipt).not.toContain("> delete api.break");
-		expect(receipt).toContain("> delete api.write");
+		expect(receipt).not.toContain("> delete tool.yield");
+		expect(receipt).toContain("> delete tool.write");
+		expect(receipt).toContain('> eval("({ tool: Object.keys(tool), ...state })")');
 		expect(receipt).toContain("强制以简体中文思考");
 		expect(renderConsoleReceipt(disp, { removedKeys: [], chinese: "off" })).not.toContain("强制以简体中文思考");
 
 		// Per-turn guides stay crisp one-line pointers referencing system prompt sections.
 		for (const [mode, anchor] of [
 			["STEWARD", "§Mode: STEWARD"],
-			["INVESTIGATE", "§Mode: INVESTIGATE"],
+			["INVESTIGATE", "§Mode: SCOUT"],
 			["QA", "§Mode: QA"],
 			["DEVOPS", "§Mode: DEVOPS"],
 		]) {

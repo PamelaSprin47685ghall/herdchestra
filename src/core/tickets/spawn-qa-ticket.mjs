@@ -33,7 +33,7 @@ function readWorkerSessionMessages(session) {
 }
 
 function breakNudgeFor(role) {
-	return `Use break to exit ${roleSpec(role).label}. Report the result and any unfinished work.`;
+	return `Use yield({ data, error, key, relax }) to exit ${roleSpec(role).label}. Report the result and any unfinished work.`;
 }
 
 function turnFailureOf(session, label = "QA") {
@@ -138,7 +138,10 @@ export async function spawnQaTicket(
 						role: workerRole,
 						relaxRules,
 					});
-		return { prose, report, relaxRules, transplantMessages };
+		const yieldPayload = delivered && typeof workerStation?.yieldPayload === "function"
+			? workerStation.yieldPayload()
+			: null;
+		return { prose, report, relaxRules, transplantMessages, yieldPayload };
 	};
 
 	try {
@@ -230,7 +233,7 @@ export async function spawnQaTicket(
 				: false;
 			if (!canNudge) {
 				failed = true;
-				reason = `${roleLabel} stopped without calling break; no report was published.`;
+				reason = `${roleLabel} stopped without calling yield; no report was published.`;
 				break;
 			}
 			await sendPrompt(session, breakNudgeFor(workerRole));
@@ -241,12 +244,12 @@ export async function spawnQaTicket(
 		}
 
 		const sessionMessages = readWorkerSessionMessages(session);
-		const { prose, report, relaxRules, transplantMessages } = collectSettlementArtifacts(
+		const { prose, report, relaxRules, transplantMessages, yieldPayload } = collectSettlementArtifacts(
 			sessionMessages,
 			isDelivered(),
 		);
-		settle({ report, relaxRules, transplantMessages, failed, reason });
-		return { ok: true, scopeId, failed, reason, report, prose, relaxRules, transplantMessages };
+		settle({ report, relaxRules, transplantMessages, yieldPayload, failed, reason });
+		return { ok: true, scopeId, failed, reason, report, prose, relaxRules, transplantMessages, yieldPayload };
 	} catch (error) {
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted" };

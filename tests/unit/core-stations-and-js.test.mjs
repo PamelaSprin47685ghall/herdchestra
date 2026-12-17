@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { createBeat, JS_INTERRUPTED, JS_STEERED, TOOL_INTERRUPT_ABORT_REASON } from "../../src/core/domain/beat.mjs";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
 import {
 	composeWorkerReport,
@@ -10,7 +9,6 @@ import {
 import { createEngine } from "../../src/core/engine.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
-import { jsTicket } from "../../src/core/tickets/js-ticket.mjs";
 import { spawnQaTicket } from "../../src/core/tickets/spawn-qa-ticket.mjs";
 
 function makeFakeHost(toolMap = {}, overrides = {}) {
@@ -168,7 +166,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 
 	test("onSessionStop parks on running subscope, drains ready reports, nudges on active Goal, and exits when idle", () => {
 		const station = new StewardStation({ host: makeFakeHost({}) });
-		const s1 = station.beginTodo({ role: "steward", task: "Investigate" }, {});
+		const s1 = station.beginTodo({ role: "scout", task: "Investigate" }, {});
 		// Running subscope -> parks cleanly (returns undefined, flight enters parked).
 		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
 		expect(station.flight.phase).toBe("parked");
@@ -702,98 +700,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(failedDelivered[0].res.report).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
 	});
 
-	test("js tool runs scripts, rejects MIXED_RETURN_TOOL_CALLS, and distinguishes steer vs hard abort", async () => {
-		const host = makeFakeHost({
-			read: async ({ path }) => ({ content: [{ type: "text", text: `content:${path}` }] }),
-		});
-		const engine = createEngine({ host });
-		const ctx = { sessionManager: { id: "js-sm" }, agent: { id: "Main" } };
-		const todoTool = engine.tools.find((t) => t.name === "todo");
-		const jsTool = engine.tools.find((t) => t.name === "js");
-		const okRes = await jsTool.execute(
-			"js-1",
-			{ code: "const a = await api.read({ path: 'a.txt' }); return { ok: a.ok, got: a.output, tag: 'ok-tag' };" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(okRes.isError).toBeUndefined();
-		expect(okRes.content[0].text).toContain("ok-tag");
-		expect(okRes.content[0].text).toContain("content:a.txt");
-		expect(okRes.content[0].text).not.toContain("Preserved tool reads:");
-
-		// Mixing break with another in-flight tool call in one beat is rejected (and worker stays undelivered).
-		const hostSlow = makeFakeHost({
-			read: () => new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: "late" }] }), 30)),
-		});
-		const slowEngine = createEngine({ host: hostSlow });
-		const slowWorker = new WorkerStation({ scopeId: "devops-slow", workerRole: "devops", host: hostSlow });
-		slowEngine.registerWorker("devops-slow", slowWorker);
-		const slowCtx = { sessionManager: { id: "js-slow" }, agent: { id: "devops-slow" } };
-		const mixed = await slowEngine.tools.find((t) => t.name === "js").execute(
-			"js-2",
-			{ code: "const p = api.read({ path: 'a.txt' }); await api.break({ relax: '1. read, FULL' }); await p;" },
-			undefined,
-			undefined,
-			slowCtx,
-		);
-		expect(mixed.isError).toBe(true);
-		expect(mixed.content[0].text).toContain("MIXED_RETURN_TOOL_CALLS");
-		expect(slowWorker.hasDelivered()).toBe(false);
-
-		// Soft steer vs hard user abort through real jsTool signal racing.
-		const steerAbort = new AbortController();
-		const hangHost = makeFakeHost({
-			read: (_args, { signal }) =>
-				new Promise((resolve, reject) => {
-					const timer = setTimeout(() => resolve({ content: [{ type: "text", text: "done" }] }), 25);
-					signal?.addEventListener("abort", () => {
-						clearTimeout(timer);
-						reject(new Error("aborted"));
-					});
-				}),
-		});
-		const hangEngine = createEngine({ host: hangHost });
-		const hangCtx = { sessionManager: { id: "hang-sm" }, agent: { id: "Main" } };
-		const steerRun = hangEngine.tools.find((t) => t.name === "js").execute(
-			"js-steer",
-			{ code: "await api.read({ path: 'slow.txt' }); await new Promise(() => {});" },
-			steerAbort.signal,
-			undefined,
-			hangCtx,
-		);
-		setTimeout(() => steerAbort.abort(TOOL_INTERRUPT_ABORT_REASON), 5);
-		const steerRes = await steerRun;
-		expect(steerRes.isError).toBe(true);
-		expect(steerRes.details.code).toBe(JS_STEERED);
-
-		const hardAbort = new AbortController();
-		const hardRun = hangEngine.tools.find((t) => t.name === "js").execute(
-			"js-hard",
-			{ code: "await api.read({ path: 'slow.txt' });" },
-			hardAbort.signal,
-			undefined,
-			hangCtx,
-		);
-		setTimeout(() => hardAbort.abort(new Error("user ctrl-c")), 5);
-		const hardRes = await hardRun;
-		expect(hardRes.isError).toBe(true);
-		expect(hardRes.details.code).toBe(JS_INTERRUPTED);
-
-		// Also verify createBeat low-level op tracking directly.
-		const beat = createBeat({});
-		const op = beat.beginOp("read");
-		expect(beat.hasInFlightOps()).toBe(true);
-		beat.endOp(op);
-		expect(beat.hasInFlightOps()).toBe(false);
-		beat.dispose();
-
-		// Also verify jsTicket direct call with explicit positional parameters.
-		const directRes = await jsTicket(engine.station(ctx), "js-3", { code: "1 + 2" }, ctx, null, {});
-		expect(directRes.content[0].text).toContain("3");
-	});
-
-	test("createEngine coordinates parent fork capture -> QA sub-session -> break -> parked Steward wake", async () => {
+	test("createEngine coordinates parent fork capture -> QA sub-session -> yield -> parked Steward wake", async () => {
 		const steered = [];
 		const subPrompts = [];
 		let createdWorker = null;
@@ -819,10 +726,14 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 								content: [{ type: "text", text: `Done ${scopeId}` }],
 								stopReason: "stop",
 							});
-							const brk = engine.tools.find((t) => t.name === "break");
-							await brk.execute("call-brk", { relax: "1. read, FULL" }, undefined, undefined, {
-								agent: { id: scopeId },
-							});
+							const brk = engine.tools.find((t) => t.name === "yield");
+							await brk.execute(
+								"call-brk",
+								{ data: { ok: true }, error: null, key: null, relax: "1. read, FULL" },
+								undefined,
+								undefined,
+								{ agent: { id: scopeId } },
+							);
 						},
 					};
 					return { ok: true, session };
@@ -832,8 +743,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		});
 
 		const ownerCtx = { sessionManager: { id: "root-sm" }, agent: { id: "Main" } };
-		const todoTool = engine.tools.find((t) => t.name === "todo");
-		const started = await todoTool.execute(
+		const taskTool = engine.tools.find((t) => t.name === "task");
+		const started = await taskTool.execute(
 			"c1",
 			{ role: "qa", name: "edge", task: "Check edges" },
 			undefined,

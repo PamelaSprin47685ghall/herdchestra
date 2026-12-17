@@ -1,7 +1,7 @@
 {
   "name": "herdchestra",
   "version": "2.11.0",
-  "description": "Herdchestra: flat Steward and lazy-prefix asynchronous work scopes for OMP",
+  "description": "Herdchestra: zero-new-tool native omp wrappers for task, yield, and goal with lazy-prefix inheritance, non-destructive relax compression, transcript transplanting, and a local Web Workbench",
   "type": "module",
   "private": true,
   "exports": {
