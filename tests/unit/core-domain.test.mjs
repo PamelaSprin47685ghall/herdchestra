@@ -368,12 +368,13 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		const state = createProjectionState(["read", "write", "edit", "task", "yield"]);
 		const disp = projectCapabilities({
 			stewardMode: "dispatch",
-			stewardRunning: 2,
+			runningCount: 2,
 			scopeId: "main",
-			unreceived: 2,
+			readyCount: 1,
 			hostToolNames: ["read", "write", "bash", "goal"],
 		});
 		expect(disp.mode).toBe("MAIN");
+		expect(disp.state).toMatchObject({ running: 2, ready: 1 });
 		expect(disp.tools).toContain("task");
 		expect(disp.tools).toContain("yield");
 		expect(disp.tools).toContain("write");

@@ -14,7 +14,7 @@ Herdchestra adds no bespoke tools to `omp`. It acts as a thin context and role-l
 | **`wait`** | No-op while Herdchestra is engaged: returns immediately so the agent can end its reply and let the host wake it when subagents settle—no polling. If `wait` is the only tool call in a turn, that turn ends naturally and the host wakes on settlement; native mode stays transparent. |
 | **`eval` (capability probe)** | Renders per-turn capability receipts as `eval` probes (`> delete tool.<name>` and `> eval("({ tool: Object.keys(tool), ...state })")`), framing direct tools as shortcuts for `eval`'s `tool.<name>(args)` so the model tracks bound and revoked tools unambiguously per mode. |
 
-All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched. Steering, including settled async reports, can arrive during a sync role and does not exit it.
+All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched. Steering, including settled async reports, can arrive during a sync role and does not exit it. In MAIN and sync, `running` counts unfinished subagents and `ready` counts pending reports. Process ready reports first. If only background work remains, end the reply normally—even with an active Goal. The host wakes the same role; parking neither exits sync nor completes the Goal.
 
 ## Architecture Highlights
 

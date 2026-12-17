@@ -205,6 +205,7 @@ export function wireExtension(pi, env = process.env) {
 			sessionKeyOf,
 			isReadOnlySubagent,
 			messagesOf: readSessionMessages,
+			hasWakeSource: ctx => dispatchSession(ctx)?.wakeSources != null,
 			settingsOf: settingsFor,
 			readPersistedState,
 			persistState,
@@ -288,7 +289,7 @@ export function wireExtension(pi, env = process.env) {
 				? { session, sessionManager: session.sessionManager, agent: ctx?.agent }
 				: ctx;
 			const liveStation = engine.peekStation(liveLookup);
-			return Boolean(liveStation?.shouldSuppressGoalContinuation?.());
+			return Boolean(liveStation?.shouldSuppressGoalContinuation?.(liveLookup));
 		});
 	};
 

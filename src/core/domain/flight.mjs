@@ -36,6 +36,7 @@ export function decideStop(
 	state,
 	{
 		completeGoal = false,
+		sync = false,
 		goalActive = false,
 		hostAwaitingAsyncWork = false,
 		readyCount = 0,
@@ -58,6 +59,13 @@ export function decideStop(
 	}
 	if (hostAwaitingAsyncWork === true) {
 		return { action: "await-host", state: current };
+	}
+	if (sync) {
+		return {
+			action: "nudge",
+			reason: "No background work can wake you. Continue in sync or yield to MAIN when this role is finished.",
+			state: current,
+		};
 	}
 	if (goalActive === true) {
 		return {

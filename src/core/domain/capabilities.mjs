@@ -92,11 +92,12 @@ function cleanHostNames(hostToolNames) {
 
 export function projectCapabilities({
 	stewardMode = "native",
-	stewardRunning = 0,
+	runningCount = 0,
+	readyCount = 0,
+	scheduling = null,
 	workerRole = "qa",
 	readOnly = false,
 	scopeId = "main",
-	unreceived = 0,
 	hostToolNames = [],
 	chinese = "on",
 } = {}) {
@@ -144,7 +145,7 @@ export function projectCapabilities({
 		...new Set([...tools, ...hostNames.filter((name) => name !== "js"), "todo", "break"]),
 	].filter((name) => stewardMode === "worker" || stewardMode === "sync" || readOnly === true ? name !== "task" : true).sort();
 
-	const running = Number.isInteger(stewardRunning) && stewardRunning > 0 ? stewardRunning : 0;
+	const running = Number.isInteger(runningCount) && runningCount > 0 ? runningCount : 0;
 	const idle = Math.max(0, SUGGESTED_ASYNC_SLOTS - running);
 	const summary =
 		mode === "MAIN" && idle > 0
@@ -157,7 +158,8 @@ export function projectCapabilities({
 		...(readOnly !== true ? { stewardMode } : {}),
 		...(role !== null ? { role } : {}),
 		scope: resolvedScope,
-		unreceived: Number.isInteger(unreceived) && unreceived >= 0 ? unreceived : 0,
+		...(mode === "MAIN" || stewardMode === "sync" ? { running, ready: readyCount } : {}),
+		...(scheduling ? { scheduling } : {}),
 		...(summary !== null ? { scopes_summary: summary } : {}),
 	};
 

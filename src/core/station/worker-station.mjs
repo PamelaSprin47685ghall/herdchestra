@@ -121,14 +121,11 @@ export class WorkerStation extends ScopeStation {
 	// -- Capability projection ----------------------------------------------
 
 	projectionFor(ctx) {
-		const { runningCount, readyCount } = this.workSummary();
 		return projectCapabilities({
 			stewardMode: "worker",
 			workerRole: this._workerRole,
-			stewardRunning: runningCount,
 			readOnly: false,
 			scopeId: this._scopeId,
-			unreceived: runningCount + readyCount,
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.chinese,
 		});

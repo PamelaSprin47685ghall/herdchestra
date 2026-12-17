@@ -174,7 +174,7 @@ export class StewardStation extends ScopeStation {
 		}
 	}
 
-	shouldSuppressGoalContinuation() {
+	shouldSuppressGoalContinuation(ctx = null) {
 		if (!this.stewardEngaged()) return false;
 		if (this.syncScope) return true;
 		const { runningCount, readyCount } = workCounts(this.ledger);
@@ -183,7 +183,8 @@ export class StewardStation extends ScopeStation {
 			readyCount > 0 ||
 			this.flight.phase === "parked" ||
 			this.flight.wakePending === true ||
-			this.wakeTokens.size > 0
+			this.wakeTokens.size > 0 ||
+			this.host.session?.hasWakeSource?.(ctx) === true
 		);
 	}
 
@@ -199,16 +200,35 @@ export class StewardStation extends ScopeStation {
 
 	// -- Capability projection (single source of truth) ---------------------
 
+	stopDecision(counts, hostAwaitingAsyncWork) {
+		return decideStop(this.flight, {
+			...counts,
+			sync: Boolean(this.syncScope),
+			goalActive: this.isGoalActiveForParking(),
+			hostAwaitingAsyncWork,
+		});
+	}
+
 	projectionFor(ctx) {
 		const readOnly = this.isReadOnlySubagent(ctx);
-		const { runningCount, readyCount } = workCounts(this.ledger);
+		const counts = workCounts(this.ledger);
+		const mode = this.stewardMode();
+		let scheduling = null;
+		if (!readOnly && mode !== "native") {
+			const decision = this.stopDecision(counts, this.host.session?.hasWakeSource?.(ctx));
+			if (decision.action === "drain") scheduling = "Receive ready reports before parking or starting new work.";
+			if (decision.action === "park" || decision.action === "await-host") {
+				scheduling = "Background wake is armed. If nothing else is actionable, end your reply normally, even with an active Goal. The host resumes this role.";
+			}
+			if (decision.action === "nudge") scheduling = decision.reason;
+		}
 		return projectCapabilities({
-			stewardMode: this.stewardMode(),
+			stewardMode: mode,
 			workerRole: this.syncScopeRole() ?? "qa",
-			stewardRunning: runningCount,
+			...counts,
+			scheduling,
 			readOnly,
 			scopeId: this.scopeId(),
-			unreceived: runningCount + readyCount,
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.features.chinese,
 		});
@@ -433,8 +453,9 @@ export class StewardStation extends ScopeStation {
 			return;
 		}
 		if (!soleWait || event?.awaitingAsyncWork) return;
+		if (this.host.session?.hasWakeSource?.(ctx)) return;
 		if (this.syncScope && this.isGoalActiveForParking()) {
-			return this.tickets.steer?.("No background work can wake you. Continue in sync or yield to MAIN before completing the Goal.", ctx);
+			return this.tickets.steer?.(this.stopDecision({ runningCount, readyCount }, false).reason, ctx);
 		}
 		if (!this.syncScope && !this.isGoalActiveForParking()) this.optedIn = false;
 	}
@@ -450,17 +471,7 @@ export class StewardStation extends ScopeStation {
 		if (evidence?.signal?.aborted || evidence?.reason === "error" || evidence?.reason === "aborted") {
 			return undefined;
 		}
-		if (this.syncScope) {
-			return continueFeedback(
-				"You are still in a synchronous scope in this session. Call yield({ data, error, key, relax }) to exit the sync role before ending or completing work.",
-			);
-		}
-		const decision = decideStop(this.flight, {
-			...workCounts(this.ledger),
-			goalActive: !this.goalFinished && (evidence?.officialGoalActive ?? this.officialGoalActive),
-			hostAwaitingAsyncWork: evidence?.hostAwaitingAsyncWork === true,
-			completeGoal: false,
-		});
+		const decision = this.stopDecision(workCounts(this.ledger), evidence?.hostAwaitingAsyncWork);
 		this.flight = decision.state;
 		if (decision.action === "drain") return continueFeedback(this.drainReadyReports({ anchorKind: "user" }));
 		if (decision.action === "nudge") return continueFeedback(decision.reason);

@@ -2078,6 +2078,58 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		return { results, assistantMessage };
 	}
 
+	for (const sync of [false, true]) {
+		test(`Goal natural stop in ${sync ? "sync" : "MAIN"}: park, wake once, then nudge only when idle`, async () => {
+			const { harness, gates } = gatedHarness();
+			await boot(harness);
+			await engageGoal(harness, "resume after background work");
+			const ctx = harness.rootCtx;
+			const station = harness.engine.station(ctx);
+			const id = await startGatedWorker(harness, gates, "park");
+			if (sync) expect(station.beginTask({ agent: "qa", mode: "sync", task: "review" }, ctx).kind).toBe("sync");
+			const receipt = station.projectionFor(ctx).state;
+			expect(receipt).toMatchObject({ running: 1, ready: 0 });
+			expect(receipt.scheduling).toContain("end your reply normally");
+			expect(await harness.fire("session_stop", {}, ctx)).toBeUndefined();
+			expect(station.flight.phase).toBe("parked");
+			expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
+			gates.get(id).resolve("PARK_REPORT");
+			expect(await waitUntil(() => harness.steered.length === 1)).toBe(true);
+			await harness.asyncJobManager.records[0].promise;
+			expect(harness.steered[0].text).toContain("PARK_REPORT");
+			expect(station.stewardMode()).toBe(sync ? "sync" : "dispatch");
+			harness.rootSession._extraWakeSources = { jobs: ["native-build"] };
+			expect(station.prepareReceipt(ctx).content[0].text).toContain("Background wake is armed");
+			expect(await harness.fire("session_stop", {}, ctx)).toBeUndefined();
+			expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
+			harness.rootSession._extraWakeSources = undefined;
+			const idle = await harness.fire("session_stop", {}, ctx);
+			expect(idle.continue).toBe(true);
+			expect(idle.additionalContext).toContain(sync ? "yield to MAIN" : "complete the Goal");
+			expect(station.prepareReceipt(ctx).content[0].text).toContain(idle.additionalContext);
+			expect(harness.steered).toHaveLength(1);
+		});
+	}
+
+	test("ready takes priority over parking in sync even when the total count is unchanged", () => {
+		const station = new StewardStation({ host: makeFakeCoreHost() });
+		const first = station.beginTask({ agent: "qa", task: "first" });
+		station.beginTask({ agent: "qa", task: "second" });
+		station.beginTask({ agent: "devops", mode: "sync", task: "apply" });
+		const running = station.prepareReceipt({});
+		expect(running.content[0].text).toContain("running: 2");
+		station.settleQaResult(first.scopeId, { report: "FIRST_REPORT" });
+		const ready = station.prepareReceipt({}, running).content[0].text;
+		expect(ready).toContain("running: 1");
+		expect(ready).toContain("ready: 1");
+		expect(ready).toContain("Receive ready reports");
+		expect(ready).not.toContain("Background wake is armed");
+		const stop = () => station.onSessionStop({}, { officialGoalActive: true, hostAwaitingAsyncWork: true });
+		expect(stop().additionalContext).toContain("FIRST_REPORT");
+		expect(stop()).toBeUndefined();
+		expect(station.stewardMode()).toBe("sync");
+	});
+
 	test("async settle inside sync: steer arrives before yield, role survives, delivered once, transplant has no yield call or payload duplicate", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
