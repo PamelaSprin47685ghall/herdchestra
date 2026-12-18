@@ -21,7 +21,7 @@ const KIND_LABEL: Record<string, string> = {
 	web: "网",
 	workflow: "工作流",
 	todo: "待办",
-	task: "子任务",
+	task: "子代理",
 	ask: "询问",
 	generic: "工具",
 };

@@ -442,7 +442,7 @@ export function SessionSidebarContent({
 										<span className="min-w-0 flex-1 truncate">{meta || "无日期"}</span>
 										{typeof session.subagentCount === "number" && session.subagentCount > 0 && (
 											<span
-												title={`包含 ${session.subagentCount} 个独立子会话`}
+												title={`包含 ${session.subagentCount} 个子代理`}
 												className="border-border bg-card/65 text-muted-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px text-[9px] tabular-nums"
 											>
 												<GitForkIcon className="size-2.5" />

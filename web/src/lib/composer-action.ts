@@ -113,7 +113,7 @@ export function describeConnectionNotice(connection: ConnectionState): Connectio
 		case "offline":
 			return { tone: "red", text: "连接已断开，消息未发送；待重连后重试。", blocksSend: true };
 		case "unauthorized":
-			return { tone: "red", text: "当前连接未授权，请先重新验证。", blocksSend: true };
+			return { tone: "red", text: "当前连接未授权，请重新解锁。", blocksSend: true };
 	}
 }
 
@@ -163,7 +163,7 @@ export function resolveComposerPlaceholder(input: {
 	if (input.connection === "connecting") return "正在连接会话…";
 	if (input.connection === "reconnecting") return "正在重连…";
 	if (input.connection === "offline") return "连接已断开，待重连后可输入发送";
-	if (input.connection === "unauthorized") return "当前连接未授权，请先重新验证后发送";
+	if (input.connection === "unauthorized") return "当前连接未授权，请重新解锁后发送";
 	if (input.working) return "运行中：输入内容后可选择「打断」「择机」或「排队」，留空回车可停止";
 	return input.canAttachments
 		? "输入消息，回车发送，支持粘贴截图或拖放文件…"

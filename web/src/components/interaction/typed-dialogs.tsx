@@ -124,9 +124,18 @@ export function SelectCard({
 }) {
 	const payload = payloadRecord(item);
 	const options = normalizeChoices(payload.options ?? payload.choices);
-	const initialIndex = asNumber(payload.initialIndex) ?? 0;
+	const rawInitialIndex = Math.trunc(asNumber(payload.initialIndex) ?? 0);
+	const initialIndex = Math.max(
+		0,
+		Math.min(rawInitialIndex, Math.max(0, options.length - 1)),
+	);
 	const checkedIndices = Array.isArray(payload.checkedIndices)
-		? payload.checkedIndices.map(Number)
+		? payload.checkedIndices
+				.map(Number)
+				.filter(
+					(index) =>
+						Number.isInteger(index) && index >= 0 && index < options.length,
+				)
 		: [];
 	const marker = payload.selectionMarker;
 	const markableCount = Math.max(
@@ -156,6 +165,12 @@ export function SelectCard({
 						marker === "checkbox"
 							? checkedIndices.includes(index)
 							: marker === "radio" && active === index;
+					const markedLabel =
+						marker === "checkbox" && isMarkable
+							? marked
+								? `已勾选：${option.label}`
+								: `未勾选：${option.label}`
+							: undefined;
 					const optionDetail = isRecord(details[index]) ? details[index] : {};
 					const description = option.description || asString(optionDetail.description);
 					return (
@@ -164,6 +179,11 @@ export function SelectCard({
 							type="button"
 							disabled={option.disabled}
 							data-active={active === index ? "true" : undefined}
+							aria-pressed={marker === "checkbox" && isMarkable ? marked : undefined}
+							aria-current={
+								marker === "radio" && isMarkable && marked ? "true" : undefined
+							}
+							aria-label={markedLabel}
 							className="clearlooks-btn flex w-full items-start gap-2 px-3 py-2 text-left text-sm disabled:opacity-45"
 							onMouseEnter={() => setActive(index)}
 							onFocus={() => setActive(index)}

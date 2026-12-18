@@ -263,7 +263,7 @@ function ToolBody({
 									onClick={() => onInspectSubagent?.(view.scopeName!)}
 									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 								>
-									<GitForkIcon className="size-3" /> 查看子会话轨迹
+									<GitForkIcon className="size-3" /> 查看子代理轨迹
 								</button>
 							)}
 						</div>
@@ -290,7 +290,7 @@ function ToolBody({
 											onClick={() => onInspectSubagent(item.scopeName!)}
 											className="clearlooks-btn text-brand mt-1 inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 										>
-											<GitForkIcon className="size-3" /> 查看子会话轨迹
+											<GitForkIcon className="size-3" /> 查看子代理轨迹
 										</button>
 									)}
 								</section>
@@ -321,7 +321,7 @@ function ToolBody({
 								onClick={() => onInspectSubagent(view.id)}
 								className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 							>
-								<GitForkIcon className="size-3" /> 在工作台查看
+								<GitForkIcon className="size-3" /> 在改动面查看
 							</button>
 						</div>
 					)}
@@ -470,8 +470,8 @@ export const ToolStepCard = memo(
 					{isArtifactTool && onInspectArtifact && view.path && (
 						<button
 							type="button"
-							aria-label={`在工作台打开 ${view.path}`}
-							title="在右侧工作台打开"
+							aria-label={`在改动面打开 ${view.path}`}
+							title="在右侧改动面打开"
 							onClick={() => onInspectArtifact(view.path!)}
 							className="clearlooks-btn text-muted-foreground hover:text-foreground mt-1.5 inline-flex size-6 shrink-0 items-center justify-center"
 						>
