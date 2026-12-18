@@ -449,10 +449,21 @@ describe("Drained subscope records splice lazily and project into PrefixPointer"
 			onPrefixCaptured: (caps) => captured.push(...caps),
 		});
 
-		const first = station.beginTask({ context: "", async: [{ agent: "qa", name: "a", task: "a", solutionSpace: "" }] }, {}, { callId: "t1" });
-		const second = station.beginTask({ context: "", async: [{ agent: "devops", name: "b", task: "b", solutionSpace: "" }] }, {}, { callId: "t2" });
-		expect(first.kind).toBe("async");
-		expect(second.kind).toBe("async");
+		const foreground = { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" };
+		const first = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "a", task: "a", solutionSpace: "" }] },
+			{},
+			{ callId: "t1" },
+		);
+		expect(first.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
+		const second = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "devops", name: "b", task: "b", solutionSpace: "" }] },
+			{},
+			{ callId: "t2" },
+		);
+		expect(second.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 
 		// Settle in FIFO order: qa-a first, devops-b second.
 		station.settleQaResult(first.scopeId, {
@@ -517,8 +528,13 @@ describe("Drained subscope records splice lazily and project into PrefixPointer"
 		expect(projectedJson).toContain("DevOps work");
 
 		// Next wave's PrefixPointer inherits the transplant batches and no relax slice.
-		const third = station.beginTask({ context: "", async: [{ agent: "scout", name: "c", task: "c", solutionSpace: "" }] }, {}, { callId: "t3" });
-		expect(third.kind).toBe("async");
+		const third = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "scout", name: "c", task: "c", solutionSpace: "" }] },
+			{},
+			{ callId: "t3" },
+		);
+		expect(third.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		station.onContext(conversation, {});
 		expect(captured).toHaveLength(1);
 		const pointer = captured[0].pointer;
@@ -804,8 +820,17 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			const initialDiskRaw = disk.raw();
 
 			// Main dispatches wave1 QA; context hook captures disk pointer before any transplant.
-			const wave1 = station.beginTask({ context: "", async: [{ agent: "qa", name: "wave1", task: "recon auth", solutionSpace: "" }] }, {}, { callId: "todo-1" });
-			expect(wave1.kind).toBe("async");
+			const wave1 = station.beginTask(
+				{
+					context: "",
+					sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+					async: [{ agent: "qa", name: "wave1", task: "recon auth", solutionSpace: "" }],
+				},
+				{},
+				{ callId: "todo-1" },
+			);
+			expect(wave1.kind).toBe("mixed");
+			expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 			station.onContext([u0, a0, r0, r1], {});
 			expect(captured).toHaveLength(1);
 			const pointer1 = captured[0].pointer;
@@ -974,8 +999,17 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			expect(JSON.stringify(outbound1)).not.toContain("Exited subscope qa-wave1");
 
 			// Now wave2 dispatch happens on the next turn; its pointer inherits the wave1 transplant and no relax slice.
-			const wave2 = station.beginTask({ context: "", async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }] }, {}, { callId: "todo-3" });
-			expect(wave2.kind).toBe("async");
+			const wave2 = station.beginTask(
+				{
+					context: "",
+					sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+					async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }],
+				},
+				{},
+				{ callId: "todo-3" },
+			);
+			expect(wave2.kind).toBe("mixed");
+			expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 			station.onContext(mainMessages, {});
 			expect(captured.length).toBe(2);
 			const pointer2 = captured[1].pointer;
@@ -1174,8 +1208,17 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 	test("onSessionStop drain returns exit/wake prompt as additionalContext and splices the subscope record before it on outbound context", () => {
 		const host = makeFakeHost();
 		const station = new StewardStation({ host, env: {} });
-		const started = station.beginTask({ context: "", async: [{ agent: "qa", name: "drain", task: "check", solutionSpace: "" }] }, {}, { callId: "todo-start" });
-		expect(started.kind).toBe("async");
+		const started = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", name: "drain", task: "check", solutionSpace: "" }],
+			},
+			{},
+			{ callId: "todo-start" },
+		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		// Capture prefix for the running scope so settling is realistic.
 		station.onContext([], {});
 

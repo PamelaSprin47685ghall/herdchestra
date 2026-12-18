@@ -438,16 +438,22 @@ describe("activate(pi) end-to-end host integration", () => {
 		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
 		expect(warnedRead.content.some((b) => b.text.includes("Outside a scope"))).toBe(true);
 
-		// Dispatch an independent QA subscope (pure-async model).
+		// Dispatch an independent QA subscope alongside the required sync foreground.
 		const taskTool = host.tools.get("task");
 		const qaStart = await taskTool.execute(
 			"t1",
-			{ context: "pure async QA", async: [{ agent: "qa", name: "adversarial", task: "Write failing tests", solutionSpace: "" }] },
+			{
+				context: "mixed QA",
+				sync: { agent: "devops", name: "foreground", task: "Foreground step", solutionSpace: "" },
+				async: [{ agent: "qa", name: "adversarial", task: "Write failing tests", solutionSpace: "" }],
+			},
 			undefined,
 			undefined,
 			host.rootCtx,
 		);
 		expect(qaStart.content[0].text).toContain("adversarial");
+		const syncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
+		expect(syncExit.exitedScope).toBe(true);
 
 		// Parent prepares next LLM call: captures the DiskPrefixPointer BEFORE committing the parent's MAIN receipt!
 		const parentStewardMessages = await host.runModelCall(host.rootSession, host.rootCtx);
@@ -551,12 +557,24 @@ describe("activate(pi) end-to-end host integration", () => {
 			},
 		});
 
-		activate(host.pi);
+		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
 		await host.fire("goal_updated", { goal: { id: "g-park", status: "active" }, state: { enabled: true } }, host.rootCtx);
 
 		const taskTool = host.tools.get("task");
-		await taskTool.execute("t-park", { context: "shared", async: [{ agent: "qa", task: "Quick check", solutionSpace: "" }] }, undefined, undefined, host.rootCtx);
+		await taskTool.execute(
+			"t-park",
+			{
+				context: "shared",
+				sync: { agent: "side", name: "foreground", task: "Foreground step", solutionSpace: "" },
+				async: [{ agent: "qa", task: "Quick check", solutionSpace: "" }],
+			},
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		const parkSyncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
+		expect(parkSyncExit.exitedScope).toBe(true);
 
 		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
@@ -593,7 +611,19 @@ describe("activate(pi) end-to-end host integration", () => {
 		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
 		const taskTool = host.tools.get("task");
-		await taskTool.execute("t-ab", { context: "shared", async: [{ agent: "qa", task: "Long task", solutionSpace: "" }] }, undefined, undefined, host.rootCtx);
+		await taskTool.execute(
+			"t-ab",
+			{
+				context: "shared",
+				sync: { agent: "side", name: "foreground", task: "Foreground step", solutionSpace: "" },
+				async: [{ agent: "qa", task: "Long task", solutionSpace: "" }],
+			},
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		const abortSyncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
+		expect(abortSyncExit.exitedScope).toBe(true);
 		await host.runModelCall(host.rootSession, host.rootCtx);
 		await new Promise((resolve) => setTimeout(resolve, 15));
 
@@ -662,7 +692,7 @@ describe("activate(pi) end-to-end host integration", () => {
 			},
 		});
 
-		activate(host.pi);
+		const engine = activate(host.pi);
 		await host.fire("session_start", {}, host.rootCtx);
 
 		const parentSeed = { role: "user", content: [{ type: "text", text: "PARENT-PRECOMPACT-FACT initial task" }], timestamp: 1 };
@@ -680,11 +710,17 @@ describe("activate(pi) end-to-end host integration", () => {
 		const taskTool = host.tools.get("task");
 		await taskTool.execute(
 			"t-compact",
-			{ context: "shared", async: [{ agent: "qa", name: "compact", task: "Audit across compaction", solutionSpace: "" }] },
+			{
+				context: "shared",
+				sync: { agent: "side", name: "foreground", task: "Foreground step", solutionSpace: "" },
+				async: [{ agent: "qa", name: "compact", task: "Audit across compaction", solutionSpace: "" }],
+			},
 			undefined,
 			undefined,
 			host.rootCtx,
 		);
+		const compactSyncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
+		expect(compactSyncExit.exitedScope).toBe(true);
 		await host.runModelCall(host.rootSession, host.rootCtx);
 		await new Promise((resolve) => setTimeout(resolve, 40));
 
@@ -805,15 +841,21 @@ describe("activate(pi) end-to-end host integration", () => {
 			}
 		}
 
-		// Positive control: the real root session can still dispatch async.
+		// Positive control: the real root session can still dispatch mixed work.
 		const rootStart = await taskTool.execute(
 			"root-after-orphan",
-			{ context: "ctx", async: [{ agent: "qa", name: "control", task: "root control work", solutionSpace: "narrow" }] },
+			{
+				context: "ctx",
+				sync: { agent: "side", name: "root-foreground", task: "root foreground work", solutionSpace: "narrow" },
+				async: [{ agent: "qa", name: "control", task: "root control work", solutionSpace: "narrow" }],
+			},
 			undefined,
 			undefined,
 			host.rootCtx,
 		);
 		expect(rootStart.isError).toBeUndefined();
+		const rootSyncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
+		expect(rootSyncExit.exitedScope).toBe(true);
 		await host.runModelCall(host.rootSession, host.rootCtx);
 		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(rootJobsBefore + 1);
 		expect(host.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
@@ -1015,6 +1057,12 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// Dispatch async QA; R4 captures the fork pointer before its own receipt.
 		const qaArgs = {
 			context: "wire QA fork",
+			sync: {
+				agent: "devops",
+				name: "wire-front",
+				task: "Exercise the sync foreground before QA fork.",
+				solutionSpace: "single sync step",
+			},
 			async: [
 				{
 					agent: "qa",
@@ -1028,6 +1076,14 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const qaStart = await taskTool.execute("qa-task", qaArgs, undefined, undefined, host.rootCtx);
 		expect(qaStart.isError).toBeUndefined();
 		appendParent(toolResultMessage("qa-task", "task", qaStart, 15));
+		const qaSyncExit = await yieldTool.execute(
+			"qa-sync-exit",
+			{ data: { done: true }, error: null },
+			undefined,
+			undefined,
+			host.rootCtx,
+		);
+		expect(qaSyncExit.isError).toBeUndefined();
 		const r4 = await parentRequest(await host.runModelCall(root, host.rootCtx));
 
 		// Natural idle stop parks the parent while QA is still running.

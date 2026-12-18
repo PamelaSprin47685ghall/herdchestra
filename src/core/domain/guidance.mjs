@@ -32,8 +32,28 @@ export function stewardReceiptGuide(mode, stewardMode = null) {
 	return `${base} Sync foreground role in this session (no fork): finish with yield({ data } | { error }) to return to MAIN. Steering—user turns and settled async reports—arrives during sync and does not exit it. Only MAIN dispatches task.`;
 }
 
-export function stewardCompactGuide(mode, stewardMode = null) {
-	return stewardReceiptGuide(mode, stewardMode);
+export function syncCompactGuide(syncScope, scopeId = "main") {
+	if (!syncScope || typeof syncScope !== "object") return "";
+	const role = normalizeRole(syncScope.role);
+	const spec = roleSpec(role);
+	const name = typeof syncScope.name === "string" && syncScope.name.trim() !== "" ? ` (${syncScope.name.trim()})` : "";
+	const task =
+		typeof syncScope.task === "string" && syncScope.task.trim() !== ""
+			? syncScope.task.trim()
+			: "Continue the requested work.";
+	const scope = typeof scopeId === "string" && scopeId !== "" ? scopeId : "main";
+	return [
+		`Compaction reminder: context was compacted while the sync task is still open. You are currently INSIDE sync ${spec.label}${name} (role: ${role}, scope: ${scope}), not MAIN.`,
+		`Current scope goal:\n${task}`,
+		"Continue this sync goal, or call `yield({ data } | { error })` to exit back to MAIN. Only MAIN may dispatch task.",
+	].join("\n");
+}
+
+export function stewardCompactGuide(mode, stewardMode = null, syncScope = null, scopeId = "main") {
+	const base = stewardReceiptGuide(mode, stewardMode);
+	if (stewardMode !== "sync") return base;
+	const reminder = syncCompactGuide(syncScope, scopeId);
+	return reminder ? `${base}\n${reminder}` : base;
 }
 
 export function syncEntryText(item = {}) {

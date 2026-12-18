@@ -53,16 +53,27 @@ function transplantOutcome(marker, workText) {
 	};
 }
 
+const REQUIRED_SYNC = Object.freeze({ agent: "devops", name: "foreground", task: "foreground work", solutionSpace: "" });
+
+// The task contract requires sync; tests that need MAIN/dispatch mode dispatch
+// a mixed batch and immediately yield the foreground sync role while workers run.
+function beginMixed(station, args, ctx = {}, options = {}) {
+	const verdict = station.beginTask({ ...args, sync: { ...REQUIRED_SYNC } }, ctx, options);
+	if (verdict.kind === "mixed") station.commitYield({ data: {} }, ctx);
+	return verdict;
+}
+
 // Seed a station whose ledger holds exactly the given settled ready reports.
 function seedReady(station, outcomes) {
 	const ids = [];
 	outcomes.forEach((outcome, index) => {
-		const verdict = station.beginTask(
+		const verdict = beginMixed(
+			station,
 			{ context: "", async: [{ agent: "qa", name: `seed${index}`, task: `seed task ${index}`, solutionSpace: "" }] },
 			{},
 			{ callId: `seed-${index}` },
 		);
-		expect(verdict.kind).toBe("async");
+		expect(verdict.kind).toBe("mixed");
 		ids.push(verdict.scopeId);
 	});
 	ids.forEach((scopeId, index) => {
@@ -101,21 +112,22 @@ const READY_VARIANTS = [
 
 const TASK_SHAPES = [
 	{
-		name: "async only",
-		expectedKind: "async",
-		asyncCount: 1,
-		args: () => ({
-			context: "",
-			async: [{ agent: "devops", name: "next", task: "next work", solutionSpace: "" }],
-		}),
-	},
-	{
 		name: "sync only",
 		expectedKind: "sync",
 		asyncCount: 0,
 		args: () => ({
 			context: "",
 			sync: { agent: "devops", name: "fg", task: "fg work", solutionSpace: "" },
+		}),
+	},
+	{
+		name: "sync plus empty async",
+		expectedKind: "sync",
+		asyncCount: 0,
+		args: () => ({
+			context: "",
+			sync: { agent: "devops", name: "fg", task: "fg work", solutionSpace: "" },
+			async: [],
 		}),
 	},
 	{
@@ -202,9 +214,9 @@ describe("task dispatch never drains ready reports (CCT: ready shape x task shap
 const VALID_ITEM = { agent: "devops", name: "next", task: "next work", solutionSpace: "" };
 
 const INVALID_BATCHES = [
-	["unknown top-level field", { context: "", bogus: true, async: [VALID_ITEM] }],
-	["unknown item field", { context: "", async: [{ ...VALID_ITEM, bogus: 1 }] }],
-	["model override on async item", { context: "", async: [{ ...VALID_ITEM, model: "other-model" }] }],
+	["unknown top-level field", { context: "", sync: VALID_ITEM, bogus: true }],
+	["unknown item field", { context: "", sync: VALID_ITEM, async: [{ ...VALID_ITEM, bogus: 1 }] }],
+	["model override on async item", { context: "", sync: VALID_ITEM, async: [{ ...VALID_ITEM, model: "other-model" }] }],
 	[
 		"thinking override on sync item",
 		{ context: "", sync: { agent: "qa", task: "fg work", solutionSpace: "", thinking: "high" } },
@@ -214,8 +226,11 @@ const INVALID_BATCHES = [
 		{ context: "", sync: { agent: "qa", task: "fg work", solutionSpace: "", effort: "low" } },
 	],
 	["no sync or async work", { context: "" }],
-	["empty async array", { context: "", async: [] }],
-	["unknown role", { context: "", async: [{ agent: "custom-x", task: "x work", solutionSpace: "" }] }],
+	["missing sync with async only", { context: "", async: [VALID_ITEM] }],
+	["missing sync with empty async array", { context: "", async: [] }],
+	["sync is null", { context: "", sync: null }],
+	["sync is an array", { context: "", sync: [VALID_ITEM] }],
+	["unknown role", { context: "", sync: VALID_ITEM, async: [{ agent: "custom-x", task: "x work", solutionSpace: "" }] }],
 ];
 
 describe("invalid task batches mutate nothing and consume no ready report", () => {

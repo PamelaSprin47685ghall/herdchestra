@@ -9,7 +9,7 @@ import { taskParameters } from "../domain/task-dispatch.mjs";
 export const stewardControlSpecs = Object.freeze({
 	task: Object.freeze({
 		description: [
-			"Only MAIN can dispatch. Provide context and at least one of sync (one foreground item) or async (background items). Use both in one call to start them together. The whole batch is validated first.",
+			"Only MAIN can dispatch. Provide context and a required sync item (one foreground role on the critical path; keeps MAIN from idling) plus optional async background items. Use both in one call to start them together. The whole batch is validated first.",
 			"Use scout for read-only discovery, qa for adversarial tests, devops for implementation or integration, side for independent work. Never pass model, thinking, or effort.",
 			"Background roles run on the task model. The foreground stays in this session and model, accepts steering and background reports, and returns to MAIN via yield. Neither role can dispatch more work.",
 		].join("\n"),

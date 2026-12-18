@@ -23,6 +23,7 @@ import {
 import {
 	DIRECT_PRODUCT_HINT,
 	formatReports,
+	stewardCompactGuide,
 	stewardReceiptGuide,
 	syncEntryText,
 	workerBirthReceipt,
@@ -84,6 +85,7 @@ export class ScopeStation {
 		// persisted, and cleared only by a successful sync `yield`, user abort,
 		// or session switch. Steering and compaction keep it open.
 		this.syncScope = null;
+		this.syncCompactReminderPending = false;
 		this._prefixExcludeIds = new Set();
 		this._soleWaitPending = false;
 		this.ledger = ledger ?? createScopeLedger();
@@ -174,6 +176,7 @@ export class ScopeStation {
 
 	clearSyncScope() {
 		this.syncScope = null;
+		this.syncCompactReminderPending = false;
 	}
 
 	noteSoleWait() {
@@ -262,8 +265,13 @@ export class ScopeStation {
 	buildTurnReceipt(ctx, { previous = null, toolNotice = null, chinese = "on" } = {}) {
 		const projection = this.projectionFor(ctx);
 		this.freezeTurnProjection(projection);
+		const compactGuide =
+			this.syncCompactReminderPending && this.syncScope
+				? stewardCompactGuide(projection.mode, projection.state.stewardMode, this.syncScope, this.scopeId())
+				: "";
 		if (
 			!toolNotice &&
+			!compactGuide &&
 			previous?.herdSkill === true &&
 			typeof previous.capSig === "string" &&
 			previous.capSig === projection.signature
@@ -272,6 +280,7 @@ export class ScopeStation {
 		}
 		if (
 			!toolNotice &&
+			!compactGuide &&
 			typeof this.lastEmittedReceiptSig === "string" &&
 			this.lastEmittedReceiptSig === projection.signature
 		) {
@@ -291,10 +300,11 @@ export class ScopeStation {
 			removedKeys,
 			chinese,
 		});
-		const guide = stewardReceiptGuide(projection.mode, projection.state.stewardMode);
+		const guide = compactGuide || stewardReceiptGuide(projection.mode, projection.state.stewardMode);
 		const parts = [baseText];
 		if (guide) parts.push(guide);
 		if (toolNotice) parts.push(toolNotice);
+		if (compactGuide) this.syncCompactReminderPending = false;
 		this.lastEmittedReceiptSig = projection.signature;
 		return {
 			role: "user",
@@ -374,17 +384,15 @@ export class ScopeStation {
 		const scopes = launchSpecs.map(({ scopeId, role }) => ({ scope: scopeId, role, model: "@task" }));
 		const lines = scopes.map(({ scope, role }) => roleSpec(role).label + " started: " + scope);
 		if (scopes.some(s => s.role === "scout")) lines.push(DIRECT_PRODUCT_HINT);
-		const foreground = syncItem && { role: syncItem.role, sameSession: true, scope: this.scopeId() };
-		if (syncItem) lines.push(syncEntryText(syncItem));
-		const details = syncItem
-			? scopes.length ? { sync: foreground, async: scopes } : { mode: "sync", ...foreground }
-			: scopes.length === 1 ? { started: true, ...scopes[0] } : { started: true, scopes };
+		const foreground = { role: syncItem.role, sameSession: true, scope: this.scopeId() };
+		lines.push(syncEntryText(syncItem));
+		const details = scopes.length ? { sync: foreground, async: scopes } : { mode: "sync", ...foreground };
 		const result = textResult(lines.join("\n"), { result: details });
 
 		const previousLedger = this.ledger;
 		const previousFlight = this.flight;
 
-		const excludedId = syncItem && callId ? callId.split("#")[0] : null;
+		const excludedId = callId ? callId.split("#")[0] : null;
 		const previousOptedIn = this.optedIn;
 		const previousTurnProjection = this.turnProjection;
 		const previousReceiptSig = this.lastEmittedReceiptSig;
@@ -394,11 +402,9 @@ export class ScopeStation {
 		this.ledger = nextLedger;
 		this.syncScope = syncItem;
 		this.onTaskDispatched();
-		if (syncItem) {
-			this.resetTurnProjection();
-			this.resetReceiptDedup();
-			if (excludedId && this.hasPendingPrefixCaptures()) this._prefixExcludeIds.add(excludedId);
-		}
+		this.resetTurnProjection();
+		this.resetReceiptDedup();
+		if (excludedId && this.hasPendingPrefixCaptures()) this._prefixExcludeIds.add(excludedId);
 		if (!scopes.length) return { kind: "sync", item: syncItem, role: syncItem.role, result };
 		const tickets = [];
 		try {
@@ -419,8 +425,8 @@ export class ScopeStation {
 			return { kind: "error", result: errorResult("INVALID_TASK", "Failed to launch asynchronous worker scope.") };
 		}
 		return {
-			kind: syncItem ? "mixed" : "async", result,
-			scopeId: launchSpecs[0].scopeId, role: syncItem?.role ?? launchSpecs[0].role,
+			kind: "mixed", result,
+			scopeId: launchSpecs[0].scopeId, role: syncItem.role,
 			launchSpec: launchSpecs[0], launchSpecs, ticket: tickets[0] ?? null, tickets,
 		};
 	}

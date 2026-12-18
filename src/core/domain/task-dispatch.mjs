@@ -16,11 +16,18 @@ const itemSchema = {
 export const taskParameters = {
 	type: "object",
 	additionalProperties: false,
-	required: ["context"],
+	required: ["context", "sync"],
 	properties: {
 		context: { type: "string", description: "Shared background for all roles." },
-		sync: { ...itemSchema, description: "One foreground role in this session." },
-		async: { type: "array", items: itemSchema, description: "Independent background roles, one session each." },
+		sync: {
+			...itemSchema,
+			description: "Required foreground role in this session; keeps the main session on the critical path.",
+		},
+		async: {
+			type: "array",
+			items: itemSchema,
+			description: "Optional independent background roles, one session each.",
+		},
 	},
 };
 
@@ -59,7 +66,7 @@ function findModelOverride(value, where, ancestors = new Set(), depth = 0) {
 function checkFields(value, schema, where) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return invalid(`${where} must be an object.`);
 	for (const key of Object.keys(value)) {
-		if (!Object.hasOwn(schema.properties, key)) return invalid(`Unknown field ${where}.${key}. Use task({ context, sync?, async? }).`);
+		if (!Object.hasOwn(schema.properties, key)) return invalid(`Unknown field ${where}.${key}. Use task({ context, sync, async? }).`);
 	}
 	for (const [key, field] of Object.entries(schema.properties)) {
 		if (!Object.hasOwn(value, key)) {
@@ -89,10 +96,9 @@ export function classifyTaskCall(args) {
 	const error = checkFields(args, taskParameters, "task");
 	if (error) return error;
 	const context = args.context.trim();
-	const sync = Object.hasOwn(args, "sync") ? normalizeItem(args.sync, context, "sync") : null;
-	if (sync?.kind === "invalid") return sync;
+	const sync = normalizeItem(args.sync, context, "sync");
+	if (sync.kind === "invalid") return sync;
 	const items = Object.hasOwn(args, "async") ? args.async : [];
-	if (!sync && !items.length) return invalid("Provide a sync task, at least one async task, or both.");
 	const background = [];
 	for (const [index, item] of items.entries()) {
 		const normalized = normalizeItem(item, context, `async[${index}]`);

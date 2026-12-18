@@ -131,7 +131,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context"]);
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync"]);
 		expect(Object.keys(props).sort()).toEqual(["async", "context", "sync"]);
 		for (const itemProps of [props.sync.properties, props.async.items.properties]) {
 			expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);
@@ -268,6 +268,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 			const rejected = station.beginTask(
 				{
 					context: "",
+					sync: { agent: "side", name: "front", task: "foreground", solutionSpace: "" },
 					async: [{
 						agent: c.role,
 						name: c.name,
@@ -285,6 +286,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 			const verdict = station.beginTask(
 				{
 					context: "",
+					sync: { agent: "side", name: "front", task: "foreground", solutionSpace: "" },
 					async: [{
 						agent: c.role,
 						name: c.name,
@@ -294,13 +296,16 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 				},
 				{},
 			);
-			expect(verdict.kind).toBe("async");
+			expect(verdict.kind).toBe("mixed");
 			expect(verdict.scopeId).toBe(c.expectedScope);
 			expect(verdict.launchSpec.role).toBe(c.role);
 			expect(verdict.launchSpec.workerModel).toBe("@task");
 			expect(verdict.launchSpec.workerThinking).toBeNull();
 			expect(verdict.launchSpec.birthReceipt).toContain("You are now in the scope");
 			expect(verdict.launchSpec.birthReceipt).toContain(`§Mode: ${c.mode}`);
+			expect(station.stewardMode()).toBe("sync");
+			const exited = station.commitYield({ data: { done: true } });
+			expect(exited.exitedScope).toBe(true);
 			expect(station.stewardMode()).toBe("dispatch");
 		}
 
@@ -400,8 +405,10 @@ describe("Asynchronous worker roles", () => {
 
 		// Invalid role and missing task are rejected cleanly.
 		const station = new StewardStation({ host: makeFakeHost() });
-		expect(station.beginTask({ context: "", async: [{ agent: "bogus", task: "x", solutionSpace: "" }] }, {}).kind).toBe("error");
-		expect(station.beginTask({ context: "", async: [{ agent: "qa", task: "  ", solutionSpace: "" }] }, {}).kind).toBe("error");
+		const validSync = { agent: "devops", task: "ok", solutionSpace: "" };
+		expect(station.beginTask({ context: "", sync: validSync, async: [{ agent: "bogus", task: "x", solutionSpace: "" }] }, {}).kind).toBe("error");
+		expect(station.beginTask({ context: "", sync: { agent: "qa", task: "  ", solutionSpace: "" } }, {}).kind).toBe("error");
+		expect(station.beginTask({ context: "", async: [{ agent: "qa", task: "x", solutionSpace: "" }] }, {}).kind).toBe("error");
 	});
 
 	test("resolveModelSelection + deriveSubSessionConfig isolate promptCacheKey for async workers across all roles", () => {
@@ -713,16 +720,31 @@ describe("Asynchronous worker roles", () => {
 		for (const role of ROLES) {
 			const startRes = await taskTool.execute(
 				`enter-${role}`,
-				{ context: "", async: [{ agent: role, name: `slice-${role}`, task: `work ${role}`, solutionSpace: "" }] },
+				{
+					context: "",
+					sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
+					async: [{ agent: role, name: `slice-${role}`, task: `work ${role}`, solutionSpace: "" }],
+				},
 				undefined,
 				undefined,
 				ctx,
 			);
 			expect(startRes.isError).toBeUndefined();
-			expect(startRes.details.result.started).toBe(true);
-			expect(startRes.details.result.role).toBe(role);
+			const asyncEntry = startRes.details.result.async?.[0];
+			expect(asyncEntry?.role).toBe(role);
+			expect(asyncEntry?.model).toBe("@task");
 			expect(ownerSession.model).toBe(opus);
 			expect(ownerSession.thinkingLevel).toBe("high");
+			const exited = await breakTool.execute(
+				`exit-${role}`,
+				{ data: { done: true }, error: null },
+				undefined,
+				undefined,
+				ctx,
+			);
+			expect(exited.isError).toBeUndefined();
+			expect(exited.details.result.exitedScope).toBe(true);
+			expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		}
 		// Emulate the host context hook capturing the fork-point prefix for all pending scopes.
 		engine.station(ctx).capturePendingPrefixesFromHost(ctx);
@@ -890,11 +912,25 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(station.onHerdCommand("model openai/gpt-5-mini:medium").ok).toBe(true);
 
 		const taskTool = engine.tools.find((t) => t.name === "task");
-		const r0 = await taskTool.execute("t0", { context: "", async: [{ agent: "scout", name: "recon", task: "conclusions only", solutionSpace: "" }] }, undefined, undefined, ctx);
-		const r1 = await taskTool.execute("t1", { context: "", async: [{ agent: "qa", name: "a", task: "task a", solutionSpace: "" }] }, undefined, undefined, ctx);
-		const r2 = await taskTool.execute("t2", { context: "", async: [{ agent: "devops", name: "b", task: "task b", solutionSpace: "" }] }, undefined, undefined, ctx);
-		const [s0, s1, s2] = [r0, r1, r2].map((r) => r.details.result.scope);
+		const starts = await taskTool.execute(
+			"t-batch",
+			{
+				context: "",
+				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
+				async: [
+					{ agent: "scout", name: "recon", task: "conclusions only", solutionSpace: "" },
+					{ agent: "qa", name: "a", task: "task a", solutionSpace: "" },
+					{ agent: "devops", name: "b", task: "task b", solutionSpace: "" },
+				],
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(starts.isError).toBeUndefined();
+		const [s0, s1, s2] = starts.details.result.async.map((entry) => entry.scope);
 		expect([s0, s1, s2]).toEqual(["scout-recon", "qa-a", "devops-b"]);
+		station.commitYield({ data: { done: true } });
 		station.onSessionStop(ctx, { officialGoalActive: false });
 
 		const [finish0, finish1, finish2] = await Promise.all([
@@ -951,12 +987,27 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const ctxStation = engine.station(ctx);
 		const taskTool = engine.tools.find((t) => t.name === "task");
 
-		const r1 = await taskTool.execute("t1", { context: "", async: [{ agent: "scout", name: "fast", task: "fast", solutionSpace: "" }] }, undefined, undefined, ctx);
-		const r2 = await taskTool.execute("t2", { context: "", async: [{ agent: "devops", name: "slow", task: "slow", solutionSpace: "" }] }, undefined, undefined, ctx);
+		const starts = await taskTool.execute(
+			"t-batch",
+			{
+				context: "",
+				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
+				async: [
+					{ agent: "scout", name: "fast", task: "fast", solutionSpace: "" },
+					{ agent: "devops", name: "slow", task: "slow", solutionSpace: "" },
+				],
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(starts.isError).toBeUndefined();
+		const [fastScope, slowScope] = starts.details.result.async.map((entry) => entry.scope);
+		ctxStation.commitYield({ data: { done: true } });
 		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
 
-		const finishFast = await waitForGate(gates, r1.details.result.scope);
-		await waitForGate(gates, r2.details.result.scope);
+		const finishFast = await waitForGate(gates, fastScope);
+		await waitForGate(gates, slowScope);
 
 		finishFast("FAST_DONE");
 		await new Promise((r) => setTimeout(r, 65));
@@ -968,12 +1019,28 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const abortHarness = createControlledEngine(55);
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
 		const abortTask = abortHarness.engine.tools.find((t) => t.name === "task");
-		const a1 = await abortTask.execute("a1", { context: "", async: [{ agent: "qa", name: "x", task: "x", solutionSpace: "" }] }, undefined, undefined, abortCtx);
-		const a2 = await abortTask.execute("a2", { context: "", async: [{ agent: "scout", name: "y", task: "y", solutionSpace: "" }] }, undefined, undefined, abortCtx);
-		abortHarness.engine.station(abortCtx).onSessionStop(abortCtx, { officialGoalActive: false });
+		const abortStarts = await abortTask.execute(
+			"a-batch",
+			{
+				context: "",
+				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
+				async: [
+					{ agent: "qa", name: "x", task: "x", solutionSpace: "" },
+					{ agent: "scout", name: "y", task: "y", solutionSpace: "" },
+				],
+			},
+			undefined,
+			undefined,
+			abortCtx,
+		);
+		expect(abortStarts.isError).toBeUndefined();
+		const [xScope, yScope] = abortStarts.details.result.async.map((entry) => entry.scope);
+		const abortStation = abortHarness.engine.station(abortCtx);
+		abortStation.commitYield({ data: { done: true } });
+		abortStation.onSessionStop(abortCtx, { officialGoalActive: false });
 
-		const finishX = await waitForGate(abortHarness.gates, a1.details.result.scope);
-		await waitForGate(abortHarness.gates, a2.details.result.scope);
+		const finishX = await waitForGate(abortHarness.gates, xScope);
+		await waitForGate(abortHarness.gates, yScope);
 
 		finishX("SHOULD_NOT_WAKE");
 		await new Promise((r) => setTimeout(r, 15));

@@ -104,8 +104,15 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 	test("only Scout task starts add the Direct-Product Algorithm G pointer without duplicating prose", () => {
 		for (const role of ["scout", "qa", "devops"]) {
 			const station = new StewardStation({ host: makeFakeHost() });
-			const start = station.beginTask({ context: "", async: [{ agent: role, task: "Collect evidence", solutionSpace: "" }] }, {});
-			expect(start.kind).toBe("async");
+			const start = station.beginTask(
+				{
+					context: "",
+					sync: { agent: "side", name: "front", task: "Foreground work", solutionSpace: "" },
+					async: [{ agent: role, task: "Collect evidence", solutionSpace: "" }],
+				},
+				{},
+			);
+			expect(start.kind).toBe("mixed");
 			const receipts = [start.result.content[0].text, start.launchSpec.birthReceipt];
 			for (const receipt of receipts) {
 				if (role === "scout") {
@@ -118,7 +125,14 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		}
 
 		const station = new StewardStation({ host: makeFakeHost() });
-		const invalid = station.beginTask({ context: "", async: [{ agent: "scout", task: "", solutionSpace: "" }] }, {});
+		const invalid = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Foreground work", solutionSpace: "" },
+				async: [{ agent: "scout", task: "", solutionSpace: "" }],
+			},
+			{},
+		);
 		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
@@ -129,8 +143,18 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		// Native mode: zero engaged receipt emitted.
 		expect(station.prepareReceipt({})).toBeNull();
 
-		// Enter dispatch via QA todo -> receipt stays compact, keeps Chinese requirement, points to §Mode: STEWARD, never copies constitution.
-		station.beginTask({ context: "", async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "" }] }, {});
+		// Enter dispatch via a mixed batch, then yield the sync overlay -> receipt stays compact, keeps Chinese requirement, points to §Mode: STEWARD, never copies constitution.
+		const started = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "" }],
+			},
+			{},
+		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
+		expect(station.stewardMode()).toBe("dispatch");
 		const first = station.prepareReceipt({});
 		const text = first.content[0].text;
 		expect(text).toContain("mode: MAIN");
@@ -262,7 +286,16 @@ describe("Slice 2.2 — Compaction-window wire tool freeze", () => {
 
 		// Turn 6: StewardStation integrates tool-window notice into prepareReceipt.
 		const station = new StewardStation({ host: makeFakeHost() });
-		station.beginTask({ context: "", async: [{ agent: "devops", task: "freeze test", solutionSpace: "" }] }, {});
+		const started = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "devops", task: "freeze test", solutionSpace: "" }],
+			},
+			{},
+		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		const payload1 = makeWirePayload("openai-completions", [
 			["read", "Read"],
 			["mcp_a", "A"],

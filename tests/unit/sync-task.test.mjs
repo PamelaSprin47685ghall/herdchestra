@@ -1,5 +1,5 @@
-// Behavior contract for the clean-break `task({ context, sync?, async? })`
-// protocol: `sync` is one foreground item in the current session; each
+// Behavior contract for the clean-break `task({ context, sync, async? })`
+// protocol: `sync` is one required foreground item in the current session; each
 // `async[]` item runs in its own session. Both may be combined in one atomic
 // call. Only MAIN may dispatch—workers and an open sync role refuse every
 // shape before classification, draining, launching, or native forwarding.
@@ -88,10 +88,10 @@ function validYield(extra = {}) {
 // host-loop behavior (no abort on afterToolCall) is covered through the
 // shared host harness in goal-background-suppression.test.mjs.
 
-describe("task classification ({ context, sync?, async? })", () => {
-	test("schema has only context plus optional sync/async, with no mode/tasks fields", () => {
+describe("task classification ({ context, sync, async? })", () => {
+	test("schema has only context plus required sync and optional async, with no mode/tasks fields", () => {
 		const params = stewardControlSpecs.task.parameters;
-		expect(params.required).toEqual(["context"]);
+		expect(params.required).toEqual(["context", "sync"]);
 		expect(params.additionalProperties).toBe(false);
 		expect(Object.keys(params.properties).sort()).toEqual(["async", "context", "sync"]);
 		expect(params.properties.sync.required).toEqual(["agent", "task", "solutionSpace"]);
@@ -121,13 +121,7 @@ describe("task classification ({ context, sync?, async? })", () => {
 		}
 	});
 
-	test("async-only, sync with empty async[], and mixed sync+async all classify", () => {
-		const background = classifyTaskCall(asyncTaskArgs([item("scout"), item("qa")]));
-		expect(background.kind).toBe("herd");
-		expect(background.sync).toBeNull();
-		expect(background.async.map((entry) => entry.role)).toEqual(["scout", "qa"]);
-		expect(background.async[0].task).toBe("shared background\n\ndo scout work");
-
+	test("sync-only, sync with empty async[], and mixed sync+async classify; async-only is invalid", () => {
 		const emptyAsync = classifyTaskCall(syncTaskArgs("qa", { async: [] }));
 		expect(emptyAsync.kind).toBe("herd");
 		expect(emptyAsync.sync.role).toBe("qa");
@@ -142,7 +136,12 @@ describe("task classification ({ context, sync?, async? })", () => {
 		const blank = classifyTaskCall({ context: "  ", sync: item("qa") });
 		expect(blank.sync.task).toBe("do qa work");
 		// Blank solutionSpace is allowed; only its presence/string type is required.
-		expect(classifyTaskCall({ context: "", async: [{ agent: "qa", task: "t", solutionSpace: "" }] }).kind).toBe("herd");
+		expect(classifyTaskCall({ context: "", sync: { agent: "qa", task: "t", solutionSpace: "" } }).kind).toBe("herd");
+		// Pure-async dispatch without the required foreground sync item is rejected.
+		expect(classifyTaskCall(asyncTaskArgs([item("scout"), item("qa")]))).toMatchObject({
+			kind: "invalid",
+			code: "INVALID_TASK",
+		});
 	});
 
 	test("frozen valid mixed input is classified without mutation", () => {
@@ -161,6 +160,7 @@ describe("task classification ({ context, sync?, async? })", () => {
 
 	const invalidCases = [
 		["missing context and tasks", {}],
+		["async-only missing sync", { context: "c", async: [item("qa")] }],
 		["non-string context", { context: 3, sync: item("qa") }],
 		["unknown top-level field", { context: "c", sync: item("qa"), extra: true }],
 		["old tasks field", { context: "c", tasks: [item("qa")] }],
@@ -169,19 +169,19 @@ describe("task classification ({ context, sync?, async? })", () => {
 		["flat item at top level", item("qa")],
 		["role instead of agent", { context: "c", sync: { role: "qa", task: "t", solutionSpace: "narrow" } }],
 		["custom sync agent", { context: "c", sync: item("custom-x") }],
-		["custom async agent", { context: "c", async: [item("custom-x")] }],
-		["banned built-in agent", { context: "c", async: [item("reviewer")] }],
+		["custom async agent", { context: "c", sync: item("devops"), async: [item("custom-x")] }],
+		["banned built-in agent", { context: "c", sync: item("devops"), async: [item("reviewer")] }],
 		["sync is null", { context: "c", sync: null }],
 		["sync is an array", { context: "c", sync: [item("qa")] }],
-		["async is not an array", { context: "c", async: item("qa") }],
-		["async is null", { context: "c", async: null }],
-		["no sync and empty async", { context: "c", async: [] }],
+		["async is not an array", { context: "c", sync: item("devops"), async: item("qa") }],
+		["async is null", { context: "c", sync: item("devops"), async: null }],
+		["missing sync with empty async", { context: "c", async: [] }],
 		["missing agent", { context: "c", sync: { task: "t", solutionSpace: "narrow" } }],
 		["missing solutionSpace", { context: "c", sync: { agent: "qa", task: "t" } }],
 		["non-string solutionSpace", { context: "c", sync: { agent: "qa", task: "t", solutionSpace: 3 } }],
 		["empty task", { context: "c", sync: { agent: "qa", task: "  ", solutionSpace: "narrow" } }],
 		["non-string name", { context: "c", sync: item("qa", { name: 3 }) }],
-		["unknown item field", { context: "c", async: [item("qa", { extra: 1 })] }],
+		["unknown item field", { context: "c", sync: item("devops"), async: [item("qa", { extra: 1 })] }],
 		["second async item invalid", { context: "c", sync: item("devops"), async: [item("qa"), item("custom-x")] }],
 		["mixed async item missing task", { context: "c", sync: item("devops"), async: [{ agent: "qa", solutionSpace: "narrow" }] }],
 	];
@@ -201,7 +201,7 @@ describe("task classification ({ context, sync?, async? })", () => {
 		for (const args of [
 			{ context: "c", model: "openai/gpt-5", sync: item("qa") },
 			{ context: "c", sync: item("qa", { effort: "high" }) },
-			{ context: "c", async: [item("devops", { thinking: "high" })] },
+			{ context: "c", sync: item("qa"), async: [item("devops", { thinking: "high" })] },
 		]) {
 			expect(classifyTaskCall(args)).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 		}
@@ -211,6 +211,7 @@ describe("task classification ({ context, sync?, async? })", () => {
 		expect(classifyTaskCall({
 			context: "c",
 			extra: true,
+			sync: item("devops"),
 			async: [item("devops", { thinking: "high" })],
 		})).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 		expect(classifyTaskCall({
@@ -223,7 +224,7 @@ describe("task classification ({ context, sync?, async? })", () => {
 	test("explicit empty lane values and cyclic inputs are invalid", () => {
 		for (const args of [
 			{ context: "c", sync: undefined },
-			{ context: "c", async: undefined },
+			{ context: "c", sync: item("qa"), async: undefined },
 			{ context: "c", sync: item("qa", { name: undefined }) },
 		]) {
 			expect(classifyTaskCall(args)).toMatchObject({ kind: "invalid", code: "INVALID_TASK" });
@@ -273,12 +274,16 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 		expect(station.stewardMode()).toBe("sync");
 
-		const asyncStation = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
-		const asyncVerdict = asyncStation.beginTask(asyncTaskArgs([item("qa", { task: "async work" })]), {});
-		expect(asyncVerdict.kind).toBe("async");
-		expect(asyncVerdict.result.details.result).toMatchObject({ started: true, scope: asyncVerdict.scopeId, role: "qa", model: "@task" });
+		const mixedStation = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
+		const mixedVerdict = mixedStation.beginTask(mixedTaskArgs("devops", [item("qa", { task: "async work" })]), {});
+		expect(mixedVerdict.kind).toBe("mixed");
+		expect(mixedVerdict.result.details.result).toEqual({
+			sync: { role: "devops", sameSession: true, scope: "main" },
+			async: [{ scope: mixedVerdict.scopeId, role: "qa", model: "@task" }],
+		});
 		expect(launched).toHaveLength(1);
-		expect(asyncStation.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
+		expect(mixedStation.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
+		expect(mixedStation.stewardMode()).toBe("sync");
 	});
 
 	test("mixed batch commits sync and async scopes together before tickets launch", () => {
@@ -308,8 +313,10 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 	test("invalid mixed batch mutates nothing and does not consume ready reports; a later valid call still dispatches", () => {
 		const launched = [];
 		const station = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
-		const first = station.beginTask(asyncTaskArgs([item("qa", { name: "first" })]), {});
-		expect(first.kind).toBe("async");
+		const first = station.beginTask(mixedTaskArgs("devops", [item("qa", { name: "first" })]), {});
+		expect(first.kind).toBe("mixed");
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		station.settleQaResult(first.scopeId, { report: "FIRST_REPORT" });
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 1 });
 
@@ -321,8 +328,10 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 1 });
 		expect(launched).toHaveLength(1);
 
-		const next = station.beginTask(asyncTaskArgs([item("devops", { name: "next" })]), {}, { callId: "next-task" });
-		expect(next.kind).toBe("async");
+		const next = station.beginTask(mixedTaskArgs("devops", [item("devops", { name: "next" })]), {}, { callId: "next-task" });
+		expect(next.kind).toBe("mixed");
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		expect(launched).toHaveLength(2);
 		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 1 });
 		expect(station.peekReadyReportText()).toContain("FIRST_REPORT");
@@ -334,6 +343,7 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		const { engine, taskTool, nativeCalls, makeCtx } = makeEngine();
 		const ctx = makeCtx();
 		for (const args of [
+			{ context: "c", async: [item("qa")] },
 			{ context: "c", async: [item("qa"), item("custom-x")] },
 			{ context: "c", mode: "sync", sync: item("qa") },
 			{ context: "c", sync: item("custom-x") },
@@ -381,10 +391,11 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		const station = new StewardStation({ host: makeFakeHost() });
 		const ctx = { messages: [] };
 		// A fresh native station emits no MAIN receipt; engage it first with a
-		// real async dispatch, then enter sync from that MAIN state.
+		// mixed dispatch and exit sync, then enter sync from that MAIN state.
 		expect(station.prepareReceipt(ctx, null, [])?.content?.[0]?.text ?? "").not.toContain("mode: MAIN");
-		const asyncVerdict = station.beginTask(asyncTaskArgs([item("qa", { task: "async first" })]), ctx);
-		expect(asyncVerdict.kind).toBe("async");
+		const mixedVerdict = station.beginTask(mixedTaskArgs("qa", [item("qa", { task: "async first" })]), ctx);
+		expect(mixedVerdict.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		const before = station.prepareReceipt(ctx, null, []);
 		expect(before.content[0].text).toContain("mode: MAIN");
 
@@ -551,10 +562,54 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		expect(station.stewardMode()).toBe("sync");
 		expect(station.projectionFor(ctx).state.role).toBe("scout");
 
-		// Compaction must not silently drop the overlay.
+		const beforeCompact = station.prepareReceipt(ctx, null, []);
+		expect(beforeCompact.content[0].text).not.toContain("Compaction reminder");
+
+		// Compaction must not silently drop the overlay; the next receipt explicitly
+		// reminds the LLM that it is still inside the sync scope and restates the goal.
 		station.onSessionCompact(ctx);
 		expect(station.stewardMode()).toBe("sync");
 		expect(station.projectionFor(ctx).mode).toBe("INVESTIGATE");
+		const compacted = station.prepareReceipt(ctx, beforeCompact, []);
+		const text = compacted.content[0].text;
+		expect(text).toContain("Compaction reminder");
+		expect(text).toContain("INSIDE sync Scout");
+		expect(text).toContain("role: scout");
+		expect(text).toContain("scope: main");
+		expect(text).toContain("not MAIN");
+		expect(text).toContain("Current scope goal:");
+		expect(text).toContain("shared background\n\ndo scout work inline");
+		expect(text).toContain("yield({ data } | { error })");
+
+		// The reminder is one-shot; the identical receipt is reused on the next turn.
+		expect(station.prepareReceipt(ctx, compacted, [])).toBe(compacted);
+	});
+
+	test("compaction reminder is scoped to an open sync task and clears when sync exits or is closed", async () => {
+		const { engine, taskTool, makeCtx } = makeEngine();
+		const ctx = makeCtx();
+		await taskTool.execute("sync-in", syncTaskArgs("devops"), undefined, undefined, ctx);
+		const station = engine.station(ctx);
+
+		station.onSessionCompact(ctx);
+		const compacted = station.prepareReceipt(ctx, null, []);
+		expect(compacted.content[0].text).toContain("INSIDE sync DevOps");
+		expect(compacted.content[0].text).toContain("shared background\n\ndo devops work inline");
+
+		const exited = station.commitYield({ data: { done: true } });
+		expect(exited.exitedScope).toBe(true);
+		station.onSessionCompact(ctx);
+		const afterExit = station.prepareReceipt(ctx, null, []);
+		expect(afterExit.content[0].text).toContain("mode: MAIN");
+		expect(afterExit.content[0].text).not.toContain("Compaction reminder");
+
+		// Compaction with no open sync task never emits a sync reminder.
+		const clean = new StewardStation({ host: makeFakeHost() });
+		clean.onOfficialGoalUpdated({ id: "g-clean", status: "active" }, { enabled: true });
+		clean.onSessionCompact(ctx);
+		const cleanReceipt = clean.prepareReceipt(ctx, null, []);
+		expect(cleanReceipt.content[0].text).toContain("mode: MAIN");
+		expect(cleanReceipt.content[0].text).not.toContain("Compaction reminder");
 	});
 
 	test("abort and session switch clear the sync overlay", async () => {

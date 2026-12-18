@@ -195,11 +195,16 @@ describe("StewardStation incremental persist", () => {
 		}
 		// Mutate the ledger and append a transplant batch so all state slices round-trip.
 		const started = station.beginTask(
-			{ context: "", async: [{ agent: "qa", name: "persist", task: "persist task", solutionSpace: "" }] },
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", name: "persist", task: "persist task", solutionSpace: "" }],
+			},
 			ctx,
 			{ callId: "persist-1" },
 		);
-		expect(started.kind).toBe("async");
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		station.settleQaResult(started.scopeId, {
 			report: "persist report",
 			transplantMessages: [

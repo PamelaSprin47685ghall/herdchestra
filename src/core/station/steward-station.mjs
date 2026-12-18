@@ -474,6 +474,7 @@ export class StewardStation extends ScopeStation {
 	}
 
 	onSessionCompact(_ctx) {
+		this.syncCompactReminderPending = Boolean(this.syncScope);
 		this.resetTurnTerminated();
 		this.resetTurnProjection();
 		this.resetReceiptDedup();

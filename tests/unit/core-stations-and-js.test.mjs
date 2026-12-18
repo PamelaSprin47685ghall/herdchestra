@@ -77,16 +77,27 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			onPrefixCaptured: (items) => captured.push(...items),
 		});
 
-		const qaRes = station.beginTask({ context: "", async: [{ agent: "qa", task: "Check invariants", solutionSpace: "" }] }, {});
-		expect(qaRes.kind).toBe("async");
+		const foreground = { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" };
+		const qaRes = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", task: "Check invariants", solutionSpace: "" }] },
+			{},
+		);
+		expect(qaRes.kind).toBe("mixed");
 		expect(qaRes.scopeId).toBe("qa-1");
 		expect(launched).toHaveLength(1);
 		expect(station.hasPendingPrefixCaptures()).toBe(true);
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 
-		// Dispatch parallel devops subscope in the same turn (no sync mode).
-		const devRes = station.beginTask({ context: "", async: [{ agent: "devops", task: "Implement feature", solutionSpace: "" }] }, {});
-		expect(devRes.kind).toBe("async");
+		// Dispatch parallel devops subscope after the foreground sync role yields.
+		const devRes = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "devops", task: "Implement feature", solutionSpace: "" }] },
+			{},
+		);
+		expect(devRes.kind).toBe("mixed");
 		expect(devRes.scopeId).toBe("devops-2");
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
 		expect(launched).toHaveLength(2);
 
@@ -101,8 +112,13 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(settled.ok).toBe(true);
 		expect(settled.woke).toBe(false);
 
-		const next = station.beginTask({ context: "", async: [{ agent: "qa", name: "followup", task: "Follow up", solutionSpace: "" }] }, {}, { callId: "t-next" });
-		expect(next.kind).toBe("async");
+		const next = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "followup", task: "Follow up", solutionSpace: "" }] },
+			{},
+			{ callId: "t-next" },
+		);
+		expect(next.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		expect(next.result.content[0].text).not.toContain("All assertions green");
 		expect(station.workSummary()).toEqual({ runningCount: 2, readyCount: 1 });
 		expect(station.peekReadyReportText()).toContain("All assertions green");
@@ -116,8 +132,17 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
 		});
 
-		const qa = station.beginTask({ context: "", async: [{ agent: "qa", name: "audit", task: "Check invariants", solutionSpace: "" }] }, {});
-		expect(qa.kind).toBe("async");
+		const qa = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", name: "audit", task: "Check invariants", solutionSpace: "" }],
+			},
+			{},
+		);
+		expect(qa.kind).toBe("mixed");
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
 
 		// No sync role is open: yield/commitBreak reports exitedScope=false and mutates nothing.
@@ -155,7 +180,17 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		});
 
 		station.onOfficialGoalUpdated({ id: "g2", status: "active" }, { enabled: true });
-		station.beginTask({ context: "", async: [{ agent: "qa", task: "Audit", solutionSpace: "" }] }, {});
+		const started = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", task: "Audit", solutionSpace: "" }],
+			},
+			{},
+		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
+		expect(station.stewardMode()).toBe("dispatch");
 		expect(station.hasPendingPrefixCaptures()).toBe(true);
 
 		// Calling goal(complete) in the very same turn parks AND captures prefix immediately.
@@ -172,7 +207,16 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 
 	test("onSessionStop parks on running subscope, drains ready reports, nudges on active Goal, and exits when idle", () => {
 		const station = new StewardStation({ host: makeFakeHost({}) });
-		const s1 = station.beginTask({ context: "", async: [{ agent: "scout", task: "Investigate", solutionSpace: "" }] }, {});
+		const s1 = station.beginTask(
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "scout", task: "Investigate", solutionSpace: "" }],
+			},
+			{},
+		);
+		expect(s1.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		// Running subscope -> parks cleanly (returns undefined, flight enters parked).
 		expect(station.onSessionStop({}, { officialGoalActive: false })).toBeUndefined();
 		expect(station.flight.phase).toBe("parked");
@@ -196,8 +240,19 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			host: makeFakeHost({}),
 			onWakeSteward: (info) => wakes.push(info),
 		});
-		const q1 = station.beginTask({ context: "", async: [{ agent: "qa", name: "alpha", task: "a", solutionSpace: "" }] }, {});
-		const q2 = station.beginTask({ context: "", async: [{ agent: "qa", name: "beta", task: "b", solutionSpace: "" }] }, {});
+		const foreground = { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" };
+		const q1 = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "alpha", task: "a", solutionSpace: "" }] },
+			{},
+		);
+		expect(q1.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
+		const q2 = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "beta", task: "b", solutionSpace: "" }] },
+			{},
+		);
+		expect(q2.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		station.onContext([], {});
 
 		// First turn ends while both QAs are active and omp defers session_stop.
@@ -226,8 +281,19 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 			host: makeFakeHost({}),
 			onAbortWorkers: (ids, reason) => abortedBatches.push({ ids, reason }),
 		});
-		station.beginTask({ context: "", async: [{ agent: "qa", name: "a", task: "t1", solutionSpace: "" }] }, {});
-		station.beginTask({ context: "", async: [{ agent: "qa", name: "b", task: "t2", solutionSpace: "" }] }, {});
+		const foreground = { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" };
+		const a = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "a", task: "t1", solutionSpace: "" }] },
+			{},
+		);
+		expect(a.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
+		const b = station.beginTask(
+			{ context: "", sync: foreground, async: [{ agent: "qa", name: "b", task: "t2", solutionSpace: "" }] },
+			{},
+		);
+		expect(b.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		const out = station.onUserAbort({}, { reason: "Interrupted by user" });
 		expect(out.abortedIds).toEqual(["qa-a", "qa-b"]);
 		expect(abortedBatches).toEqual([{ ids: ["qa-a", "qa-b"], reason: "Interrupted by user" }]);
@@ -388,11 +454,16 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(station.transplantsSnapshot()).toHaveLength(1);
 		station.onSessionCompact({});
 		const started = station.beginTask(
-			{ context: "", async: [{ agent: "scout", name: "next-wave", task: "follow up", solutionSpace: "" }] },
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "scout", name: "next-wave", task: "follow up", solutionSpace: "" }],
+			},
 			{},
 			{ callId: "todo-next-wave" },
 		);
-		expect(started.kind).toBe("async");
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		station.onContext(
 			[{ role: "user", content: [{ type: "text", text: "post-compact parent" }], timestamp: 302 }],
 			{},
@@ -848,15 +919,25 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const taskTool = engine.tools.find((t) => t.name === "task");
 		const started = await taskTool.execute(
 			"c1",
-			{ context: "", async: [{ agent: "qa", name: "edge", task: "Check edges", solutionSpace: "" }] },
+			{
+				context: "",
+				sync: { agent: "side", name: "front", task: "Coordinate mainline", solutionSpace: "" },
+				async: [{ agent: "qa", name: "edge", task: "Check edges", solutionSpace: "" }],
+			},
 			undefined,
 			undefined,
 			ownerCtx,
 		);
 		expect(started.content[0].text).toContain("edge");
 
-		// Park outer Steward (simulating normal stop while QA is running).
 		const station = engine.station(ownerCtx);
+		expect(station.stewardMode()).toBe("sync");
+		const yieldTool = engine.tools.find((t) => t.name === "yield");
+		const exited = await yieldTool.execute("sync-exit", { data: { done: true }, error: null }, undefined, undefined, ownerCtx);
+		expect(exited.isError).toBeUndefined();
+		expect(station.stewardMode()).toBe("dispatch");
+
+		// Park outer Steward (simulating normal stop while QA is running).
 		station.onSessionStop(ownerCtx, { officialGoalActive: false });
 		// Wait for async QA coroutine + microtask wake.
 		await new Promise((resolve) => setTimeout(resolve, 25));

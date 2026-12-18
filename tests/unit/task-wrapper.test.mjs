@@ -28,8 +28,8 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(registered.has("break")).toBe(false);
 	});
 
-	test("task schema is clean-break `{ context, sync?, async? }` with strictly {scout, qa, devops, side} and no model overrides", () => {
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context"]);
+	test("task schema is clean-break `{ context, sync, async? }` with strictly {scout, qa, devops, side} and no model overrides", () => {
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
 		expect(Object.keys(stewardControlSpecs.task.parameters.properties).sort()).toEqual(["async", "context", "sync"]);
 		for (const itemProps of [stewardControlSpecs.task.parameters.properties.sync.properties, stewardControlSpecs.task.parameters.properties.async.items.properties]) {
@@ -41,8 +41,10 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		}
 
 		// Batch with {scout, qa, devops, side} prepends shared context.
+		const syncItem = { agent: "devops", name: "front", task: "coordinate mainline", solutionSpace: "narrow" };
 		const batch = classifyTaskCall({
 			context: "Goal: harden parser",
+			sync: syncItem,
 			async: [
 				{ agent: "scout", name: "recon", task: "map callers", solutionSpace: "open" },
 				{ agent: "qa", name: "red", task: "adversarial cases", solutionSpace: "narrow" },
@@ -51,7 +53,11 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 			],
 		});
 		expect(batch.kind).toBe("herd");
-		expect(batch.sync).toBeNull();
+		expect(batch.sync).toEqual({
+			role: "devops",
+			task: "Goal: harden parser\n\ncoordinate mainline",
+			name: "front",
+		});
 		expect(batch.async).toEqual([
 			{ role: "scout", task: "Goal: harden parser\n\nmap callers", name: "recon" },
 			{ role: "qa", task: "Goal: harden parser\n\nadversarial cases", name: "red" },
@@ -64,6 +70,7 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 			expect(
 				classifyTaskCall({
 					context: "ctx",
+					sync: syncItem,
 					async: [{ agent: banned, task: "do work", solutionSpace: "narrow" }],
 				}).kind,
 			).toBe("invalid");
@@ -73,23 +80,25 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(
 			classifyTaskCall({
 				context: "ctx",
+				sync: syncItem,
 				async: [{ agent: "scout", task: "recon", solutionSpace: "open", model: "openai/gpt-5" }],
 			}),
 		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 		expect(
 			classifyTaskCall({
 				context: "ctx",
+				sync: syncItem,
 				async: [{ agent: "qa", task: "test", solutionSpace: "open", effort: "hi" }],
 			}),
 		).toMatchObject({ kind: "invalid", code: "MODEL_OVERRIDE_FORBIDDEN" });
 
 		// Clean break: custom agents and every legacy shape are rejected, never forwarded.
 		for (const custom of [
-			classifyTaskCall({ context: "ctx", async: [{ agent: "my-custom-agent", task: "do custom", solutionSpace: "narrow" }] }),
-			classifyTaskCall({ context: "ctx", tasks: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
-			classifyTaskCall({ context: "ctx", mode: "async", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", sync: syncItem, async: [{ agent: "my-custom-agent", task: "do custom", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", sync: syncItem, tasks: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", sync: syncItem, mode: "async", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
 			classifyTaskCall({ agent: "qa", task: "flat", solutionSpace: "narrow" }),
-			classifyTaskCall({ context: "ctx", solutionSpace: "top-level", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
+			classifyTaskCall({ context: "ctx", sync: syncItem, solutionSpace: "top-level", async: [{ agent: "qa", task: "old", solutionSpace: "narrow" }] }),
 		]) {
 			expect(custom.kind).toBe("invalid");
 		}
@@ -115,7 +124,11 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		const onUpdate = () => {};
 		const res = await taskTool.execute(
 			"call-native",
-			{ context: "bg", async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			{
+				context: "bg",
+				sync: { agent: "devops", task: "front", solutionSpace: "narrow" },
+				async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }],
+			},
 			signal,
 			onUpdate,
 			ctx,
@@ -128,7 +141,11 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		const noNativeCtx = { sessionManager: { id: "no-native" }, agent: { id: "Main" } };
 		const err = await taskTool.execute(
 			"call-missing",
-			{ context: "bg", async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }] },
+			{
+				context: "bg",
+				sync: { agent: "devops", task: "front", solutionSpace: "narrow" },
+				async: [{ agent: "custom-analyzer", task: "analyze", solutionSpace: "narrow" }],
+			},
 			undefined,
 			undefined,
 			noNativeCtx,
@@ -209,9 +226,15 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		// lazy transplant BEFORE the final wake prompt containing the structured JSON block.
 		const station = new StewardStation({ host: {} });
 		const started = station.beginTask(
-			{ context: "bg", async: [{ agent: "scout", name: "auth", task: "trace auth", solutionSpace: "narrow" }] },
+			{
+				context: "bg",
+				sync: { agent: "devops", name: "front", task: "foreground work", solutionSpace: "narrow" },
+				async: [{ agent: "scout", name: "auth", task: "trace auth", solutionSpace: "narrow" }],
+			},
 			{},
 		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		const worker = new WorkerStation({ scopeId: started.scopeId, workerRole: "scout" });
 		const commit = worker.commitYield({
 			data: { files: ["src/auth.mjs"] },
@@ -365,7 +388,16 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 
 	test("unchanged turn receipts skip repeating the full tool probe, keeping only the Simplified Chinese reminder when enabled", () => {
 		const station = new StewardStation({ host: {} });
-		station.beginTask({ context: "ctx", async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "narrow" }] }, {});
+		const started = station.beginTask(
+			{
+				context: "ctx",
+				sync: { agent: "devops", name: "front", task: "foreground work", solutionSpace: "narrow" },
+				async: [{ agent: "qa", name: "a", task: "test", solutionSpace: "narrow" }],
+			},
+			{},
+		);
+		expect(started.kind).toBe("mixed");
+		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 
 		const first = station.prepareReceipt({});
 		expect(first.content[0].text).toContain("mode: MAIN");
