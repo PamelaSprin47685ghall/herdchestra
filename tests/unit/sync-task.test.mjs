@@ -305,7 +305,7 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		expect(station.workSummary()).toEqual({ runningCount: 2, readyCount: 0 });
 	});
 
-	test("invalid mixed batch mutates nothing and does not drain ready reports; a later valid call drains first", () => {
+	test("invalid mixed batch mutates nothing and does not consume ready reports; a later valid call still dispatches", () => {
 		const launched = [];
 		const station = new StewardStation({ host: makeFakeHost(), onLaunchQa: (spec) => launched.push(spec) });
 		const first = station.beginTask(asyncTaskArgs([item("qa", { name: "first" })]), {});
@@ -321,10 +321,13 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 1 });
 		expect(launched).toHaveLength(1);
 
-		const drained = station.beginTask(asyncTaskArgs([item("devops", { name: "next" })]), {}, { callId: "next-task" });
-		expect(drained.kind).toBe("drain");
-		expect(launched).toHaveLength(1);
-		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
+		const next = station.beginTask(asyncTaskArgs([item("devops", { name: "next" })]), {}, { callId: "next-task" });
+		expect(next.kind).toBe("async");
+		expect(launched).toHaveLength(2);
+		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 1 });
+		expect(station.peekReadyReportText()).toContain("FIRST_REPORT");
+		expect(station.drainReadyReports()).toContain("FIRST_REPORT");
+		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
 	});
 
 	test("invalid calls through the wrapper mutate nothing (atomic)", async () => {

@@ -151,6 +151,7 @@ function ToolBody({
 				<TerminalView
 					output={view.rawOutput ?? view.output}
 					truncated={view.truncated}
+					exitCode={view.exitCode}
 					showHeader={false}
 					embedded
 				/>
@@ -231,7 +232,14 @@ function ToolBody({
 				<p className="text-muted-foreground px-3.5 py-2.5 text-xs">没有可显示的外链。</p>
 			);
 		case "workflow": {
-			const executionLabel = view.execution === "mixed" ? "sync+async" : view.execution;
+			const executionLabel =
+				view.execution === "mixed"
+					? "前台 + 后台"
+					: view.execution === "sync"
+						? "前台"
+						: view.execution === "async"
+							? "后台"
+							: view.execution;
 			const canInspectSubscope = Boolean(
 				view.action === "todo" && view.mode !== "sync" &&
 					view.scopeName &&
@@ -246,9 +254,7 @@ function ToolBody({
 					{hasMeta && (
 						<div className="border-border/60 flex flex-wrap items-center gap-1.5 border-b px-3.5 py-2">
 							<span className="tool-chip" data-tone="accent">{view.action}</span>
-							{view.mode && <span className="tool-chip">{view.mode}</span>}
 							{executionLabel && <span className="tool-chip">{executionLabel}</span>}
-							{view.role && <span className="tool-chip uppercase">{view.role}</span>}
 							{view.op && <span className="tool-chip">{view.op}</span>}
 							{view.scopeName && <span className="tool-chip" data-tone="accent">{view.scopeName}</span>}
 							{canInspectSubscope && (
@@ -267,7 +273,7 @@ function ToolBody({
 							{taskItems.map((item, index) => (
 								<section key={`${item.lane}-${index}`} aria-label={`${item.lane} ${item.role}`}>
 									<p className="text-muted-foreground mb-1 text-xs">
-										<span className="font-medium uppercase">{item.lane}</span>
+										<span className="font-medium">{item.lane === "sync" ? "前台" : "后台"}</span>
 										{" · "}
 										<span className="uppercase">{item.role}</span>
 										{item.scopeName && (
@@ -319,17 +325,17 @@ function ToolBody({
 							</button>
 						</div>
 					)}
-					{view.prompt && <FlatSection label="Prompt" text={view.prompt} maxHeightClass="max-h-48" first={!onInspectSubagent} />}
-					{view.result && <FlatSection label="Result" text={view.result} maxHeightClass="max-h-80" first={!onInspectSubagent && !view.prompt} />}
+					{view.prompt && <FlatSection label="提示" text={view.prompt} maxHeightClass="max-h-48" first={!onInspectSubagent} />}
+					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-80" first={!onInspectSubagent && !view.prompt} />}
 				</div>
 			);
 		default:
 			return (
 				<div className="divide-border/60 grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
-					<FlatSection label="Input" text={view.argsText || "(none)"} first />
+					<FlatSection label="输入" text={view.argsText || "无"} first />
 					<FlatSection
-						label={view.isError ? "Error" : "Result"}
-						text={view.resultText || "(no output yet)"}
+						label={view.isError ? "错误" : "结果"}
+						text={view.resultText || "暂无输出"}
 						tone={view.isError ? "red" : undefined}
 						first
 					/>
@@ -447,7 +453,7 @@ export const ToolStepCard = memo(
 							)}
 							{view.kind === "bash" && view.exitCode !== undefined && (
 								<span className="tool-chip" data-tone={view.exitCode === 0 ? "ok" : "err"}>
-									exit {view.exitCode}
+									退出码 {view.exitCode}
 								</span>
 							)}
 							{view.durationMs !== undefined && (

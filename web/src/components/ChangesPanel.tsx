@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ArtifactItem, SubagentRun, SubagentTranscriptResponse } from "../protocol/types";
 import {
 	filterChangedArtifacts,
+	resolveArtifactSelection,
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
@@ -18,6 +19,7 @@ export function ChangesPanel({
 	artifacts,
 	subagents,
 	toolExecutions,
+	selectedSubagentId,
 	onSelectSubagent,
 	onSelectPath,
 	onFetchSubagentTranscript,
@@ -28,20 +30,30 @@ export function ChangesPanel({
 	artifacts: readonly ArtifactItem[];
 	subagents: readonly SubagentRun[];
 	toolExecutions: Record<string, ToolExecution>;
-	onSelectSubagent?: (id: string) => void;
+	selectedSubagentId?: string | null;
+	onSelectSubagent?: (id: string | null) => void;
 	onSelectPath?: (path: string | null) => void;
 	onFetchSubagentTranscript?: (file: string) => Promise<SubagentTranscriptResponse>;
 }) {
 	const [report, setReport] = useState<string | null>(null);
 	const [reportLoading, setReportLoading] = useState(false);
+	const [showAllSubagents, setShowAllSubagents] = useState(false);
 	if (!open) return null;
 	const changed = filterChangedArtifacts(artifacts);
 	const summary = summarizeSubagents(subagents);
-	const selected =
-		changed.find((item) => item.path === state.selectedPath) ??
-		changed.find((item) => item.id === state.selectedPath) ??
-		changed[0] ??
-		null;
+	const { item: selected, missingRequestedPath } = resolveArtifactSelection(
+		changed,
+		state.selectedPath,
+	);
+	const effectiveSelectedSubagentId =
+		selectedSubagentId !== undefined
+			? selectedSubagentId
+			: (state.selectedSubagentId ?? null);
+	const abortedCount = subagents.filter((run) => run.status === "aborted").length;
+	const visibleSubagents =
+		showAllSubagents || effectiveSelectedSubagentId !== null
+			? subagents
+			: subagents.slice(0, 8);
 
 	const openReport = async (run: (typeof subagents)[number]) => {
 		if (!run.sessionFile || !onFetchSubagentTranscript) return;
@@ -63,7 +75,9 @@ export function ChangesPanel({
 		<aside className="bg-sidebar flex w-[min(30rem,92vw)] shrink-0 flex-col border-l" aria-label="改动">
 			<div className="clearlooks-chrome flex items-center gap-2 border-b px-3 py-2">
 				<span className="text-sm font-medium">改动</span>
-				<span className="tool-chip">{changed.length} 个文件变更</span>
+				{changed.length > 0 && (
+					<span className="tool-chip">{changed.length} 个文件变更</span>
+				)}
 				<button
 					type="button"
 					onClick={onClose}
@@ -94,6 +108,11 @@ export function ChangesPanel({
 								</li>
 							))}
 						</ul>
+						{missingRequestedPath && (
+							<p className="text-muted-foreground mt-2 break-all text-xs">
+								{missingRequestedPath} 暂无改动记录。
+						</p>
+						)}
 						{selected && (
 							<div className="mt-3">
 								<ArtifactDiff artifact={selected} toolExecutions={toolExecutions} />
@@ -106,13 +125,19 @@ export function ChangesPanel({
 						<p className="text-xs font-medium">子代理</p>
 						<p className="text-muted-foreground text-[11px]">
 							运行中 {summary.runningCount} · 已完成 {summary.completedCount} · 失败 {summary.failedCount}
+							{abortedCount > 0 ? ` · 已中止 ${abortedCount}` : ""}
 						</p>
 					</div>
 					<div className="clearlooks-well p-2.5">
 					{subagents.length > 0 && (
+						<>
 						<ul className="space-y-1.5">
-							{subagents.slice(0, 8).map((run) => (
-								<li key={run.id} className="clearlooks-subframe bg-card flex items-center gap-2 px-2.5 py-1.5 text-xs">
+								{visibleSubagents.map((run) => (
+									<li
+										key={run.id}
+										data-active={effectiveSelectedSubagentId === run.id ? "true" : undefined}
+										className="clearlooks-subframe bg-card flex items-center gap-2 px-2.5 py-1.5 text-xs"
+										>
 									<span
 										data-tone={
 											run.status === "running" || run.status === "completed"
@@ -125,9 +150,19 @@ export function ChangesPanel({
 											run.status === "running" ? "animate-pulse" : ""
 										}`}
 									/>
-									<span className="min-w-0 flex-1 truncate" title={run.description || run.id}>
+										<button
+											type="button"
+										onClick={() =>
+											onSelectSubagent?.(
+												effectiveSelectedSubagentId === run.id ? null : run.id,
+											)
+										}
+										className="min-w-0 flex-1 truncate text-left"
+										title={run.description || run.id}
+										aria-pressed={effectiveSelectedSubagentId === run.id}
+										>
 										{run.description || run.id}
-									</span>
+										</button>
 									<span className="text-muted-foreground shrink-0">
 										{run.status === "running" ? "运行中" : run.status === "completed" ? "已完成" : run.status === "failed" ? "失败" : "已中止"}
 									</span>
@@ -139,10 +174,21 @@ export function ChangesPanel({
 										>
 											查看报告
 										</button>
-									)}
+						)}
 								</li>
 							))}
 						</ul>
+							{subagents.length > 8 && effectiveSelectedSubagentId === null && (
+										<button
+											type="button"
+									onClick={() => setShowAllSubagents((current) => !current)}
+									className="clearlooks-btn text-brand mt-2 px-2 py-0.5 text-[11px]"
+									aria-expanded={showAllSubagents}
+										>
+									{showAllSubagents ? "收起其余子代理" : `展开其余 ${subagents.length - 8} 条`}
+										</button>
+				)}
+					</>
 					)}
 					{subagents.length === 0 && (
 						<p className="text-muted-foreground py-2 text-center text-xs">暂无子代理记录</p>
@@ -181,7 +227,9 @@ function ArtifactDiff({
 		const view = describeTool(match);
 		if (view.kind === "edit") return <DiffView view={view as EditView} />;
 	}
-	if (typeof artifact.previous === "string" && typeof artifact.content === "string") {
+	if (typeof artifact.content === "string") {
+		const hasComparableDiff =
+			typeof artifact.previous === "string" && artifact.previous !== artifact.content;
 		return (
 			<CodeFrame
 				code={artifact.content}
@@ -189,7 +237,7 @@ function ArtifactDiff({
 				header={
 					<>
 						<span className="truncate font-mono font-medium">{artifact.path || "当前内容"}</span>
-						<span className="tool-chip">先前 → 当前</span>
+						<span className="tool-chip">{hasComparableDiff ? "先前 → 当前" : "当前内容"}</span>
 					</>
 				}
 			/>

@@ -3,6 +3,7 @@ import type { ArtifactItem, SubagentRun } from "../protocol/types";
 export interface ChangesState {
 	open: boolean;
 	selectedPath: string | null;
+	selectedSubagentId?: string | null;
 }
 
 export function createInitialChangesState(): ChangesState {
@@ -17,6 +18,18 @@ export function openChangesPanel(
 		...state,
 		open: true,
 		selectedPath: path ?? state.selectedPath,
+	};
+}
+
+export function openChangesSubagent(
+	state: ChangesState,
+	subagentId?: string | null,
+): ChangesState {
+	return {
+		...state,
+		open: true,
+		selectedSubagentId:
+			subagentId === undefined ? (state.selectedSubagentId ?? null) : subagentId,
 	};
 }
 
@@ -38,6 +51,28 @@ export function filterChangedArtifacts(
 	artifacts: readonly ArtifactItem[],
 ): ArtifactItem[] {
 	return artifacts.filter(isChangedArtifact);
+}
+
+/**
+ * Resolve the artifact the panel should show for an explicit selection.
+ * A specified path that is not in the changed list is reported as missing
+ * instead of silently falling back to the first changed file.
+ */
+export function resolveArtifactSelection(
+	changed: readonly ArtifactItem[],
+	selectedPath: string | null,
+): { item: ArtifactItem | null; missingRequestedPath: string | null } {
+	if (selectedPath === null) {
+		return { item: changed[0] ?? null, missingRequestedPath: null };
+	}
+	const item =
+		changed.find((artifact) => artifact.path === selectedPath) ??
+		changed.find((artifact) => artifact.id === selectedPath) ??
+		null;
+	return {
+		item,
+		missingRequestedPath: item ? null : selectedPath,
+	};
 }
 
 export interface SubagentSummary {

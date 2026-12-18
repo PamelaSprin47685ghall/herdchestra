@@ -52,7 +52,7 @@ export function TerminalView({
 					<div className="pointer-events-auto mr-2 mt-1.5 flex items-center gap-1.5">
 						{exitCode !== undefined && (
 							<span className="tool-chip" data-tone={exitCode === 0 ? "ok" : "err"}>
-								exit {exitCode}
+								退出码 {exitCode}
 							</span>
 						)}
 						{copyBtn}
@@ -80,7 +80,7 @@ export function TerminalView({
 						</span>
 					))
 				) : (
-					<span className="opacity-55">(no output)</span>
+					<span className="opacity-55">无输出</span>
 				)}
 			</pre>
 			{truncated && (
@@ -100,10 +100,10 @@ export function TerminalView({
 						<span className="text-foreground font-mono font-medium">{language}</span>
 						{exitCode !== undefined && (
 							<span className="tool-chip" data-tone={exitCode === 0 ? "ok" : "err"}>
-								exit {exitCode}
+								退出码 {exitCode}
 							</span>
 						)}
-						{excludeFromContext && <span className="tool-chip">未计入上下文</span>}
+						{excludeFromContext && <span className="tool-chip">仅展示摘要</span>}
 						<span className="ml-auto">{copyBtn}</span>
 					</div>
 				)}
@@ -120,10 +120,10 @@ export function TerminalView({
 					<span className="text-foreground font-mono font-medium">{language}</span>
 					{exitCode !== undefined && (
 						<span className="tool-chip" data-tone={exitCode === 0 ? "ok" : "err"}>
-							exit {exitCode}
+							退出码 {exitCode}
 						</span>
 					)}
-					{excludeFromContext && <span className="tool-chip">未计入上下文</span>}
+					{excludeFromContext && <span className="tool-chip">仅展示摘要</span>}
 					<span className="ml-auto">{copyBtn}</span>
 				</div>
 			)}

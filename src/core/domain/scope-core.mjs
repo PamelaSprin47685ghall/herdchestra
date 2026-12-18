@@ -332,7 +332,7 @@ export class ScopeStation {
 		// Dispatch is root-only: any non-root scope, any open sync overlay, or
 		// any native subagent context refuses every task shape (builtin,
 		// custom, native; async or sync; batch or flat) before classification,
-		// draining, or any ledger mutation.
+		// or any ledger mutation.
 		if (!this.canDispatch(ctx)) {
 			return { kind: "error", result: taskRefusal() };
 		}
@@ -341,25 +341,6 @@ export class ScopeStation {
 			return {
 				kind: "error",
 				result: errorResult(classified.code ?? "INVALID_TASK", classified.message),
-			};
-		}
-
-		// Drain ready child reports before opening new work.
-		const hasTransplant = peekReadyReports(this.ledger).some(
-			(report) => Array.isArray(report.transplantMessages) && report.transplantMessages.length > 0,
-		);
-		const drained = this.drainReadyReports({
-			anchorKind: "toolResult",
-			anchorToolCallId: callId,
-		});
-		if (drained) {
-			const toolText =
-				hasTransplant && typeof callId === "string" && callId !== ""
-					? "Settled subscope working record(s) drained; continue with the working record and exit notice below."
-					: drained;
-			return {
-				kind: "drain",
-				result: textResult(toolText, { result: { ready: true } }),
 			};
 		}
 
@@ -454,7 +435,7 @@ export class ScopeStation {
 		};
 	}
 
-	// -- Unified prefix capture, settlement, draining, and abort ------------
+	// -- Unified prefix capture, settlement, and abort ----------------------
 
 	capturePendingPrefixes(capturePointerFn) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);

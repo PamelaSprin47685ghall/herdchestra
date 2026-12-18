@@ -68,7 +68,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(boundary?.capSig).toBe("steward:native-boundary");
 	});
 
-	test("dispatches parallel async subscopes, captures fork pointers, and drains ready reports before opening new task", () => {
+	test("dispatches parallel async subscopes, captures fork pointers, and dispatches next task without draining ready reports", () => {
 		const launched = [];
 		const captured = [];
 		const station = new StewardStation({
@@ -95,14 +95,19 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(station.hasPendingPrefixCaptures()).toBe(false);
 		expect(captured.map((c) => c.scopeId)).toEqual(["qa-1", "devops-2"]);
 
-		// QA settles into readyQueue -> next valid task call drains ready reports first.
+		// QA settles into readyQueue -> the next valid task call still dispatches
+		// normally and leaves the ready report for host wake delivery.
 		const settled = station.settleQaResult("qa-1", { report: "All assertions green", failed: false });
 		expect(settled.ok).toBe(true);
 		expect(settled.woke).toBe(false);
 
-		const drained = station.beginTask({ context: "", async: [{ agent: "qa", name: "followup", task: "Follow up", solutionSpace: "" }] }, {}, { callId: "t-drain" });
-		expect(drained.kind).toBe("drain");
-		expect(drained.result.content[0].text).toContain("All assertions green");
+		const next = station.beginTask({ context: "", async: [{ agent: "qa", name: "followup", task: "Follow up", solutionSpace: "" }] }, {}, { callId: "t-next" });
+		expect(next.kind).toBe("async");
+		expect(next.result.content[0].text).not.toContain("All assertions green");
+		expect(station.workSummary()).toEqual({ runningCount: 2, readyCount: 1 });
+		expect(station.peekReadyReportText()).toContain("All assertions green");
+		expect(station.drainReadyReports()).toContain("All assertions green");
+		expect(station.workSummary()).toEqual({ runningCount: 2, readyCount: 0 });
 		expect(station.stewardMode()).toBe("dispatch");
 	});
 

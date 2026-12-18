@@ -72,7 +72,7 @@ export function CompletionMenu({
 	return (
 		<div className="clearlooks-frame mb-1.5 overflow-hidden">
 			<div className="clearlooks-bar text-muted-foreground flex items-center justify-between border-b px-3 py-1 text-[10px]">
-				<span>斜杠补全 · TUI 状态镜像</span>
+				<span>命令补全</span>
 				<span className="font-mono">{completion.prefix}</span>
 			</div>
 			<div ref={listRef} className="clearlooks-well relative max-h-[13rem] overflow-y-auto py-1">

@@ -23,13 +23,13 @@ export function payloadText(item: InteractionRequest): string {
 
 export const KIND_LABEL: Record<string, string> = {
   formDialog: "表单",
-  askDialog: "Ask",
+  askDialog: "问答",
   approve: "工具审批",
   select: "选择",
   confirm: "确认",
   input: "输入",
   editor: "编辑器",
-  plan_review: "Plan Review",
+  plan_review: "方案确认",
 };
 
 export function titleOf(item: InteractionRequest): string {

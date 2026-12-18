@@ -45,6 +45,7 @@ export function resolveSessionTone({
 
 export function resolveComposerTone({
 	connected,
+	connection,
 	disabled = false,
 	busy = false,
 	hasPendingInteraction = false,
@@ -52,13 +53,19 @@ export function resolveComposerTone({
 	hasError = false,
 }: {
 	connected?: boolean;
+	connection?: ConnectionState;
 	disabled?: boolean;
 	busy?: boolean;
 	hasPendingInteraction?: boolean;
 	hasQueue?: boolean;
 	hasError?: boolean;
 }): BotanicalTone {
-	if (hasError || (connected === false && !disabled)) return "red";
+	if (hasError) return "red";
+	if (connection === "offline" || connection === "unauthorized") {
+		return disabled ? "orange" : "red";
+	}
+	if (connection === "connecting" || connection === "reconnecting") return "orange";
+	if (connected === false && !disabled) return "red";
 	if (disabled || hasPendingInteraction || hasQueue) return "orange";
 	if (busy) return "green";
 	return "yellow";

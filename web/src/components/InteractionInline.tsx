@@ -1,4 +1,5 @@
 import type { InteractionError, InteractionRequest } from "../protocol/types";
+import type { ConnectionState } from "../protocol/client";
 import { AskDialogCard } from "./interaction/ask-dialog";
 import { FormDialogCard } from "./interaction/form-dialog";
 import { KIND_LABEL, KindIcon, titleOf, type Respond } from "./interaction/shared";
@@ -42,11 +43,14 @@ function InteractionBody({
 			return (
 				<div className="space-y-2">
 					<p className="text-muted-foreground text-sm">
-						这个交互类型需要在 TUI overlay 中完成（{item.kind}）。
+						当前网页暂不支持直接填写此类交互，请在终端会话中完成。
 					</p>
-					<pre className="tool-terminal clearlooks-well max-h-40 overflow-auto p-2.5 font-mono text-xs whitespace-pre-wrap">
-						{JSON.stringify(item.payload, null, 2)}
-					</pre>
+					<details className="text-muted-foreground text-xs">
+						<summary className="cursor-pointer">查看原始参数</summary>
+						<pre className="tool-terminal clearlooks-well mt-2 max-h-40 overflow-auto p-2.5 font-mono text-xs whitespace-pre-wrap">
+							{JSON.stringify(item.payload, null, 2)}
+						</pre>
+					</details>
 					<DialogFooter item={item} onRespond={onRespond} />
 				</div>
 			);
@@ -59,18 +63,30 @@ export function InteractionInline({
 	errors,
 	onRespond,
 	connected,
+	connection,
 }: {
 	items: InteractionRequest[];
 	errors: Record<string, InteractionError>;
 	onRespond: Respond;
 	connected?: boolean;
+	connection?: ConnectionState;
 }) {
 	if (!items.length) return null;
 	return (
 		<div className="mx-auto w-full max-w-[var(--chat-max-w)] space-y-2 px-4 pb-2">
 			{items.map((item) => {
 				const error = errors[item.id];
-				const tone = error || connected === false ? "red" : "orange";
+				const disconnected =
+					connection === "offline" || connection === "unauthorized" || (connection === undefined && connected === false);
+				const tone = error || disconnected ? "red" : "orange";
+				const statusText =
+					connection === "connecting"
+						? "正在连接 · 待连接就绪后作答"
+						: connection === "reconnecting"
+							? "重连中 · 待重连后作答"
+							: disconnected
+								? "未连接 · 待重连后作答"
+								: "等待你的回答";
 				return (
 					<section
 						key={item.id}
@@ -86,7 +102,7 @@ export function InteractionInline({
 							<span className="font-medium">{KIND_LABEL[item.kind] ?? item.kind}</span>
 							<span className="truncate opacity-80">{titleOf(item)}</span>
 							<span className="tool-chip ml-auto shrink-0">
-								{connected === false ? "未连接 · 待重连后作答" : "等待你的回答"}
+								{statusText}
 							</span>
 						</div>
 						<div className="clearlooks-well p-3">

@@ -1,3 +1,5 @@
+import type { ConnectionState } from "../protocol/client";
+
 export type ComposerAction = "send" | "steer" | "stop" | "disabled";
 
 export type ComposerDeliveryMode = "interrupt" | "steer" | "followUp";
@@ -82,4 +84,78 @@ export function interactionCardState(
 		return { status: "answered", label: "已回答" };
 	}
 	return { status: "gone", label: "" };
+}
+
+export interface ConnectionNotice {
+	tone: "orange" | "red";
+	text: string;
+	blocksSend: boolean;
+}
+
+export function describeConnectionNotice(connection: ConnectionState): ConnectionNotice | null {
+	switch (connection) {
+		case "connected":
+			return null;
+		case "connecting":
+			return { tone: "orange", text: "正在连接会话，连接就绪后可发送。", blocksSend: true };
+		case "reconnecting":
+			return { tone: "orange", text: "连接已中断，正在尝试重连；消息尚未发送。", blocksSend: true };
+		case "offline":
+			return { tone: "red", text: "连接已断开，消息未发送；待重连后重试。", blocksSend: true };
+		case "unauthorized":
+			return { tone: "red", text: "当前连接未授权，请先重新验证。", blocksSend: true };
+	}
+}
+
+export interface SubmitErrorView {
+	kind: "not_sent" | "unconfirmed" | "rejected";
+	text: string;
+}
+
+export function describeSubmitError(error: unknown): SubmitErrorView {
+	const text = errorTextOf(error);
+	if (text.includes("未发送") || text.includes("未连接")) {
+		return { kind: "not_sent", text: "消息未发送，待连接恢复后可重试。" };
+	}
+	if (
+		text.includes("submission_unconfirmed") ||
+		text.includes("结果未知") ||
+		text.includes("超时")
+	) {
+		return {
+			kind: "unconfirmed",
+			text: "消息已提交，但结果尚未确认；请先核对会话记录，再决定是否重发，避免重复发送。",
+		};
+	}
+	const readable = text.trim();
+	return {
+		kind: "rejected",
+		text: /[\u3400-\u9fff]/.test(readable) ? readable : "提交未被接受，请稍后重试。",
+	};
+}
+
+function errorTextOf(error: unknown): string {
+	if (error instanceof Error) return error.message;
+	if (typeof error === "string") return error;
+	if (error && typeof error === "object") {
+		const entry = error as { message?: unknown; code?: unknown };
+		if (typeof entry.message === "string" && entry.message !== "") return entry.message;
+		if (typeof entry.code === "string") return entry.code;
+	}
+	return "";
+}
+
+export function resolveComposerPlaceholder(input: {
+	working: boolean;
+	canAttachments: boolean;
+	connection?: ConnectionState;
+}): string {
+	if (input.connection === "connecting") return "正在连接会话…";
+	if (input.connection === "reconnecting") return "正在重连…";
+	if (input.connection === "offline") return "连接已断开，待重连后可输入发送";
+	if (input.connection === "unauthorized") return "当前连接未授权，请先重新验证后发送";
+	if (input.working) return "运行中：输入内容后可选择「打断」「择机」或「排队」，留空回车可停止";
+	return input.canAttachments
+		? "输入消息，回车发送，支持粘贴截图或拖放文件…"
+		: "输入消息，回车发送…";
 }

@@ -28,8 +28,16 @@ import {
 import { ModelControlsBar } from "./composer/model-controls";
 import { CompletionMenu, QueueChips } from "./composer/overlays";
 import type { CompletionState, DraftState, ModelRef, WebState } from "../protocol/types";
+import type { ConnectionState } from "../protocol/client";
 import type { InstanceCapabilities } from "../lib/instance-capabilities";
-import { resolveComposerSubmit, resolveComposerBlockedReason, resolveComposerDeliveryChoice } from "../lib/composer-action";
+import {
+	describeConnectionNotice,
+	describeSubmitError,
+	resolveComposerPlaceholder,
+	resolveComposerSubmit,
+	resolveComposerBlockedReason,
+	resolveComposerDeliveryChoice,
+} from "../lib/composer-action";
 import { resolveComposerTone } from "../lib/botanical-tone";
 
 export type SubmitMode = "default" | "interrupt" | "steer" | "followUp";
@@ -107,6 +115,7 @@ type ComposerProps = {
 	working: string | null;
 	disabled: boolean;
 	connected?: boolean;
+	connection?: ConnectionState;
 	hasPendingInteraction?: boolean;
 	hasError?: boolean;
 	capabilities: InstanceCapabilities | null;
@@ -138,6 +147,7 @@ function ComposerForm({
 	capabilities,
 	queue,
 	connected,
+	connection,
 	blocked,
 	completion,
 	history,
@@ -301,12 +311,13 @@ function ComposerForm({
 	};
 
 	const sendWithAttachments = async (value: string, mode: SubmitMode) => {
-		const delivery = resolveComposerDeliveryChoice({ working: busy, hasContent: Boolean(value.trim() || attachments.length), connected });
+		const effectiveConnected = connection !== undefined ? connection === "connected" : connected === true;
+		const delivery = resolveComposerDeliveryChoice({ working: busy, hasContent: Boolean(value.trim() || attachments.length), connected: effectiveConnected });
 		if (delivery.kind === "rejected") {
 			setAttachmentError(delivery.reason);
 			return;
 		}
-		const blockedReason = resolveComposerBlockedReason({ connected });
+		const blockedReason = resolveComposerBlockedReason({ connected: effectiveConnected });
 		if (blockedReason) {
 			setAttachmentError(blockedReason);
 			return;
@@ -344,11 +355,9 @@ function ComposerForm({
 				controller.textInput.clear();
 			}
 		} catch (error) {
-			const message = error instanceof Error ? error.message : "提交失败";
+			const submitError = describeSubmitError(error);
 			setAttachmentError(
-				message.includes("submission_unconfirmed")
-					? "已交给输入框，结果未知；请检查会话后再重试，避免重复发送。附件已保留。"
-					: message,
+				submitError.kind === "unconfirmed" ? `${submitError.text} 附件已保留。` : submitError.text,
 			);
 			throw error;
 		}
@@ -387,15 +396,6 @@ function ComposerForm({
 				</div>
 			)}
 			<QueueChips queue={queue} />
-			{connected !== true && (
-				<div
-					data-tone="red"
-					className="clearlooks-subframe bot-surface mb-1.5 flex items-center gap-2 px-2.5 py-1.5 text-xs"
-					role="status"
-				>
-					连接已断开，消息未发送；待重连后重试。
-				</div>
-			)}
 			<CompletionMenu completion={completion} text={text} onKeys={onKeys} />
 			<PromptInput
 				onSubmit={({ text: submitted }) => sendWithAttachments(submitted, "default")}
@@ -430,9 +430,11 @@ function ComposerForm({
 					<PromptInputTextarea
 						data-omp-completion="1"
 						placeholder={
-							busy
-								? "运行中：输入内容后点「立即引导」或「排队跟进」，或直接回车停止…"
-								: "写给 Herdchestra…  Enter 发送，Shift+Enter 换行，支持粘贴截图与拖放文件"
+							resolveComposerPlaceholder({
+								working: busy,
+								canAttachments: !noAttachments,
+								connection,
+							})
 						}
 						onChange={() => {
 							userEdited.current = true;
@@ -507,8 +509,9 @@ function ComposerForm({
 								working: Boolean(streaming || working),
 								hasContent,
 							});
+							const effectiveConnected = connection !== undefined ? connection === "connected" : connected === true;
 							if (busy && hasContent) {
-								const disabledSlice = blocked || connected !== true;
+								const disabledSlice = blocked || !effectiveConnected;
 								return (
 									<div
 										role="group"
@@ -593,7 +596,7 @@ function ComposerForm({
 											type="submit"
 											data-primary="true"
 											className="clearlooks-btn inline-flex size-8 items-center justify-center disabled:opacity-45"
-											disabled={blocked || connected !== true || action === "disabled"}
+											disabled={blocked || !effectiveConnected || action === "disabled"}
 											aria-label="发送"
 											title="发送（Enter）"
 										>
@@ -640,6 +643,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.working === b.working &&
 		a.disabled === b.disabled &&
 		a.connected === b.connected &&
+		a.connection === b.connection &&
 		a.hasPendingInteraction === b.hasPendingInteraction &&
 		a.hasError === b.hasError &&
 		a.capabilities === b.capabilities &&
@@ -656,10 +660,17 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 }
 
 export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
-	const blocked = props.disabled || props.capabilities?.canCompose === false || props.connected !== true;
+	const effectiveConnection: ConnectionState =
+		props.connection ?? (props.connected === false ? "offline" : "connected");
+	const connectionNotice = describeConnectionNotice(effectiveConnection);
+	const blocked =
+		props.disabled ||
+		props.capabilities?.canCompose === false ||
+		connectionNotice?.blocksSend === true;
 	const hasQueue = (props.queue.steering.length + props.queue.followUp.length) > 0;
 	const dockTone = resolveComposerTone({
 		connected: props.connected,
+		connection: effectiveConnection,
 		disabled: props.disabled,
 		busy: Boolean(props.streaming || props.working),
 		hasPendingInteraction: Boolean(props.hasPendingInteraction),
@@ -672,26 +683,34 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 			data-tone={dockTone}
 			className="clearlooks-chrome bot-bar shrink-0 border-t pt-2 transition-colors"
 		>
-			{blocked ? (
+			{props.disabled ? (
 				<div
-					data-tone={props.disabled ? "orange" : "red"}
+					data-tone="orange"
 					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
 					role="status"
 				>
-					{props.disabled ? (
-						<>
-							<Loader2Icon className="size-3.5 animate-spin" />
-							正在启动或连接会话…
-						</>
-					) : props.connected !== true ? (
-						"连接已断开，消息未发送；待重连后重试。"
-					) : (
-						"此实例不支持发送消息。"
-					)}
+					<Loader2Icon className="size-3.5 animate-spin" />
+					正在启动或连接会话…
+				</div>
+			) : connectionNotice ? (
+				<div
+					data-tone={connectionNotice.tone}
+					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
+					role="status"
+				>
+					{connectionNotice.text}
+				</div>
+			) : props.capabilities?.canCompose === false ? (
+				<div
+					data-tone="red"
+					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
+					role="status"
+				>
+					此实例不支持发送消息。
 				</div>
 			) : null}
 			<PromptInputProvider initialInput={props.draft.text}>
-				<ComposerForm {...props} blocked={blocked} />
+				<ComposerForm {...props} connected={effectiveConnection === "connected"} connection={effectiveConnection} blocked={blocked} />
 			</PromptInputProvider>
 		</div>
 	);

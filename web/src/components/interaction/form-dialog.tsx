@@ -19,6 +19,19 @@ import {
 	type FormValue,
 } from "./form-model";
 
+function friendlyFormError(message: string | undefined): string | undefined {
+	if (!message) return message;
+	const minimum = /^Minimum is\s+(.+)$/.exec(message);
+	if (minimum) return `请填写不小于 ${minimum[1]} 的数值。`;
+	if (/^Maximum is\s+/.test(message)) {
+		return `请填写不大于 ${message.replace(/^Maximum is\s+/, "")} 的数值。`;
+	}
+	if (message === "Enter an http(s) URL") return "请填写以 http:// 或 https:// 开头的地址。";
+	if (message === "Unknown field") return "该项暂时无法识别，请刷新后重试。";
+	if (/^required$/i.test(message)) return "请填写此项。";
+	return message;
+}
+
 function Contexts({ contexts }: { contexts: unknown[] }) {
 	if (!contexts.length) return null;
 	return (
@@ -304,7 +317,7 @@ export function FormDialogCard({
 		return (
 			<div className="space-y-2">
 				<p className="text-muted-foreground text-sm">
-					这个表单没有可渲染的字段（HTML 原样内容不会注入页面）。
+					这个表单暂时没有可填写的内容，请取消后重试。
 				</p>
 				<button
 					type="button"
@@ -352,7 +365,7 @@ export function FormDialogCard({
 						data-tone="red"
 						className="clearlooks-subframe bot-surface px-3 py-2 text-xs"
 					>
-						{key}: {message}
+						{key}: {friendlyFormError(message)}
 					</p>
 				))}
 			{fields.map((field) => (
@@ -361,7 +374,7 @@ export function FormDialogCard({
 					field={field}
 					value={values[field.name] ?? ""}
 					other={others[field.name] ?? ""}
-					error={localErrors[field.name] ?? serverErrors[field.name]}
+					error={localErrors[field.name] ?? friendlyFormError(serverErrors[field.name])}
 					onChange={(value) =>
 						setValues((current) => ({ ...current, [field.name]: value }))
 					}
@@ -386,9 +399,6 @@ export function FormDialogCard({
 				>
 					取消
 				</button>
-				<span className="text-muted-foreground ml-auto text-[10px]">
-					TUI 与 Web 先答者胜；约束由两端共同校验
-				</span>
 			</div>
 		</form>
 	);

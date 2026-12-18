@@ -79,6 +79,7 @@ function ConversationViewInner({
 	onInspectArtifact,
 	onInspectSubagent,
 	onOpenWorkbench,
+	changedCount,
 	hasMoreHistory = false,
 	historyOldestId = null,
 }: {
@@ -93,6 +94,7 @@ function ConversationViewInner({
 	onInspectArtifact?: (path: string) => void;
 	onInspectSubagent?: (scopeId: string) => void;
 	onOpenWorkbench?: () => void;
+	changedCount?: number;
 	hasMoreHistory?: boolean;
 	historyOldestId?: string | null;
 }) {
@@ -123,6 +125,21 @@ function ConversationViewInner({
 		groupCache.current = { messages, streamRev, cache: next.cache };
 		return next.groups;
 	}, [messages, streamRev, streamDirtyFrom]);
+
+	const derivedChangedCount = useMemo(() => {
+		const paths = new Set<string>();
+		for (const tool of Object.values(toolExecutions)) {
+			if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "apply_patch") continue;
+			const args =
+				tool.args && typeof tool.args === "object" && !Array.isArray(tool.args)
+					? (tool.args as Record<string, unknown>)
+					: {};
+			const path = typeof args.path === "string" && args.path !== "" ? args.path : tool.id;
+			paths.add(path);
+		}
+		return paths.size;
+	}, [toolExecutions]);
+	const effectiveChangedCount = changedCount ?? derivedChangedCount;
 
 	const groupsRef = useRef(groups);
 	if (groups.length > 0) groupsRef.current = groups;
@@ -352,7 +369,7 @@ function ConversationViewInner({
 					}
 				>
 					<div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
-						{onOpenWorkbench && (
+						{onOpenWorkbench && effectiveChangedCount > 0 && (
 							<button
 								type="button"
 								onClick={onOpenWorkbench}
@@ -553,7 +570,7 @@ function ConversationViewInner({
 											data-body-open={pane.bodyExpanded ? "true" : "false"}
 										>
 											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
-											<span className="shrink-0 font-medium">最终输出</span>
+											<span className="shrink-0 font-medium">{hasBody ? "最终输出" : "其他记录"}</span>
 											{!pane.bodyExpanded && outputPreview && (
 												<span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
 													{outputPreview}
@@ -568,7 +585,7 @@ function ConversationViewInner({
 									) : (
 										<div className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-sm">
 											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
-											<span className="shrink-0 font-medium">最终输出</span>
+											<span className="shrink-0 font-medium">{hasBody ? "最终输出" : "其他记录"}</span>
 										</div>
 									)}
 									{proc && hasBody && (!streaming || proc.bodyFinished) && (
@@ -613,6 +630,7 @@ export const ConversationView = memo(
 		previous.onInspectArtifact === next.onInspectArtifact &&
 		previous.onInspectSubagent === next.onInspectSubagent &&
 		previous.onOpenWorkbench === next.onOpenWorkbench &&
+		previous.changedCount === next.changedCount &&
 		previous.hasMoreHistory === next.hasMoreHistory &&
 		previous.historyOldestId === next.historyOldestId,
 );

@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@herd/deer-flow-ui/ui/t
 import type { ConnectionState } from "../protocol/client";
 import { selectModeStatus, selectUsage } from "../protocol/store";
 import type { WebState } from "../protocol/types";
+import { formatContextTooltip, formatModeBadge } from "../lib/shell-view";
 
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
 	connecting: "连接中",
@@ -48,6 +49,9 @@ export function TopHeader({
 	const goal = selectModeStatus(state.modes, "goal");
 	const loop = selectModeStatus(state.modes, "loop");
 	const plan = selectModeStatus(state.modes, "plan");
+	const goalBadge = formatModeBadge("goal", goal);
+	const loopBadge = formatModeBadge("loop", loop);
+	const planBadge = formatModeBadge("plan", plan);
 	const busy = state.streaming || Boolean(state.meta.busy);
 	const cwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? "";
 	const split = cwd.lastIndexOf("/");
@@ -59,7 +63,15 @@ export function TopHeader({
 			: linking
 				? "orange"
 				: "red";
-	const fill = Math.max(2, usage.percent);
+	const usageKnown =
+		usage.tokens !== null ||
+		usage.contextWindow !== null ||
+		usage.input > 0 ||
+		usage.output > 0 ||
+		usage.cacheRead > 0 ||
+		usage.cacheWrite > 0 ||
+		usage.cost !== null;
+	const fill = usageKnown ? Math.min(100, Math.max(usage.percent, usage.percent > 0 ? 2 : 0)) : 0;
 	const percentOnFill = fill > 50;
 
 	return (
@@ -100,18 +112,14 @@ export function TopHeader({
 			</Tooltip>
 			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={cwd || undefined}>
 				{base && <span className="min-w-0 truncate text-xs font-medium">{base}</span>}
-				{plan === "active" && (
-					<span className="tool-chip shrink-0">Plan</span>
+				{planBadge && (
+					<span className="tool-chip shrink-0">{planBadge}</span>
 				)}
-				{goal !== "inactive" && (
-					<span className="tool-chip shrink-0">
-						{goal === "active" ? "Goal" : `Goal · ${goal}`}
-					</span>
+				{goalBadge && (
+					<span className="tool-chip shrink-0">{goalBadge}</span>
 				)}
-				{loop !== "inactive" && (
-					<span className="tool-chip shrink-0">
-						{loop === "active" ? "Loop" : `Loop · ${loop}`}
-					</span>
+				{loopBadge && (
+					<span className="tool-chip shrink-0">{loopBadge}</span>
 				)}
 			</div>
 			{runningSubagents > 0 && (
@@ -133,7 +141,7 @@ export function TopHeader({
 						<span className="text-muted-foreground shrink-0 text-[10px]">上下文</span>
 						<div className="clearlooks-progress relative h-4 w-20 overflow-hidden xl:w-24">
 							<div
-								className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
+								className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${!usageKnown ? "bg-transparent" : usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
 								style={{ width: `${fill}%` }}
 							/>
 							<span
@@ -146,13 +154,13 @@ export function TopHeader({
 										: { left: `min(calc(${fill}% + 5px), calc(100% - 1.5rem))` }
 								}
 							>
-								{usage.percent}%
+								{usageKnown ? `${usage.percent}%` : "—"}
 							</span>
 						</div>
 					</div>
 				</TooltipTrigger>
 				<TooltipContent>
-					<div className="text-xs">上下文已用 {usage.percent}%</div>
+					<div className="text-xs">{formatContextTooltip(usageKnown ? usage : null)}</div>
 				</TooltipContent>
 			</Tooltip>
 			<Tooltip>

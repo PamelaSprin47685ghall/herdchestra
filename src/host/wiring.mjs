@@ -15,7 +15,7 @@ import {
 	settingsFor,
 	usageTokensOf,
 } from "./adapter.mjs";
-import { pinAppendOnlyHistory } from "./cache-policy.mjs";
+import { pinAppendOnlyHistory, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
@@ -348,6 +348,13 @@ export function wireExtension(pi, env = process.env) {
 		if (mode && mode !== "native") {
 			pinAppendOnlyHistory(settingsFor(ctx));
 		}
+		// Steward owns the park/drain decision while a background wake is armed.
+		// Silence the host unexpected-stop detector only during that window;
+		// never-pinned settings stay untouched (native mode is transparent).
+		pinUnexpectedStopDetection(
+			settingsFor(ctx),
+			station.shouldSuppressGoalContinuation?.(ctx) === true,
+		);
 		let effectivePayload = event?.payload;
 		let rewritten = undefined;
 

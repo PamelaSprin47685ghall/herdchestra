@@ -33,10 +33,12 @@ import {
 	createInitialChangesState,
 	filterChangedArtifacts,
 	openChangesPanel,
+	openChangesSubagent,
 	closeChangesPanel,
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
+import { describeClientError } from "../lib/shell-view";
 
 const THEME_KEY = "herd.omp-ui.theme";
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
@@ -192,13 +194,18 @@ export function AppShell() {
 						}
 					}
 				}
-				toast.error(`操作失败：${String(serverFrame.message ?? serverFrame.code ?? "未知错误")}`);
+				toast.error(
+					describeClientError(
+						typeof serverFrame.code === "string" ? serverFrame.code : null,
+						typeof serverFrame.message === "string" ? serverFrame.message : null,
+					),
+				);
 			}
 			if (type === "interaction.error" && typeof serverFrame.code === "string") {
-				toast.error(`交互被拒绝：${serverFrame.code}`);
+				toast.error(describeClientError(serverFrame.code));
 			}
 			if (type === "client.error" && typeof serverFrame.code === "string") {
-				toast.error(`命令被拒绝：${serverFrame.code}`);
+				toast.error(describeClientError(serverFrame.code));
 			}
 			setState((current) => reduceWebState(current, serverFrame));
 		});
@@ -367,7 +374,7 @@ export function AppShell() {
 	}, []);
 
 	const handleInspectSubagent = useCallback((_scopeId: string) => {
-		setChanges((current) => openChangesPanel(current));
+		setChanges((current) => openChangesSubagent(current, _scopeId));
 	}, []);
 
 	useEffect(() => {
@@ -568,6 +575,7 @@ export function AppShell() {
 						errors={state.interactionErrors}
 						onRespond={respond}
 						connected={connected}
+						connection={connection}
 					/>
 					{opening && (
 						<div
@@ -576,15 +584,6 @@ export function AppShell() {
 						>
 							<Loader2Icon className="size-3.5 animate-spin" />
 							正在启动或连接会话…
-						</div>
-					)}
-					{connection === "connecting" && !state.messages.length && (
-						<div
-							data-tone="orange"
-							className="clearlooks-bar bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
-						>
-							<Loader2Icon className="size-3.5 animate-spin" />
-							正在连接 Herdchestra…
 						</div>
 					)}
 					<ComposerDock
@@ -599,6 +598,7 @@ export function AppShell() {
 						working={selectWorkingText(state)}
 						disabled={disabled}
 						connected={connected}
+						connection={connection}
 						hasPendingInteraction={state.openInteractions.length > 0}
 						hasError={Object.keys(state.interactionErrors).length > 0}
 						capabilities={capabilities}
@@ -619,9 +619,13 @@ export function AppShell() {
 					open={changes.open}
 					onClose={() => setChanges((current) => closeChangesPanel(current))}
 					state={changes}
+					selectedSubagentId={changes.selectedSubagentId ?? null}
 					artifacts={state.artifacts}
 					subagents={state.subagents}
 					toolExecutions={state.toolExecutions}
+					onSelectSubagent={(id) =>
+						setChanges((current) => openChangesSubagent(current, id))
+					}
 					onSelectPath={(path) => setChanges((current) => ({ ...current, selectedPath: path }))}
 					onFetchSubagentTranscript={fetchSubagentTranscript}
 				/>

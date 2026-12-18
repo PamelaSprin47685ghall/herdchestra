@@ -984,10 +984,11 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 				{},
 			);
 
-			// Model calls todo while wave1 is ready -> drain branch anchors at the todo toolResult.
-			const drainVerdict = station.beginTask({ context: "", async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }] }, {}, { callId: "todo-2" });
-			expect(drainVerdict.kind).toBe("drain");
-			const drainToolText = drainVerdict.result.content[0].text;
+			// Wake confirmation drains wave1 anchored at the todo toolResult.
+			const drainToolText = station.drainReadyReports({
+				anchorKind: "toolResult",
+				anchorToolCallId: "todo-2",
+			});
 			expect(drainToolText).toContain("working record");
 			expect(drainToolText).not.toContain("WAVE1_FOUND_AUTH_CONTRACT.");
 			expect(station.relaxRulesSnapshot()).toEqual({

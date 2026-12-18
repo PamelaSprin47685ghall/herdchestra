@@ -21,11 +21,11 @@ import {
 } from "./shared";
 
 const fallbackOptions = [
-	{ id: "execute", label: "Execute", disabled: false },
-	{ id: "compact", label: "Compact", disabled: false },
-	{ id: "keep", label: "Keep", disabled: false },
-	{ id: "refine", label: "Refine", disabled: false },
-	{ id: "save", label: "Save", disabled: false },
+	{ id: "execute", label: "执行", disabled: false },
+	{ id: "compact", label: "压缩上下文", disabled: false },
+	{ id: "keep", label: "保持现状", disabled: false },
+	{ id: "refine", label: "修改意见", disabled: false },
+	{ id: "save", label: "保存", disabled: false },
 ];
 
 export function DialogFooter({
@@ -107,7 +107,7 @@ export function ApproveCard({
 			</div>
 			{Array.isArray(payload.grants) && payload.grants.length > 0 && (
 				<p className="text-muted-foreground text-[10px]">
-					带记忆的选项会写入 Herdchestra 的审批缓存；TUI 端会立即关闭。
+					记住该选择后，后续同类操作将自动放行。
 				</p>
 			)}
 			<DialogFooter item={item} onRespond={onRespond} />
@@ -140,7 +140,7 @@ export function SelectCard({
 		return (
 			<div className="space-y-2">
 				<p className="text-muted-foreground text-sm">
-					这个选择框没有可用的选项；请使用 TUI overlay 完成。
+					这个选择框没有可用的选项，请稍后重试或取消。
 				</p>
 				<DialogFooter item={item} onRespond={onRespond} />
 			</div>
@@ -393,7 +393,7 @@ export function PlanReviewCard({
 	const submitRefine = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		if (!feedback.trim()) {
-			setError("Refine 需要填写反馈内容。");
+			setError("请填写修改意见后再提交。");
 			return;
 		}
 		setError(null);
@@ -434,7 +434,7 @@ export function PlanReviewCard({
 						</SelectTrigger>
 						<SelectContent>
 							<SelectItem value="__default__" className="text-xs">
-								使用 overlay 当前档位
+								使用当前档位
 							</SelectItem>
 							{tiers.map((tier) => (
 								<SelectItem key={tier.role} value={tier.role} className="text-xs">

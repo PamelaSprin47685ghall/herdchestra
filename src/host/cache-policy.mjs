@@ -30,3 +30,50 @@ export function pinAppendOnlyHistory(settings) {
 		return false;
 	}
 }
+
+const UNEXPECTED_STOP_VALUES = new Set(["none", "mechanical", "smart"]);
+
+const unexpectedStopSetting = {
+	id: "features.unexpectedStopDetection",
+	segments: ["features", "unexpectedStopDetection"],
+	definition: {
+		id: "features.unexpectedStopDetection",
+		type: "enum",
+		values: ["none", "mechanical", "smart"],
+		default: "mechanical",
+		pathScoped: false,
+	},
+	type: "enum",
+	default: "mechanical",
+	assertWritable() {},
+	get(settings) {
+		return settings.rawValue?.(this) ?? "mechanical";
+	},
+};
+
+const unexpectedStopPinned = new WeakMap();
+
+export function pinUnexpectedStopDetection(settings, suppressed) {
+	if (typeof settings?.writeValue !== "function") return false;
+	const state = unexpectedStopPinned.get(settings);
+	try {
+		if (suppressed === true) {
+			if (state?.pinned === true) return true;
+			const raw =
+				typeof settings.rawValue === "function"
+					? settings.rawValue(unexpectedStopSetting)
+					: undefined;
+			const original =
+				typeof raw === "string" && UNEXPECTED_STOP_VALUES.has(raw) ? raw : "mechanical";
+			settings.writeValue(unexpectedStopSetting, "none", "override");
+			unexpectedStopPinned.set(settings, { original, pinned: true });
+			return true;
+		}
+		if (state?.pinned !== true) return true;
+		settings.writeValue(unexpectedStopSetting, state.original, "override");
+		unexpectedStopPinned.set(settings, { original: state.original, pinned: false });
+		return true;
+	} catch {
+		return false;
+	}
+}

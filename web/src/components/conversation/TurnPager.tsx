@@ -35,6 +35,7 @@ export function TurnPager({
 	}, [activeIndex, pages.length]);
 
 	if (pages.length === 0) return null;
+	if (pages.length === 1 && !hasMoreHistory) return null;
 
 	const safeIndex = Math.max(0, Math.min(pages.length - 1, activeIndex));
 	const isFirst = safeIndex === 0;

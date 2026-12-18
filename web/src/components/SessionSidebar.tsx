@@ -15,7 +15,7 @@ import {
 	SheetTitle,
 } from "@herd/deer-flow-ui/ui/sheet";
 import { modelNickname } from "../lib/model-display";
-import { resolveSessionTone } from "../lib/botanical-tone";
+import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
@@ -374,24 +374,20 @@ export function SessionSidebarContent({
 						const stamp = formatStamp(session.modified);
 						const day = stamp.split(" ").slice(0, 2).join(" ");
 						const meta = day;
-						const tone = resolveSessionTone({
+						const rowState = resolveSidebarRowState({
 							isLive,
 							isActive: active,
 							connection,
-							hasPendingInteraction,
-							hasError,
-							hasFailedSubagent,
+							activeHasPendingInteraction: hasPendingInteraction,
+							activeHasError: hasError,
+							activeHasFailedSubagent: hasFailedSubagent,
 						});
-						const statusTag =
-							tone === "red"
-								? "异常"
-								: tone === "orange"
-									? hasPendingInteraction
-										? "待确认"
-										: "需关注"
-									: isLive
-										? "live"
-										: null;
+						const tone = rowState.tone;
+						const statusTag = rowState.statusTag;
+						const showShortId =
+							q !== "" &&
+							session.id.toLowerCase().includes(q) &&
+							!(session.title ?? "").toLowerCase().includes(q);
 						return (
 							<div
 								key={session.id}
@@ -406,7 +402,7 @@ export function SessionSidebarContent({
 									event.preventDefault();
 									onOpen(session.id);
 								}}
-								title={`${session.title || "未命名会话"}\n${stamp}${session.cwd ? ` · ${session.cwd}` : ""}`}
+								title={`${session.title || "未命名会话"}\n${stamp}${session.cwd ? ` · ${session.cwd}` : ""}\nID：${session.id}`}
 								className={`clearlooks-subframe bot-surface group relative flex w-full cursor-pointer items-stretch overflow-hidden text-left ${
 									isLive ? "py-2 pr-11 pl-3" : "px-3 py-2"
 								} ${
@@ -433,6 +429,14 @@ export function SessionSidebarContent({
 										)}
 									</span>
 									<span className="text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
+										{showShortId && (
+											<span
+												title={session.id}
+												className="shrink-0 font-mono text-[10px] opacity-70"
+											>
+												{session.id.slice(0, 8)}
+											</span>
+										)}
 										<span className="min-w-0 flex-1 truncate">{meta || "无日期"}</span>
 										{typeof session.subagentCount === "number" && session.subagentCount > 0 && (
 											<span

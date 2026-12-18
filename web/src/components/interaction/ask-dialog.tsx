@@ -94,7 +94,7 @@ export function AskDialogCard({
 	if (!questions.length) {
 		return (
 			<p className="text-muted-foreground text-sm">
-				没有可显示的问题；请在 TUI 中回答。
+				没有可显示的问题，请稍后重试或取消。
 			</p>
 		);
 	}

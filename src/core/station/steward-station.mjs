@@ -217,7 +217,9 @@ export class StewardStation extends ScopeStation {
 		let scheduling = null;
 		if (!readOnly && mode !== "native") {
 			const decision = this.stopDecision(counts, this.host.session?.hasWakeSource?.(ctx));
-			if (decision.action === "drain") scheduling = "Receive ready reports before parking or starting new work.";
+			if (decision.action === "drain") {
+				scheduling = "Receive ready reports before parking; host wake delivers settled subscope reports.";
+			}
 			if (decision.action === "park" || decision.action === "await-host") {
 				scheduling = "Background wake is armed. If nothing else is actionable, end your reply normally, even with an active Goal. The host resumes this role.";
 			}
