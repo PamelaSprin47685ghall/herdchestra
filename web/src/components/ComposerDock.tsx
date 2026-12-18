@@ -307,7 +307,18 @@ function ComposerForm({
 				merged.some((file) => file.size > MAX_FILE_BYTES) ||
 				merged.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_BYTES
 			) {
-				setAttachmentError("附件超过数量或大小限制（单文件 ≤ 5MB，总计 ≤ 10MB）");
+				if (merged.length > MAX_ATTACHMENTS) {
+					setAttachmentError(`最多添加 ${MAX_ATTACHMENTS} 个附件，请先移除不需要的文件。`);
+				} else if (merged.some((file) => file.size > MAX_FILE_BYTES)) {
+					const oversized = merged.find((file) => file.size > MAX_FILE_BYTES);
+					setAttachmentError(
+						`「${oversized?.name ?? "附件"}」超过单文件 ${Math.floor(MAX_FILE_BYTES / (1024 * 1024))}MB 限制，请更换较小的文件。`,
+					);
+				} else {
+					setAttachmentError(
+						`附件总大小超过 ${Math.floor(MAX_TOTAL_BYTES / (1024 * 1024))}MB，请减少文件后重试。`,
+					);
+				}
 				return current;
 			}
 			setAttachmentError("");
@@ -337,11 +348,11 @@ function ComposerForm({
 			return;
 		}
 		if (capabilities?.canSlashCommands === false && /^[\s]*[/!$]/.test(value)) {
-			setAttachmentError("此实例不支持斜杠命令或终端命令。");
+			setAttachmentError("当前会话不支持以 /、! 或 $ 开头的斜杠命令与终端命令，请直接输入消息。");
 			return;
 		}
 		if (noAttachments && attachments.length) {
-			setAttachmentError("此实例不支持附件，请先移除附件。");
+			setAttachmentError("当前会话未开启附件能力，请先移除附件后再发送。");
 			return;
 		}
 		const submittedFiles = attachments;
@@ -351,7 +362,7 @@ function ComposerForm({
 					const { promise, resolve, reject } = Promise.withResolvers<string>();
 					const reader = new FileReader();
 					reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-					reader.onerror = () => reject(new Error("读取附件失败"));
+					reader.onerror = () => reject(new Error(`读取附件「${file.name}」失败，请检查文件权限或大小后重试。`));
 					reader.readAsDataURL(file);
 					return { name: file.name, mimeType: file.type || "text/plain", data: await promise };
 				}),
@@ -492,7 +503,7 @@ function ComposerForm({
 						<label
 							className={`clearlooks-btn text-foreground inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 px-2 text-xs font-medium ${blocked || noAttachments ? "pointer-events-none opacity-50" : ""}`}
 							aria-label="添加附件"
-							title={noAttachments ? "此实例不支持附件" : "添加附件（支持粘贴图片与拖拽）"}
+							title={noAttachments ? "当前会话未开启附件能力" : "添加附件（支持粘贴图片与拖拽）"}
 						>
 							<PaperclipIcon className="size-3.5" />
 							<span className="hidden sm:inline">附件</span>
@@ -631,9 +642,9 @@ function ComposerForm({
 			</PromptInput>
 			{(() => {
 				const hints = [
-					noAttachments ? "此实例不支持附件" : null,
+					noAttachments ? "当前会话未开启附件能力" : null,
 					capabilities?.canSlashCommands === false
-						? "此实例不支持斜杠命令、! 与 $ 终端命令"
+						? "当前会话不支持斜杠命令、! 与 $ 终端命令"
 						: null,
 				].filter(Boolean);
 				if (!hints.length) return null;
@@ -725,7 +736,7 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
 					role="status"
 				>
-					此实例不支持发送消息。
+					当前会话暂不支持发送消息，请在终端会话中继续或确认会话状态。
 				</div>
 			) : null}
 			<PromptInputProvider initialInput={props.draft.text}>

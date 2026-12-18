@@ -9,19 +9,19 @@ import { normalizeRole, roleSpec } from "./roles.mjs";
 import { formatSubscopeWakePrompt } from "./transplant.mjs";
 
 export const DIRECT_PRODUCT_HINT =
-	"Reminder: if the problem looks simpler than the evidence, apply system prompt §Algorithm G and pass the uncovered axes/constraints to QA (without skipping the Golden Workflow).";
+	"When the evidence looks simpler than expected, apply system prompt §Algorithm G and pass the uncovered axes/constraints to QA without skipping the Golden Workflow.";
 
 const MODE_POINTERS = Object.freeze({
 	MAIN:
-		"Reminder: follow system prompt §Herdchestra Workflow & §Mode: MAIN (read-only orchestrator; fan out disjoint subagents, park when waiting, verify integration evidence before closing).",
+		"Follow system prompt §Herdchestra Workflow & §Mode: MAIN (read-only orchestrator; fan out disjoint subagents, park when waiting, verify integration evidence before closing).",
 	INVESTIGATE:
-		"Reminder: follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data } | { error }) carrying key anchors in data).",
+		"Follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data } | { error }) carrying key anchors in data).",
 	QA:
-		"Reminder: follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with yield({ data } | { error })).",
+		"Follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with yield({ data } | { error })).",
 	DEVOPS:
-		"Reminder: follow system prompt §Mode: DEVOPS (reuse inherited prefix, edit assigned disjoint files only, DRY/KISS; finish with yield({ data } | { error })).",
+		"Follow system prompt §Mode: DEVOPS (reuse inherited prefix, edit assigned disjoint files only, DRY/KISS; finish with yield({ data } | { error })).",
 	SIDE:
-		"Reminder: follow system prompt §Mode: SIDE (independent side-track work orthogonal to the main thread; reuse inherited prefix, finish with yield({ data } | { error })).",
+		"Follow system prompt §Mode: SIDE (independent side-track work orthogonal to the main thread; reuse inherited prefix, finish with yield({ data } | { error })).",
 });
 
 export function stewardReceiptGuide(mode, stewardMode = null) {
@@ -29,7 +29,7 @@ export function stewardReceiptGuide(mode, stewardMode = null) {
 		typeof mode === "string" && Object.hasOwn(MODE_POINTERS, mode) ? MODE_POINTERS[mode] : "";
 	if (base === "") return "";
 	if (stewardMode !== "sync") return base;
-	return `${base} Sync foreground role in this session (no fork): finish with yield({ data } | { error }) to return to MAIN. Steering—user turns and settled async reports—arrives during sync and does not exit it. Only MAIN dispatches task.`;
+	return `${base} Sync foreground role in this session (no fork): finish with yield({ data } | { error }) to return to MAIN. Steering—user turns and settled async reports—arrives during sync and does not exit it. This role does not dispatch task.`;
 }
 
 export function syncCompactGuide(syncScope, scopeId = "main") {
@@ -43,7 +43,7 @@ export function syncCompactGuide(syncScope, scopeId = "main") {
 			: "Continue the requested work.";
 	const scope = typeof scopeId === "string" && scopeId !== "" ? scopeId : "main";
 	return [
-		`Compaction reminder: context was compacted while the sync task is still open. You are currently INSIDE sync ${spec.label}${name} (role: ${role}, scope: ${scope}), not MAIN.`,
+		`Compaction reminder: context was compacted while the sync task is still open. You are still INSIDE sync ${spec.label}${name} (role: ${role}, scope: ${scope}), not MAIN.`,
 		`Current scope goal:\n${task}`,
 		"Continue this sync goal, or call `yield({ data } | { error })` to exit back to MAIN. Only MAIN may dispatch task.",
 	].join("\n");
@@ -64,7 +64,7 @@ export function syncEntryText(item = {}) {
 	return [
 		`Entered sync ${label}${name} in this same session: no fork, no new subagent, and no model switch.`,
 		`Task: ${task}`,
-		"Steering—user turns and settled async reports—arrives during sync and does not exit it. This role cannot dispatch task. Done? Call `yield({ data } | { error })` to return to MAIN.",
+		"Steering—user turns and settled async reports—arrives during sync and does not exit it. This role cannot dispatch task; finish with `yield({ data } | { error })` to return to MAIN.",
 	].join("\n");
 }
 
@@ -78,7 +78,7 @@ export function workerBirthReceipt(scopeId, task, role = "qa") {
 		`You are now in the scope ${scopeId},`,
 		`Role: ${spec.label} (${workerRole}). Follow system prompt §Herdchestra Workflow & §Mode: ${section}.`,
 		`Task: ${task}`,
-		"Finish with `yield({ data } | { error })`: put the handover in the structured payload once—do not repeat it in prose. The transplanted record carries no `yield` call or result.",
+		"Finish with `yield({ data } | { error })`: put the handover in the structured payload once rather than repeating it in prose; the transplanted record omits the `yield` call and result.",
 		...(workerRole === "scout" ? [DIRECT_PRODUCT_HINT] : []),
 	].join("\n");
 }

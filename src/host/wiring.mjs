@@ -1,7 +1,10 @@
-// Pure mechanical extension wiring (AGENTS.md §3.3).
+// Host extension wiring (AGENTS.md §3.1 composition root).
 //
-// Zero domain logic lives here: every hook, command, tool, and abort signal is
-// forwarded straight to the pure core engine or host port adapters.
+// Adapts omp hooks, commands, tools, and host ports to the core engine, and
+// forwards mode/role-dependent provider-request adaptation (worker tool-prefix
+// parity and steward tool-window freeze/observe) plus lifecycle bindings.
+// Domain state transitions remain in the synchronous core stations and domain
+// modules.
 
 import { createEngine } from "../core/engine.mjs";
 import {
@@ -518,7 +521,7 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	pi.registerCommand?.("herd", {
-		description: "Feature switches: /herd [chinese [on|off] | model [value [text...]]]",
+		description: "功能开关：/herd [chinese [on|off] | model [值 [附加消息...]]]（例：/herd chinese off、/herd model smol:low）",
 		handler: (args, ctx) => {
 			const station = engine.station(ctx);
 			if (typeof station?.onHerdCommand !== "function") return undefined;
@@ -528,12 +531,12 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	pi.registerCommand?.("herd-diag", {
-		description: "Print the last Herdchestra diagnostics",
+		description: "打印最近的 Herdchestra 诊断信息",
 		handler: (_args, ctx) => {
 			const entries = snapshot();
 			const reports = providerDiagnostics(engine.station(ctx));
 			if (entries.length === 0 && reports.length === 0) {
-				const none = "Herdchestra: no diagnostics recorded.";
+				const none = "Herdchestra：暂无诊断记录。";
 				ctx?.ui?.notify?.(none, "info");
 				return none;
 			}

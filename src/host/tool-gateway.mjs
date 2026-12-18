@@ -120,7 +120,7 @@ function intercept(name, station, ctx) {
 	if (!station || mode === "native") return null;
 	if (name === WAIT_TOOL_NAME) return waitNoopResult();
 	if (name !== "yield" && station.isTurnTerminated?.()) {
-		return errorToolResult("TURN_TERMINATED", `Turn already terminated by yield: "${name}" is no longer available.`, { tool: name });
+		return errorToolResult("TURN_TERMINATED", `Turn already terminated by yield: "${name}" is no longer available (mode: ${mode}).`, { tool: name });
 	}
 	return null;
 }
@@ -346,7 +346,8 @@ export function createToolGateway(getEngine = () => null) {
 
 	function execute(name, callId, args, signal, onUpdate, ctx) {
 		if (typeof name !== "string" || name === "") {
-			throw new Error("Tool dispatch requires a tool name.");
+			const received = name === "" ? "an empty string" : typeof name;
+			throw new Error(`Tool dispatch requires a non-empty tool name; received ${received}.`);
 		}
 		const station = resolveStation(getEngine, ctx);
 		const intercepted = intercept(name, station, ctx);
@@ -387,7 +388,9 @@ export function createToolGateway(getEngine = () => null) {
 		}
 
 		if (!tool || typeof rawExecute !== "function") {
-			throw new Error(`Tool "${name}" is not available in this turn.`);
+			const mode = station?.stewardMode?.() ?? "native";
+			const reason = !tool ? "tool is not present in the current roster" : "tool has no execute function";
+			throw new Error(`Tool "${name}" is not available in this turn (mode: ${mode}; ${reason}).`);
 		}
 
 		let policy = null;

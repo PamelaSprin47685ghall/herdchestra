@@ -68,8 +68,8 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 				type="button"
 				disabled={closing}
 				data-tone="red"
-				aria-label={closing ? "关闭中" : confirming ? "确认关闭此实例" : "关闭此实例"}
-				title={confirming ? "再次点击确认关闭（点别处取消）" : "关闭此实例（最后一个实例会自动保活）"}
+				aria-label={closing ? "关闭中" : confirming ? "确认关闭此会话" : "关闭此会话"}
+				title={confirming ? "再次点击确认关闭（点别处取消）" : "关闭此会话（最后一个会话会保持运行，不会自动断开）"}
 				onClick={(event) => {
 					event.stopPropagation();
 					if (closing) return;
@@ -589,7 +589,7 @@ export function SessionSidebarSheet({
 			>
 				<SheetTitle className="sr-only">会话列表</SheetTitle>
 				<SheetDescription className="sr-only">
-					本机运行中的实例与历史会话
+					本机运行中的会话与历史会话
 				</SheetDescription>
 				<SessionSidebarContent
 					{...props}

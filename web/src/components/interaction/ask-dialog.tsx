@@ -96,7 +96,7 @@ export function AskDialogCard({
 		return (
 			<div className="space-y-2">
 				<p className="text-muted-foreground text-sm">
-					没有可显示的问题，请稍后重试或取消。
+					这个问题没有提供可选项，可能是会话端未发送完整内容；请取消后重新发起。
 				</p>
 				<DialogFooter item={item} onRespond={onRespond} />
 			</div>

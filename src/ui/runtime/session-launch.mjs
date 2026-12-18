@@ -23,9 +23,28 @@ function launchContextDirectory() {
 }
 
 function resolveOmpPath(env) {
-	const ompPath = env.ompPath ?? Bun.which("omp");
-	if (!ompPath) throw new Error("Cannot find the omp executable in PATH");
+	const ompPath = env?.ompPath ?? Bun.which("omp");
+	if (!ompPath) {
+		throw new Error(
+			"找不到 omp 可执行文件：PATH 中没有 omp。请安装 omp 并将其加入 PATH，或在扩展环境中通过 env.ompPath 指定路径。",
+		);
+	}
 	return ompPath;
+}
+
+const MANAGER_STATUS_REASONS = Object.freeze({
+	disconnected: "本地 Web 管理器连接已断开，正在重试；请稍后再次输入 /web。",
+	error: "本地 Web 管理器连接失败，正在重试；请检查端口是否被占用或运行环境，稍后再试。",
+});
+
+function localizedReason(value, fallback) {
+	const text =
+		typeof value === "string"
+			? value.trim()
+			: value && typeof value === "object" && typeof value.message === "string"
+				? value.message.trim()
+				: "";
+	return text !== "" && /[\u4e00-\u9fff]/.test(text) ? text : fallback;
 }
 
 function createTmuxRunner() {
@@ -233,7 +252,10 @@ export function createStartRuntimeTicket({ record }) {
 						runtimeRef.reason = null;
 					} else {
 						runtimeRef.url = null;
-						runtimeRef.reason = reason ? String(reason.message ?? reason) : `manager ${state}`;
+						const fallback = Object.hasOwn(MANAGER_STATUS_REASONS, state)
+							? MANAGER_STATUS_REASONS[state]
+							: "本地 Web 工作台尚未就绪，请稍后在主会话中再次输入 /web。";
+						runtimeRef.reason = localizedReason(reason, fallback);
 					}
 				},
 				onListSessions: host.listSessions,
@@ -262,7 +284,12 @@ export function createStartRuntimeTicket({ record }) {
 			if (isTui) await ensureSurfaceWatcher(runtimeRef);
 		} catch (error) {
 			record("start-runtime", error);
-			if (runtimeRef) runtimeRef.reason = error instanceof Error ? error.message : String(error);
+			if (runtimeRef) {
+				runtimeRef.reason = localizedReason(
+					error,
+					"本地 Web 工作台启动失败，请检查端口占用或运行环境后重试。",
+				);
+			}
 		}
 	};
 }

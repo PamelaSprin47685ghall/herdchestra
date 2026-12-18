@@ -28,8 +28,23 @@ type ChangesPanelProps = {
 	onFetchSubagentTranscript?: (file: string) => Promise<SubagentTranscriptResponse>;
 };
 
-type ReportView = { runId: string; label: string; text: string };
+type ReportView = { runId: string; label: string; text: string; failed?: boolean };
 type ReportLoading = { runId: string; label: string };
+
+const ARTIFACT_KIND_COPY: Record<string, string> = {
+	edit: "修改",
+	write: "写入",
+	create: "新建",
+	delete: "删除",
+	rename: "重命名",
+	apply_patch: "补丁",
+	changed: "改动",
+};
+
+function artifactKindLabel(kind: string | null | undefined): string {
+	const normalized = typeof kind === "string" ? kind.trim().toLowerCase() : "";
+	return ARTIFACT_KIND_COPY[normalized] ?? "改动";
+}
 
 /** 改动面：只列 changed 文件点开看 diff；附子代理摘要（运行中/已完成可见 + 查看报告入口）。 */
 export function ChangesPanel(props: ChangesPanelProps) {
@@ -56,6 +71,9 @@ function ChangesPanelBody({
 
 	const changed = filterChangedArtifacts(artifacts);
 	const summary = summarizeSubagents(subagents);
+	const failedRun = report?.failed
+		? subagents.find((run) => run.id === report.runId)
+		: undefined;
 	const { item: selected, missingRequestedPath } = resolveArtifactSelection(
 		changed,
 		state.selectedPath,
@@ -118,10 +136,16 @@ function ChangesPanelBody({
 			const texts = res.messages
 				.map((m) => m.text ?? m.blocks?.map((b) => ("text" in b ? b.text : "")).join("") ?? "")
 				.filter(Boolean);
-			setReport({ runId: run.id, label, text: texts.join("\n") || "（无文本报告）" });
-		} catch {
+			setReport({ runId: run.id, label, text: texts.join("\n") || "该子代理没有返回文本报告。" });
+		} catch (error) {
 			if (!mountedRef.current || generation !== reportRequest.current) return;
-			setReport({ runId: run.id, label, text: "报告加载失败" });
+			const reason = error instanceof Error && error.message ? error.message : "未知错误";
+			setReport({
+				runId: run.id,
+				label,
+				text: `报告加载失败：${reason}`,
+				failed: true,
+			});
 		} finally {
 			if (mountedRef.current && generation === reportRequest.current) setReportLoading(null);
 		}
@@ -145,7 +169,9 @@ function ChangesPanelBody({
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto p-3">
 				{changed.length === 0 ? (
-					<p className="clearlooks-subframe text-muted-foreground py-6 text-center text-xs">暂无文件改动</p>
+					<p className="clearlooks-subframe text-muted-foreground py-6 text-center text-xs">
+						当前会话还没有文件改动；编辑文件后会显示在这里。
+					</p>
 				) : (
 					<>
 						<ul className="space-y-1">
@@ -159,14 +185,16 @@ function ChangesPanelBody({
 										title={item.path ?? item.name ?? item.id}
 									>
 										<span className="min-w-0 flex-1 truncate font-mono">{item.path ?? item.name ?? item.id}</span>
-										<span className="text-muted-foreground shrink-0">{item.kind ?? "changed"}</span>
+										<span className="text-muted-foreground shrink-0">
+										{artifactKindLabel(item.kind)}
+										</span>
 									</button>
 								</li>
 							))}
 						</ul>
 						{missingRequestedPath && (
 							<p className="text-muted-foreground mt-2 break-all text-xs">
-								{missingRequestedPath} 暂无改动记录。
+								{missingRequestedPath} 没有改动记录；它可能尚未被修改，或已从改动列表中移除。
 							</p>
 						)}
 						{selected && (
@@ -261,6 +289,15 @@ function ChangesPanelBody({
 									<span className="min-w-0 flex-1 truncate" title={report.label}>
 										{report.label}
 									</span>
+									{report.failed && failedRun && onFetchSubagentTranscript && (
+										<button
+											type="button"
+											className="clearlooks-btn text-brand shrink-0 px-1.5 py-0.5 text-[10px]"
+											onClick={() => void openReport(failedRun)}
+										>
+											重试加载
+										</button>
+									)}
 									<button
 										type="button"
 										className="clearlooks-btn hover:text-foreground shrink-0 px-1.5 py-0.5 text-[10px]"
@@ -354,6 +391,10 @@ function ArtifactDiff({
 				</section>
 			);
 		case "empty":
-			return <p className="text-muted-foreground text-xs">该改动没有可显示的差异内容。</p>;
+			return (
+				<p className="text-muted-foreground text-xs">
+					这项改动没有可展开的差异内容；可能记录了事件但未包含具体行文本。
+				</p>
+			);
 	}
 }

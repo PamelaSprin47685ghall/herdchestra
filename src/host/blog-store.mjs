@@ -83,7 +83,7 @@ export function createBlogPorts(file, report = null) {
 				const digit = current.toString("latin1");
 				if (digit === "1") return;
 				if (digit !== "0") {
-					throw new Error(`Blog file ${file} has no removed digit at byte ${offset}.`);
+					throw new Error(`Blog file ${file} has no removed digit at byte ${offset} (found ${JSON.stringify(digit)}).`);
 				}
 				fs.writeSync(fd, Buffer.from("1", "latin1"), 0, 1, offset);
 			} finally {

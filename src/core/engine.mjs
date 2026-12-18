@@ -71,6 +71,16 @@ function sessionKeyOf(host, ctx) {
 	return ctx?.sessionManager ?? ctx ?? DEFAULT_KEY;
 }
 
+/**
+ * Create the Herdchestra core engine composition root.
+ *
+ * @param {object} [options]
+ * @param {import("../index.d.mts").HostPorts} [options.host] Host session, prefix, tool, and report ports.
+ * @param {import("../index.d.mts").TicketsPort} [options.tickets] Ticket ports for steering, prompts, worker sub-sessions, and disposal.
+ * @param {Record<string, string | undefined>} [options.env] Environment used to read feature switches.
+ * @param {number} [options.wakeCoalesceMs] Short wake-coalescing window in milliseconds (0 disables coalescing).
+ * @returns {import("../index.d.mts").Engine} Frozen engine surface consumed by the host extension and tools.
+ */
 export function createEngine({
 	host = {},
 	tickets = {},

@@ -23,6 +23,14 @@ function normalizeIds(ids) {
 	return Object.freeze(unique);
 }
 
+function describeValue(value) {
+	if (typeof value === "string") return `string ${JSON.stringify(value)}`;
+	if (typeof value === "number") return `number ${String(value)}`;
+	if (value === null) return "null";
+	if (Array.isArray(value)) return "array";
+	return typeof value;
+}
+
 export function createDiskPointer({
 	sessionFile,
 	byteOffset,
@@ -32,13 +40,13 @@ export function createDiskPointer({
 	transplants = [],
 } = {}) {
 	if (typeof sessionFile !== "string" || sessionFile.trim() === "") {
-		throw new TypeError("Disk prefix pointer requires a non-empty sessionFile.");
+		throw new TypeError(`Disk prefix pointer requires a non-empty sessionFile; received ${describeValue(sessionFile)}.`);
 	}
 	if (typeof byteOffset !== "number" || !Number.isSafeInteger(byteOffset) || byteOffset < 0) {
-		throw new TypeError("Disk prefix pointer requires a non-negative integer byteOffset.");
+		throw new TypeError(`Disk prefix pointer requires a non-negative integer byteOffset; received ${describeValue(byteOffset)}.`);
 	}
 	if (leafId !== null && (typeof leafId !== "string" || leafId === "")) {
-		throw new TypeError("Disk prefix pointer leafId must be a non-empty string or null.");
+		throw new TypeError(`Disk prefix pointer leafId must be a non-empty string or null; received ${describeValue(leafId)}.`);
 	}
 	const trailing = Array.isArray(trailingMessages) ? Object.freeze(trailingMessages.slice()) : Object.freeze([]);
 	return Object.freeze({
@@ -58,7 +66,7 @@ export function createMemoryPointer({
 	transplants = [],
 } = {}) {
 	if (!Array.isArray(messages)) {
-		throw new TypeError("Memory prefix pointer requires a messages array.");
+		throw new TypeError(`Memory prefix pointer requires a messages array; received ${describeValue(messages)}.`);
 	}
 	return Object.freeze({
 		kind: "memory",

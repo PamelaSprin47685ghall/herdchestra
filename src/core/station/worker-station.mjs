@@ -29,6 +29,10 @@ import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
+/**
+ * Child-scope ScopeStation: owns parent-prefix materialization, worker `yield`
+ * exit, prose/transplant collection, and root-only dispatch refusal.
+ */
 export class WorkerStation extends ScopeStation {
 	constructor({
 		scopeId,

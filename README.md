@@ -31,17 +31,17 @@ All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untou
 
 ## Web Workbench UX
 
-三面，单链任务：找会话 → 读回复 → 发下一步（答问/引导/排队）→ 看改动。
+三面，单链任务：找会话 → 读回复 → 发下一步（答问 / 打断 / 择机 / 排队）→ 看改动。
 
 - **会话列表**：本机 omp 会话（live/启动中/最近），过期目录横幅提示刷新；新建在当前项目。
-- **对话面**：正文常显、思考与工具过程折叠；agent 提问在对话流尾内联等待卡；生成中发送分「立即引导」/「排队跟进」双动作；断线明确拒绝发送不假成功。
+- **对话面**：正文常显、思考与工具过程折叠；agent 提问在对话流尾内联等待卡；生成中发送提供「打断」「择机」「排队」三片动作；断线明确拒绝发送不假成功。
 - **改动面**：只列 changed 文件点看 diff，子代理运行中/完成摘要与报告入口。
 
 ## Commands
 
-- `/herd [chinese [on|off]]` — Inspect or toggle the Simplified Chinese reminder.
-- `/herd-diag` — Print bounded diagnostics and latest provider frame observations.
-- `/web` — Show the local Herdchestra Web Workbench URL and access token.
+- `/herd [chinese [on|off] | model [value [text...]]]` — 查看或切换功能开关（如 `/herd chinese off`、`/herd model smol:low`）。
+- `/herd-diag` — 打印最近的 Herdchestra 诊断信息与 provider 帧观测。
+- `/web` — 显示本地 Herdchestra Web Workbench 地址与访问 token。
 
 ## Build & Verification
 
@@ -56,8 +56,12 @@ bun run web:build
 bun run web:typecheck
 
 # Test suites & architectural lint
+# Note: tests/architecture checks the built SPA artifacts in web/dist,
+# so run `bun run web:build` before `bun test` or `bun run check`.
 bun test
 bun run lint
+bun run typecheck
+bun run check
 ```
 
 ## Third-Party Notices

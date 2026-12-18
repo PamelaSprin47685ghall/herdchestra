@@ -39,13 +39,13 @@ export async function isAllowedSubagentFile(
 	{ allowedDirs = [], allowedFiles = [] } = {},
 ) {
 	if (typeof filePath !== "string" || !filePath || filePath.includes("\0")) {
-		return { ok: false, status: 403, code: "forbidden_path", message: "Invalid subagent file path." };
+		return { ok: false, status: 403, code: "forbidden_path", message: "子代理文件路径无效：不能为空，也不能包含空字节。" };
 	}
 	if (!isAbsolute(filePath) || hasTraversalSegment(filePath)) {
-		return { ok: false, status: 403, code: "forbidden_path", message: "Path must be absolute without traversal." };
+		return { ok: false, status: 403, code: "forbidden_path", message: "路径必须是不含 .. 遍历片段的绝对路径。" };
 	}
 	if (!filePath.toLowerCase().endsWith(".jsonl")) {
-		return { ok: false, status: 403, code: "forbidden_extension", message: "Only .jsonl transcripts are readable." };
+		return { ok: false, status: 403, code: "forbidden_extension", message: "只能读取 .jsonl 格式的子代理转录文件。" };
 	}
 
 	const normalizedTarget = resolve(filePath);
@@ -65,31 +65,31 @@ export async function isAllowedSubagentFile(
 			const dirs = (await Promise.all((Array.isArray(allowedDirs) ? allowedDirs : []).map(resolveRealDir))).filter(Boolean);
 			const allowedByDir = dirs.some((dir) => isWithinDir(normalizedTarget, dir));
 			if (!explicitSet.has(normalizedTarget) && !allowedByDir) {
-				return { ok: false, status: 403, code: "forbidden_path", message: "Path is outside allowed session directories." };
+				return { ok: false, status: 403, code: "forbidden_path", message: "该路径不在允许读取的会话目录范围内。" };
 			}
-			return { ok: false, status: 404, code: "not_found", message: "Subagent transcript file does not exist." };
+			return { ok: false, status: 404, code: "not_found", message: "子代理转录文件不存在，可能已清理或路径已变更。" };
 		}
-		return { ok: false, status: 403, code: "unreadable", message: String(error?.message ?? error) };
+		return { ok: false, status: 403, code: "unreadable", message: "无法读取该子代理转录文件，请检查文件权限后重试。" };
 	}
 
 	if (info.isSymbolicLink()) {
 		try {
 			realTarget = await realpath(normalizedTarget);
 		} catch {
-			return { ok: false, status: 403, code: "forbidden_symlink", message: "Unresolvable symlink." };
+			return { ok: false, status: 403, code: "forbidden_symlink", message: "该符号链接无法解析，请检查链接目标。" };
 		}
 		const realInfo = await lstat(realTarget).catch(() => null);
 		if (!realInfo?.isFile()) {
-			return { ok: false, status: 403, code: "forbidden_path", message: "Target is not a regular file." };
+			return { ok: false, status: 403, code: "forbidden_path", message: "目标路径不是普通文件。" };
 		}
 	} else if (!info.isFile()) {
-		return { ok: false, status: 403, code: "forbidden_path", message: "Target is not a regular file." };
+		return { ok: false, status: 403, code: "forbidden_path", message: "目标路径不是普通文件。" };
 	} else {
 		realTarget = await realpath(normalizedTarget).catch(() => normalizedTarget);
 	}
 
 	if (!realTarget.toLowerCase().endsWith(".jsonl")) {
-		return { ok: false, status: 403, code: "forbidden_extension", message: "Resolved target is not a .jsonl file." };
+		return { ok: false, status: 403, code: "forbidden_extension", message: "解析后的目标不是 .jsonl 文件。" };
 	}
 
 	const realDirs = (
@@ -103,7 +103,7 @@ export async function isAllowedSubagentFile(
 			ok: false,
 			status: 403,
 			code: "forbidden_path",
-			message: "Subagent transcript path is outside allowed session directories.",
+			message: "子代理转录路径不在允许读取的会话目录范围内。",
 		};
 	}
 
@@ -145,12 +145,12 @@ export async function readSubagentTranscript(
 				if (lastNewline >= 0) raw = raw.slice(0, lastNewline);
 			}
 		}
-	} catch (error) {
+	} catch {
 		return {
 			ok: false,
 			status: 500,
 			code: "read_failed",
-			message: error instanceof Error ? error.message : String(error),
+			message: "读取子代理转录文件失败，请检查文件权限或内容后重试。",
 		};
 	} finally {
 		try {

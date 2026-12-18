@@ -88,6 +88,7 @@ export function AppShell() {
 	} | null>(null);
 	const openingRequests = useRef<Set<string>>(new Set());
 	const lastToast = useRef<{ key: string; at: number } | null>(null);
+	const lastCommandFailure = useRef<{ code: string | null; at: number } | null>(null);
 	const socketHydrated = useRef(false);
 
 	useEffect(() => {
@@ -136,7 +137,11 @@ export function AppShell() {
 				const key = `${notice.level}:${notice.message}`;
 				const now = Date.now();
 				const duplicate = lastToast.current?.key === key && now - lastToast.current.at < 1500;
-				if (!duplicate) {
+				const echoedCommandFailure =
+					notice.level === "error" &&
+					lastCommandFailure.current !== null &&
+					now - lastCommandFailure.current.at < 1500;
+				if (!duplicate && !echoedCommandFailure) {
 					lastToast.current = { key, at: now };
 					const level = toastLevel(notice.level);
 					if (level === "success") toast.success(notice.message);
@@ -222,16 +227,34 @@ export function AppShell() {
 				}
 				const staleOpeningFailure = wasOpeningRequest && !matchesCurrent;
 				if (serverFrame.ok === false && !staleOpeningFailure) {
-					toast.error(
-						describeClientError(
-							typeof serverFrame.code === "string" ? serverFrame.code : null,
-							typeof serverFrame.message === "string" ? serverFrame.message : null,
-						),
-					);
+					const now = Date.now();
+					const recentErrorToast =
+						lastToast.current?.key.startsWith("error:") === true &&
+						now - lastToast.current.at < 1500;
+					if (!recentErrorToast) {
+						lastCommandFailure.current = {
+							code: typeof serverFrame.code === "string" ? serverFrame.code : null,
+							at: now,
+						};
+						toast.error(
+							describeClientError(
+								typeof serverFrame.code === "string" ? serverFrame.code : null,
+								typeof serverFrame.message === "string" ? serverFrame.message : null,
+							),
+						);
+					}
 				}
 			}
 			if (type === "interaction.error" && typeof serverFrame.code === "string") {
-				toast.error(describeClientError(serverFrame.code));
+				const now = Date.now();
+				const last = lastCommandFailure.current;
+				const echoedCommandFailure =
+					last !== null &&
+					now - last.at < 1500 &&
+					(last.code === null || last.code === serverFrame.code);
+				if (!echoedCommandFailure) {
+					toast.error(describeClientError(serverFrame.code));
+				}
 			}
 			if (type === "client.error" && typeof serverFrame.code === "string") {
 				toast.error(describeClientError(serverFrame.code));
@@ -418,7 +441,7 @@ export function AppShell() {
 			const sessionId = (event as CustomEvent<string>).detail;
 			const instance = instances.find((item) => item.session?.id === sessionId);
 			if (!instance) {
-				toast.error("找不到该会话对应的 Herdchestra 实例");
+				toast.error("找不到这个会话，可能已经结束；请刷新会话列表后重试。");
 				return;
 			}
 			send("manager.close_instance", { instanceId: instance.instanceId });
@@ -431,7 +454,7 @@ export function AppShell() {
 		event.preventDefault();
 		const clean = tokenDraft.trim();
 		if (!clean) {
-			setTokenError("请输入 TUI /web 命令打印的 token。");
+			setTokenError("请输入终端中运行 /web 后打印的访问 token。");
 			return;
 		}
 		setTokenError(null);
@@ -460,14 +483,14 @@ export function AppShell() {
 					</div>
 					<div className="clearlooks-well p-5">
 						<p className="text-muted-foreground text-sm">
-							把 TUI 中 <code className="tool-chip">/web</code>{" "}
-							打印的带 token URL 直接打开，或在这里粘贴 token。凭据仅保存在当前浏览器标签页。
+							在终端会话中输入 <code className="tool-chip">/web</code>，直接打开它打印的链接，
+							或把链接中的 token 粘贴到下面。凭据仅保存在当前浏览器标签页。
 						</p>
 						<input
 							className="clearlooks-input text-foreground mt-4 w-full px-3 py-1.5 text-sm outline-none"
 							value={tokenDraft}
 							onChange={(event) => setTokenDraft(event.target.value)}
-							placeholder="粘贴访问 token"
+							placeholder="粘贴访问 token（来自终端 /web 命令）"
 							autoFocus
 							aria-invalid={Boolean(tokenError)}
 						/>
@@ -486,7 +509,7 @@ export function AppShell() {
 							</button>
 							<span className="text-muted-foreground text-xs">
 								{connection === "unauthorized"
-									? "token 未通过校验或已失效"
+									? "访问 token 无效或已过期，请在终端重新运行 /web 获取新链接"
 									: "仅监听 127.0.0.1 本机回环"}
 							</span>
 						</div>
@@ -601,6 +624,7 @@ export function AppShell() {
 						streaming={state.streaming}
 						changedCount={changedCount}
 						cwd={currentCwd}
+						canAttachments={capabilities?.canAttachments === true}
 						onLoadHistory={loadHistory}
 						onInspectArtifact={handleInspectArtifact}
 						onInspectSubagent={handleInspectSubagent}

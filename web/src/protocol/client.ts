@@ -247,6 +247,26 @@ export function createBridgeClient(): BridgeClient {
     }, delay);
   };
 
+  const httpErrorReason = async (response: Response): Promise<string> => {
+    try {
+      const payload = await response.clone().json();
+      if (
+        isRecord(payload) &&
+        typeof payload.message === "string" &&
+        /[\u3400-\u9fff]/.test(payload.message)
+      ) {
+        const message = payload.message.trim();
+        if (message) return message;
+      }
+    } catch {
+      // Body is not JSON or already consumed; fall back to the status mapping.
+    }
+    if (response.status === 403) return "无权限读取该资源。";
+    if (response.status === 404) return "请求的资源不存在。";
+    if (response.status >= 500) return "本地服务暂时出错，请稍后重试。";
+    return `请求失败（HTTP ${response.status}）。`;
+  };
+
   const request = async (path: string): Promise<unknown> => {
     const requestToken = token;
     const response = await fetch(path, {
@@ -256,9 +276,9 @@ export function createBridgeClient(): BridgeClient {
     });
     if (response.status === 401) {
       if (token === requestToken) changeState("unauthorized");
-      throw new Error("unauthorized");
+      throw new Error("访问凭据已失效，请重新解锁。");
     }
-    if (!response.ok) throw new Error(`http ${response.status}`);
+    if (!response.ok) throw new Error(await httpErrorReason(response));
     return response.json();
   };
 

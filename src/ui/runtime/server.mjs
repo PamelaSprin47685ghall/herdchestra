@@ -1,8 +1,7 @@
-// Machine-local manager server (transport only).
-//
-// Owns HTTP/static serving, token & origin authentication, and WebSocket framing.
-// Every mutable state decision lives in ManagerStation; every async workflow lives
-// in tickets/manager-tickets.mjs.
+// Machine-local manager server: HTTP/static serving, token & origin authentication,
+// WebSocket framing, and thin frame dispatch to ManagerStation and manager tickets
+// (plus subagent transcript reads guarded by the allowed-directory policy).
+// Mutable state lives in ManagerStation; async workflows live in tickets/manager-tickets.mjs.
 
 import { resolve, sep, extname, join } from "node:path";
 import { statSync } from "node:fs";
@@ -26,6 +25,14 @@ const MIME = {
 	".ico": "image/x-icon",
 };
 
+function isRegularFile(target) {
+	try {
+		return statSync(target).isFile();
+	} catch {
+		return false;
+	}
+}
+
 export async function createManagerServer({
 	preferredPort = 37421,
 	token,
@@ -40,7 +47,9 @@ export async function createManagerServer({
 	diagnostics,
 	onClose,
 } = {}) {
-	if (typeof token !== "string" || !token) throw new Error("manager token required");
+	if (typeof token !== "string" || !token) {
+		throw new Error("createManagerServer 需要非空的 options.token（本机 Web 管理器鉴权用的共享令牌）。");
+	}
 
 	const report = (where, error) => {
 		try {
@@ -121,7 +130,13 @@ export async function createManagerServer({
 		if (command.type === "manager.open_session") {
 			openSessionTicket({ station, client, command, ensureSession }).catch((error) => {
 				report("manager-open-session", error);
-				station.result(client, requestId, false, "failed", String(error));
+					station.result(
+						client,
+						requestId,
+						false,
+						"launch_failed",
+						"打开会话失败，请确认该会话仍存在后重试；若问题持续，请查看诊断信息。",
+					);
 			});
 			return;
 		}
@@ -166,7 +181,11 @@ export async function createManagerServer({
 		const outcome = await reader(file, { allowedDirs, allowedFiles });
 		if (!outcome?.ok) {
 			return Response.json(
-				{ ok: false, code: outcome?.code ?? "forbidden_path", message: outcome?.message ?? "forbidden" },
+				{
+					ok: false,
+					code: outcome?.code ?? "forbidden_path",
+					message: outcome?.message ?? "无权读取该子代理报告，请确认该会话仍在允许目录中。",
+				},
 				{ status: outcome?.status ?? 403 },
 			);
 		}
@@ -177,9 +196,11 @@ export async function createManagerServer({
 		hostname: "127.0.0.1",
 		port: preferredPort,
 		async fetch(request, host) {
+			let apiRequest = false;
 			try {
 				const url = new URL(request.url);
 				const path = url.pathname;
+				apiRequest = path.startsWith("/api/");
 				if (path === "/api/manager/identity") {
 					return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
 				}
@@ -189,14 +210,10 @@ export async function createManagerServer({
 				if (path === "/favicon.ico") {
 					if (staticDir) {
 						const ico = resolve(staticDir, "favicon.ico");
-						try {
-							if (statSync(ico).isFile()) {
-								return new Response(Bun.file(ico), {
-									headers: { "content-type": MIME[".ico"], "cache-control": "public, max-age=3600" },
-								});
-							}
-						} catch {
-							// Fall back to 204.
+						if (isRegularFile(ico)) {
+							return new Response(Bun.file(ico), {
+								headers: { "content-type": MIME[".ico"], "cache-control": "public, max-age=3600" },
+							});
 						}
 					}
 					return new Response(null, { status: 204 });
@@ -223,7 +240,16 @@ export async function createManagerServer({
 				}
 
 				if (path.startsWith("/api/")) {
-					if (!auth) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
+					if (!auth) {
+						return Response.json(
+							{
+								ok: false,
+								code: "unauthorized",
+								message: "未授权：缺少或无效的访问令牌（token），请通过 ?token= 或 Authorization: Bearer 提供。",
+							},
+							{ status: 401 },
+						);
+					}
 					if (path === "/api/sessions") {
 						return Response.json((await onListSessions?.(station.catalogOptions())) ?? []);
 					}
@@ -233,7 +259,10 @@ export async function createManagerServer({
 						const file = url.searchParams.get("file") ?? "";
 						return await handleSubagentTranscript(file);
 					}
-					return new Response("not found", { status: 404 });
+					return Response.json(
+						{ ok: false, code: "not_found", message: "未找到该 API 接口。" },
+						{ status: 404 },
+					);
 				}
 
 				if (!staticDir) return new Response("not found", { status: 404 });
@@ -253,9 +282,7 @@ export async function createManagerServer({
 				const root = resolve(staticDir);
 				let file = resolve(root, rel);
 				if (!file.startsWith(root + sep)) return new Response("forbidden", { status: 403 });
-				try {
-					if (!statSync(file).isFile()) throw new Error();
-				} catch {
+				if (!isRegularFile(file)) {
 					if (!rel.startsWith("dist/")) {
 						if (rel === "index.html") {
 							return new Response(
@@ -266,9 +293,7 @@ export async function createManagerServer({
 						return new Response("not found", { status: 404 });
 					}
 					file = resolve(root, rel.slice(5));
-					try {
-						if (!file.startsWith(root + sep) || !statSync(file).isFile()) throw new Error();
-					} catch {
+					if (!file.startsWith(root + sep) || !isRegularFile(file)) {
 						return new Response("not found", { status: 404 });
 					}
 				}
@@ -280,6 +305,16 @@ export async function createManagerServer({
 				return new Response(Bun.file(file), { headers });
 			} catch (error) {
 				report("manager-fetch", error);
+				if (apiRequest) {
+					return Response.json(
+						{
+							ok: false,
+							code: "server_error",
+							message: "本地 Web 管理器内部错误，请稍后重试或查看诊断信息。",
+						},
+						{ status: 500 },
+					);
+				}
 				return new Response("server error", { status: 500 });
 			}
 		},

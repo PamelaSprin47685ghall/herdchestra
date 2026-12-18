@@ -54,6 +54,10 @@ function isOfficialGoalActive(status, enabled) {
 	return enabled === true;
 }
 
+/**
+ * Root-session ScopeStation: owns dispatch gating, Goal coordination,
+ * compaction-window tool freeze, `/herd` commands, and incremental persistence.
+ */
 export class StewardStation extends ScopeStation {
 	constructor({
 		host = {},

@@ -107,7 +107,7 @@ export function ApproveCard({
 			</div>
 			{Array.isArray(payload.grants) && payload.grants.length > 0 && (
 				<p className="text-muted-foreground text-[10px]">
-					记住该选择后，后续同类操作将自动放行。
+					选择“允许并记住”后，后续同类操作会自动放行，无需重复确认。
 				</p>
 			)}
 			<DialogFooter item={item} onRespond={onRespond} />
@@ -149,7 +149,7 @@ export function SelectCard({
 		return (
 			<div className="space-y-2">
 				<p className="text-muted-foreground text-sm">
-					这个选择框没有可用的选项，请稍后重试或取消。
+					这个选择框没有提供可选项，可能是会话端未发送完整选项；请取消后重新发起。
 				</p>
 				<DialogFooter item={item} onRespond={onRespond} />
 			</div>

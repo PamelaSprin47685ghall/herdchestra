@@ -9,8 +9,11 @@
 // to the relevant section here.
 
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const PROMPTS_ROOT = new URL("../../resources/prompts/", import.meta.url);
+const CONSTITUTION_FILE = new URL("constitution.md", PROMPTS_ROOT);
+const CONSTITUTION_PATH = fileURLToPath(CONSTITUTION_FILE);
 const SECTION_HEADER = /^## ([a-z][a-z0-9._-]*)\s*$/;
 
 export const SYSTEM_PROMPT_START = "<!-- herdchestra:system-prompt v1 -->";
@@ -29,17 +32,18 @@ const STEWARD_INTRO = [
 let cachedConstitution = null;
 let cachedManagedBlock = null;
 
-function parseSections(raw, name) {
+function parseSections(raw, name, filePath = null) {
 	const sections = {};
 	let current = null;
 	let body = [];
+	const location = filePath ? ` (${filePath})` : "";
 
 	const flush = () => {
 		if (current === null) return;
 		const text = body.join("\n").trim();
-		if (text === "") throw new Error(`Empty prompt section: ${name}#${current}`);
+		if (text === "") throw new Error(`Empty prompt section: ${name}#${current}${location}`);
 		if (Object.hasOwn(sections, current)) {
-			throw new Error(`Duplicate prompt section: ${name}#${current}`);
+			throw new Error(`Duplicate prompt section: ${name}#${current}${location}`);
 		}
 		sections[current] = text;
 	};
@@ -56,17 +60,17 @@ function parseSections(raw, name) {
 	}
 	flush();
 	if (Object.keys(sections).length === 0) {
-		throw new Error(`Prompt document has no sections: ${name}.md`);
+		throw new Error(`Prompt document has no sections: ${filePath ?? `${name}.md`}`);
 	}
 	return Object.freeze(sections);
 }
 
 export function loadConstitution() {
 	if (cachedConstitution !== null) return cachedConstitution;
-	const raw = readFileSync(new URL("constitution.md", PROMPTS_ROOT), "utf8");
-	const doc = parseSections(raw, "constitution");
+	const raw = readFileSync(CONSTITUTION_FILE, "utf8");
+	const doc = parseSections(raw, "constitution", CONSTITUTION_PATH);
 	if (typeof doc.core !== "string" || typeof doc.steward !== "string") {
-		throw new Error("constitution.md must define both ## core and ## steward sections.");
+		throw new Error(`constitution.md (${CONSTITUTION_PATH}) must define both ## core and ## steward sections.`);
 	}
 	cachedConstitution = doc;
 	return cachedConstitution;

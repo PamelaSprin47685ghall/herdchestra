@@ -4,37 +4,18 @@
 // task shapes, invalid batches, and pin toggle sequences.
 
 import { describe, expect, test } from "bun:test";
-import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
 import { peekReadyReports } from "../../src/core/domain/scope-ledger.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import * as cachePolicy from "../../src/host/cache-policy.mjs";
-
-function makeFakeHost() {
-	return {
-		tools: {
-			listSpecs: () => [
-				{ name: "read", description: "read tool", parameters: { type: "object" } },
-				{ name: "bash", description: "bash tool", parameters: { type: "object" } },
-			],
-			execute: async () => ({}),
-		},
-		session: {
-			isReadOnlySubagent: () => false,
-			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
-			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
-		},
-		prefix: {
-			capture: (_ctx, live, parkedIds) =>
-				createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])] }),
-			materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
-		},
-		report: { record: () => {} },
-	};
-}
+import { makeFakeHost } from "../helpers/engine-harness.mjs";
 
 function makeStation(launched) {
 	return new StewardStation({
-		host: makeFakeHost(),
+		host: makeFakeHost({
+			toolNames: ["read", "bash"],
+			prefix: "memory",
+			tools: { execute: async () => ({}) },
+		}),
 		onLaunchQa: (spec) => launched.push(spec),
 	});
 }

@@ -5,13 +5,13 @@
 // shape before classification, draining, launching, or native forwarding.
 
 import { describe, expect, test } from "bun:test";
-import { createEngine } from "../../src/core/engine.mjs";
 import { classifyTaskCall } from "../../src/core/domain/task-dispatch.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
 import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { makeFakeHost, makeEngine } from "../helpers/engine-harness.mjs";
 
 
 const ROLE_MODES = Object.freeze({
@@ -20,45 +20,6 @@ const ROLE_MODES = Object.freeze({
 	devops: "DEVOPS",
 	side: "SIDE",
 });
-
-function makeFakeHost(toolNames = ["read", "write", "bash", "grep", "glob", "eval", "ask", "goal", "task", "yield"]) {
-	return {
-		tools: {
-			listSpecs: () =>
-				toolNames.map((name) => ({ name, description: `${name} tool`, parameters: { type: "object" } })),
-			execute: async () => ({ content: [{ type: "text", text: "ok" }] }),
-		},
-		session: {
-			isReadOnlySubagent: () => false,
-			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
-			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
-			messagesOf: (ctx) => (Array.isArray(ctx?.messages) ? ctx.messages : []),
-		},
-		prefix: {
-			capture: () => null,
-			materialize: () => [],
-		},
-		report: { record: () => {} },
-	};
-}
-
-function makeEngine() {
-	const nativeCalls = [];
-	const engine = createEngine({ host: makeFakeHost(), tickets: {} });
-	const taskTool = engine.tools.find((t) => t.name === "task");
-	const yieldTool = engine.tools.find((t) => t.name === "yield");
-	const makeCtx = (overrides = {}) => ({
-		sessionManager: { id: "sync-main" },
-		agent: { id: "Main" },
-		messages: [],
-		invokeTool: async (params, opts) => {
-			nativeCalls.push({ params, opts });
-			return { content: [{ type: "text", text: "native-ok" }], details: { accepted: true } };
-		},
-		...overrides,
-	});
-	return { engine, taskTool, yieldTool, nativeCalls, makeCtx };
-}
 
 function item(agent, extra = {}) {
 	return { agent, task: `do ${agent} work`, solutionSpace: "narrow", ...extra };

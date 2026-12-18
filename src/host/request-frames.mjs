@@ -15,7 +15,9 @@ function unavailable(field, reason) {
 
 function digest(value) {
 	const text = JSON.stringify(value);
-	if (typeof text !== "string") throw new TypeError("Value has no JSON form");
+	if (typeof text !== "string") {
+		throw new TypeError(`Value has no JSON form: JSON.stringify returned ${typeof text} for a ${typeof value} value.`);
+	}
 	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 

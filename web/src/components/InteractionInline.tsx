@@ -4,6 +4,7 @@ import type { ConnectionState } from "../protocol/client";
 import { AskDialogCard } from "./interaction/ask-dialog";
 import { FormDialogCard } from "./interaction/form-dialog";
 import { KIND_LABEL, KindIcon, titleOf, type Respond } from "./interaction/shared";
+import { describeClientError } from "../lib/shell-view";
 import {
 	ApproveCard,
 	ConfirmCard,
@@ -47,7 +48,7 @@ function InteractionBody({
 						当前网页暂不支持直接填写此类交互，请在终端会话中完成。
 					</p>
 					<details className="text-muted-foreground text-xs">
-						<summary className="cursor-pointer">查看原始参数</summary>
+						<summary className="cursor-pointer">调试信息（原始参数）</summary>
 						<pre className="tool-terminal clearlooks-well mt-2 max-h-40 overflow-auto p-2.5 font-mono text-xs whitespace-pre-wrap">
 							{JSON.stringify(item.payload, null, 2)}
 						</pre>
@@ -177,7 +178,10 @@ export function InteractionInline({
 										data-tone="red"
 										className="clearlooks-subframe bot-surface mb-2 px-3 py-1.5 text-xs"
 									>
-										{visibleError.message || visibleError.code || "交互提交失败"}
+										{describeClientError(
+											visibleError.code,
+											visibleError.message,
+										) || "交互提交失败，请重试。"}
 									</p>
 								)}
 								<InteractionBody

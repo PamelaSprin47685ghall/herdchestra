@@ -80,11 +80,12 @@ function abortPromise(signal) {
 	});
 }
 
-function sendPrompt(session, text) {
+function sendPrompt(session, text, { scopeId = null, roleLabel = "Worker" } = {}) {
 	const options = { synthetic: true, attribution: "agent", userInitiated: false };
 	if (typeof session?.prompt === "function") return session.prompt(text, options);
 	if (typeof session?.agent?.prompt === "function") return session.agent.prompt(text, options);
-	throw new Error("QA sub-session exposes no prompt() method.");
+	const scopePart = typeof scopeId === "string" && scopeId !== "" ? ` "${scopeId}"` : "";
+	throw new Error(`${roleLabel} sub-session${scopePart} exposes no prompt() method.`);
 }
 
 export async function spawnQaTicket(
@@ -206,7 +207,7 @@ export async function spawnQaTicket(
 			detachAbort = () => abortSignal.removeEventListener?.("abort", onAbort);
 		}
 
-		await sendPrompt(session, birthReceipt);
+		await sendPrompt(session, birthReceipt, { scopeId, roleLabel });
 
 		let failed = false;
 		let reason = null;
@@ -231,7 +232,7 @@ export async function spawnQaTicket(
 				reason = `${roleLabel} stopped without calling yield; no report was published.`;
 				break;
 			}
-			await sendPrompt(session, breakNudgeFor(workerRole));
+			await sendPrompt(session, breakNudgeFor(workerRole), { scopeId, roleLabel });
 		}
 
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {

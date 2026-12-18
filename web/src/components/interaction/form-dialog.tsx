@@ -9,7 +9,7 @@ import {
 } from "@herd/deer-flow-ui/ui/select";
 import { asString, isRecord } from "../../protocol/guards";
 import type { InteractionError, InteractionRequest } from "../../protocol/types";
-import { describeClientError } from "../../lib/shell-view";
+import { describeClientError, hasClientErrorCopy } from "../../lib/shell-view";
 import { payloadRecord, type Respond } from "./shared";
 import {
 	FORM_ERROR_COPY,
@@ -24,9 +24,11 @@ import {
 
 function generalFormError(error: InteractionError | undefined): string | undefined {
 	if (!error) return undefined;
-	const described = describeClientError(error.code ?? null, error.message ?? null);
-	if (/[\u3400-\u9fff]/.test(described)) return described;
-	return translateFormServerError(error.message ?? error.code, undefined) ?? FORM_ERROR_COPY.fallback;
+	if (hasClientErrorCopy(error.code)) return describeClientError(error.code, null);
+	const translated = translateFormServerError(error.message, undefined);
+	if (translated && translated !== FORM_ERROR_COPY.fallback) return translated;
+	if (error.message && /[\u3400-\u9fff]/.test(error.message)) return error.message.trim();
+	return FORM_ERROR_COPY.fallback;
 }
 
 function serverFieldError(
@@ -349,7 +351,7 @@ export function FormDialogCard({
 		return (
 			<div className="space-y-2">
 				<p className="text-muted-foreground text-sm">
-					这个表单暂时没有可填写的内容，请取消后重试。
+					这个表单没有提供可填写的字段，可能是会话端未发送表单结构；请取消后重新发起。
 				</p>
 				<button
 					type="button"

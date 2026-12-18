@@ -5,11 +5,7 @@ import { executeControlTicket, stewardControlSpecs } from "../tickets/control-ti
 
 const ESSENTIAL = "essential";
 
-export function createTools({
-	stationFor,
-	onLaunchQa = null,
-	onDeliverQa = null,
-} = {}) {
+export function createTools({ stationFor } = {}) {
 	const resolveStation = typeof stationFor === "function" ? stationFor : () => null;
 
 	const controlTool = (name, spec) => ({
@@ -24,8 +20,6 @@ export function createTools({
 				ctx,
 				signal: signal ?? null,
 				onUpdate: onUpdate ?? null,
-				onLaunchQa,
-				onDeliverQa,
 			}),
 	});
 

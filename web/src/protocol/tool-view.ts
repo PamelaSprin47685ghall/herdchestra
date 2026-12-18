@@ -661,8 +661,8 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 						return `${String(entry?.name ?? "todo")} (${tasks})`;
 					})
 					.join(" · ")
-			: output.text || "todo updated";
-		return { ...base, kind: "todo", title: "Todo", summary };
+			: output.text || "待办已更新";
+		return { ...base, kind: "todo", title: "待办清单", summary };
 	}
 
 	if (name === "task") {
@@ -688,7 +688,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 	return {
 		...base,
 		kind: "generic",
-		title: titleOf(name, args, `Use tool ${name}`),
+		title: titleOf(name, args, `调用 ${name}`),
 		argsText: Object.keys(args).length ? JSON.stringify(args, null, 2) : String(tool.argsText ?? ""),
 		resultText: output.text,
 	};

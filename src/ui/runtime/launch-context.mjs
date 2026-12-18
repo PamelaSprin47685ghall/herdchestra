@@ -3,23 +3,57 @@ import { mkdir, lstat, open, readdir, rename, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, dirname, basename } from "node:path";
 
-function checkPrivate(info, kind) {
-  if ((kind === "directory" ? !info.isDirectory() : !info.isFile()) ||
-      (info.mode & 0o077) !== 0 ||
-      (typeof process.getuid === "function" && info.uid !== process.getuid())) {
-    throw new Error(`Unsafe launch context ${kind}`);
+function modeText(mode) {
+  return `0${(mode & 0o777).toString(8)}`;
+}
+
+function launchContextError(code, message, { cause, ...details } = {}) {
+  const error = cause === undefined ? new Error(message) : new Error(message, { cause });
+  error.code = code;
+  for (const [key, value] of Object.entries(details)) {
+    if (value !== undefined) error[key] = value;
+  }
+  return error;
+}
+
+function checkPrivate(info, kind, path) {
+  const expectedMode = kind === "directory" ? "0700" : "0600";
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
+  const validKind = kind === "directory" ? info.isDirectory() : info.isFile();
+  const validOwner = (info.mode & 0o077) === 0 && (currentUid === null || info.uid === currentUid);
+  if (!validKind || !validOwner) {
+    throw launchContextError(
+      "UNSAFE_LAUNCH_CONTEXT",
+      `Unsafe launch context ${kind} at ${path}: expected ${kind === "directory" ? "a directory" : "a regular file"} ` +
+        `with mode ${expectedMode} owned by ${currentUid === null ? "the current user" : `uid ${currentUid}`}; ` +
+        `got mode ${modeText(info.mode)}, uid ${info.uid}.`,
+      {
+        path,
+        mode: modeText(info.mode),
+        uid: info.uid,
+        expected: { kind, mode: expectedMode, uid: currentUid },
+      },
+    );
   }
 }
 
 function validate(port, token) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !token) {
-    throw new Error("Invalid launch context");
+    throw launchContextError(
+      "INVALID_LAUNCH_CONTEXT",
+      `Invalid launch context: port must be an integer in 1..65535 and token must be a non-empty string ` +
+        `(got port=${JSON.stringify(port)}, token=${typeof token === "string" && token ? "present" : "missing"}).`,
+      {
+        port,
+        expected: "port 1..65535 and non-empty token",
+      },
+    );
   }
 }
 
 async function privateDirectory(directory, create = false) {
   if (create) await mkdir(directory, { recursive: true, mode: 0o700 });
-  checkPrivate(await lstat(directory), "directory");
+  checkPrivate(await lstat(directory), "directory", directory);
 }
 
 // Delete only expired files belonging to this module. Never read their contents.
@@ -29,7 +63,17 @@ export async function pruneLaunchContexts({ directory, maxAgeMs = 600_000, now =
     await privateDirectory(directory);
   } catch (error) {
     if (error?.code === "ENOENT") return result;
-    throw new Error("Unsafe launch context directory");
+    throw launchContextError(
+      "UNSAFE_LAUNCH_CONTEXT",
+      `Unsafe launch context directory at ${directory}: ${String(error?.message ?? error)}`,
+      {
+        cause: error,
+        path: directory,
+        mode: error?.mode,
+        uid: error?.uid,
+        expected: error?.expected ?? "directory owned by the current user with mode 0700",
+      },
+    );
   }
   const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   const names = new RegExp(`^(?:${uuid}\\.json|\\.${uuid}\\.json\\.${uuid}\\.claimed)$`, "i");
@@ -61,10 +105,14 @@ export async function createLaunchContext({ directory, port, token }) {
     await handle.writeFile(JSON.stringify({ port, token }), "utf8");
     await handle.close();
     return path;
-  } catch {
+  } catch (error) {
     await handle?.close().catch(() => {});
     await unlink(path).catch(() => {});
-    throw new Error("Could not create launch context");
+    throw launchContextError(
+      "LAUNCH_CONTEXT_CREATE_FAILED",
+      `Could not create launch context at ${path}: ${String(error?.message ?? error)}`,
+      { cause: error, path },
+    );
   }
 }
 
@@ -84,8 +132,12 @@ export async function consumeLaunchContext(path) {
     const data = JSON.parse(content);
     validate(data?.port, data?.token);
     return { port: data.port, token: data.token };
-  } catch {
-    throw new Error("Could not consume launch context");
+  } catch (error) {
+    throw launchContextError(
+      "LAUNCH_CONTEXT_CONSUME_FAILED",
+      `Could not consume launch context at ${path}: ${String(error?.message ?? error)}`,
+      { cause: error, path },
+    );
   } finally {
     await handle?.close().catch(() => {});
     if (claimed) await unlink(claimed).catch(() => {});

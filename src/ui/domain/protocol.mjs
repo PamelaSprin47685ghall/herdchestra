@@ -14,19 +14,30 @@ const REQUIRED = {
 	"surface.keys": ["data"],
 };
 
+// Keep the enumerable wire shape `{ ok, code }` stable for existing consumers,
+// while exposing readable diagnostics on direct property access.
+function parseFailure(code, message, field = null) {
+	const failure = { ok: false, code };
+	Object.defineProperties(failure, {
+		message: { value: message, enumerable: false },
+		field: { value: field, enumerable: false },
+	});
+	return failure;
+}
+
 export function parseClientCommand(raw) {
 	let value;
 	try {
 		value = typeof raw === "string" ? JSON.parse(raw) : raw;
 	} catch {
-		return { ok: false, code: "invalid_json" };
+		return parseFailure("invalid_json", "请求不是合法的 JSON。");
 	}
 	if (!value || typeof value !== "object" || Array.isArray(value)) {
-		return { ok: false, code: "invalid_payload" };
+		return parseFailure("invalid_payload", "请求体必须是 JSON 对象。");
 	}
 	const type = value.type;
 	if (typeof type !== "string" || !Object.prototype.hasOwnProperty.call(REQUIRED, type)) {
-		return { ok: false, code: "unknown_type" };
+		return parseFailure("unknown_type", "不支持的命令类型。", "type");
 	}
 	for (const field of REQUIRED[type]) {
 		const missing =
@@ -41,7 +52,7 @@ export function parseClientCommand(raw) {
 							value.attachments.length > 0))
 				));
 		if (missing) {
-			return { ok: false, code: "invalid_payload" };
+			return parseFailure("invalid_payload", `请求缺少有效的必填字段 "${field}"。`, field);
 		}
 	}
 	const { type: _type, ...payload } = value;

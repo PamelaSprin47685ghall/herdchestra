@@ -146,16 +146,24 @@ export function capturePrefixPointer(
 	});
 }
 
+function describeValue(value) {
+	if (typeof value === "string") return `string ${JSON.stringify(value)}`;
+	if (typeof value === "number") return `number ${String(value)}`;
+	if (value === null) return "null";
+	if (Array.isArray(value)) return "array";
+	return typeof value;
+}
+
 /**
  * Read strictly [0, byteOffset) bytes from a JSONL file using an explicit file
  * descriptor so concurrent appends by the parent past byteOffset are never seen.
  */
 export function readPrefixSliceFromDisk(sessionFile, byteOffset) {
 	if (typeof sessionFile !== "string" || sessionFile.trim() === "") {
-		throw new TypeError("readPrefixSliceFromDisk requires a non-empty sessionFile.");
+		throw new TypeError(`readPrefixSliceFromDisk requires a non-empty sessionFile; received ${describeValue(sessionFile)}.`);
 	}
 	if (!Number.isSafeInteger(byteOffset) || byteOffset < 0) {
-		throw new TypeError("readPrefixSliceFromDisk requires a non-negative integer byteOffset.");
+		throw new TypeError(`readPrefixSliceFromDisk requires a non-negative integer byteOffset; received ${describeValue(byteOffset)}.`);
 	}
 	if (byteOffset === 0) return "";
 

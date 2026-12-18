@@ -102,9 +102,9 @@ export function formatContextTooltip(
 	const parts: string[] = [];
 	parts.push(percent === null ? "上下文用量" : `上下文已用 ${percent}%`);
 	if (hasRatio) {
-		parts.push(`已用 ${formatCount(tokens)} / ${formatCount(contextWindow)} tokens`);
+		parts.push(`已用 ${formatCount(tokens)} / 窗口 ${formatCount(contextWindow)} 个 token`);
 	} else if (tokens !== null) {
-		parts.push(`已用 ${formatCount(tokens)} tokens`);
+		parts.push(`已用 ${formatCount(tokens)} tokens（暂无窗口上限）`);
 	}
 	if (input !== null && input > 0) parts.push(`输入 ${formatCount(input)}`);
 	if (output !== null && output > 0) parts.push(`输出 ${formatCount(output)}`);
@@ -124,6 +124,16 @@ const CLIENT_ERROR_COPY: Record<string, string> = {
 	not_connected: "连接已断开，操作未执行；待重连后重试。",
 	offline: "当前离线，操作未执行；待重连后重试。",
 	submission_unconfirmed: "提交结果未知，请先核对会话内容，避免重复发送。",
+	unsupported: "当前会话暂不支持这项操作。",
+	editor_not_ready: "输入框尚未就绪，请稍候再试。",
+	editor_unavailable: "当前会话无法写入输入内容。",
+	draft_conflict: "草稿内容已在别处更新，请核对后再发送。",
+	invalid_level: "不支持的思考等级，请重新选择。",
+	mode_rejected: "当前状态无法切换该模式。",
+	instance_gone: "对应会话已结束或已关闭。",
+	failed: "操作未能完成，请重试。",
+	result_unknown: "操作结果尚未确认，请先核对当前状态。",
+	launch_failed: "打开会话失败，请确认该会话仍存在后重试。",
 };
 
 /**
@@ -138,8 +148,14 @@ export function describeClientError(
 	const cleanMessage = typeof message === "string" ? message.trim() : "";
 	const known = cleanCode ? CLIENT_ERROR_COPY[cleanCode] : undefined;
 	if (known) return known;
-	if (cleanMessage) return cleanMessage;
+	if (cleanMessage && /[\u3400-\u9fff]/.test(cleanMessage)) return cleanMessage;
 	return "操作未成功，请重试。";
+}
+
+/** Whether an internal client error code has a dedicated Chinese mapping. */
+export function hasClientErrorCopy(code: string | null | undefined): boolean {
+	const cleanCode = typeof code === "string" ? code.trim() : "";
+	return cleanCode !== "" && Object.hasOwn(CLIENT_ERROR_COPY, cleanCode);
 }
 
 export interface SidebarRowState {
@@ -192,14 +208,14 @@ export function resolveSidebarRowState(input: {
 			if (tone !== "red") tone = "orange";
 		}
 		if (activeHasFailedSubagent) {
-			tags.push("需关注");
+			tags.push("子代理失败");
 			if (tone !== "red") tone = "orange";
 		}
 		if (
 			tags.length === 0 &&
 			(connection === "connecting" || connection === "reconnecting")
 		) {
-			tags.push("需关注");
+			tags.push(connection === "connecting" ? "连接中" : "重连中");
 			tone = "orange";
 		}
 		if (tags.length > 0) {

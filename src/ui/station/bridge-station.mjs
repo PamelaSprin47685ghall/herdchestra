@@ -742,11 +742,26 @@ export function createUiBridgeStation(options) {
 						type: "sendClientFrame",
 						payload: {
 							clientId,
-							frame: { type: "command.result", requestId, ok: false, code: parsed.code },
+							frame: {
+								type: "command.result",
+								requestId,
+								ok: false,
+								code: parsed.code,
+								...(parsed.message ? { message: parsed.message } : {}),
+							},
 						},
 					});
 				} else {
-					dispatch({ type: "client.error", payload: { clientId, ...parsed } });
+					dispatch({
+						type: "client.error",
+						payload: {
+							clientId,
+							ok: false,
+							code: parsed.code,
+							...(parsed.message ? { message: parsed.message } : {}),
+							...(parsed.field ? { field: parsed.field } : {}),
+						},
+					});
 				}
 				return parsed;
 			}

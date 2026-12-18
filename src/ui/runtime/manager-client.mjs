@@ -14,12 +14,23 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const portBusyMessage = (port) =>
 	`固定端口 ${port} 已被其他服务占用；请退出占用端口的旧实例，或通过 OMP_UI_PORT 指定其他端口后重启。`;
 
+const modeText = (mode) => `0${(mode & 0o777).toString(8)}`;
+
 export async function sharedManagerToken() {
 	const dir = join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".omp", "run"), "herd-omp-ui");
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const dirStat = await lstat(dir);
-	if (!dirStat.isDirectory() || (process.getuid && dirStat.uid !== process.getuid()) || dirStat.mode & 0o077) {
-		throw new Error("unsafe manager token directory");
+	const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
+	const ownerHint = currentUid === null ? "当前用户" : `当前用户（uid=${currentUid}）`;
+	if (
+		!dirStat.isDirectory() ||
+		(currentUid !== null && dirStat.uid !== currentUid) ||
+		dirStat.mode & 0o077
+	) {
+		throw new Error(
+			`共享管理器 token 目录 ${dir} 不安全：期望是仅属于${ownerHint}且 mode=700 的目录，` +
+				`实际 uid=${dirStat.uid}、mode=${modeText(dirStat.mode)}。请运行 chmod 700 或删除该目录后重试。`,
+		);
 	}
 	const path = join(dir, "token");
 	try {
@@ -39,8 +50,15 @@ export async function sharedManagerToken() {
 		let token;
 		try {
 			const stat = await file.stat();
-			if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid()) || stat.mode & 0o077) {
-				throw new Error("unsafe manager token file");
+			if (
+				!stat.isFile() ||
+				(currentUid !== null && stat.uid !== currentUid) ||
+				stat.mode & 0o077
+			) {
+				throw new Error(
+					`共享管理器 token 文件 ${path} 不安全：期望是仅属于${ownerHint}且 mode=600 的普通文件，` +
+						`实际 uid=${stat.uid}、mode=${modeText(stat.mode)}。请运行 chmod 600 或删除该文件后重试。`,
+				);
 			}
 			token = (await file.readFile("utf8")).trim();
 		} finally {
@@ -49,7 +67,7 @@ export async function sharedManagerToken() {
 		if (token) return token;
 		await sleep(25);
 	}
-	throw new Error("manager token file is empty");
+	throw new Error(`共享管理器 token 文件 ${path} 在等待后仍为空；请检查该文件内容或删除后重试。`);
 }
 
 export async function createManagerClient(options = {}) {
@@ -174,7 +192,7 @@ export async function createManagerClient(options = {}) {
 					});
 				} catch (error) {
 					report("manager-register", error);
-					status("error", String(error));
+					status("error", "本地 Web 管理器注册失败，正在重试；请稍后再次输入 /web。");
 					ws.close();
 				}
 			};
@@ -233,18 +251,24 @@ export async function createManagerClient(options = {}) {
 			};
 			ws.onerror = (error) => {
 				report("manager-socket", error);
-				status("error", "无法连接管理器或认证失败");
+				status("error", "无法连接本地 Web 管理器（可能是认证失败或端口被占用），正在重试；请稍后再次输入 /web。");
 			};
 			ws.onclose = () => {
 				disconnectAll();
 				if (!closed) {
-					status("disconnected", "管理器连接已断开，正在重试");
+					status("disconnected", "本地 Web 管理器连接已断开，正在重试；请稍后再次输入 /web。");
 					reconnectTimer = setTimeout(() => void connect(), 500);
 				}
 			};
 		} catch (error) {
 			report("manager-connect", error);
-			status("error", String(error));
+			const detail = error instanceof Error ? error.message : String(error ?? "");
+			status(
+				"error",
+				/[\u4e00-\u9fff]/.test(detail)
+					? detail
+					: "无法启动本地 Web 管理器，正在重试；请检查端口是否被占用（可用 OMP_UI_PORT 指定其他端口），或稍后再次输入 /web。",
+			);
 			if (!closed) reconnectTimer = setTimeout(() => void connect(), 1000);
 		}
 	}

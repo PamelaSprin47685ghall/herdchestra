@@ -29,14 +29,14 @@ export const SOFT_OUTSIDE_TOOLS = Object.freeze(
 );
 
 export const OUTSIDE_SCOPE_NUDGE =
-	"Outside a scope: a directory or file peek here is not reconnaissance. Follow system prompt §Herdchestra Workflow—dispatch read-only `scout` task(s) for recon first, then fan out `qa` and `devops` subscopes.";
+	"Outside a scope: start with read-only `scout` tasks for codebase reconnaissance, then fan out `qa` and `devops` subscopes (follow system prompt §Herdchestra Workflow).";
 
 export function roleRestrictionWarning(name, mode = null, detail = "") {
 	const scope =
 		typeof mode === "string" && mode !== "" ? `mode ${mode}` : "this role";
 	const suffix =
 		typeof detail === "string" && detail.trim() !== "" ? ` ${detail.trim()}` : "";
-	return `Role reminder (${scope}): "${name}" is restricted in this role; it was allowed to run optimistically, but do not use or call it again next time.${suffix}`;
+	return `Role reminder (${scope}): "${name}" is restricted in this role; this call has run once, but do not use or call it again next time.${suffix}`;
 }
 
 function restricted(name, mode, detail = "") {

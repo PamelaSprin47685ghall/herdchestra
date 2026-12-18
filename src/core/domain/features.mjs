@@ -26,14 +26,18 @@ function freezeFeature(definition) {
 
 export function parseModelSpec(raw) {
 	if (typeof raw !== "string") {
-		return { ok: false, code: "INVALID_MODEL_SPEC", message: "model spec must be a non-empty string." };
+		return {
+			ok: false,
+			code: "INVALID_MODEL_SPEC",
+			message: "model spec must be a non-empty string. 模型规格必须是非空字符串，例如 inherit、smol:low 或 openai/gpt-5.4:high。",
+		};
 	}
 	const trimmed = raw.trim();
 	if (trimmed === "" || /\s/.test(trimmed)) {
 		return {
 			ok: false,
 			code: "INVALID_MODEL_SPEC",
-			message: `Invalid model spec "${raw}". Expected inherit, smol[:thinking], or [provider/]model[:thinking].`,
+			message: `Invalid model spec "${raw}". Expected inherit, smol[:thinking], or [provider/]model[:thinking]. 用法示例：/herd model smol:low 或 /herd model openai/gpt-5.4:high。`,
 		};
 	}
 
@@ -47,7 +51,7 @@ export function parseModelSpec(raw) {
 			return {
 				ok: false,
 				code: "INVALID_MODEL_SPEC",
-				message: `Invalid thinking level in model spec "${trimmed}". Valid levels: ${[...VALID_THINKING_LEVELS].join(", ")}.`,
+				message: `Invalid thinking level in model spec "${trimmed}". Valid levels: ${[...VALID_THINKING_LEVELS].join(", ")}. 请检查冒号后的思考等级；示例：smol:low、openai/gpt-5.4:high。`,
 			};
 		}
 		target = prefix;
@@ -81,7 +85,7 @@ export function parseModelSpec(raw) {
 			return {
 				ok: false,
 				code: "INVALID_MODEL_SPEC",
-				message: `Invalid role alias in model spec "${trimmed}".`,
+				message: `Invalid role alias in model spec "${trimmed}". 角色别名不能为空且不能包含 "/"；示例：@smol 或 @task:high。`,
 			};
 		}
 		return Object.freeze({
@@ -103,7 +107,7 @@ export function parseModelSpec(raw) {
 			return {
 				ok: false,
 				code: "INVALID_MODEL_SPEC",
-				message: `Invalid provider/model in model spec "${trimmed}".`,
+				message: `Invalid provider/model in model spec "${trimmed}". 需要 provider/model 形式；示例：openai/gpt-5.4 或 openai/gpt-5.4:high。`,
 			};
 		}
 		if (provider.toLowerCase() === "pi" && !modelId.includes("/")) {
@@ -156,8 +160,6 @@ export const FEATURES = Object.freeze({
 });
 
 export const FEATURE_NAMES = Object.freeze(Object.keys(FEATURES));
-
-const TOP_LEVEL_COMMANDS = Object.freeze(["chinese", "model"]);
 
 function validateFeatureValue(name, raw) {
 	const definition = FEATURES[name];
@@ -220,7 +222,7 @@ function invalidState(feature, wanted) {
 		feature,
 		wanted,
 		available,
-		message: `Invalid state "${wanted}" for ${definition.cliName}. Available: ${available.join(", ")}`,
+		message: `Invalid state "${wanted}" for ${definition.cliName}. Available: ${available.join(", ")}. 请设置为 ${available.join(" / ")} 之一；也可用 /herd ${definition.cliName} ${feature === "model" ? "smol:low" : available[0]} 修改。`,
 	};
 }
 
@@ -303,7 +305,7 @@ export function parseHerdCommand(args = "", current = {}) {
 				feature: command,
 				wanted: words[1],
 				available: definition.states,
-				message: `Invalid state "${words[1]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}`,
+				message: `Invalid state "${words[1]}" for ${definition.cliName}. Available: ${definition.states.join(", ")}. 请从可选值中选择；示例：/herd ${definition.cliName} ${command === "model" ? "smol:low" : definition.states[0]}。`,
 			};
 		}
 		const text = words.slice(2).join(" ");
@@ -321,7 +323,7 @@ export function parseHerdCommand(args = "", current = {}) {
 		kind: "refuse",
 		code: "UNKNOWN_FEATURE",
 		feature: words[0],
-		available: [...TOP_LEVEL_COMMANDS],
-		message: `Unknown feature "${words[0]}". Available: ${TOP_LEVEL_COMMANDS.join(", ")}`,
+		available: [...FEATURE_NAMES],
+		message: `Unknown feature "${words[0]}". Available: ${FEATURE_NAMES.join(", ")}. 可用示例：/herd chinese off 或 /herd model smol:low。`,
 	};
 }

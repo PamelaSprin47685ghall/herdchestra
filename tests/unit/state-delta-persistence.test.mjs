@@ -16,23 +16,9 @@ import {
 	mergePersistedStateRecords,
 	planStateRecord,
 } from "../../src/core/domain/state-delta.mjs";
+import { restoreScopeLedger } from "../../src/core/domain/scope-ledger.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
-
-function fakeHost(messages = []) {
-	return {
-		session: {
-			isReadOnlySubagent: () => false,
-			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
-			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
-			messagesOf: () => messages,
-		},
-		prefix: {
-			capture: () => null,
-			materialize: () => [],
-		},
-		report: { record: () => {} },
-	};
-}
+import { makeFakeHost } from "../helpers/engine-harness.mjs";
 
 const CONV = [
 	{ role: "user", content: [{ type: "text", text: "do work" }], timestamp: 1 },
@@ -43,6 +29,9 @@ const CONV = [
 	},
 	{ role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "out" }], timestamp: 3 },
 ];
+
+const makeConvHost = () =>
+	makeFakeHost({ messages: CONV, toolNames: [], prefix: "none" });
 
 const TRANSPLANT_BATCH = {
 	anchorKind: "user",
@@ -173,7 +162,6 @@ describe("state-delta domain functions", () => {
 		expect(pruned.status).toBe("delivered");
 		expect(checkpoint.ledger.scopes["qa-b"].task).toBe("still running task");
 		// Folding the checkpoint into restore inputs must survive restoreScopeLedger.
-		const { restoreScopeLedger } = require("../../src/core/domain/scope-ledger.mjs");
 		const restored = restoreScopeLedger(checkpoint.ledger);
 		expect(restored.scopes["qa-a"].status).toBe("delivered");
 		expect(restored.scopes["qa-b"].status).toBe("ready"); // interrupted -> failed ready (existing semantics)
@@ -184,7 +172,7 @@ describe("StewardStation incremental persist", () => {
 	test("many feature mutations append small deltas; fold-restore equals live state; bytes stay linear", () => {
 		const records = [];
 		const station = new StewardStation({
-			host: fakeHost(CONV),
+			host: makeConvHost(),
 			env: {},
 			onPersist: (record) => records.push(record),
 		});
@@ -237,7 +225,7 @@ describe("StewardStation incremental persist", () => {
 		const records = [];
 		let failNext = false;
 		const station = new StewardStation({
-			host: fakeHost(CONV),
+			host: makeConvHost(),
 			env: {},
 			onPersist: (record) => {
 				if (failNext) throw new Error("disk full (injected)");
@@ -272,7 +260,7 @@ describe("StewardStation incremental persist", () => {
 			transplants: [],
 		};
 		const station = new StewardStation({
-			host: fakeHost(CONV),
+			host: makeConvHost(),
 			env: {},
 			restoredState: legacy,
 			onPersist: (record) => records.push(record),

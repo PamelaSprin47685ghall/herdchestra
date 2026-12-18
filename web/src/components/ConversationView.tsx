@@ -100,6 +100,7 @@ function ConversationViewInner({
 	onInspectSubagent,
 	onOpenWorkbench,
 	changedCount,
+	canAttachments = false,
 	hasMoreHistory = false,
 	historyOldestId = null,
 }: {
@@ -115,6 +116,7 @@ function ConversationViewInner({
 	onInspectSubagent?: (scopeId: string) => void;
 	onOpenWorkbench?: () => void;
 	changedCount?: number;
+	canAttachments?: boolean;
 	hasMoreHistory?: boolean;
 	historyOldestId?: string | null;
 }) {
@@ -395,7 +397,7 @@ function ConversationViewInner({
 							</p>
 						)}
 						<p className="text-muted-foreground text-sm">
-							Enter 发送，Shift+Enter 换行，支持粘贴截图。
+							Enter 发送，Shift+Enter 换行{canAttachments ? "，支持粘贴截图" : ""}。
 						</p>
 					</div>
 					{onOpenWorkbench && effectiveChangedCount > 0 && (
@@ -659,6 +661,7 @@ export const ConversationView = memo(
 		previous.onInspectSubagent === next.onInspectSubagent &&
 		previous.onOpenWorkbench === next.onOpenWorkbench &&
 		previous.changedCount === next.changedCount &&
+		previous.canAttachments === next.canAttachments &&
 		previous.hasMoreHistory === next.hasMoreHistory &&
 		previous.historyOldestId === next.historyOldestId,
 );

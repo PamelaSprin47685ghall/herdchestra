@@ -28,6 +28,7 @@ import {
 } from "./normalize";
 import { sameModel } from "./stable";
 import { liveCommit } from "./live";
+import { describeClientError } from "../../lib/shell-view";
 import { MessageLog } from "../message-log";
 
 function appendNotification(
@@ -146,7 +147,11 @@ function reduceCommandResult(state: WebState, frame: ServerFrame): WebState {
 		},
 		notifications: frame.ok
 			? state.notifications
-			: appendNotification(state, "error", `${code ?? "failed"}${message ? `: ${message}` : ""}`),
+			: appendNotification(
+					state,
+					"error",
+					describeClientError(code ?? "failed", message),
+				),
 	};
 }
 
@@ -214,7 +219,11 @@ function reduceInteractionError(state: WebState, frame: ServerFrame): WebState {
 	if (!id) {
 		return {
 			...state,
-			notifications: appendNotification(state, "error", asString(frame.code, "交互校验失败")),
+			notifications: appendNotification(
+				state,
+				"error",
+				describeClientError(asString(frame.code), asString(frame.message) || "交互校验失败"),
+			),
 		};
 	}
 	const error = normalizeInteractionError(frame);
@@ -302,7 +311,7 @@ function reduceClientError(state: WebState, frame: ServerFrame): WebState {
 		notifications: appendNotification(
 			state,
 			"warning",
-			`命令被拒绝：${asString(frame.code, "unknown")}`,
+			`命令未执行：${describeClientError(asString(frame.code), asString(frame.message))}`,
 		),
 	};
 }

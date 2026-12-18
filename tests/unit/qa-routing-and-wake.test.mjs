@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
 import {
 	defaultFeatures,
 	mergeFeatures,
@@ -26,7 +25,11 @@ import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
-import { createEngine } from "../../src/core/engine.mjs";
+import {
+	createControlledEngine,
+	makeFakeHost as makeSharedFakeHost,
+	waitForCondition,
+} from "../helpers/engine-harness.mjs";
 import {
 	deriveSubSessionConfig,
 	formatModelCommandNotice,
@@ -37,29 +40,10 @@ import { wireExtension } from "../../src/host/wiring.mjs";
 import { applyLedgerTelemetry, createTelemetryState } from "../../src/ui/domain/telemetry.mjs";
 import { discoverSessionSubagents } from "../../src/ui/runtime/subagent-reader.mjs";
 
-function makeFakeHost(toolNames = ["read", "write", "edit", "bash", "lsp", "goal"]) {
-	return {
-		tools: {
-			listSpecs: () =>
-				toolNames.map((name) => ({
-					name,
-					description: `${name} tool`,
-					parameters: { type: "object" },
-				})),
-			execute: async () => ({ content: [{ type: "text", text: "ok" }] }),
-		},
-		session: {
-			isReadOnlySubagent: () => false,
-			agentIdOf: (ctx) => ctx?.agent?.id ?? null,
-			sessionKeyOf: (ctx) => ctx?.sessionManager ?? ctx,
-		},
-		prefix: {
-			capture: (_ctx, live, parkedIds) =>
-				createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])] }),
-			materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
-		},
-		report: { record: () => {} },
-	};
+const FAKE_HOST_TOOL_NAMES = ["read", "write", "edit", "bash", "lsp", "goal"];
+
+function makeFakeHost(toolNames = FAKE_HOST_TOOL_NAMES) {
+	return makeSharedFakeHost({ toolNames, prefix: "memory" });
 }
 
 class FakeOwnerSession {
@@ -626,7 +610,7 @@ describe("Asynchronous worker roles", () => {
 			{ ownerSession: realOmpSession, ownerCtx: realOmpCtx },
 		);
 		expect(unresolvedNotice).toEqual({
-			message: "model=nope/missing (unresolved; will fall back to main model)",
+			message: "model=nope/missing（未找到该模型配置，将回退使用主会话模型；请检查 provider/model 名称或可用模型）",
 			level: "warning",
 		});
 	});
@@ -749,9 +733,10 @@ describe("Asynchronous worker roles", () => {
 		// Emulate the host context hook capturing the fork-point prefix for all pending scopes.
 		engine.station(ctx).capturePendingPrefixesFromHost(ctx);
 		// Let the async sub-session factory run.
-		for (let i = 0; i < 20 && subConfigs.length < ROLES.length; i += 1) {
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
+		await waitForCondition(() => subConfigs.length >= ROLES.length, {
+			timeoutMs: 1000,
+			label: "all role sub-session factories to derive their configs",
+		});
 		expect(subConfigs).toHaveLength(ROLES.length);
 		for (const config of subConfigs) {
 			expect(config.model).toBe(opus);
@@ -778,7 +763,10 @@ describe("Asynchronous worker roles", () => {
 
 		// 4. User abort cleans up workers and leaves main model untouched.
 		engine.userAbort(ctx, { reason: "cancelled" });
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await waitForCondition(() => engine.station(ctx).workSummary().runningCount === 0, {
+			label: "userAbort clears running workers from the ledger",
+		});
+		expect(engine.station(ctx).workSummary().runningCount).toBe(0);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
 		expect(modelCalls).toEqual([]);
@@ -852,51 +840,6 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(drained.reports[0].report).toBe(fullReport);
 	});
 
-	function createControlledEngine(wakeCoalesceMs, env = {}) {
-		const steered = [];
-		const gates = new Map();
-		const observedSpecs = [];
-		const engine = createEngine({
-			host: makeFakeHost(),
-			env,
-			wakeCoalesceMs,
-			tickets: {
-				canSteer: true,
-				steer: (text) => {
-					steered.push(text);
-					return true;
-				},
-				createWorkerSubSession: async ({ scopeId, role, workerModel, workerThinking }) => {
-					observedSpecs.push({ scopeId, role, workerModel, workerThinking });
-					const session = {
-						agent: { state: { stopReason: "stop", messages: [] } },
-						prompt: async () => {
-							const report = await new Promise((resolve) => {
-								gates.set(scopeId, resolve);
-							});
-							session.agent.state.messages.push({
-								role: "assistant",
-								content: [{ type: "text", text: report }],
-								stopReason: "stop",
-							});
-							const brk = engine.tools.find((t) => t.name === "yield");
-							await brk.execute(
-								"call-brk",
-								{ data: { done: true }, error: null },
-								undefined,
-								undefined,
-								{ agent: { id: scopeId } },
-							);
-						},
-					};
-					return { ok: true, session };
-				},
-				disposeSubSession: async () => {},
-			},
-		});
-		return { engine, steered, gates, observedSpecs };
-	}
-
 	async function waitForGate(gates, scopeId) {
 		for (let i = 0; i < 40; i += 1) {
 			if (gates.has(scopeId)) return gates.get(scopeId);
@@ -906,7 +849,8 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 	}
 
 	test("4.2 coalesces concurrent async Steward + QA + DevOps completions into one wake with shared worker model", async () => {
-		const { engine, steered, gates, observedSpecs } = createControlledEngine(120);
+		const WAKE_WINDOW_MS = 5000;
+		const { engine, steered, gates, observedSpecs, waitForSteer } = createControlledEngine(WAKE_WINDOW_MS);
 		const ctx = { sessionManager: { id: "wake-1" }, agent: { id: "Main" } };
 		const station = engine.station(ctx);
 		expect(station.onHerdCommand("model openai/gpt-5-mini:medium").ok).toBe(true);
@@ -959,13 +903,25 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 
 		finish0("CONCLUSION_STEWARD");
 		finish1("REPORT_QA_ALPHA");
-		await new Promise((r) => setTimeout(r, 25));
-		expect(steered).toHaveLength(0);
+		await waitForCondition(() => station.workSummary().readyCount === 2, {
+			label: "both settled reports queued before the last worker finishes",
+		});
+		expect(
+			steered,
+			"no wake may be steered while a sibling worker is still running inside the coalescing window",
+		).toHaveLength(0);
 
 		const tFlushStart = Date.now();
 		finish2("REPORT_DEVOPS_BETA");
-		await new Promise((r) => setTimeout(r, 20));
-		expect(Date.now() - tFlushStart).toBeLessThan(95);
+		// The final worker completion flushes the claimed wake via microtask
+		// instead of awaiting the coalescing timer. Use an event wait with a
+		// generous ceiling so slow CI does not flake on an arbitrary budget.
+		await waitForSteer(1, 1500);
+		const flushElapsed = Date.now() - tFlushStart;
+		expect(
+			flushElapsed,
+			`final worker completion should flush the wake promptly instead of waiting for the ${WAKE_WINDOW_MS}ms coalescing window (took ${flushElapsed}ms)`,
+		).toBeLessThan(1500);
 		expect(steered).toHaveLength(1);
 		expect(steered[0]).toContain("scout-recon");
 		expect(steered[0]).toContain("qa-a");
@@ -982,7 +938,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 	});
 
 	test("4.2 wakes on coalescing timer if sibling worker stays slow, and cancels cleanly on user abort", async () => {
-		const { engine, steered, gates } = createControlledEngine(35);
+		const { engine, steered, gates, waitForSteer } = createControlledEngine(35);
 		const ctx = { sessionManager: { id: "wake-2" }, agent: { id: "Main" } };
 		const ctxStation = engine.station(ctx);
 		const taskTool = engine.tools.find((t) => t.name === "task");
@@ -1010,13 +966,14 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		await waitForGate(gates, slowScope);
 
 		finishFast("FAST_DONE");
-		await new Promise((r) => setTimeout(r, 65));
+		await waitForSteer(1, 1000);
 		expect(steered).toHaveLength(1);
 		expect(steered[0]).toContain("scout-fast");
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 902 };
 		expect(JSON.stringify(ctxStation.onContext([wakeMsg], ctx).messages)).toContain("FAST_DONE");
 
-		const abortHarness = createControlledEngine(55);
+		const ABORT_WAKE_WINDOW_MS = 200;
+		const abortHarness = createControlledEngine(ABORT_WAKE_WINDOW_MS);
 		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
 		const abortTask = abortHarness.engine.tools.find((t) => t.name === "task");
 		const abortStarts = await abortTask.execute(
@@ -1043,9 +1000,16 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		await waitForGate(abortHarness.gates, yScope);
 
 		finishX("SHOULD_NOT_WAKE");
-		await new Promise((r) => setTimeout(r, 15));
+		await waitForCondition(() => abortStation.workSummary().readyCount === 1, {
+			label: "fast worker report ready before userAbort",
+		});
 		abortHarness.engine.userAbort(abortCtx, { reason: "user cancelled" });
-		await new Promise((r) => setTimeout(r, 80));
-		expect(abortHarness.steered).toHaveLength(0);
+		// Quiet period extends past the original coalescing window: if userAbort
+		// failed to cancel the armed timer, the steer would arrive in that window.
+		await new Promise((resolve) => setTimeout(resolve, ABORT_WAKE_WINDOW_MS + 150));
+		expect(
+			abortHarness.steered,
+			"userAbort must cancel the armed coalescing wake timer so no wake is steered",
+		).toHaveLength(0);
 	});
 });

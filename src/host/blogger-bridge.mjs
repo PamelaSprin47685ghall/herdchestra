@@ -36,7 +36,7 @@ import { getProcessRegistry } from "./process-registry.mjs";
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
 export const BLOG_TOOL_NAMES = Object.freeze(new Set(["BlogAppend", "BlogDrop", "BlogGet"]));
 export const RAW_BLOG_READ_REASON =
-	"Raw read of the SSOT blog is refused: it shows removed rows and JSON noise. Use the BlogGet tool instead (current entry `#12`, or `<session-id>#12` for another session's entry).";
+	"The SSOT blog is stored as JSONL with removed rows and raw JSON; read entries with the BlogGet tool instead—for example BlogGet with id #12 for this session, or <session-id>#12 for another session.";
 
 const BLOGGER_SLOT = Symbol.for("herdchestra.blogger-agent.v1");
 
@@ -276,14 +276,14 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 		{
 			name: "BlogAppend",
 			label: "BlogAppend",
-			description: "Append one question-led explainer entry (a concise, encyclopedia-style mini-article, not a one-line FAQ) to the end of the shared SSOT blog. Returns its serial number.",
+			description: "Append one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) to the end of the shared SSOT blog. Returns its serial number.",
 			parameters: {
 				type: "object",
 				additionalProperties: false,
 				required: ["q", "a"],
 				properties: {
 					q: { type: "string", description: "Clear, searchable question this explainer answers." },
-					a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed, not a bare one-liner." },
+					a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed." },
 				},
 			},
 			execute: async (_toolCallId, params) => {

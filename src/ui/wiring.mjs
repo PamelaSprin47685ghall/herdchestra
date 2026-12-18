@@ -1,6 +1,7 @@
-// Pure mechanical composition root for the UI extension (AGENTS.md §3.1).
-// Instantiates station, adapter, fence, tickets, and server; binds hooks & commands.
-// Zero business branching lives here.
+// UI extension composition root (AGENTS.md §3.1).
+// Assembles the session runtime (adapter, BridgeStation, host tickets, manager
+// client, TUI fence) and forwards host lifecycle events and slash commands.
+// State decisions stay in BridgeStation/ManagerStation; async workflows in tickets.
 
 import { record } from "./runtime/diagnostics.mjs";
 import { createHostTickets } from "./tickets/host-tickets.mjs";
@@ -26,13 +27,19 @@ import { buildBridgeCapabilities } from "./capabilities.mjs";
 
 let runtime = null;
 
+const STATUS_REASONS = Object.freeze({
+	noMainSession: "当前没有可用的主会话；请在运行 omp 的终端主会话中输入 /web。",
+	subagentSession: "当前是子代理会话，不提供 Web 工作台；请在运行 omp 的终端主会话中输入 /web。",
+	starting: "本地 Web 工作台正在启动，请稍等片刻后再次输入 /web。",
+});
+
 function diagnostics() {
 	return { record };
 }
 
 function status() {
 	if (runtime?.url) return { url: runtime.url, reason: null };
-	return { url: null, reason: runtime?.reason ?? "no active main session" };
+	return { url: null, reason: runtime?.reason ?? STATUS_REASONS.noMainSession };
 }
 
 const startRuntime = createStartRuntimeTicket({ record });
@@ -95,7 +102,7 @@ export function wireUiExtension(pi, env = {}) {
 	const onSessionStart = async (_event, ctx) => {
 		try {
 			if (!ctx || ctx.agent?.kind === "sub") {
-				runtime = { reason: "session is not a main session", url: null };
+				runtime = { reason: STATUS_REASONS.subagentSession, url: null };
 				return;
 			}
 			const isTui = isTuiSurface(ctx);
@@ -113,7 +120,7 @@ export function wireUiExtension(pi, env = {}) {
 				capture: isTui ? getLastCapture() : null,
 				editorBinding: null,
 				url: null,
-				reason: "starting the local web surface",
+				reason: STATUS_REASONS.starting,
 				server: null,
 				watcher: null,
 				reconciler: null,
@@ -214,7 +221,9 @@ export function wireUiExtension(pi, env = {}) {
 		getStatus: status,
 		getAdapter: () => runtime?.adapter,
 		onSessionResult: (result) => {
-			if (!result.ok) runtime?.station?.onNotify?.(`Session: ${result.code}`, "error");
+			if (!result.ok) {
+				runtime?.station?.onNotify?.("会话操作未成功，请重试；若问题持续，请查看诊断信息。", "error");
+			}
 		},
 	});
 }

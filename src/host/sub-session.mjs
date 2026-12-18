@@ -438,7 +438,7 @@ export function formatModelCommandNotice(result, { ownerSession = null, ownerCtx
 	});
 	if (selection.fallback) {
 		return {
-			message: `${result.message} (unresolved; will fall back to main model)`,
+			message: `${result.message}（未找到该模型配置，将回退使用主会话模型；请检查 provider/model 名称或可用模型）`,
 			level: "warning",
 		};
 	}

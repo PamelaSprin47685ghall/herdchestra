@@ -81,9 +81,38 @@ function KindIcon({ view }: { view: ToolView }) {
 
 function Code({ code, lang }: { code: string; lang: string }) {
 	if (!code) {
-		return <p className="text-muted-foreground px-3.5 py-2.5 text-xs">暂无内容</p>;
+		return <p className="text-muted-foreground px-3.5 py-2.5 text-xs">该步骤已完成，但没有返回可显示的内容。</p>;
 	}
 	return <CodeFrame code={code} lang={lang} embedded />;
+}
+
+const ROLE_LABELS: Record<string, string> = {
+	steward: "主控",
+	scout: "侦察",
+	qa: "验证",
+	devops: "实现",
+	side: "独立",
+	task: "子任务",
+};
+
+const WORKFLOW_ACTION_LABELS: Record<string, string> = {
+	task: "派发任务",
+	todo: "待办清单",
+	break: "打断",
+	goal: "目标",
+	create: "新建",
+	complete: "完成",
+	update: "更新",
+	list: "列表",
+};
+
+function workflowActionLabel(action: string | undefined, op: string | undefined): string | null {
+	if (op) {
+		const normalized = op.trim().toLowerCase();
+		if (WORKFLOW_ACTION_LABELS[normalized]) return WORKFLOW_ACTION_LABELS[normalized];
+	}
+	if (action && WORKFLOW_ACTION_LABELS[action]) return WORKFLOW_ACTION_LABELS[action];
+	return op || action || null;
 }
 
 function FlatSection({
@@ -275,7 +304,7 @@ function ToolBody({
 									<p className="text-muted-foreground mb-1 text-xs">
 										<span className="font-medium">{item.lane === "sync" ? "前台" : "后台"}</span>
 										{" · "}
-										<span className="uppercase">{item.role}</span>
+										<span>{ROLE_LABELS[item.role] ?? item.role}</span>
 										{item.scopeName && (
 											<>
 												{" · "}
@@ -331,10 +360,10 @@ function ToolBody({
 		default:
 			return (
 				<div className="divide-border/60 grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
-					<FlatSection label="输入" text={view.argsText || "无"} first />
+					<FlatSection label="输入" text={view.argsText || "无输入参数"} first />
 					<FlatSection
 						label={view.isError ? "错误" : "结果"}
-						text={view.resultText || "暂无输出"}
+						text={view.resultText || "没有输出内容。"}
 						tone={view.isError ? "red" : undefined}
 						first
 					/>
@@ -429,6 +458,11 @@ export const ToolStepCard = memo(
 							{view.kind === "workflow" && view.summary && (
 								<span className="text-muted-foreground hidden max-w-64 truncate text-xs sm:inline">
 									{view.summary}
+								</span>
+							)}
+							{view.kind === "workflow" && workflowActionLabel(view.action, view.op) && (
+								<span className="tool-chip">
+									{workflowActionLabel(view.action, view.op)}
 								</span>
 							)}
 							{view.kind !== "bash" && view.path && (

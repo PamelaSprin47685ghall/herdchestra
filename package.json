@@ -8,6 +8,7 @@
     ".": "./src/index.mjs",
     "./package.json": "./package.json"
   },
+  "types": "./src/index.d.mts",
   "omp": {
     "extensions": [
       "./src/host/main.mjs",
@@ -37,6 +38,8 @@
     "test:ui": "bun test tests/ui",
     "test:arch": "bun test tests/architecture",
     "lint": "eslint .",
+    "typecheck": "bun run web:typecheck",
+    "check": "bun run lint && bun run web:typecheck && bun test tests",
     "web:install": "cd web && bun run install:safe",
     "web:build": "bun web/scripts/build.mjs",
     "web:typecheck": "cd web && bunx tsc --noEmit"
