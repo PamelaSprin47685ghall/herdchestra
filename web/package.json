@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "install:safe": "mkdir -p ${TMPDIR:-/tmp}/herdchestra-web/node_modules && ln -sfn ${TMPDIR:-/tmp}/herdchestra-web/node_modules node_modules && BUN_INSTALL_CACHE_DIR=${TMPDIR:-/tmp}/herdchestra-bun-cache bun install",
+    "install:safe": "bun install",
     "build": "bun scripts/build.mjs",
     "typecheck": "bunx tsc --noEmit"
   },

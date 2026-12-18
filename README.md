@@ -49,7 +49,7 @@ All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untou
 # Clone with unmodified DeerFlow UI submodule (or init after cloning)
 git submodule update --init --recursive
 
-# Install root & Web dependencies (web links node_modules into /tmp to save home space)
+# Install root & Web dependencies (local node_modules, no /tmp symlink)
 bun install
 bun run web:install
 bun run web:build
