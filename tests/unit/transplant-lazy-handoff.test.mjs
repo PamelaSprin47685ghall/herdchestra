@@ -3,7 +3,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
-import { applyRelax, compactRule, noneRule } from "../../src/core/domain/relax.mjs";
 import {
 	applyLazyTransplants,
 	buildWorkerTransplantMessages,
@@ -88,11 +87,10 @@ function makeFakeHost({ toolNames = ["read", "write", "edit", "bash", "goal"], m
 			messagesOf,
 		},
 		prefix: {
-			capture: (_ctx, live, parkedIds, relaxRules, transplants) =>
+			capture: (_ctx, live, parkedIds, transplants) =>
 				createMemoryPointer({
 					messages: live ?? [],
 					excludeToolCallIds: [...(parkedIds ?? [])],
-					relaxRules: relaxRules ?? {},
 					transplants: transplants ?? [],
 				}),
 			materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
@@ -166,13 +164,13 @@ function lastToolResultFor(messages, callId) {
 }
 
 describe("Worker transplant sanitization and exit-control removal", () => {
-	test("strips thinking/redactedThinking/herd injections, relaxes own calls against a frozen transcript, and removes the legacy break call/result entirely", () => {
+	test("strips thinking/redactedThinking/herd injections, preserves own tool calls/results, and removes the yield call/result entirely", () => {
 		const scopeId = "qa-auth";
 		const birthReceipt = [
 			`You are now in the scope ${scopeId},`,
 			"Role: QA (qa). Follow system prompt §Herdchestra Workflow & §Mode: QA.",
 			"Task: Audit auth",
-			"Finish with `break({ relax })`: ...",
+			"Finish with `yield({ data } | { error })`: ...",
 		].join("\n");
 		const parentPrefix = deepFreeze([
 			{ role: "user", content: [{ type: "text", text: "PARENT_TASK" }], timestamp: 1 },
@@ -256,7 +254,7 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 			},
 			{
 				role: "developer",
-				content: [{ type: "text", text: "Use break to exit QA. Report the result and any unfinished work." }],
+				content: [{ type: "text", text: "Use yield to exit QA. Report the result and any unfinished work." }],
 				timestamp: 18,
 			},
 			{
@@ -267,18 +265,18 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 					{ type: "text", text: "Auth boundary verified." },
 					{
 						type: "toolCall",
-						id: "brk-1",
-						name: "break",
-						arguments: { relax: "1. read, none\n2. bash, none" },
+						id: "y-1",
+						name: "yield",
+						arguments: { data: { summary: "Auth boundary verified." }, error: null },
 					},
 				],
 			},
 			{
 				role: "toolResult",
-				toolCallId: "brk-1",
-				toolName: "break",
+				toolCallId: "y-1",
+				toolName: "yield",
 				isError: false,
-				content: [{ type: "text", text: "VERBOSE_RELAX_SUMMARY_SHOULD_BE_REPLACED" }],
+				content: [{ type: "text", text: "VERBOSE_YIELD_SUMMARY_SHOULD_BE_REMOVED" }],
 				details: { stopLoop: true, result: { delivered: true } },
 				timestamp: 20,
 			},
@@ -297,12 +295,7 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: {
-				p1: noneRule(),
-				w1: compactRule(0.5, "auth.ts exports verifySession()", true),
-				w2: noneRule(),
-			},
-			breakCallId: "brk-1",
+			breakCallId: "y-1",
 		});
 
 		// Originals remain untouched and result is frozen.
@@ -318,11 +311,9 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 			"CHILD_THINKING_HIDDEN",
 			"CHILD_REDACTED_CAMEL_HIDDEN",
 			"CHILD_REDACTED_SNAKE_HIDDEN",
-			"CHILD_READ_RAW_HIDDEN",
-			"CHILD_BASH_RAW_HIDDEN",
 			"PARKED_GOAL_HIDDEN",
-			"Use break to exit QA",
-			"VERBOSE_RELAX_SUMMARY_SHOULD_BE_REPLACED",
+			"Use yield to exit QA",
+			"VERBOSE_YIELD_SUMMARY_SHOULD_BE_REMOVED",
 			"mode: QA",
 			"herdSkill",
 			"Object.keys(api)",
@@ -330,13 +321,13 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 			expect(serialized, `must not contain ${forbidden}`).not.toContain(forbidden);
 		}
 
-		// Own prose is preserved (including content merged across the removed break nudge).
+		// Own prose is preserved (including content merged across the removed yield nudge).
 		expect(serialized).toContain("Checked auth module.");
 		expect(serialized).toContain("Dead-end search note.");
 		expect(serialized).toContain("Auth boundary verified.");
 
-		// w1 read call kept with its result replaced; w2 bash call + result removed by none.
-		// The final exit-control (legacy `break`) call AND its toolResult are removed
+		// Both own tool calls survive with their raw results. The final exit-control
+		// (`yield`) call AND its toolResult are removed
 		// entirely from the transplant copy: the structured payload lives only in the
 		// wake prompt, so carrying the call/result here would duplicate it (DRY).
 		const allToolCalls = transplant.flatMap((m) =>
@@ -344,15 +335,15 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 				? m.content.filter((b) => b?.type === "toolCall")
 				: [],
 		);
-		expect(allToolCalls.map((c) => c.id)).toEqual(["w1"]);
+		expect(allToolCalls.map((c) => c.id)).toEqual(["w1", "w2"]);
 		const w1Result = lastToolResultFor(transplant, "w1");
 		expect(w1Result?.content).toEqual([
-			{ type: "text", text: "REPLACED BY RELAX -- auth.ts exports verifySession()" },
+			{ type: "text", text: "CHILD_READ_RAW_HIDDEN" },
 		]);
-		expect(w1Result?.details).toBeUndefined();
-		expect(lastToolResultFor(transplant, "w2")).toBeUndefined();
-		expect(lastToolResultFor(transplant, "brk-1")).toBeUndefined();
-		expect(serialized).not.toContain("brk-1");
+		const w2Result = lastToolResultFor(transplant, "w2");
+		expect(w2Result?.content).toEqual([{ type: "text", text: "CHILD_BASH_RAW_HIDDEN" }]);
+		expect(lastToolResultFor(transplant, "y-1")).toBeUndefined();
+		expect(serialized).not.toContain("y-1");
 		expect(serialized).not.toContain("Exited subscope qa-auth");
 
 		// Structural validity: no empty/whitespace messages, every toolCall followed immediately by its toolResult.
@@ -375,14 +366,14 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 		const wake = formatSubscopeWakePrompt([
 			{ scope: scopeId, role: "qa", transplantMessages: transplant, failed: false, report: "Prose:\n..." },
 		]);
-		expect(wake).toContain("messages above are the relaxed working record");
+		expect(wake).toContain("messages above are the working record");
 		expect(wake).not.toContain("ending in `yield`");
 		expect(wake).toContain("qa-auth");
 		expect(wake).toContain("back in outer Steward");
 		expect(wake).not.toContain("Prose:\n...");
 	});
 
-	test("removes a js-wrapped sole break entirely from the transplant copy", () => {
+	test("removes a js-wrapped sole yield entirely from the transplant copy", () => {
 		const scopeId = "qa-js";
 		const birthReceipt = `You are now in the scope ${scopeId},\nRole: QA (qa).`;
 		const workerMessages = [
@@ -398,8 +389,8 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 						id: "js-1",
 						name: "js",
 						arguments: {
-							code: "await api.break({ relax: '1. read, SECRET_JS_RELAX_LIST' })",
-							inputs: { note: "keep-or-drop", relax: "SECRET_JS_INPUT_RELAX" },
+							code: "await api.yield({ data: 'SECRET_JS_PAYLOAD' })",
+							inputs: { note: "keep-or-drop" },
 						},
 					},
 				],
@@ -409,15 +400,15 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 				toolCallId: "js-1",
 				toolName: "js",
 				isError: false,
-				content: [{ type: "text", text: "> await AsyncFunction()\nSECRET_JS_BREAK_OUTCOME" }],
+				content: [{ type: "text", text: "> await AsyncFunction()\nSECRET_JS_YIELD_OUTCOME" }],
 				details: {
 					stopLoop: true,
 					innerCalls: [
 						{
 							id: "js-1#0",
-							name: "break",
-							args: { relax: "1. read, SECRET_JS_RELAX_LIST" },
-							resultText: "SECRET_JS_BREAK_RESULT",
+							name: "yield",
+							args: { data: "SECRET_JS_PAYLOAD" },
+							resultText: "SECRET_JS_YIELD_RESULT",
 							isError: false,
 						},
 					],
@@ -430,15 +421,13 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: {},
 			breakCallId: "js-1#0",
 		});
 		const serialized = JSON.stringify(transplant);
 		expect(serialized).toContain("JS_BREAK_PROSE");
-		expect(serialized).not.toContain("SECRET_JS_BREAK_OUTCOME");
-		expect(serialized).not.toContain("SECRET_JS_RELAX_LIST");
-		expect(serialized).not.toContain("SECRET_JS_INPUT_RELAX");
-		expect(serialized).not.toContain("SECRET_JS_BREAK_RESULT");
+		expect(serialized).not.toContain("SECRET_JS_YIELD_OUTCOME");
+		expect(serialized).not.toContain("SECRET_JS_PAYLOAD");
+		expect(serialized).not.toContain("SECRET_JS_YIELD_RESULT");
 
 		// Sole-purpose js exit: the whole js call and its toolResult are removed
 		// from the transplant copy (inner yield entry must not survive either).
@@ -450,21 +439,13 @@ describe("Worker transplant sanitization and exit-control removal", () => {
 	});
 });
 
-describe("Shared-prefix relax intersection and lazy transplant splicing", () => {
-	test("concurrent subscope relaxRules intersect monotonically into main (none absorbs; compact by min importance + newer note) and project into PrefixPointer", () => {
+describe("Drained subscope records splice lazily and project into PrefixPointer", () => {
+	test("concurrent subscope settlement lazily splices reports before the wake anchor and projects transplant batches into the next PrefixPointer", () => {
 		const captured = [];
 		const host = makeFakeHost();
 		const station = new StewardStation({
 			host,
 			env: {},
-			restoredState: {
-				relax: {
-					p1: compactRule(0.5, "parent summary", true),
-					p2: compactRule(0.8, "parent note", true),
-					p3: noneRule(),
-					p4: compactRule(0.5, "parent note 4", true),
-				},
-			},
 			onPrefixCaptured: (caps) => captured.push(...caps),
 		});
 
@@ -476,11 +457,6 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		// Settle in FIFO order: qa-a first, devops-b second.
 		station.settleQaResult(first.scopeId, {
 			report: "qa report",
-			relaxRules: {
-				p1: noneRule(),
-				p2: compactRule(0.8, "qa summary", true),
-				w1: noneRule(),
-			},
 			transplantMessages: [
 				{ role: "assistant", content: [{ type: "text", text: "QA work" }], stopReason: "stop", timestamp: 30 },
 			],
@@ -488,11 +464,6 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		});
 		station.settleQaResult(second.scopeId, {
 			report: "devops report",
-			relaxRules: {
-				p1: compactRule(0.1, "attempt replacement", true),
-				p2: compactRule(0.3, "devops refined summary", true),
-				w2: compactRule(0.5, "devops note"),
-			},
 			transplantMessages: [
 				{ role: "assistant", content: [{ type: "text", text: "DevOps work" }], stopReason: "stop", timestamp: 31 },
 			],
@@ -503,16 +474,7 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		expect(drained).toContain(first.scopeId);
 		expect(drained).toContain(second.scopeId);
 
-		expect(station.relaxRulesSnapshot()).toEqual({
-			p1: noneRule(),
-			p2: compactRule(0.3, "devops refined summary", true),
-			p3: noneRule(),
-			p4: compactRule(0.5, "parent note 4", true),
-			w1: noneRule(),
-			w2: compactRule(0.5, "devops note"),
-		});
-
-		// Main context projection honors the intersected rules.
+		// Main context projection splices drained records without rewriting tool results.
 		const conversation = [
 			{ role: "user", content: [{ type: "text", text: "Parent" }], timestamp: 1 },
 			{
@@ -548,32 +510,19 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 		];
 		const projected = station.onContext(conversation, {}).messages;
 		const projectedJson = JSON.stringify(projected);
-		expect(projectedJson).not.toContain("RAW1");
-		expect(projectedJson).not.toContain("RAW2");
-		expect(projectedJson).not.toContain("RAW3");
-		// Worker's unlisted p4 could not loosen main's existing applied replacement; p5 (no rule) remains verbatim.
-		expect(projectedJson).not.toContain("RAW4");
-		expect(projectedJson).toContain("REPLACED BY RELAX -- parent note 4");
+		expect(projectedJson).toContain("RAW1");
 		expect(projectedJson).toContain("RAW5");
-		expect(projectedJson).toContain("REPLACED BY RELAX -- devops refined summary");
 		// Drained ready reports are lazily spliced before the wake anchor.
 		expect(projectedJson).toContain("QA work");
 		expect(projectedJson).toContain("DevOps work");
 
-		// Next wave's PrefixPointer inherits the intersected relax rules and the transplant batches.
+		// Next wave's PrefixPointer inherits the transplant batches and no relax slice.
 		const third = station.beginTask({ context: "", async: [{ agent: "scout", name: "c", task: "c", solutionSpace: "" }] }, {}, { callId: "t3" });
 		expect(third.kind).toBe("async");
 		station.onContext(conversation, {});
 		expect(captured).toHaveLength(1);
 		const pointer = captured[0].pointer;
-		expect(pointer.relaxRules).toEqual({
-			p1: noneRule(),
-			p2: compactRule(0.3, "devops refined summary", true),
-			p3: noneRule(),
-			p4: compactRule(0.5, "parent note 4", true),
-			w1: noneRule(),
-			w2: compactRule(0.5, "devops note"),
-		});
+		expect(Object.hasOwn(pointer, "relaxRules")).toBe(false);
 		expect(pointer.transplants).toHaveLength(1);
 		expect(pointer.transplants[0].anchorText).toBe("DRAIN_ANCHOR");
 		expect(pointer.transplants[0].scopes.map((s) => s.scopeId)).toEqual([first.scopeId, second.scopeId]);
@@ -777,7 +726,7 @@ describe("Shared-prefix relax intersection and lazy transplant splicing", () => 
 });
 
 describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixPointer inheritance", () => {
-	test("wave1 worker break tightens shared prefix, transplants on drain, and wave2 inherits the record via PrefixPointer without mutating main JSONL", () => {
+	test("wave1 worker transplants on drain, and wave2 inherits the record via PrefixPointer without mutating main JSONL", () => {
 		const dir = makeTempDir();
 		try {
 			const disk = makeDiskSession(dir);
@@ -834,12 +783,11 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 					messagesOf,
 				},
 				prefix: {
-					capture: (ctx, live, parkedIds, relaxRules, transplants) =>
+					capture: (ctx, live, parkedIds, transplants) =>
 						capturePrefixPointer(
 							disk.manager,
 							live,
 							parkedIds,
-							relaxRules,
 							transplants,
 						),
 					materialize: materializer.materialize,
@@ -855,7 +803,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 
 			const initialDiskRaw = disk.raw();
 
-			// Main dispatches wave1 QA; context hook captures disk pointer before any relax/transplant.
+			// Main dispatches wave1 QA; context hook captures disk pointer before any transplant.
 			const wave1 = station.beginTask({ context: "", async: [{ agent: "qa", name: "wave1", task: "recon auth", solutionSpace: "" }] }, {}, { callId: "todo-1" });
 			expect(wave1.kind).toBe("async");
 			station.onContext([u0, a0, r0, r1], {});
@@ -911,19 +859,17 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 						{
 							type: "toolCall",
 							id: "brk-wave1",
-							name: "break",
-							arguments: {
-								relax: "1. read, none\n2. bash, compact 0.5 parent bash summary\n3. read, compact 0.5 auth.ts exports verifySession\n4. bash, none",
-							},
+							name: "yield",
+							arguments: { data: { summary: "WAVE1_CONTRACT_READY." }, error: null },
 						},
 					],
 				},
 				{
 					role: "toolResult",
 					toolCallId: "brk-wave1",
-					toolName: "break",
+					toolName: "yield",
 					isError: false,
-					content: [{ type: "text", text: "WAVE1_BREAK_VERBOSE" }],
+					content: [{ type: "text", text: "WAVE1_YIELD_VERBOSE" }],
 					timestamp: 26,
 				},
 			];
@@ -937,33 +883,22 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			});
 			const workerCtx = { agent: { id: "qa-wave1" } };
 
-			// Break aligns against full composed context: parent p1,p2 + own w1,w2.
+			// Worker exits via yield after recording its work.
 			const brk = wave1Worker.commitBreak(
-				{ relax: "1. read, none\n2. bash, compact 0.5 parent bash summary\n3. read, compact 0.5 auth.ts exports verifySession\n4. bash, none" },
+				{ data: { summary: "WAVE1_CONTRACT_READY." }, error: null },
 				workerCtx,
 				{ callId: "brk-wave1" },
 			);
 			expect(brk.ok).toBe(true);
-			// Pre-compaction preprocessing activates pending compact rules
-			// (lowest importance first, tie -> oldest first) until the view
-			// falls below 1/3 of the window, then cancels host compaction.
-			expect(wave1Worker.onBeforeCompact({ contextWindow: 900 }, workerCtx)).toEqual({ cancel: true });
-			expect(wave1Worker.relaxRulesSnapshot()).toEqual({
-				p1: noneRule(),
-				p2: compactRule(0.5, "parent bash summary", true),
-				w1: compactRule(0.5, "auth.ts exports verifySession", true),
-				w2: noneRule(),
-			});
 
 			const wave1Transplant = wave1Worker.collectTransplantMessages(wave1Own, materializer.materialize);
 			const wave1TransplantJson = JSON.stringify(wave1Transplant);
 			expect(wave1TransplantJson).toContain("WAVE1_FOUND_AUTH_CONTRACT.");
 			expect(wave1TransplantJson).toContain("WAVE1_CONTRACT_READY.");
-			expect(wave1TransplantJson).toContain("REPLACED BY RELAX -- auth.ts exports verifySession");
+			expect(wave1TransplantJson).toContain("WAVE1_AUTH_RAW_HIDDEN");
+			expect(wave1TransplantJson).toContain("WAVE1_GREP_RAW_HIDDEN");
 			expect(wave1TransplantJson).not.toContain("WAVE1_THINKING_HIDDEN");
-			expect(wave1TransplantJson).not.toContain("WAVE1_AUTH_RAW_HIDDEN");
-			expect(wave1TransplantJson).not.toContain("WAVE1_GREP_RAW_HIDDEN");
-			expect(wave1TransplantJson).not.toContain("WAVE1_BREAK_VERBOSE");
+			expect(wave1TransplantJson).not.toContain("WAVE1_YIELD_VERBOSE");
 			expect(wave1TransplantJson).not.toContain(wave1Birth);
 			const wave1BreakCall = wave1Transplant
 				.flatMap((m) => (m.role === "assistant" && Array.isArray(m.content) ? m.content : []))
@@ -977,7 +912,6 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 				"qa-wave1",
 				{
 					report: "WAVE1_PROSE",
-					relaxRules: wave1Worker.relaxRulesSnapshot(),
 					transplantMessages: wave1Transplant,
 					failed: false,
 				},
@@ -991,12 +925,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			});
 			expect(drainToolText).toContain("working record");
 			expect(drainToolText).not.toContain("WAVE1_FOUND_AUTH_CONTRACT.");
-			expect(station.relaxRulesSnapshot()).toEqual({
-				p1: noneRule(),
-				p2: compactRule(0.5, "parent bash summary", true),
-				w1: compactRule(0.5, "auth.ts exports verifySession", true),
-				w2: noneRule(),
-			});
+			expect(station.transplantsSnapshot()).toHaveLength(1);
 
 			// Persist the raw draining todo tool call + toolResult to main JSONL (normal main history, no transplant).
 			const todo2Assistant = disk.appendMessage({
@@ -1035,8 +964,8 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			expect(outboundJson).toContain("WAVE1_FOUND_AUTH_CONTRACT.");
 			expect(outboundJson).toContain("WAVE1_CONTRACT_READY.");
 			expect(outboundJson).not.toContain("WAVE1_THINKING_HIDDEN");
-			expect(outboundJson).not.toContain("PARENT_READ_RAW_1");
-			expect(outboundJson).not.toContain("PARENT_BASH_RAW_2");
+			expect(outboundJson).toContain("PARENT_READ_RAW_1");
+			expect(outboundJson).toContain("PARENT_BASH_RAW_2");
 			expect(outbound1[exitPromptIdx].content[0].text).toContain("qa-wave1");
 			// Exit prompt is preceded by the last non-exit record message; the
 			// exit call/result must not appear anywhere in the outbound copy.
@@ -1044,18 +973,13 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			expect(JSON.stringify(outbound1)).not.toContain("brk-wave1");
 			expect(JSON.stringify(outbound1)).not.toContain("Exited subscope qa-wave1");
 
-			// Now wave2 dispatch happens on the next turn; its pointer inherits relaxRules + wave1 transplant.
+			// Now wave2 dispatch happens on the next turn; its pointer inherits the wave1 transplant and no relax slice.
 			const wave2 = station.beginTask({ context: "", async: [{ agent: "devops", name: "wave2", task: "implement", solutionSpace: "" }] }, {}, { callId: "todo-3" });
 			expect(wave2.kind).toBe("async");
 			station.onContext(mainMessages, {});
 			expect(captured.length).toBe(2);
 			const pointer2 = captured[1].pointer;
-			expect(pointer2.relaxRules).toEqual({
-				p1: noneRule(),
-				p2: compactRule(0.5, "parent bash summary", true),
-				w1: compactRule(0.5, "auth.ts exports verifySession", true),
-				w2: noneRule(),
-			});
+			expect(Object.hasOwn(pointer2, "relaxRules")).toBe(false);
 			expect(pointer2.transplants).toHaveLength(1);
 			expect(pointer2.transplants[0].anchorKind).toBe("toolResult");
 			expect(pointer2.transplants[0].anchorToolCallId).toBe("todo-2");
@@ -1086,18 +1010,17 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			// Inherited wave1 transplant is recursively available to wave2.
 			expect(wave2ViewJson).toContain("WAVE1_FOUND_AUTH_CONTRACT.");
 			expect(wave2ViewJson).toContain("WAVE1_CONTRACT_READY.");
-			expect(wave2ViewJson).toContain("REPLACED BY RELAX -- auth.ts exports verifySession");
+			expect(wave2ViewJson).toContain("WAVE1_AUTH_RAW_HIDDEN");
 			expect(wave2ViewJson).toContain("back in outer Steward");
 			expect(wave2ViewJson).toContain("WAVE2_OWN_NOTE");
-			// Parent shared-prefix rules are projected to wave2 too; wave1's own thinking was stripped
-			// during transplant, while inherited parent history keeps its original thinking blocks.
-			expect(wave2ViewJson).not.toContain("PARENT_READ_RAW_1");
-			expect(wave2ViewJson).toContain("REPLACED BY RELAX -- parent bash summary");
+			// Wave1's own thinking was stripped during transplant, while inherited
+			// parent history keeps its original raw results and thinking blocks.
+			expect(wave2ViewJson).toContain("PARENT_READ_RAW_1");
 			expect(wave2ViewJson).not.toContain("WAVE1_THINKING_HIDDEN");
 			expect(wave2ViewJson).toContain("PARENT_THINKING");
 			// Own messages appear after inherited prefix.
 			expect(wave2View.at(-1)).toBe(wave2Own[1]);
-			// Main JSONL still never includes transplants or relaxed copies.
+			// Main JSONL still never includes transplants.
 			expect(disk.raw()).toBe(diskRawBeforeTransplant);
 			expect(disk.raw()).not.toContain("WAVE1_FOUND_AUTH_CONTRACT.");
 		} finally {
@@ -1133,7 +1056,7 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			const keptEntry = disk.entries.find((entry) => entry.message === kept);
 			disk.appendCompaction("Summary of earlier conversation", keptEntry.id);
 
-			const pointer = capturePrefixPointer(disk.manager, null, [], { p1: noneRule() }, [
+			const pointer = capturePrefixPointer(disk.manager, null, [], [
 				{
 					anchorKind: "toolResult",
 					anchorToolCallId: "todo-old",
@@ -1187,7 +1110,6 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 			host: makeFakeHost(),
 			env: {},
 			restoredState: {
-				relax: { "steward-compact-read": noneRule() },
 				transplants: [transplantBatch],
 			},
 			onPersist: (state) => persisted.push(state),
@@ -1219,12 +1141,11 @@ describe("Disk-backed lazy transplant, JSONL immutability, and recursive PrefixP
 		const beforeCompact = station.onContext(anchoredMessages, {}).messages;
 		expect(JSON.stringify(beforeCompact)).toContain("STEWARD_COMPACT_TRANSPLANT_TEXT");
 		expect(station.transplantsSnapshot()).toHaveLength(1);
-		expect(station.relaxRulesSnapshot()).toEqual({ "steward-compact-read": noneRule() });
+		expect(Object.hasOwn(station.serializeState(), "relax")).toBe(false);
 
 		station.onSessionCompact({});
 		expect(station.transplants).toEqual([]);
 		expect(station.transplantsSnapshot()).toEqual([]);
-		expect(station.relaxRulesSnapshot()).toEqual({ "steward-compact-read": noneRule() });
 		expect(persisted.at(-1)?.transplants).toEqual([]);
 
 		// The anchor still exists in the caller-supplied messages; retirement is a Station-state
@@ -1265,13 +1186,13 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 				timestamp: 70,
 				content: [
 					{ type: "text", text: "DRAINED_CHILD_PROSE" },
-					{ type: "toolCall", id: "brk-drain", name: "break", arguments: {} },
+					{ type: "toolCall", id: "brk-drain", name: "yield", arguments: { data: { drained: true }, error: null } },
 				],
 			},
 			{
 				role: "toolResult",
 				toolCallId: "brk-drain",
-				toolName: "break",
+				toolName: "yield",
 				isError: false,
 				content: [{ type: "text", text: "Exited subscope qa-drain (qa)." }],
 				timestamp: 71,
@@ -1281,7 +1202,6 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 			started.scopeId,
 			{
 				report: "DRAIN_REPORT",
-				relaxRules: { p1: noneRule(), p2: compactRule(0.5, "drained prefix note") },
 				transplantMessages: record,
 				failed: false,
 			},
@@ -1294,8 +1214,6 @@ describe("Settlement delivery paths anchor and splice transplanted records", () 
 		expect(feedback?.additionalContext).toContain("back in outer Steward");
 		expect(feedback?.additionalContext).not.toContain("DRAINED_CHILD_PROSE");
 
-		// Intersection applied even on the onSessionStop drain path.
-		expect(station.relaxRulesSnapshot()).toEqual({ p1: noneRule(), p2: compactRule(0.5, "drained prefix note") });
 		expect(station.transplantsSnapshot()).toHaveLength(1);
 		expect(station.transplantsSnapshot()[0]).toMatchObject({
 			anchorKind: "user",
@@ -1340,7 +1258,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 						type: "toolCall",
 						id: "y-dry",
 						name: "yield",
-						arguments: { data: { note: "DRY_PAYLOAD_MARKER" }, error: null, key: "k1", relax: "1. read, compact 0.5 DRY_PAYLOAD_MARKER" },
+						arguments: { data: { note: "DRY_PAYLOAD_MARKER" }, error: null },
 					},
 				],
 			},
@@ -1368,7 +1286,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: { "r-dry": compactRule(0.5, "read summary", true) },
 			breakCallId: "y-dry",
 		});
 
@@ -1378,10 +1295,10 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 		expectPairing(transplant);
 		expect(textOf(transplant.at(-2))).toContain("DRY_PROSE");
 		expect(lastToolResultFor(transplant, "r-dry")?.content).toEqual([
-			{ type: "text", text: "REPLACED BY RELAX -- read summary" },
+			{ type: "text", text: "DRY_READ_RAW" },
 		]);
 		const serialized = JSON.stringify(transplant);
-		for (const leaked of ["y-dry", "DRY_PAYLOAD_MARKER", "DRY_YIELD_RESULT_MARKER", "DRY_READ_RAW"]) {
+		for (const leaked of ["y-dry", "DRY_PAYLOAD_MARKER", "DRY_YIELD_RESULT_MARKER"]) {
 			expect(serialized, `transplant must not contain ${leaked}`).not.toContain(leaked);
 		}
 
@@ -1391,7 +1308,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 				role: "qa",
 				transplantMessages: transplant,
 				failed: false,
-				yieldPayload: { key: "k1", data: { note: "DRY_PAYLOAD_MARKER" }, error: null },
+				yieldPayload: { data: { note: "DRY_PAYLOAD_MARKER" }, error: null },
 			},
 		]);
 		const outbound = [...transplant, { role: "user", content: [{ type: "text", text: wake }] }];
@@ -1457,8 +1374,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 						arguments: {
 							data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
 							error: null,
-							key: "offline-smoke",
-							relax: "1. bash, compact 0.9 ranked\n2. task, compact 0.9 ranked",
 						},
 					},
 				],
@@ -1478,7 +1393,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: {},
 			breakCallId: "w-yield",
 		});
 
@@ -1500,7 +1414,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 				transplantMessages: transplant,
 				failed: false,
 				yieldPayload: {
-					key: "offline-smoke",
 					data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
 					error: null,
 				},
@@ -1508,7 +1421,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 		]);
 		const outbound = [...transplant, { role: "user", content: [{ type: "text", text: wake }] }];
 		expect(wake).toContain("Structured yield");
-		expect(wake).toContain("messages above are the relaxed working record");
+		expect(wake).toContain("messages above are the working record");
 		expect(countOccurrences(JSON.stringify(outbound), "DRY_PAYLOAD_MARKER")).toBe(1);
 	});
 
@@ -1537,7 +1450,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: {},
 			breakCallId: "y-a",
 		});
 
@@ -1568,7 +1480,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 					{
 						type: "toolCall",
 						id: "js-9", name: wrapper,
-						arguments: { code: "await api.yield({ data: 'JS_MIXED_SECRET' })", inputs: { relax: "JS_MIXED_SECRET" } },
+						arguments: { code: "await api.yield({ data: 'JS_MIXED_SECRET' })" },
 					},
 				],
 			},
@@ -1592,7 +1504,6 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 			birthReceipt,
 			scopeId,
 			role: "qa",
-			relaxRules: {},
 			breakCallId: "js-9#1",
 		});
 
@@ -1690,7 +1601,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 				role: "qa",
 				transplantMessages: [],
 				failed: false,
-				yieldPayload: { key: "only", data: { note: "ONLY_PAYLOAD_MARKER" }, error: null },
+				yieldPayload: { data: { note: "ONLY_PAYLOAD_MARKER" }, error: null },
 			},
 		]);
 		expect(countOccurrences(wake, "ONLY_PAYLOAD_MARKER")).toBe(1);
@@ -1705,7 +1616,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 					role: "qa",
 					transplantMessages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "IN_SYNC_BODY" }] }],
 					failed: false,
-					yieldPayload: { key: "k", data: { v: 1 }, error: null },
+					yieldPayload: { data: { v: 1 }, error: null },
 				},
 			],
 			"devops",

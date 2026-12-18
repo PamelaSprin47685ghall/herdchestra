@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
-import { noneRule } from "../../src/core/domain/relax.mjs";
+
 import {
 	composeWorkerReport,
 	extractAssistantProse,
@@ -111,7 +111,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(station.stewardMode()).toBe("dispatch");
 	});
 
-	test("break requires a valid relax list, fails atomically on invalid input, and applies relax without leaving outer dispatch", () => {
+	test("commitBreak outside sync is a local no-op; sync yield exits only the overlay in the same session", () => {
 		const station = new StewardStation({
 			host: makeFakeHost({ read: () => ({}), write: () => ({}) }),
 		});
@@ -120,32 +120,29 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(qa.kind).toBe("async");
 		expect(station.stewardMode()).toBe("dispatch");
 
-		// Missing or malformed `relax` fails cleanly without mutating state.
-		// Note: with zero visible calls an empty relax is the exact-count valid form.
-		for (const badArgs of [
-			{},
-			{ relax: "not a numbered list with no delimiter" },
-			{ relax: "1. \n2. " },
-			{ relax: "1. read, none" },
-		]) {
-			const bad = station.commitBreak(badArgs);
-			expect(bad.ok).toBe(false);
-			expect(bad.result.isError).toBe(true);
-			expect(bad.result.details.code).toBe(
-				badArgs.relax === "1. read, none" ? "RELAX_COUNT_MISMATCH" : "INVALID_RELAX_LIST",
-			);
-			expect(station.stewardMode()).toBe("dispatch");
-		}
-
-		// Valid break (zero visible calls -> empty list) applies relax and leaves mode unchanged.
-		const relaxed = station.commitBreak({ relax: "" });
-		expect(relaxed.ok).toBe(true);
-		expect(relaxed.exitedScope).toBe(false);
+		// No sync role is open: yield/commitBreak reports exitedScope=false and mutates nothing.
+		const before = JSON.stringify(station.serializeState());
+		const noScope = station.commitBreak({ data: { done: true }, error: null });
+		expect(noScope.ok).toBe(true);
+		expect(noScope.exitedScope).toBe(false);
+		expect(noScope.result.details.result).toEqual({ exitedScope: false, scope: "main" });
 		expect(station.stewardMode()).toBe("dispatch");
-		expect(relaxed.result.details.result).toMatchObject({
-			visibleCalls: 0,
-			matched: 0,
+		expect(JSON.stringify(station.serializeState())).toBe(before);
+
+		// Sync yield exits only the overlay in the same session (non-terminal).
+		const syncStation = new StewardStation({ host: makeFakeHost({ read: () => ({}), write: () => ({}) }) });
+		const entered = syncStation.beginTask({ context: "", sync: { agent: "qa", name: "inline", task: "check", solutionSpace: "" } }, {});
+		expect(entered.kind).toBe("sync");
+		const exited = syncStation.commitYield({ data: { done: true }, error: null });
+		expect(exited.ok).toBe(true);
+		expect(exited.exitedScope).toBe(true);
+		expect(exited.result.details).toMatchObject({
+			status: "success",
+			type: ["herd-sync"],
+			result: { sameSession: true, exitedScope: true, role: "qa", scope: "main" },
 		});
+		expect(exited.result.details.complete).not.toBe(true);
+		expect(syncStation.stewardMode()).toBe("dispatch");
 	});
 
 	test("captures pending prefixes on same-turn todo + goal(complete) park to prevent deadlock", () => {
@@ -274,11 +271,11 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ relax: "" });
+		const brk = worker.commitBreak({ data: { done: true }, error: null });
 		expect(brk.ok).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
 		expect(brk.result.details.result.delivered).toBe(true);
-		expect(worker.commitBreak({ relax: "" }).ok).toBe(false);
+		expect(worker.commitBreak({ data: { done: true }, error: null }).ok).toBe(false);
 	});
 
 	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
@@ -342,9 +339,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);
 	});
 
-	test("StewardStation compaction retirement keeps stale transplants out of later fork pointers while handoff switch still clears both state families", () => {
+	test("StewardStation compaction retirement keeps stale transplants out of later fork pointers while handoff switch still clears them", () => {
 		const makeRestoredState = () => ({
-			relax: { "fork-read": noneRule() },
 			transplants: [
 				{
 					anchorKind: "toolResult",
@@ -374,11 +370,10 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 				{ read: () => ({}) },
 				{
 					prefix: {
-						capture: (_ctx, live, parkedIds, relaxRules, transplants) =>
+						capture: (_ctx, live, parkedIds, transplants) =>
 							createMemoryPointer({
 								messages: live ?? [],
 								excludeToolCallIds: [...(parkedIds ?? [])],
-								relaxRules: relaxRules ?? {},
 								transplants: transplants ?? [],
 							}),
 						materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
@@ -405,7 +400,6 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(captured).toHaveLength(1);
 		expect(captured[0].pointer.transplants).toEqual([]);
 		expect(JSON.stringify(captured[0].pointer)).not.toContain("STALE_FORK_TRANSPLANT_TEXT");
-		expect(captured[0].pointer.relaxRules).toEqual({ "fork-read": noneRule() });
 
 		const handoffStation = new StewardStation({
 			host: makeFakeHost({ read: () => ({}) }),
@@ -414,7 +408,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		});
 		handoffStation.onSessionSwitch({ reason: "handoff" }, {});
 		expect(handoffStation.transplants).toEqual([]);
-		expect(handoffStation.relaxRulesSnapshot()).toEqual({});
+		expect(Object.hasOwn(handoffStation.serializeState(), "relax")).toBe(false);
 	});
 
 	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
@@ -598,7 +592,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		});
 		expect(ws.collectOwnProse()).toEqual(["Deduped turn 1", "Turn 2"]);
 
-		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + break({ relax }).
+		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + yield({ data }).
 		const delivered = [];
 		const workerStation = new WorkerStation({
 			scopeId: "qa-prose",
@@ -640,13 +634,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 									role: "assistant",
 									content: [
 										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
-										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, compact 0.9 most important here" } },
+										{ type: "toolCall", id: "w2", name: "yield", arguments: { data: { note: "done" }, error: null } },
 									],
 									stopReason: "toolUse",
 									timestamp: 23,
 								},
 							);
-							workerStation.commitBreak({ relax: "" });
+							workerStation.commitBreak({ data: { note: "done" }, error: null });
 						},
 					};
 					return { ok: true, workerStation, session };
@@ -669,7 +663,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(parentReceived).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
 		expect(parentReceived).not.toContain("worker internal reasoning");
 
-		// Worker that stops without calling break still delivers its own prose to the parent!
+		// Worker that stops without calling yield still delivers its own prose to the parent!
 		const failedDelivered = [];
 		const failedWorker = new WorkerStation({
 			scopeId: "qa-partial",
@@ -722,8 +716,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const station = new StewardStation({
 			host: makeFakeHost({}, {
 				prefix: {
-					capture: (_ctx, live, parkedIds, relax, transplants) =>
-						createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])], relaxRules: relax ?? {}, transplants: transplants ?? [] }),
+					capture: (_ctx, live, parkedIds, transplants) =>
+						createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])], transplants: transplants ?? [] }),
 					materialize: (pointer) => (pointer.kind === "memory" ? pointer.messages : []),
 				},
 			}),
@@ -828,7 +822,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 						agent: { state: { stopReason: "stop", messages: [] } },
 						prompt: async (text) => {
 							subPrompts.push(text);
-							// Worker states its report in prose and immediately calls break.
+							// Worker states its report in prose and immediately calls yield.
 							session.agent.state.messages.push({
 								role: "assistant",
 								content: [{ type: "text", text: `Done ${scopeId}` }],
@@ -837,7 +831,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 							const brk = engine.tools.find((t) => t.name === "yield");
 							await brk.execute(
 								"call-brk",
-								{ data: { ok: true }, error: null, key: null, relax: "" },
+								{ data: { ok: true }, error: null },
 								undefined,
 								undefined,
 								{ agent: { id: scopeId } },

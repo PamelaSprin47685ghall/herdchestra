@@ -14,14 +14,6 @@ import {
 	projectCapabilities,
 } from "../domain/capabilities.mjs";
 import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
-import {
-	applyRelax,
-	extractVisibleToolCalls,
-	formatRelaxSummary,
-	planPreCompaction,
-	planRelax,
-	relaxOutcomeDetails,
-} from "../domain/relax.mjs";
 import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 import {
@@ -54,7 +46,6 @@ export class WorkerStation extends ScopeStation {
 		super({
 			scopeId,
 			host,
-			relaxRules: prefixPointer?.relaxRules,
 		});
 		this._workerRole = normalizeRole(workerRole);
 		this.prefixPointer = prefixPointer;
@@ -143,7 +134,7 @@ export class WorkerStation extends ScopeStation {
 		return this.commitBreak(args, ctx, options);
 	}
 
-	commitBreak(args, ctx = null, { callId = null } = {}) {
+	commitBreak(args, _ctx = null, { callId = null } = {}) {
 		const label = this.roleLabel();
 		if (this.aborted) {
 			return {
@@ -158,29 +149,14 @@ export class WorkerStation extends ScopeStation {
 			};
 		}
 
-		const visibleMessages = this.composeContext(this.resolveSessionMessages(ctx));
-		const plan = planRelax(args?.relax, {
-			messages: visibleMessages,
-			existingRules: this.relaxRules,
-			excludeCallIds: this.prefixPointer?.excludeToolCallIds ?? [],
-			currentCallId: callId,
-		});
-		if (!plan.ok) {
-			return { ok: false, result: errorResult(plan.code, plan.message) };
-		}
-		const summary = formatRelaxSummary(plan);
-		const outcome = relaxOutcomeDetails(plan);
-
-		this.relaxRules = plan.relaxRules;
 		this._breakCallId = typeof callId === "string" && callId !== "" ? callId : null;
 		this.delivered = true;
 		this._deliveredReport = "";
 		this._yieldPayload =
-			args && (Object.hasOwn(args, "data") || Object.hasOwn(args, "error") || Object.hasOwn(args, "key"))
+			args && (Object.hasOwn(args, "data") || Object.hasOwn(args, "error"))
 				? Object.freeze({
-						key: args.key ?? null,
 						data: args.data ?? null,
-						error: typeof args.error === "string" && args.error !== "" ? args.error : null,
+						error: typeof args.error === "string" && args.error.trim() !== "" ? args.error.trim() : null,
 					})
 				: null;
 		this.terminatedTurn = true;
@@ -188,7 +164,7 @@ export class WorkerStation extends ScopeStation {
 			ok: true,
 			yieldPayload: this._yieldPayload,
 			result: textResult(
-				`${label} subscope exited: ${this._scopeId}.\n${summary}`,
+				`${label} subscope exited: ${this._scopeId}.`,
 				{
 					stopLoop: true,
 					result: {
@@ -196,7 +172,6 @@ export class WorkerStation extends ScopeStation {
 						scope: this._scopeId,
 						role: this._workerRole,
 						...(this._yieldPayload ? { yield: this._yieldPayload } : {}),
-						...outcome,
 					},
 				},
 			),
@@ -240,41 +215,19 @@ export class WorkerStation extends ScopeStation {
 		if (!this.prefixPointer || typeof resolver !== "function") return [];
 		const raw = resolver(this.prefixPointer);
 		const withoutGoal = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
-		const withTransplants = applyLazyTransplants(withoutGoal, this.prefixPointer?.transplants ?? []);
-		return applyRelax(withTransplants, this.relaxRules);
+		return applyLazyTransplants(withoutGoal, this.prefixPointer?.transplants ?? []);
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
 		const ownMessages = applyLazyTransplants(Array.isArray(messages) ? messages : [], this.transplants);
-		if (this.prefixRetired) return applyRelax(ownMessages, this.relaxRules);
+		if (this.prefixRetired) return ownMessages;
 		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
-		if (parentPrefix.length === 0) return applyRelax(ownMessages, this.relaxRules);
-		const composed = composeChildContextMessages(
-			parentPrefix,
-			ownMessages,
-			this.prefixPointer?.excludeToolCallIds ?? [],
-			this.relaxRules,
-		);
-		return applyRelax(composed, this.relaxRules);
+		if (parentPrefix.length === 0) return ownMessages;
+		return composeChildContextMessages(parentPrefix, ownMessages, this.prefixPointer?.excludeToolCallIds ?? []);
 	}
 
 	onContext(messages, ctx = null, materializePrefixFn = null) {
 		return { messages: this.composeContext(messages, materializePrefixFn) };
-	}
-
-	// Same visible-set definition as the worker yield path, evaluated at
-	// annotation time (no in-flight call to exclude).
-	countVisibleToolCalls(ctx = null) {
-		try {
-			const messages = this.composeContext(this.resolveSessionMessages(ctx));
-			return extractVisibleToolCalls(
-				messages,
-				this.relaxRules,
-				this.prefixPointer?.excludeToolCallIds ?? [],
-			).length;
-		} catch {
-			return 0;
-		}
 	}
 
 	onAgentEnd() {
@@ -288,18 +241,6 @@ export class WorkerStation extends ScopeStation {
 		this.resetTurnProjection();
 		this.resetReceiptDedup();
 		return undefined;
-	}
-
-	onBeforeCompact(event, ctx) {
-		if (event?.customInstructions) return undefined;
-		const contextWindow = Number(event?.contextWindow ?? this.host?.session?.contextWindowOf?.(ctx) ?? 0);
-		const usageTokens = Number(event?.usageTokens ?? this.host?.session?.usageTokensOf?.(ctx) ?? 0);
-		if (!(contextWindow > 0)) return undefined;
-		const messages = this.composeContext(this.resolveSessionMessages(ctx));
-		const planned = planPreCompaction(messages, this.relaxRules, { contextWindow, usageTokens });
-		if (!planned.activated) return undefined;
-		this.relaxRules = planned.relaxRules;
-		return { cancel: true };
 	}
 
 	onSessionSwitch(_event, _ctx) {
@@ -367,7 +308,6 @@ export class WorkerStation extends ScopeStation {
 			birthReceipt: this.birthReceipt,
 			scopeId: this._scopeId,
 			role: this._workerRole,
-			relaxRules: this.relaxRules,
 			breakCallId: this._breakCallId,
 		});
 	}

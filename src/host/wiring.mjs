@@ -16,6 +16,14 @@ import {
 	usageTokensOf,
 } from "./adapter.mjs";
 import { pinAppendOnlyHistory, pinUnexpectedStopDetection } from "./cache-policy.mjs";
+import {
+	attachBlogger,
+	blockRawBlogRead,
+	composeBlogSystemPrompt,
+	feedStationLazyContext,
+	freezeBlogSnapshot,
+	resetBlogSession,
+} from "./blogger-bridge.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
@@ -174,8 +182,8 @@ export function wireExtension(pi, env = process.env) {
 		buildSessionContext: pi?.pi?.buildSessionContext ?? null,
 	});
 
-	const capturePointer = (ctx, liveMessages, parkedGoalIds, relaxRules, transplants) =>
-		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds, relaxRules, transplants);
+	const capturePointer = (ctx, liveMessages, parkedGoalIds, transplants) =>
+		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds, transplants);
 
 	const readSessionMessages = (ctx) => {
 		const live = messagesOf(ctx);
@@ -329,6 +337,24 @@ export function wireExtension(pi, env = process.env) {
 		}
 	};
 
+	// SSOT blog: promote the native advisor to blogger and append the
+	// compaction-time blog snapshot to the system prompt (AGENTS.md appendix).
+	const withBlog = (event, ctx, result) => {
+		const session = dispatchSession(ctx);
+		if (!session) return result;
+		attachBlogger(session, ctx);
+		const base = result?.systemPrompt ?? event?.systemPrompt;
+		const prompt = composeBlogSystemPrompt(session, base);
+		if (prompt === base) return result;
+		return { ...(result ?? {}), systemPrompt: prompt };
+	};
+	const touchBlogger = (ctx) => {
+		const session = dispatchSession(ctx);
+		if (session) attachBlogger(session, ctx);
+	};
+
+	on("tool_call", (event) => blockRawBlogRead(event));
+
 	on("input", (event, ctx) => {
 		if (event?.source !== "extension") {
 			engine.station(ctx)?.noteUserGoalInput?.(event?.text);
@@ -381,6 +407,7 @@ export function wireExtension(pi, env = process.env) {
 	wireProviderObservation(pi, engine);
 
 	on("session_start", (_event, ctx) => {
+		touchBlogger(ctx);
 		const station = bindSession(ctx);
 		if (!station) return undefined;
 		if (!needsGoalPreload(ctx)) {
@@ -396,26 +423,38 @@ export function wireExtension(pi, env = process.env) {
 
 	on("before_agent_start", (event, ctx) => {
 		const station = ensureBound(ctx);
-		if (!station) return undefined;
+		if (!station) return withBlog(event, ctx, undefined);
 		const printGoal = shouldActivatePrintGoal(event, ctx, station);
 		if (!printGoal) {
 			syncOfficialGoal(ctx, station);
-			return station.onBeforeAgentStart(event, ctx);
+			return withBlog(event, ctx, station.onBeforeAgentStart(event, ctx));
 		}
 		return (async () => {
 			await activatePrintGoalFromPrompt(printGoal, ctx, station);
 			syncOfficialGoal(ctx, station);
-			return station.onBeforeAgentStart(event, ctx);
+			return withBlog(event, ctx, station.onBeforeAgentStart(event, ctx));
 		})();
 	});
 
-	on("context", (event, ctx) => ensureBound(ctx)?.onContext(event?.messages, ctx));
+	on("context", (event, ctx) => {
+		const station = ensureBound(ctx);
+		const result = station?.onContext(event?.messages, ctx);
+		// Advisors review stored messages only: hand the content this hook
+		// splices in (subagent records, inherited prefix) to the blogger,
+		// attributed to its real author.
+		const session = station ? dispatchSession(ctx) : null;
+		if (session) feedStationLazyContext(session, station);
+		return result;
+	});
 
 	on("assistant_message", (event, ctx) => ensureBound(ctx)?.onAssistantMessage(event?.message, ctx));
 
 	on("message_end", (event, ctx) => ensureBound(ctx)?.onMessageEnd(event, ctx));
 
-	on("agent_end", (event, ctx) => ensureBound(ctx)?.onAgentEnd?.(ctx, event));
+	on("agent_end", (event, ctx) => {
+		touchBlogger(ctx);
+		return ensureBound(ctx)?.onAgentEnd?.(ctx, event);
+	});
 
 	on("session_stop", (event, ctx) => {
 		const station = engine.station(ctx);
@@ -443,23 +482,24 @@ export function wireExtension(pi, env = process.env) {
 		const reason = event?.reason ?? event?.handoffReason;
 		const isHandoff = !alwaysReset && (reason === "handoff" || event?.handoff === true);
 		if (!isHandoff) engine.resetSession(ctx);
+		resetBlogSession(session);
 		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
 		if (session) boundSessions.delete(session);
 		bindSession(ctx);
+		touchBlogger(ctx);
 		return result;
 	};
 
 	on("session_switch", (event, ctx) => handleTransition(event, ctx));
 	on("session_branch", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_clear", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
-	on("session_compact", (_event, ctx) => engine.station(ctx)?.onSessionCompact?.(ctx));
-	on("session_before_compact", (event, ctx) => {
-		const station = ensureBound(ctx);
-		return station?.onBeforeCompact?.({
-			customInstructions: event?.customInstructions ?? null,
-			contextWindow: contextWindowOf(ctx),
-			usageTokens: usageTokensOf(ctx),
-		}, ctx);
+	on("session_compact", (_event, ctx) => {
+		const session = dispatchSession(ctx);
+		if (session) {
+			freezeBlogSnapshot(session, ctx);
+			attachBlogger(session, ctx);
+		}
+		return engine.station(ctx)?.onSessionCompact?.(ctx);
 	});
 
 	// Commands (`/herd` and `/herd-diag`).

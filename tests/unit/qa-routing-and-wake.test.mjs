@@ -113,11 +113,11 @@ class FakeOwnerSession {
 	}
 
 	getEnabledToolNames() {
-		return ["read", "bash", "todo", "break"];
+		return ["read", "bash", "todo", "yield"];
 	}
 
 	getActiveToolNames() {
-		return ["read", "bash", "todo", "break"];
+		return ["read", "bash", "todo", "yield"];
 	}
 
 	getMountedToolCommandNames() {
@@ -126,7 +126,7 @@ class FakeOwnerSession {
 }
 
 describe("User-only /herd model routing & LLM poka-yoke", () => {
-	test("task wrapper exposes disjoint sync/async fields with zero LLM model/thinking controls and required yield fields", () => {
+	test("task wrapper exposes disjoint sync/async fields with zero LLM model/thinking controls and optional yield fields", () => {
 		const props = stewardControlSpecs.task.parameters.properties;
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
@@ -146,9 +146,9 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 
 		const yieldProps = stewardControlSpecs.yield.parameters.properties;
 		expect(stewardControlSpecs.yield.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.yield.parameters.required).toEqual(["data", "error", "key", "relax"]);
-		expect(Object.keys(yieldProps).sort()).toEqual(["data", "error", "key", "relax"]);
-		expect(yieldProps.relax.type).toBe("string");
+		expect(stewardControlSpecs.yield.parameters.required).toBeUndefined();
+		expect(Object.keys(yieldProps).sort()).toEqual(["data", "error"]);
+		expect(yieldProps.error.type).toBe("string");
 	});
 
 	test("parseModelSpec handles inherit, smol, @role / pi/role aliases, provider/model, thinking suffix, and rejects malformed specs", () => {
@@ -351,7 +351,7 @@ describe("Asynchronous worker roles", () => {
 			expect(receipt.content[0].text).toContain(`role: ${role}`);
 			expect(receipt.content[0].text).toContain(`§Mode: ${spec.mode === "INVESTIGATE" ? "SCOUT" : spec.mode}`);
 			expect(receipt.content[0].text).toContain("强制以简体中文思考");
-			const brk = worker.commitBreak({ relax: "" });
+			const brk = worker.commitBreak({ data: { role } });
 			expect(brk.ok).toBe(true);
 			expect(brk.result.details.stopLoop).toBe(true);
 			expect(brk.result.content[0].text).toContain(`${spec.label} subscope exited: ${reg.scopeId}`);
@@ -624,7 +624,7 @@ describe("Asynchronous worker roles", () => {
 		});
 	});
 
-	test("main model stays untouched by /herd model, async todo launch, break, and userAbort; sub-session derives its own worker model", async () => {
+	test("main model stays untouched by /herd model, async todo launch, yield, and userAbort; sub-session derives its own worker model", async () => {
 		const opus = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
 		const mini = { provider: "openai", id: "gpt-5-mini", api: "openai-completions" };
 		const ownerSession = new FakeOwnerSession(opus, [mini], "high");
@@ -738,15 +738,16 @@ describe("Asynchronous worker roles", () => {
 		expect(ownerSession.thinkingLevel).toBe("high");
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
-		// 3. Outer yield applies relax in dispatch without changing mode or main model.
+		// 3. Outer yield has no sync scope to exit in dispatch: local no-op, no model change.
 		const brk = await breakTool.execute(
 			"n2",
-			{ data: null, error: null, key: null, relax: "" },
+			{ data: { done: true }, error: null },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(brk.isError).toBeUndefined();
+		expect(brk.details.result).toEqual({ exitedScope: false, scope: "main" });
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
@@ -859,7 +860,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 							const brk = engine.tools.find((t) => t.name === "yield");
 							await brk.execute(
 								"call-brk",
-								{ data: null, error: null, key: null, relax: "" },
+								{ data: { done: true }, error: null },
 								undefined,
 								undefined,
 								{ agent: { id: scopeId } },

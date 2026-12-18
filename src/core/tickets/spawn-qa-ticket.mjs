@@ -4,7 +4,7 @@
 //    context hook once the todo tool ends, or at agent_end/session_stop fallback).
 // 2. Opens an independent omp sub-session (separate JSONL, zero copied parent history).
 // 3. Drives the subscope birth prompt and up to 2 break nudges if the worker stops early.
-// 4. Delivers the settled relax rules, cleaned transplant messages, and prose
+// 4. Delivers the cleaned transplant messages, structured yield payload, and prose
 //    summary back via the injected callback and disposes cleanly.
 
 import { roleSpec } from "../domain/roles.mjs";
@@ -33,7 +33,7 @@ function readWorkerSessionMessages(session) {
 }
 
 function breakNudgeFor(role) {
-	return `Use yield({ data, error, key, relax }) to exit ${roleSpec(role).label}. Report the result and any unfinished work.`;
+	return `Use yield to exit ${roleSpec(role).label}: {"data": <result>} or {"error": "message"}. Report the result and any unfinished work.`;
 }
 
 function turnFailureOf(session, label = "QA") {
@@ -125,10 +125,6 @@ export async function spawnQaTicket(
 			? (workerStation?.deliveredReport?.() ?? ports.deliveredReport?.(session) ?? "")
 			: "";
 		const report = composeWorkerReport({ prose, report: rawReport });
-		const relaxRules =
-			typeof workerStation?.relaxRulesSnapshot === "function"
-				? workerStation.relaxRulesSnapshot()
-				: {};
 		const transplantMessages =
 			typeof workerStation?.collectTransplantMessages === "function"
 				? workerStation.collectTransplantMessages(sessionMessages)
@@ -136,12 +132,11 @@ export async function spawnQaTicket(
 						birthReceipt,
 						scopeId,
 						role: workerRole,
-						relaxRules,
 					});
 		const yieldPayload = delivered && typeof workerStation?.yieldPayload === "function"
 			? workerStation.yieldPayload()
 			: null;
-		return { prose, report, relaxRules, transplantMessages, yieldPayload };
+		return { prose, report, transplantMessages, yieldPayload };
 	};
 
 	try {
@@ -163,13 +158,13 @@ export async function spawnQaTicket(
 		}
 		if (!prefixOutcome?.ok || !prefixOutcome.pointer) {
 			const reason = String(prefixOutcome?.error?.message ?? prefixOutcome?.error ?? "prefix capture unavailable");
-			settle({ report: "", relaxRules: {}, transplantMessages: [], failed: true, reason });
+			settle({ report: "", transplantMessages: [], failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
 		if (typeof ports.createSubSession !== "function") {
 			const reason = "createSubSession port is unavailable";
-			settle({ report: "", relaxRules: {}, transplantMessages: [], failed: true, reason });
+			settle({ report: "", transplantMessages: [], failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
@@ -187,7 +182,7 @@ export async function spawnQaTicket(
 			const reason = String(
 				created?.error?.message ?? created?.detail ?? created?.reason ?? `failed to create ${roleLabel} sub-session`,
 			);
-			settle({ report: "", relaxRules: {}, transplantMessages: [], failed: true, reason });
+			settle({ report: "", transplantMessages: [], failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
@@ -244,12 +239,12 @@ export async function spawnQaTicket(
 		}
 
 		const sessionMessages = readWorkerSessionMessages(session);
-		const { prose, report, relaxRules, transplantMessages, yieldPayload } = collectSettlementArtifacts(
+		const { prose, report, transplantMessages, yieldPayload } = collectSettlementArtifacts(
 			sessionMessages,
 			isDelivered(),
 		);
-		settle({ report, relaxRules, transplantMessages, yieldPayload, failed, reason });
-		return { ok: true, scopeId, failed, reason, report, prose, relaxRules, transplantMessages, yieldPayload };
+		settle({ report, transplantMessages, yieldPayload, failed, reason });
+		return { ok: true, scopeId, failed, reason, report, prose, transplantMessages, yieldPayload };
 	} catch (error) {
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted" };
@@ -257,12 +252,12 @@ export async function spawnQaTicket(
 		const reason = String(error?.message ?? error);
 		ports.report?.(workerRole, error, { scopeId, phase: "run" });
 		const sessionMessages = session ? readWorkerSessionMessages(session) : [];
-		const { prose, report, relaxRules, transplantMessages } = collectSettlementArtifacts(
+		const { prose, report, transplantMessages } = collectSettlementArtifacts(
 			sessionMessages,
 			false,
 		);
-		settle({ report, relaxRules, transplantMessages, failed: true, reason });
-		return { ok: false, scopeId, failed: true, reason, report, prose, relaxRules, transplantMessages };
+		settle({ report, transplantMessages, failed: true, reason });
+		return { ok: false, scopeId, failed: true, reason, report, prose, transplantMessages };
 	} finally {
 		detachAbort?.();
 		if (session) {

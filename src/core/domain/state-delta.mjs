@@ -1,8 +1,8 @@
 // Incremental (delta) persistence for the steward state snapshot.
 //
-// Why: serializeState() is a *full* snapshot {features, ledger, relax,
-// transplants} and every persist() appended one whole copy to the session
-// journal. transplants/relax only grow, so a long session accumulated
+// Why: serializeState() is a *full* snapshot {features, ledger, transplants}
+// and every persist() appended one whole copy to the session journal.
+// transplants only grow, so a long session accumulated
 // O(snaps x state) bytes — a real 28 GiB session file, 99.9% of it stale
 // snapshots (the loader only ever reads the newest one).
 //
@@ -17,8 +17,6 @@
 // This module is pure (zero I/O, zero mutation): diffing, applying and the
 // checkpoint/delta decision all live here; the station owns the seq counter
 // and the host owns the append.
-import { normalizeRelaxRule, relaxRuleEquals } from "./relax.mjs";
-
 export const STATE_FORMAT_VERSION = 2;
 export const STATE_CHECKPOINT_EVERY = 64; // deltas between checkpoints
 export const STATE_LEDGER_CHECKPOINT_MAX_SCOPES = 512;
@@ -31,27 +29,14 @@ function cloneTimes(value) {
 	return Array.isArray(value) ? value.map((item) => structuredClone(item)) : [];
 }
 
-// Append-only slices: `relax` is a monotonic per-call ADT rule map (see
-// relax.mjs) and `transplants` only ever grows by appending batches. Both can
-// therefore be carried as *changed/new entries only* — except that a slot can
-// also move. A changed relax value replaces verbatim (including a
-// pre-compaction rollback of `applied`); there is no removal for slots that
-// stay. Transplant batches are append-only, so a length prefix suffices.
+// Append-only slice: `transplants` only ever grows by appending batches, so a
+// length prefix suffices and a delta carries only the new batches. Legacy
+// records may still carry a `relax` slice; it is ignored.
 export function diffStateSnapshot(prev, next) {
 	const featuresChanged =
 		JSON.stringify(prev?.features ?? null) !== JSON.stringify(next?.features ?? null);
 	const ledgerChanged =
 		JSON.stringify(prev?.ledger ?? null) !== JSON.stringify(next?.ledger ?? null);
-
-	const prevRelax = isPlainObject(prev?.relax) ? prev.relax : {};
-	const nextRelax = isPlainObject(next?.relax) ? next.relax : {};
-	const relaxDelta = {};
-	for (const [callId, rule] of Object.entries(nextRelax)) {
-		if (!relaxRuleEquals(prevRelax[callId], rule)) {
-			const normalized = normalizeRelaxRule(rule);
-			if (normalized !== null) relaxDelta[callId] = structuredClone(normalized);
-		}
-	}
 
 	const prevTransplants = Array.isArray(prev?.transplants) ? prev.transplants : [];
 	const nextTransplants = Array.isArray(next?.transplants) ? next.transplants : [];
@@ -73,7 +58,6 @@ export function diffStateSnapshot(prev, next) {
 			? { features: structuredClone(next.features) }
 			: {}),
 		...(ledgerChanged && isPlainObject(next?.ledger) ? { ledger: structuredClone(next.ledger) } : {}),
-		...(Object.keys(relaxDelta).length > 0 ? { relax: relaxDelta } : {}),
 		...(transplantAppend !== null && transplantAppend.length > 0
 			? { transplantAppend }
 			: {}),
@@ -95,18 +79,11 @@ export function applyStateDelta(base, delta) {
 		version: STATE_FORMAT_VERSION,
 		features: isPlainObject(base?.features) ? { ...base.features } : {},
 		ledger: base?.ledger ?? null,
-		relax: isPlainObject(base?.relax) ? { ...base.relax } : {},
 		transplants: isPlainObject(base) && Array.isArray(base.transplants) ? [...base.transplants] : [],
 	};
 	if (!isPlainObject(delta)) return out;
 	if (isPlainObject(delta.features)) out.features = { ...delta.features };
 	if (isPlainObject(delta.ledger)) out.ledger = structuredClone(delta.ledger);
-	if (isPlainObject(delta.relax)) {
-		for (const [callId, rule] of Object.entries(delta.relax)) {
-			const normalized = normalizeRelaxRule(rule);
-			if (normalized !== null) out.relax[callId] = structuredClone(normalized);
-		}
-	}
 	if (Array.isArray(delta.transplantAppend)) {
 		out.transplants = [...out.transplants, ...cloneTimes(delta.transplantAppend)];
 	}
@@ -132,7 +109,6 @@ export function mergePersistedStateRecords(records) {
 			current = applyStateDelta(null, {
 				features: record.features,
 				ledger: record.ledger,
-				relax: record.relax,
 				transplants: record.transplants,
 			});
 		}
@@ -141,7 +117,7 @@ export function mergePersistedStateRecords(records) {
 }
 
 // Delivered scopes already had their reports drained into the model-visible
-// transcript; restoreScopeLedger nulls their report/relax/transplant payloads
+// transcript; restoreScopeLedger nulls their report/transplant payloads
 // anyway. Serializing them verbatim still costs the task text per scope —
 // prune to a tombstone carrying only what restore reads.
 function pruneLedgerForCheckpoint(ledger) {
@@ -169,19 +145,11 @@ function pruneLedgerForCheckpoint(ledger) {
 }
 
 export function checkpointSnapshot(snapshot) {
-	const relax = {};
-	if (isPlainObject(snapshot?.relax)) {
-		for (const [callId, rule] of Object.entries(snapshot.relax)) {
-			const normalized = normalizeRelaxRule(rule);
-			if (normalized !== null) relax[callId] = structuredClone(normalized);
-		}
-	}
 	return {
 		format: "checkpoint",
 		version: STATE_FORMAT_VERSION,
 		features: structuredClone(snapshot?.features ?? {}),
 		ledger: pruneLedgerForCheckpoint(snapshot?.ledger ?? null),
-		relax,
 		transplants: cloneTimes(snapshot?.transplants),
 	};
 }

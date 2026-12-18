@@ -4,7 +4,7 @@
 // Extracts only prose (`type: "text"` / string content) authored by an async
 // worker's own assistant turns—strictly excluding any conversation messages
 // inherited from the parent session—and composes the report delivered to the
-// main conversation when the worker calls `break({ relax })`.
+// main conversation when the worker calls `yield`.
 
 function samePrefixMessage(left, right) {
 	if (left === right) return true;
@@ -68,7 +68,7 @@ function matchesLeadingPrefix(messages, parentPrefix) {
  * 2. If the worker's unique birth receipt (`You are now in the scope <scopeId>,`)
  *    appears in a `user` message, slice past that birth message so nothing
  *    preceding the worker's start can ever leak—even if inherited history was
- *    transformed or relaxed relative to `parentPrefix`.
+ *    transformed relative to `parentPrefix`.
  */
 export function stripInheritedWorkerPrefix(
 	messages,

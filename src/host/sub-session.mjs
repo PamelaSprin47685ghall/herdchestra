@@ -13,6 +13,7 @@ import path from "node:path";
 import { parseModelSpec } from "../core/domain/features.mjs";
 import { isValidRole, roleSpec } from "../core/domain/roles.mjs";
 import { safeRead } from "./adapter.mjs";
+import { detachBlogger, inheritBlog } from "./blogger-bridge.mjs";
 import { rememberSession, runWithoutUserAbortCapture } from "./capture.mjs";
 import { record } from "./diagnostics.mjs";
 import { pinQaToolPrefix, stewardToolPrefix } from "./qa-cache-prefix.mjs";
@@ -995,6 +996,9 @@ export async function createQaSubSession({
 	}
 
 	rememberSession(session);
+	// Share the owner's SSOT blog (same file, same serial namespace, same
+	// snapshot) and carry its blogger activation into the child.
+	inheritBlog(session, ownerSession, scopeId);
 	if (qaPrefix) pinQaToolPrefix(session, qaPrefix);
 	stopAfterBreak(session.agent, session, workerStation);
 
@@ -1213,6 +1217,7 @@ export async function disposeSubSession(session) {
 	} catch (error) {
 		record("qa", error, { phase: "finalize-telemetry" });
 	}
+	detachBlogger(session);
 	clearSessionQueues(session, session.agent);
 	try {
 		if (typeof session.dispose === "function") {

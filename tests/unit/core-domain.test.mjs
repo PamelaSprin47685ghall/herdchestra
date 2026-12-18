@@ -378,7 +378,6 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(disp.tools).toContain("task");
 		expect(disp.tools).toContain("yield");
 		expect(disp.tools).toContain("write");
-		expect(disp.tools).not.toContain("relax");
 		expect(disp.state.scopes_summary).toContain("8 of 10");
 
 		const removed = advanceCapKeys(state, disp.tools);

@@ -8,7 +8,7 @@
 //   root-session Goal coordination, compaction-window tool freeze, `/herd`
 //   commands, and incremental checkpoint+delta persistence.
 
-import { continueFeedback, errorResult, textResult } from "../results.mjs";
+import { continueFeedback, textResult } from "../results.mjs";
 import {
 	createProjectionState,
 	projectCapabilities,
@@ -23,15 +23,6 @@ import {
 	decideStop,
 	resumeDispatch,
 } from "../domain/flight.mjs";
-import {
-	applyRelax,
-	extractVisibleToolCalls,
-	formatRelaxSummary,
-	normalizeRelaxRules,
-	planPreCompaction,
-	planRelax,
-	relaxOutcomeDetails,
-} from "../domain/relax.mjs";
 import {
 	createScopeLedger,
 	restoreScopeLedger,
@@ -80,7 +71,6 @@ export class StewardStation extends ScopeStation {
 		super({
 			scopeId: "main",
 			host,
-			relaxRules: restoredState?.relax,
 			transplants: restoredState?.transplants,
 			ledger: restoredState?.ledger
 				? restoreScopeLedger(restoredState.ledger)
@@ -164,21 +154,7 @@ export class StewardStation extends ScopeStation {
 
 	composeVisibleContext(messages) {
 		const cleaned = withoutParkedGoal(Array.isArray(messages) ? messages : [], this.parkedGoalIds);
-		const spliced = applyLazyTransplants(cleaned, this.transplants);
-		return applyRelax(spliced, this.relaxRules);
-	}
-
-	// Count of tool calls a yield at this moment would number: composed
-	// visible context, minus parked Goal calls and already-none calls.
-	// The gateway annotates every tool result with this number so the model
-	// can size its relax list exactly; planRelax rejects any other count.
-	countVisibleToolCalls(ctx = null) {
-		try {
-			const messages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
-			return extractVisibleToolCalls(messages, this.relaxRules, this.parkedGoalIds).length;
-		} catch {
-			return 0;
-		}
+		return applyLazyTransplants(cleaned, this.transplants);
 	}
 
 	isReadOnlySubagent(ctx) {
@@ -251,32 +227,17 @@ export class StewardStation extends ScopeStation {
 		});
 	}
 
-	// -- Root yield/relax command -------------------------------------------
+	// -- Root yield command -------------------------------------------------
 
 	commitYield(args, ctx = null, options = {}) {
 		return this.commitBreak(args, ctx, options);
 	}
 
-	commitBreak(args, ctx = null, { callId = null } = {}) {
-		const visibleMessages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
-		const plan = planRelax(args?.relax, {
-			messages: visibleMessages,
-			existingRules: this.relaxRules,
-			excludeCallIds: this.parkedGoalIds,
-			currentCallId: callId,
-		});
-		if (!plan.ok) {
-			return { ok: false, result: errorResult(plan.code, plan.message) };
-		}
-		const summary = formatRelaxSummary(plan);
-		const outcome = relaxOutcomeDetails(plan);
-
-		this.relaxRules = plan.relaxRules;
+	commitBreak(_args, _ctx = null, _options = {}) {
 		if (this.syncScope) {
-			// One planRelax validation serves the sync exit: drop only the
-			// overlay, keep the same session running. The non-terminal
-			// section (status success + non-empty type) keeps omp's native
-			// terminal-yield check from ending the loop.
+			// Drop only the overlay and keep the same session running. The
+			// non-terminal section (status success + non-empty type) keeps
+			// omp's native terminal-yield check from ending the loop.
 			const role = this.syncScope.role;
 			this.clearSyncScope();
 			this.resetTurnProjection();
@@ -285,9 +246,7 @@ export class StewardStation extends ScopeStation {
 			return {
 				ok: true,
 				exitedScope: true,
-				aligned: plan.aligned,
-				relaxRules: this.relaxRules,
-				result: textResult(`Exited sync ${role} in this same session.\n${summary}`, {
+				result: textResult(`Exited sync ${role} in this same session.`, {
 					status: "success",
 					type: ["herd-sync"],
 					result: {
@@ -295,18 +254,16 @@ export class StewardStation extends ScopeStation {
 						exitedScope: true,
 						role,
 						scope: this.scopeId(),
-						...outcome,
 					},
 				}),
 			};
 		}
-		this.persist();
 		return {
 			ok: true,
 			exitedScope: false,
-			aligned: plan.aligned,
-			relaxRules: this.relaxRules,
-			result: textResult(summary, { result: outcome }),
+			result: textResult("No sync role is open in MAIN; yield has no Herdchestra scope to exit.", {
+				result: { exitedScope: false, scope: this.scopeId() },
+			}),
 		};
 	}
 
@@ -431,15 +388,13 @@ export class StewardStation extends ScopeStation {
 								ctx,
 								cleaned,
 								this.parkedGoalIds,
-								this.relaxRulesSnapshot(),
 								this.transplantsSnapshot(),
 							)
 					: null;
 		if (captureFn && this.hasPendingPrefixCaptures()) {
 			this.capturePendingPrefixes(captureFn);
 		}
-		const spliced = applyLazyTransplants(cleaned, this.transplants);
-		return { messages: applyRelax(spliced, this.relaxRules) };
+		return { messages: applyLazyTransplants(cleaned, this.transplants) };
 	}
 
 	onAssistantMessage(_message, _ctx) {
@@ -510,7 +465,6 @@ export class StewardStation extends ScopeStation {
 		this.resetReceiptDedup();
 		resetToolWindowState(this.toolWindow);
 		if (event?.reason === "handoff" || event?.handoff === true) {
-			this.relaxRules = normalizeRelaxRules(null);
 			this.transplants = normalizeTransplants(null);
 		}
 		this.syncOfficialGoalState(null, false);
@@ -527,19 +481,6 @@ export class StewardStation extends ScopeStation {
 		this.transplants = normalizeTransplants(null);
 		this.persist();
 		return undefined;
-	}
-
-	onBeforeCompact(event, ctx) {
-		if (event?.customInstructions) return undefined;
-		const contextWindow = Number(event?.contextWindow ?? this.host?.session?.contextWindowOf?.(ctx) ?? 0);
-		const usageTokens = Number(event?.usageTokens ?? this.host?.session?.usageTokensOf?.(ctx) ?? 0);
-		if (!(contextWindow > 0)) return undefined;
-		const messages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
-		const planned = planPreCompaction(messages, this.relaxRules, { contextWindow, usageTokens });
-		if (!planned.activated) return undefined;
-		this.relaxRules = planned.relaxRules;
-		this.persist();
-		return { cancel: true };
 	}
 
 	onHerdCommand(args) {
@@ -565,7 +506,6 @@ export class StewardStation extends ScopeStation {
 			version: 1,
 			features: { ...this.features },
 			ledger: serializeScopeLedger(this.ledger),
-			relax: { ...this.relaxRules },
 			transplants: this.transplants.map((batch) => ({
 				anchorKind: batch.anchorKind,
 				anchorText: batch.anchorText,

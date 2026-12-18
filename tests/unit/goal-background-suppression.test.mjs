@@ -660,8 +660,10 @@ describe("R2, R3, R4 — StewardStation suppression state, wakeInFlight, await-h
 		expect(station.stewardEngaged()).toBe(true);
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
-		// Engaged outer Steward with zero background work -> break applies relax and MUST NOT suppress.
-		expect(station.commitBreak({ data: null, error: null, key: null, relax: "" }).ok).toBe(true);
+		// Engaged outer Steward with zero background work -> yield outside sync is a local no-op and MUST NOT suppress.
+		const noScope = station.commitBreak({});
+		expect(noScope.ok).toBe(true);
+		expect(noScope.exitedScope).toBe(false);
 		expect(station.shouldSuppressGoalContinuation()).toBe(false);
 
 		// Underflow guard: extra endWakeDelivery() calls must clamp at 0 so the next beginWakeDelivery() yields > 0.
@@ -1056,8 +1058,8 @@ describe("R5 — sub-session.registerWorkerJob & createQaSubSession companion jo
 			sessionManager: FakeSessionManager.inMemory(dir),
 			asyncJobManager: manager,
 			getAgentId: () => "Main",
-			getEnabledToolNames: () => ["read", "todo", "break"],
-			getActiveToolNames: () => ["read", "todo", "break"],
+			getEnabledToolNames: () => ["read", "todo", "yield"],
+			getActiveToolNames: () => ["read", "todo", "yield"],
 			getMountedToolCommandNames: () => [],
 		});
 
@@ -1134,7 +1136,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools
 					.get("yield")
-					.execute("qa-brk-1", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+					.execute("qa-brk-1", {}, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1224,7 +1226,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1244,8 +1246,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 		await taskTool.execute("t1", { context: "shared", async: [{ agent: "qa", name: "alpha", task: "check alpha", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 		await taskTool.execute("t2", { context: "shared", async: [{ agent: "qa", name: "beta", task: "check beta", solutionSpace: "" }] }, undefined, undefined, harness.rootCtx);
 
-		// Outer break applies relax while both workers still run -> Goal continuation stays suppressed.
-		await breakTool.execute("b-dev", { data: null, error: null, key: null, relax: "" }, undefined, undefined, harness.rootCtx);
+		// Outer yield has no sync scope to exit while both workers still run -> Goal continuation stays suppressed.
+		await breakTool.execute("b-dev", {}, undefined, undefined, harness.rootCtx);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
 		// Calling goal(complete) parks Steward -> captures prefixes -> still suppressed.
@@ -1308,7 +1310,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				if (res !== "ABORTED") {
 					pushWorkerProse(subSessionObj, res);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+					await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
 				}
 			},
 		});
@@ -1371,7 +1373,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessA.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await harnessA.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
 			},
 		});
 		await harnessA.fire("session_start", {}, harnessA.rootCtx);
@@ -1417,7 +1419,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				await workerGate.promise;
 				pushWorkerProse(subSessionObj, "REAL_SUCCESS_REPORT");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessB.tools.get("yield").execute("brk-ok", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await harnessB.tools.get("yield").execute("brk-ok", {}, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => steerGate.promise,
 		});
@@ -1509,7 +1511,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				await workerGate.promise;
 				pushWorkerProse(subSessionObj, "late");
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute("brk-late", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute("brk-late", {}, undefined, undefined, subCtx);
 			},
 		});
 
@@ -1564,7 +1566,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 					await finishGate.promise;
 					pushWorkerProse(subSessionObj, `OK_${label}`);
 					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("yield").execute("brk-deg", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+					await harness.tools.get("yield").execute("brk-deg", {}, undefined, undefined, subCtx);
 				},
 			});
 
@@ -1658,8 +1660,8 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 									content: [{ type: "text", text: `report-${mode}` }],
 									stopReason: "stop",
 								});
-								const brk = engine.tools.find((t) => t.name === "break");
-								await brk.execute("call-brk", { data: null, error: null, key: null, relax: "" }, undefined, undefined, {
+								const brk = engine.tools.find((t) => t.name === "yield");
+								await brk.execute("call-brk", {}, undefined, undefined, {
 									agent: { id: scopeId },
 								});
 							},
@@ -1801,7 +1803,7 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
 				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute(`brk-${id}`, { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
 			},
 			onSendUserMessage: () => {
 				const g = createDeferred();
@@ -1902,7 +1904,7 @@ describe("steer wake delivery — termination content must use steer semantics, 
 				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools
 					.get("yield")
-					.execute("brk-steer-opts", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+					.execute("brk-steer-opts", {}, undefined, undefined, subCtx);
 			},
 		});
 		await harness.fire("session_start", {}, harness.rootCtx);
@@ -1985,7 +1987,6 @@ describe("steer wake delivery — termination content must use steer semantics, 
 describe("sync overlay + sole wait (shared host harness)", () => {
 	const TERMINAL_RESULT = Symbol.for("pi-agent-core.terminal-tool-result");
 	const WAKE_PAYLOAD = "SYNC_STEER_PAYLOAD_ONLY_IN_WAKE";
-	const RELAX_KEEP = "";
 
 	async function boot(harness) {
 		await harness.fire("session_start", {}, harness.rootCtx);
@@ -2015,7 +2016,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools.get("yield").execute(
 					`brk-${id}`,
-					{ data: { marker: WAKE_PAYLOAD, report }, error: null, key: `k-${id}`, relax: RELAX_KEEP },
+					{ data: { marker: WAKE_PAYLOAD, report }, error: null },
 					undefined,
 					undefined,
 					subCtx,
@@ -2269,7 +2270,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 
 		const exit = await harness.tools.get("yield").execute(
 			"y-race",
-			{ data: { note: "race exit" }, error: null, key: "race", relax: RELAX_KEEP },
+			{ data: { note: "race exit" }, error: null },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -2314,7 +2315,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(station.stewardMode()).toBe("sync");
 	});
 
-	test("sync yield contract: invalid relax keeps sync open; valid yield is local and non-terminal", async () => {
+	test("sync yield contract: invalid yield input keeps sync open; valid yield is local and non-terminal", async () => {
 		const harness = createHostHarness({ cwd: makeTempDir() });
 		await boot(harness);
 		const station = harness.engine.station(harness.rootCtx);
@@ -2337,17 +2338,18 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		};
 		const badExit = await harness.tools.get("yield").execute(
 			"y-bad",
-			{ data: null, error: null, key: null, relax: "this is not a numbered entry" },
+			{ error: 42 },
 			undefined,
 			undefined,
 			ctxWithNative,
 		);
 		expect(badExit.isError).toBe(true);
+		expect(badExit.details?.code).toBe("INVALID_YIELD");
 		expect(station.stewardMode()).toBe("sync");
 
 		const exit = await harness.tools.get("yield").execute(
 			"y-good",
-			{ data: { done: true }, error: null, key: "sync-exit", relax: RELAX_KEEP },
+			{ data: { done: true }, error: null },
 			undefined,
 			undefined,
 			ctxWithNative,

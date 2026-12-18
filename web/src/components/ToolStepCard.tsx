@@ -301,9 +301,8 @@ function ToolBody({
 							<FlatSection label="任务说明" text={view.task} maxHeightClass="max-h-56" first={!hasMeta} />
 						)
 					)}
-					{view.relax && <FlatSection label="上下文压缩" text={view.relax} maxHeightClass="max-h-56" first={!hasMeta && !view.task && !taskItems} />}
-					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !taskItems && !view.relax} />}
-					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !taskItems && !view.relax && !view.objective} />}
+					{view.objective && <FlatSection label="目标" text={view.objective} maxHeightClass="max-h-40" first={!hasMeta && !view.task && !taskItems} />}
+					{view.result && <FlatSection label="结果" text={view.result} maxHeightClass="max-h-48" first={!hasMeta && !view.task && !taskItems && !view.objective} />}
 				</div>
 			);
 		}

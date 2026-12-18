@@ -1,0 +1,126 @@
+// BlogStation: one shared SSOT blog per blog id (root session id).
+//
+// Ticket Station Method:
+// - Strictly synchronous: zero async/await, zero disk I/O of its own.
+// - Compute -> Persist (sync port) -> Commit -> Tail Dispatch.
+//   The persist port runs before commit, so a failed write leaves the
+//   station untouched and the tool reports the error.
+// - Every main/sub blogger of one root session shares this instance, so
+//   serial numbers live in one namespace. Each change is broadcast to every
+//   registered blogger except its source.
+
+import {
+	activeEntries,
+	byteLength,
+	encodeBlogLine,
+	formatBlogBroadcast,
+	isBlogId,
+	normalizeBlogText,
+} from "../domain/blog.mjs";
+
+function failure(code, message) {
+	return Object.freeze({ ok: false, code, message });
+}
+
+export class BlogStation {
+	constructor({ blogId, restored = null, ports = {} } = {}) {
+		if (typeof blogId !== "string" || blogId === "") {
+			throw new TypeError("BlogStation requires a non-empty blogId.");
+		}
+		this.blogId = blogId;
+		this.ports = ports;
+		this.entries = new Map();
+		for (const entry of restored?.entries ?? []) {
+			this.entries.set(entry.id, { ...entry });
+		}
+		this.nextId = Number.isSafeInteger(restored?.nextId) && restored.nextId > 0 ? restored.nextId : 1;
+		this.size = Number.isSafeInteger(restored?.size) && restored.size >= 0 ? restored.size : 0;
+		this.needsNewline = restored?.needsNewline === true;
+		this.bloggers = new Map();
+	}
+
+	// -- Blogger roster -------------------------------------------------------
+
+	registerBlogger(key, { label, deliver }) {
+		if (key === null || key === undefined || typeof deliver !== "function") return false;
+		this.bloggers.set(key, { label: typeof label === "string" && label !== "" ? label : "blogger", deliver });
+		return true;
+	}
+
+	unregisterBlogger(key) {
+		return this.bloggers.delete(key);
+	}
+
+	labelOf(key) {
+		return this.bloggers.get(key)?.label ?? "unknown";
+	}
+
+	// -- Queries --------------------------------------------------------------
+
+	activeEntries() {
+		return activeEntries([...this.entries.values()].sort((left, right) => left.id - right.id));
+	}
+
+	// -- Commands -------------------------------------------------------------
+
+	append(q, a, { source = null } = {}) {
+		const question = normalizeBlogText(q);
+		const answer = normalizeBlogText(a);
+		if (question === null || answer === null) {
+			return failure("INVALID_BLOG_ENTRY", "BlogAppend needs a non-empty q and a non-empty a.");
+		}
+		const id = this.nextId;
+		const encoded = encodeBlogLine({ id, q: question, a: answer });
+		const prefix = this.needsNewline ? "\n" : "";
+		const lineStart = this.size + prefix.length;
+		try {
+			this.ports.appendText?.(prefix + encoded.line);
+		} catch (error) {
+			return failure("BLOG_WRITE_FAILED", String(error?.message ?? error));
+		}
+		this.entries.set(id, { id, q: question, a: answer, removed: false, offset: lineStart + encoded.removedOffset });
+		this.nextId = id + 1;
+		this.size = lineStart + encoded.bytes;
+		this.needsNewline = false;
+		this.broadcast(source, { op: "append", id, q: question, a: answer });
+		return Object.freeze({ ok: true, id });
+	}
+
+	drop(id, { source = null } = {}) {
+		if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "BlogDrop needs a positive integer id.");
+		const entry = this.entries.get(id);
+		if (!entry) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
+		if (entry.removed) return Object.freeze({ ok: true, id, already: true });
+		try {
+			if (Number.isSafeInteger(entry.offset)) {
+				this.ports.patchRemoved?.(entry.offset);
+			} else {
+				// Non-canonical line: append a tombstone instead of patching.
+				const prefix = this.needsNewline ? "\n" : "";
+				const tombstone = `${JSON.stringify({ id, q: entry.q, a: entry.a, removed: 1 })}\n`;
+				this.ports.appendText?.(prefix + tombstone);
+				this.size += prefix.length + byteLength(tombstone);
+				this.needsNewline = false;
+			}
+		} catch (error) {
+			return failure("BLOG_WRITE_FAILED", String(error?.message ?? error));
+		}
+		this.entries.set(id, { ...entry, removed: true, offset: null });
+		this.broadcast(source, { op: "drop", id, q: entry.q });
+		return Object.freeze({ ok: true, id, already: false });
+	}
+
+	// -- Tail dispatch --------------------------------------------------------
+
+	broadcast(sourceKey, change) {
+		const text = formatBlogBroadcast({ ...change, source: this.labelOf(sourceKey) });
+		for (const [key, blogger] of this.bloggers) {
+			if (key === sourceKey) continue;
+			try {
+				blogger.deliver(text);
+			} catch (error) {
+				this.ports.report?.("blog", error, { phase: "broadcast", blogger: blogger.label });
+			}
+		}
+	}
+}

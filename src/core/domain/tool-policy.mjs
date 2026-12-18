@@ -50,8 +50,8 @@ export function stewardToolPolicy(name, args, phase, mode = null) {
 		if (name === "task") return { denied: true, warning: TASK_RESTRICTION };
 		if (name === "goal") {
 			const detail = isSyncPhase
-				? "Goal completion belongs outside a sync role; yield to MAIN with yield({ data, error, key, relax }) before completing a Goal."
-				: "Goal belongs to the main session; yield to MAIN with yield({ data, error, key, relax }).";
+				? "Goal completion belongs outside a sync role; yield to MAIN with yield({ data } | { error }) before completing a Goal."
+				: "Goal belongs to the main session; yield to MAIN with yield({ data } | { error }).";
 			return restricted(name, effectiveMode, detail);
 		}
 		if (mode !== "INVESTIGATE") return null;

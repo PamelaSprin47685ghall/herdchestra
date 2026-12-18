@@ -2,10 +2,9 @@
 //
 // An asynchronous subscope never copies parent history into its own JSONL.
 // At the fork point the parent flushes its SessionManager and captures a tiny
-// DiskPrefixPointer { sessionFile, byteOffset, leafId, relaxRules, transplants }.
+// DiskPrefixPointer { sessionFile, byteOffset, leafId, transplants }.
 // Every subscope LLM call then materializes [0, byteOffset) from disk (memoized
-// per pointer in a WeakMap), splices lazily transplanted subscope records, and
-// applies the inherited relax rules.
+// per pointer in a WeakMap) and splices lazily transplanted subscope records.
 
 import fs from "node:fs";
 import {
@@ -13,7 +12,6 @@ import {
 	createMemoryPointer,
 	isValidPrefixPointer,
 } from "../core/domain/prefix-pointer.mjs";
-import { applyRelax } from "../core/domain/relax.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
 import { applyLazyTransplants } from "../core/domain/transplant.mjs";
 import { record } from "./diagnostics.mjs";
@@ -63,7 +61,6 @@ export function capturePrefixPointer(
 	sessionManager,
 	liveMessages = null,
 	parkedGoalIds = null,
-	relaxRules = null,
 	transplants = null,
 ) {
 	const excludeToolCallIds = parkedGoalIds ? [...parkedGoalIds] : [];
@@ -113,7 +110,6 @@ export function capturePrefixPointer(
 					leafId,
 					excludeToolCallIds,
 					trailingMessages,
-					relaxRules,
 					transplants,
 				});
 			}
@@ -146,7 +142,6 @@ export function capturePrefixPointer(
 	return createMemoryPointer({
 		messages: fallbackMessages ?? [],
 		excludeToolCallIds,
-		relaxRules,
 		transplants,
 	});
 }
@@ -367,7 +362,7 @@ export function createPrefixMaterializer({ parseSessionContent = null, buildSess
 
 		const withoutGoal = withoutParkedGoal(baseMessages, pointer.excludeToolCallIds);
 		const withTransplants = applyLazyTransplants(withoutGoal, pointer.transplants ?? []);
-		const cleaned = Object.freeze(applyRelax(withTransplants, pointer.relaxRules));
+		const cleaned = Object.freeze(withTransplants);
 		cache.set(pointer, cleaned);
 		return cleaned;
 	}

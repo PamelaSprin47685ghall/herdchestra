@@ -393,7 +393,6 @@ export type WorkflowView = ToolViewBase & {
 	scopeName?: string;
 	allocatedScopes?: string[];
 	task?: string;
-	relax?: string;
 	op?: string;
 	objective?: string;
 	summary: string;

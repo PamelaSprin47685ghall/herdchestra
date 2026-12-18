@@ -214,35 +214,6 @@ export function describeWorkflowCall(name, args, output) {
 		};
 	}
 
-	if (name === "yield") {
-		const relax = typeof spec.relax === "string" ? spec.relax.trim() : "";
-		if (!relax && (Object.hasOwn(spec, "data") || Object.hasOwn(spec, "error") || Object.hasOwn(spec, "key"))) {
-			return null;
-		}
-		const lineCount = relax ? relax.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
-		return {
-			kind: "workflow",
-			action: "yield",
-			relax,
-			title: lineCount > 0 ? `yield · ${lineCount} 项` : "yield",
-			summary: firstLine(textOutput) || firstLine(relax) || "退出当前作用域并压缩上下文视图",
-			result: textOutput,
-		};
-	}
-
-	if (name === "break") {
-		const relax = typeof spec.relax === "string" ? spec.relax.trim() : "";
-		const lineCount = relax ? relax.split(/\r?\n/).filter((line) => line.trim() !== "").length : 0;
-		return {
-			kind: "workflow",
-			action: "break",
-			relax,
-			title: lineCount > 0 ? `break · ${lineCount} 项` : "break",
-			summary: firstLine(textOutput) || firstLine(relax) || "退出当前作用域并压缩上下文视图",
-			result: textOutput,
-		};
-	}
-
 	if (name === "goal") {
 		const op = cleanString(spec.op) || "get";
 		const objective = cleanString(spec.objective) || undefined;

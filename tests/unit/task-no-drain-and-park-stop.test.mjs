@@ -177,13 +177,13 @@ describe("task dispatch never drains ready reports (CCT: ready shape x task shap
 						expect(station.peekReadyReportText()).toContain(marker);
 					}
 				} else {
-					expect(station.peekReadyReportText()).toContain("relaxed working record");
+					expect(station.peekReadyReportText()).toContain("working record");
 				}
 
 				// The standard wake/drain path still delivers exactly once.
 				const drainedText = station.drainReadyReports({ anchorKind: "user" });
 				if (variant.hasTransplant) {
-					expect(drainedText).toContain("relaxed working record");
+					expect(drainedText).toContain("working record");
 					expect(station.transplantsSnapshot().length).toBeGreaterThan(0);
 				} else {
 					for (const marker of variant.markers) {

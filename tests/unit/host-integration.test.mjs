@@ -401,7 +401,7 @@ describe("activate(pi) end-to-end host integration", () => {
 
 				// QA completes by calling yield after stating its report in prose.
 				const breakTool = host.tools.get("yield");
-				await breakTool.execute("qa-brk", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk", {}, undefined, undefined, subCtx);
 			},
 		});
 
@@ -547,7 +547,7 @@ describe("activate(pi) end-to-end host integration", () => {
 					stopReason: "stop",
 					timestamp: 99,
 				});
-				await breakTool.execute("b-fast", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await breakTool.execute("b-fast", {}, undefined, undefined, subCtx);
 			},
 		});
 
@@ -658,7 +658,7 @@ describe("activate(pi) end-to-end host integration", () => {
 				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
 
 				const breakTool = host.tools.get("yield");
-				await breakTool.execute("qa-brk-compact", { data: null, error: null, key: null, relax: "" }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk-compact", {}, undefined, undefined, subCtx);
 			},
 		});
 
@@ -889,18 +889,9 @@ describe("wire prefix parity & zero-copy isolation", () => {
 
 				subSession.sessionManager.appendMessage(userMsg);
 				subSession.agent.state.messages.push(userMsg);
-				// Exact-count contract: derive the visible count from the station
-				// before the yield turn is appended, then emit that many entries.
-				const visibleBeforeYield = engine.station(subCtx)?.countVisibleToolCalls?.(subCtx) ?? 0;
-				const relaxLines = Array.from(
-					{ length: visibleBeforeYield },
-					(_, index) => `${index + 1}. read, compact 0.9 ranked`,
-				).join("\n");
 				const yieldArgs = {
 					data: { report: "QA-WITNESS-REPORT" },
 					error: null,
-					key: "wire",
-					relax: relaxLines,
 				};
 				const assistant = toolCallMessage("qa-yield", "yield", yieldArgs, 301);
 				subSession.sessionManager.appendMessage(assistant);
@@ -1005,8 +996,6 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const syncYieldArgs = {
 			data: { marker: "SYNC_YIELD_OK" },
 			error: null,
-			key: "wire",
-			relax: "1. read, compact 0.9 parent read kept\n2. task, compact 0.9 sync task kept",
 		};
 		appendParent(toolCallMessage("sync-yield", "yield", syncYieldArgs, 12));
 		const syncYield = await yieldTool.execute(

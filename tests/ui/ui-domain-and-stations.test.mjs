@@ -55,7 +55,7 @@ describe("shared/tool-view isomorphic primitives", () => {
 		expect(languageFor("config/bunfig.toml", true)).toBe("toml");
 	});
 
-	test("describeWorkflowCall maps modern todo/break/goal and rejects checklist todo(phases)", () => {
+	test("describeWorkflowCall maps modern todo/goal and rejects checklist todo(phases), yield and break", () => {
 		const qaSubscope = describeWorkflowCall(
 			"todo",
 			{ role: "qa", name: "qa-auth", task: "验证路径安全边界\n第二行详情" },
@@ -89,32 +89,10 @@ describe("shared/tool-view isomorphic primitives", () => {
 		).toBeNull();
 		expect(describeWorkflowCall("todo", {}, "empty")).toBeNull();
 
-		expect(
-			describeWorkflowCall(
-				"break",
-				{ relax: "1. read, none\n2. edit, compact 0.9 edited a.mjs" },
-				"Scope exited",
-			),
-		).toMatchObject({
-			kind: "workflow",
-			action: "break",
-			relax: "1. read, none\n2. edit, compact 0.9 edited a.mjs",
-			title: "break · 2 项",
-			summary: "Scope exited",
-		});
-
-		expect(
-			describeWorkflowCall("break", { relax: "1. read, none" }, ""),
-		).toMatchObject({
-			kind: "workflow",
-			action: "break",
-			relax: "1. read, none",
-			title: "break · 1 项",
-			summary: "1. read, none",
-		});
-
-		// The standalone relax tool was merged into break.
-		expect(describeWorkflowCall("relax", { ol: "1. read, none" }, "ok")).toBeNull();
+		// yield and break are generic exit controls, not workflow cards.
+		expect(describeWorkflowCall("yield", { data: { ok: true }, error: null }, "ok")).toBeNull();
+		expect(describeWorkflowCall("break", { data: "done" }, "Scope exited")).toBeNull();
+		expect(describeWorkflowCall("break", {}, "")).toBeNull();
 
 		expect(
 			describeWorkflowCall("goal", { op: "create", objective: "重构 Web UI" }, "ok"),

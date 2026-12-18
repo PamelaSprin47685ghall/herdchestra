@@ -12,7 +12,7 @@ import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
-import { noneRule } from "../../src/core/domain/relax.mjs";
+
 
 const ROLE_MODES = Object.freeze({
 	scout: "INVESTIGATE",
@@ -81,7 +81,7 @@ function mixedTaskArgs(syncRole = "devops", asyncItems = [item("qa", { name: "bg
 }
 
 function validYield(extra = {}) {
-	return { data: { outcome: "done" }, error: null, key: "sync-1", relax: "", ...extra };
+	return { data: { outcome: "done" }, error: null, ...extra };
 }
 
 // Non-terminal sync exits are asserted from their exact details fields here;
@@ -427,33 +427,18 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		const station = engine.station(ctx);
 		expect(station.stewardMode()).toBe("sync");
 
-		// Seed a genuinely visible read call so relax aligns with real content
-		// instead of succeeding vacuously against an empty transcript.
-		ctx.messages = [
-			{
-				role: "assistant",
-				content: [{ type: "toolCall", id: "sync-read", name: "read", arguments: { path: "src/a.mjs" } }],
-			},
-			{
-				role: "toolResult",
-				toolCallId: "sync-read",
-				toolName: "read",
-				content: [{ type: "text", text: "READ_RAW_SHOULD_RELAX" }],
-				timestamp: 1,
-			},
-		];
-		const out = await yieldTool.execute("sync-out", validYield({ relax: "1. read, none" }), undefined, undefined, ctx);
+		const out = await yieldTool.execute("sync-out", validYield(), undefined, undefined, ctx);
 		expect(out.isError).toBeUndefined();
 		expect(out.details.status).toBe("success");
 		expect(out.details.type).toEqual(["herd-sync"]);
 		expect(out.details.complete).not.toBe(true);
 		expect(out.details.stopLoop).not.toBe(true);
-		expect(out.details.result).toMatchObject({ sameSession: true, exitedScope: true, matched: 1, visibleCalls: 1 });
-		expect(out.details.result.counts).toMatchObject({ none: 1 });
-		expect(station.relaxRulesSnapshot()["sync-read"]).toEqual(noneRule());
-		const afterRelax = station.onContext(ctx.messages, ctx).messages;
-		expect(JSON.stringify(afterRelax)).not.toContain("sync-read");
-		expect(JSON.stringify(afterRelax)).not.toContain("READ_RAW_SHOULD_RELAX");
+		expect(out.details.result).toEqual({
+			sameSession: true,
+			exitedScope: true,
+			role: "devops",
+			scope: "main",
+		});
 		// Sync exit never forwards to native yield (which would end the loop).
 		expect(nativeCalls).toHaveLength(0);
 
@@ -529,20 +514,21 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		expect(nativeYieldCalls).toHaveLength(1);
 	});
 
-	test("invalid relax or missing fields never exit sync", async () => {
+	test("invalid yield input is rejected with INVALID_YIELD and never exits sync", async () => {
 		const { engine, taskTool, yieldTool, nativeCalls, makeCtx } = makeEngine();
 		const ctx = makeCtx();
 		await taskTool.execute("sync-in", syncTaskArgs("qa"), undefined, undefined, ctx);
 		const station = engine.station(ctx);
 
 		for (const bad of [
-			{ data: {}, error: null, key: "k", relax: "not a numbered list" },
-			{ data: {}, error: null, key: "k", relax: "1. read, none" },
-			{ data: {}, error: null, relax: "1. read, compact 0.9 most important here" },
-			{ relax: "1. read, compact 0.9 most important here" },
+			{ error: 42 },
+			{ error: ["not", "a", "string"] },
+			"not an object",
+			[{ data: {} }],
 		]) {
 			const res = await yieldTool.execute("sync-bad-yield", bad, undefined, undefined, ctx);
 			expect(res.isError).toBe(true);
+			expect(res.details.code).toBe("INVALID_YIELD");
 			expect(station.stewardMode()).toBe("sync");
 			expect(station.projectionFor(ctx).state.role).toBe("qa");
 		}

@@ -1,8 +1,7 @@
 // Flat asynchronous scope ledger: immutable transitions, FIFO completion queue,
-// single-direction lifecycle, lossless settled reports + relax rules + cleaned
+// single-direction lifecycle, lossless settled reports + cleaned
 // transplant messages, and lossless persistence round-trip.
 
-import { normalizeRelaxRules } from "./relax.mjs";
 import { stripExitControls } from "./transplant.mjs";
 import { normalizeRole } from "./roles.mjs";
 import { allocateScopeId } from "./scope-id.mjs";
@@ -17,7 +16,6 @@ function normalizeReport(value) {
 function normalizeYieldPayload(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	return Object.freeze({
-		key: value.key ?? null,
 		data: value.data !== undefined ? structuredClone(value.data) : null,
 		error: typeof value.error === "string" && value.error !== "" ? value.error : null,
 	});
@@ -65,7 +63,6 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 		prefixState: "pending",
 		prefixPointer: null,
 		report: null,
-		relaxRules: null,
 		transplantMessages: null,
 		yieldPayload: null,
 		failed: false,
@@ -133,7 +130,6 @@ export function markScopeReady(
 	scopeId,
 	{
 		report = "",
-		relaxRules = null,
 		transplantMessages = null,
 		yieldPayload = null,
 		failed = false,
@@ -154,7 +150,6 @@ export function markScopeReady(
 		...existing,
 		status: "ready",
 		report: normalizeReport(report),
-		relaxRules: normalizeRelaxRules(relaxRules),
 		transplantMessages: normalizeMessages(transplantMessages),
 		yieldPayload: normalizeYieldPayload(yieldPayload),
 		failed: failed === true,
@@ -180,7 +175,6 @@ function projectReadyEntry(record) {
 		scope: record.scopeId,
 		role: record.role,
 		report: typeof record.report === "string" ? record.report : "",
-		relaxRules: normalizeRelaxRules(record.relaxRules),
 		transplantMessages: Array.isArray(record.transplantMessages) ? record.transplantMessages : Object.freeze([]),
 		yieldPayload: normalizeYieldPayload(record.yieldPayload),
 		failed: record.failed === true,
@@ -215,7 +209,6 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 			...record,
 			status: "delivered",
 			report: null,
-			relaxRules: null,
 			transplantMessages: null,
 			yieldPayload: null,
 			deliveredAt: timestamp,
@@ -289,7 +282,6 @@ export function serializeScopeLedger(ledger) {
 			status: record.status,
 			prefixState: record.prefixState,
 			report: record.status === "ready" ? record.report : null,
-			relaxRules: record.status === "ready" ? { ...normalizeRelaxRules(record.relaxRules) } : null,
 			transplantMessages:
 				record.status === "ready" && Array.isArray(record.transplantMessages)
 					? record.transplantMessages.map((m) => structuredClone(m))
@@ -358,10 +350,6 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 				? ""
 				: entry.status === "ready" && typeof entry.report === "string"
 					? normalizeReport(entry.report)
-					: null,
-			relaxRules:
-				!isInterrupted && entry.status === "ready"
-					? normalizeRelaxRules(entry.relaxRules)
 					: null,
 			transplantMessages:
 				!isInterrupted && entry.status === "ready"

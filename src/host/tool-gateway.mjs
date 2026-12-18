@@ -16,7 +16,6 @@ import {
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
-import { appendRelaxAnnotation, hasRelaxAnnotation } from "../core/domain/relax.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
@@ -49,28 +48,6 @@ function waitNoopResult() {
 		content: [{ type: "text", text: WAIT_NOOP_TEXT }],
 		details: { noOp: true, tool: "wait" },
 	};
-}
-
-// Append the relax annotation at the very end of a tool result, reusing the
-// steward-warning appendage: `NUL+BOM` separator, then the existing warning
-// (when any) followed by the visible-call count note. The count is taken
-// after the call has executed, from the station's composed visible context;
-// relax applies in every station mode, so the count is annotated in all of
-// them (native included).
-function withRelaxAnnotation(result, station, ctx, policy) {
-	if (hasRelaxAnnotation(result)) return result;
-	const warning =
-		typeof policy === "string" ? policy : policy?.warning ?? policy?.reminder ?? null;
-	if (!station || typeof station.countVisibleToolCalls !== "function") {
-		return withStewardWarning(result, policy);
-	}
-	let visibleCount = 0;
-	try {
-		visibleCount = station.countVisibleToolCalls(ctx) ?? 0;
-	} catch {
-		visibleCount = 0;
-	}
-	return appendRelaxAnnotation(result, { warning, visibleCount });
 }
 
 // Native tools may have no extension context. Only use the roster owner
@@ -230,12 +207,11 @@ function wrapDirectTool(tool, getEngine) {
 		const owner = ownerContext(ctx, tool);
 		const station = resolveStation(getEngine, owner);
 		const intercepted = intercept(name, station, owner);
-		if (intercepted) return withRelaxAnnotation(intercepted, station, owner, null);
+		if (intercepted) return intercepted;
 		// The registered control tools already resolve the station and call the
 		// control ticket. Keep the host-provided native invoker on their context.
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			const result = await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
-			return withRelaxAnnotation(result, station, owner, null);
+			return rawExecute.call(this, callId, args, signal, onUpdate, ctx);
 		}
 		if (!station || station.stewardMode() === "native") {
 			return nativeGoalCall(station, name, args, () =>
@@ -256,10 +232,10 @@ function wrapDirectTool(tool, getEngine) {
 				{ execute: (...rest) => rawExecute.apply(this, rest) },
 				{ callId, signal, onUpdate },
 			);
-			return withRelaxAnnotation(result, station, owner, policy);
+			return withStewardWarning(result, policy);
 		}
 		const result = await runUnderlying(name, this, rawExecute, callId, args, signal, onUpdate, ctx);
-		return withRelaxAnnotation(result, station, owner, policy);
+		return withStewardWarning(result, policy);
 	};
 
 	WRAPPED_EXECUTES.add(wrapped);
@@ -374,12 +350,10 @@ export function createToolGateway(getEngine = () => null) {
 		}
 		const station = resolveStation(getEngine, ctx);
 		const intercepted = intercept(name, station, ctx);
-		if (intercepted) return Promise.resolve(withRelaxAnnotation(intercepted, station, ctx, null));
+		if (intercepted) return Promise.resolve(intercepted);
 		if (name === "task" || (station && name === "yield")) {
 			const controlStation = station ?? getEngine()?.station?.(ctx);
-			return executeControlTicket(controlStation, name, args, { callId, ctx, signal, onUpdate }).then(
-				(result) => withRelaxAnnotation(result, station, ctx, null),
-			);
+			return executeControlTicket(controlStation, name, args, { callId, ctx, signal, onUpdate });
 		}
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;
@@ -404,7 +378,7 @@ export function createToolGateway(getEngine = () => null) {
 								: null,
 							{ callId, signal, onUpdate },
 						);
-			return Promise.resolve(goalPromise).then((result) => withRelaxAnnotation(result, station, ctx, policy));
+			return Promise.resolve(goalPromise).then((result) => withStewardWarning(result, policy));
 		}
 
 		if (name === "yield" && typeof ctx?.invokeTool === "function") {
@@ -424,7 +398,7 @@ export function createToolGateway(getEngine = () => null) {
 
 		return Promise.resolve(
 			runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, ctx),
-		).then((result) => withRelaxAnnotation(result, station, ctx, policy));
+		).then((result) => withStewardWarning(result, policy));
 	}
 
 	return { listSpecs, execute };

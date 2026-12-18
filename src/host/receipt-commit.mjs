@@ -211,7 +211,6 @@ function runPreparation(registration, signal, context) {
 				ctx,
 				split.prefix,
 				station.parkedGoalIds,
-				station.relaxRulesSnapshot?.(),
 				station.transplantsSnapshot?.(),
 			),
 		);

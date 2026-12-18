@@ -162,7 +162,13 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(fallback.heterogeneous).toBe(false);
 	});
 
-	test("`yield` requires all four fields { data, error, key, relax }, forwards native payload via ctx.invokeTool, and delivers structured yield in final wake prompt after lazy transplant", async () => {
+	test("`yield` schema has optional data/error only; forwards native payload via ctx.invokeTool and delivers structured yield in final wake prompt after lazy transplant", async () => {
+		const params = stewardControlSpecs.yield.parameters;
+		expect(params.required).toBeUndefined();
+		expect(params.additionalProperties).toBe(false);
+		expect(Object.keys(params.properties).sort()).toEqual(["data", "error"]);
+		expect(params.properties.error.type).toBe("string");
+
 		const engine = createEngine({ host: {}, tickets: {} });
 		const yieldTool = engine.tools.find((t) => t.name === "yield");
 		const nativeCalls = [];
@@ -178,22 +184,18 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			},
 		};
 
-		// Missing any of the four required fields is rejected with INVALID_YIELD.
-		for (const partial of [
-			{ relax: "1. read, compact 0.9 most important here" },
-			{ data: { ok: true }, error: null, relax: "1. read, compact 0.9 most important here" },
-			{ data: { ok: true }, error: null, key: null },
-		]) {
-			const bad = await yieldTool.execute("y-bad", partial, undefined, undefined, ctx);
+		// Malformed yield input is rejected with INVALID_YIELD before any native forwarding.
+		for (const invalid of [{ error: 42 }, "not an object", []]) {
+			const bad = await yieldTool.execute("y-bad", invalid, undefined, undefined, ctx);
 			expect(bad.isError).toBe(true);
 			expect(bad.details.code).toBe("INVALID_YIELD");
 		}
 		expect(nativeCalls).toHaveLength(0);
 
-		// Complete `{ data, error, key, relax }` applies relax AND forwards sanitized native `{ data }` only.
+		// `{ data, error }` forwards sanitized native `{ data }` only.
 		const ok = await yieldTool.execute(
 			"y-ok",
-			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "" },
+			{ data: { summary: "done" }, error: null },
 			undefined,
 			undefined,
 			ctx,
@@ -203,7 +205,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" } });
 		expect(ok.details.nativeYield).toEqual({ accepted: true });
 
-		// Worker yield captures structured `{ key, data, error }`, and outer Steward splices
+		// Worker yield captures structured `{ data, error }`, and outer Steward splices
 		// lazy transplant BEFORE the final wake prompt containing the structured JSON block.
 		const station = new StewardStation({ host: {} });
 		const started = station.beginTask(
@@ -214,12 +216,9 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const commit = worker.commitYield({
 			data: { files: ["src/auth.mjs"] },
 			error: null,
-			key: "recon-1",
-			relax: "",
 		});
 		expect(commit.ok).toBe(true);
 		expect(worker.yieldPayload()).toEqual({
-			key: "recon-1",
 			data: { files: ["src/auth.mjs"] },
 			error: null,
 		});
@@ -227,7 +226,6 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const transplantMsg = { role: "assistant", content: [{ type: "text", text: "Found auth contract." }], timestamp: 10 };
 		station.settleQaResult(started.scopeId, {
 			report: "Found auth contract.",
-			relaxRules: worker.relaxRulesSnapshot(),
 			transplantMessages: [transplantMsg],
 			yieldPayload: worker.yieldPayload(),
 			failed: false,
@@ -242,8 +240,9 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			},
 		]);
 		expect(wakeText).toContain("Structured yield (scout-auth):");
-		expect(wakeText).toContain('"key": "recon-1"');
+		expect(wakeText).toContain("messages above are the working record");
 		expect(wakeText).toContain('"src/auth.mjs"');
+		expect(wakeText).not.toContain('"key"');
 
 		station.drainReadyReports({ anchorKind: "user", anchorText: wakeText });
 		const wakeUserMsg = { role: "user", content: [{ type: "text", text: wakeText }], timestamp: 20 };
@@ -391,14 +390,14 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 	});
 
 	test("sanitizeNativeYieldArgs keeps only the native {data} xor {error} contract", () => {
-		// data wins; herd-only key/relax and a stray error never cross to native.
-		expect(sanitizeNativeYieldArgs({ data: { a: 1 }, error: "boom", key: "k", relax: "r" })).toEqual({ data: { a: 1 } });
+		// data wins; a stray error never crosses to native alongside it.
+		expect(sanitizeNativeYieldArgs({ data: { a: 1 }, error: "boom" })).toEqual({ data: { a: 1 } });
 		// data=null means "no data" natively; trimmed non-empty error forwards trimmed.
-		expect(sanitizeNativeYieldArgs({ data: null, error: "  boom ", key: "k", relax: "r" })).toEqual({ error: "boom" });
+		expect(sanitizeNativeYieldArgs({ data: null, error: "  boom " })).toEqual({ error: "boom" });
 		// Both empty must stay {} so the caller can skip native forwarding entirely
 		// (native {} would burn the empty-result retry budget and then abort).
-		expect(sanitizeNativeYieldArgs({ data: null, error: null, key: "k", relax: "r" })).toEqual({});
-		expect(sanitizeNativeYieldArgs({ data: null, error: "   ", key: 1, relax: "r" })).toEqual({});
+		expect(sanitizeNativeYieldArgs({ data: null, error: null })).toEqual({});
+		expect(sanitizeNativeYieldArgs({ data: null, error: "   " })).toEqual({});
 		expect(sanitizeNativeYieldArgs(null)).toEqual({});
 		expect(sanitizeNativeYieldArgs("nope")).toEqual({});
 		expect(sanitizeNativeYieldArgs([1, 2])).toEqual({});
@@ -410,12 +409,12 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const result = await executeControlTicket(
 			worker,
 			"yield",
-			{ data: { ok: true }, error: null, key: "wk", relax: "" },
+			{ data: { ok: true }, error: null },
 			{
 				callId: "y-worker-fail",
 				invokeNative: async (params) => {
 					received.push(params);
-					throw new Error('yield arguments carry unsupported root field(s) "key"');
+					throw new Error("native yield transport failed");
 				},
 			},
 		);
@@ -424,16 +423,14 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		// (stopAfterBreak only fires on !isError + stopLoop).
 		expect(result.isError).toBeUndefined();
 		expect(result.details.stopLoop).toBe(true);
-		expect(result.details.nativeYieldError).toContain("unsupported root field");
+		expect(result.details.nativeYieldError).toContain("native yield transport failed");
 		expect(worker.hasDelivered()).toBe(true);
 		expect(received).toHaveLength(1);
 		expect(received[0]).toEqual({ data: { ok: true } });
-		expect(Object.hasOwn(received[0], "key")).toBe(false);
-		expect(Object.hasOwn(received[0], "relax")).toBe(false);
 		expect(Object.hasOwn(received[0], "error")).toBe(false);
 
 		// A retry after delivery is a structured verdict, not a host crash.
-		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "" });
+		const retry = worker.commitYield({ data: { ok: true }, error: null });
 		expect(retry.ok).toBe(false);
 		expect(retry.result?.details?.code).toBe("ALREADY_DELIVERED");
 	});
@@ -470,7 +467,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		const pierced = await yieldTool.execute(
 			"c-yield",
-			{ data: {}, error: null, key: "k", relax: "1. read, compact 0.9 most important here" },
+			{ data: {}, error: null },
 			undefined,
 			undefined,
 			ctx,
@@ -716,49 +713,4 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(await wait.execute("w", {}, undefined, undefined, { sessionManager: {} })).toBe("native");
 	});
 
-	test("engaged tool results append NUL+BOM annotation carrying the warning and exact visible-call count", async () => {
-		const station = {
-			stewardMode: () => "dispatch",
-			isTurnTerminated: () => false,
-			projectionFor: () => ({ mode: "MAIN", tools: ["read"] }),
-			countVisibleToolCalls: () => 3,
-		};
-		const getEngine = () => ({
-			hasStation: () => true,
-			peekStation: () => station,
-			station: () => station,
-		});
-		const readTool = {
-			name: "read",
-			description: "Read file",
-			execute: async () => ({ content: [{ type: "text", text: "file-body" }] }),
-		};
-		const writeTool = {
-			name: "write",
-			description: "Write file",
-			execute: async () => ({ content: [{ type: "text", text: "wrote" }] }),
-		};
-		const taskTool = { name: "task", description: "", execute: async () => ({ content: [] }) };
-		const yieldTool = { name: "yield", description: "", execute: async () => ({ content: [] }) };
-		const fakeAgent = { state: { tools: [readTool, writeTool, taskTool, yieldTool] } };
-		const ctx = { agent: fakeAgent, sessionManager: { id: "annotate" } };
-		prepareToolWrappers(getEngine, ctx);
-
-		const readRes = await readTool.execute("r1", { path: "a" }, undefined, undefined, ctx);
-		expect(readRes.content).toHaveLength(2);
-		expect(readRes.content[0].text).toBe("file-body");
-		const note = readRes.content[1].text;
-		expect(note.startsWith("\0\uFEFF")).toBe(true);
-		expect(note).toContain("Visible tool calls before a yield: 3");
-		expect(note).toContain("relative only");
-		expect(note).not.toContain("compact 1");
-
-		// Existing advisory warning is preserved before the count note, after the separator.
-		const writeRes = await writeTool.execute("w1", { path: "a" }, undefined, undefined, ctx);
-		expect(writeRes.content).toHaveLength(2);
-		const writeNote = writeRes.content[1].text;
-		expect(writeNote.startsWith("\0\uFEFF")).toBe(true);
-		expect(writeNote).toContain("Role reminder");
-		expect(writeNote).toContain("Visible tool calls before a yield: 3");
-	});
 });

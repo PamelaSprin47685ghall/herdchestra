@@ -13,6 +13,7 @@ function ensureRegistry() {
 			sharedWorkers: null,
 			captureState: null,
 			statusState: null,
+			blogState: null,
 			userAbortEngines: new Set(),
 		};
 		Object.defineProperty(globalThis, REGISTRY_KEY, {
@@ -46,6 +47,12 @@ export function getProcessRegistry() {
 				registry.statusState = init();
 			}
 			return registry.statusState;
+		},
+		blogState(init) {
+			if (!registry.blogState && typeof init === "function") {
+				registry.blogState = init();
+			}
+			return registry.blogState;
 		},
 		userAbortEngines() {
 			return registry.userAbortEngines;

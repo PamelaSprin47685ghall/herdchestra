@@ -4,7 +4,7 @@
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Unifies root-only dispatch (`beginTask`), lazy prefix capture, settlement,
-//   wake coordination, monotonic `relax` merging, and lazy transplant splicing
+//   wake coordination, and lazy transplant splicing
 //   so the root session owns every dispatch without duplication.
 
 import { injectSystemPrompt } from "../prompts.mjs";
@@ -27,10 +27,6 @@ import {
 	syncEntryText,
 	workerBirthReceipt,
 } from "./guidance.mjs";
-import {
-	mergeRelaxRules,
-	normalizeRelaxRules,
-} from "./relax.mjs";
 import { roleSpec } from "./roles.mjs";
 import {
 	abortAllRunning,
@@ -65,7 +61,6 @@ export class ScopeStation {
 	constructor({
 		scopeId = "main",
 		host = {},
-		relaxRules = null,
 		transplants = null,
 		ledger = null,
 		onLaunchQa = null,
@@ -92,7 +87,6 @@ export class ScopeStation {
 		this._prefixExcludeIds = new Set();
 		this._soleWaitPending = false;
 		this.ledger = ledger ?? createScopeLedger();
-		this.relaxRules = normalizeRelaxRules(relaxRules);
 		this.transplants = normalizeTransplants(transplants);
 		this.turnProjection = null;
 		this.terminatedTurn = false;
@@ -135,10 +129,6 @@ export class ScopeStation {
 
 	scopeId() {
 		return this._scopeId;
-	}
-
-	relaxRulesSnapshot() {
-		return Object.freeze({ ...this.relaxRules });
 	}
 
 	transplantsSnapshot() {
@@ -440,13 +430,11 @@ export class ScopeStation {
 	capturePendingPrefixes(capturePointerFn) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);
 		if (pendingIds.length === 0 || typeof capturePointerFn !== "function") return [];
-		const relaxSnapshot = this.relaxRulesSnapshot();
 		const transplantsSnapshot = this.transplantsSnapshot();
 		const excludedIds = this.prefixExcludeIds();
 		const rawPointer = capturePointerFn({
 			scopeIds: pendingIds,
 			parkedGoalIds: excludedIds,
-			relaxRules: relaxSnapshot,
 			transplants: transplantsSnapshot,
 		});
 		if (!rawPointer) return [];
@@ -455,7 +443,6 @@ export class ScopeStation {
 		const pointer = Object.freeze({
 			...rawPointer,
 			excludeToolCallIds: Object.freeze([...new Set([...(rawPointer.excludeToolCallIds ?? []), ...excludedIds])]),
-			relaxRules: mergeRelaxRules(rawPointer.relaxRules, relaxSnapshot),
 			transplants:
 				rawTransplants.length >= transplantsSnapshot.length
 					? rawTransplants
@@ -482,7 +469,6 @@ export class ScopeStation {
 				ctx,
 				liveMessages,
 				this.prefixExcludeIds(),
-				this.relaxRulesSnapshot(),
 				this.transplantsSnapshot(),
 			),
 		);
@@ -507,12 +493,8 @@ export class ScopeStation {
 		this.ledger = ledger;
 		if (reports.length === 0) return "";
 
-		let nextRelax = this.relaxRules;
 		const scopes = [];
 		for (const item of reports) {
-			if (item.relaxRules && Object.keys(item.relaxRules).length > 0) {
-				nextRelax = mergeRelaxRules(nextRelax, item.relaxRules);
-			}
 			if (Array.isArray(item.transplantMessages) && item.transplantMessages.length > 0) {
 				scopes.push({
 					scopeId: item.scope,
@@ -521,7 +503,6 @@ export class ScopeStation {
 				});
 			}
 		}
-		this.relaxRules = nextRelax;
 
 		const wakeText = formatReports(reports, this.syncScopeRole());
 		if (scopes.length > 0) {
