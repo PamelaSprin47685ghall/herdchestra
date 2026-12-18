@@ -351,7 +351,7 @@ describe("Asynchronous worker roles", () => {
 			expect(receipt.content[0].text).toContain(`role: ${role}`);
 			expect(receipt.content[0].text).toContain(`§Mode: ${spec.mode === "INVESTIGATE" ? "SCOUT" : spec.mode}`);
 			expect(receipt.content[0].text).toContain("强制以简体中文思考");
-			const brk = worker.commitBreak({ relax: "1. read, FULL" });
+			const brk = worker.commitBreak({ relax: "1. read, compact 1 kept" });
 			expect(brk.ok).toBe(true);
 			expect(brk.result.details.stopLoop).toBe(true);
 			expect(brk.result.content[0].text).toContain(`${spec.label} subscope exited: ${reg.scopeId}`);
@@ -741,7 +741,7 @@ describe("Asynchronous worker roles", () => {
 		// 3. Outer yield applies relax in dispatch without changing mode or main model.
 		const brk = await breakTool.execute(
 			"n2",
-			{ data: null, error: null, key: null, relax: "1. read, FULL" },
+			{ data: null, error: null, key: null, relax: "1. read, compact 1 kept" },
 			undefined,
 			undefined,
 			ctx,
@@ -859,7 +859,7 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 							const brk = engine.tools.find((t) => t.name === "yield");
 							await brk.execute(
 								"call-brk",
-								{ data: null, error: null, key: null, relax: "1. read, FULL" },
+								{ data: null, error: null, key: null, relax: "1. read, compact 1 kept" },
 								undefined,
 								undefined,
 								{ agent: { id: scopeId } },

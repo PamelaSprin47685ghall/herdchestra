@@ -6,12 +6,14 @@
 import { createEngine } from "../core/engine.mjs";
 import {
 	agentIdOf,
+	contextWindowOf,
 	isReadOnlySubagent,
 	managerOf,
 	messagesOf,
 	sessionKeyOf,
 	sessionOf,
 	settingsFor,
+	usageTokensOf,
 } from "./adapter.mjs";
 import { pinAppendOnlyHistory } from "./cache-policy.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
@@ -207,6 +209,8 @@ export function wireExtension(pi, env = process.env) {
 			messagesOf: readSessionMessages,
 			hasWakeSource: ctx => dispatchSession(ctx)?.wakeSources != null,
 			settingsOf: settingsFor,
+			contextWindowOf,
+			usageTokensOf,
 			readPersistedState,
 			persistState,
 		},
@@ -442,6 +446,14 @@ export function wireExtension(pi, env = process.env) {
 	on("session_branch", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_clear", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_compact", (_event, ctx) => engine.station(ctx)?.onSessionCompact?.(ctx));
+	on("session_before_compact", (event, ctx) => {
+		const station = ensureBound(ctx);
+		return station?.onBeforeCompact?.({
+			customInstructions: event?.customInstructions ?? null,
+			contextWindow: contextWindowOf(ctx),
+			usageTokens: usageTokensOf(ctx),
+		}, ctx);
+	});
 
 	// Commands (`/herd` and `/herd-diag`).
 	const notify = (ctx, result) => {

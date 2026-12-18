@@ -99,6 +99,50 @@ export function messagesOf(ctx) {
 	return Array.isArray(messages) ? messages : null;
 }
 
+function positiveNumber(value) {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function contextUsageOf(ctx) {
+	try {
+		const usage = safeRead(ctx, "getContextUsage")?.call?.(ctx);
+		if (usage && typeof usage === "object") return usage;
+	} catch {
+		// Fall through to model window below.
+	}
+	try {
+		const usage = safeRead(sessionOf(ctx), "getContextUsage")?.call?.(sessionOf(ctx));
+		if (usage && typeof usage === "object") return usage;
+	} catch {
+		// Ignore: model window is the fallback below.
+	}
+	return null;
+}
+
+export function contextWindowOf(ctx) {
+	const usageWindow = positiveNumber(contextUsageOf(ctx)?.contextWindow);
+	if (usageWindow > 0) return usageWindow;
+	const model = modelOf(ctx);
+	return (
+		positiveNumber(safeRead(model, "contextWindow")) ||
+		positiveNumber(safeRead(safeRead(model, "limits"), "contextWindow")) ||
+		0
+	);
+}
+
+export function usageTokensOf(ctx) {
+	const usage = contextUsageOf(ctx);
+	if (!usage || typeof usage !== "object") return 0;
+	const total = positiveNumber(usage.tokens) || positiveNumber(usage.totalTokens);
+	if (total > 0) return total;
+	const prompt =
+		positiveNumber(usage.input) +
+		positiveNumber(usage.cacheRead ?? usage.cache_read) +
+		positiveNumber(usage.cacheWrite ?? usage.cache_write);
+	const reply = positiveNumber(usage.output);
+	return prompt + reply;
+}
+
 export function cwdOf(ctx) {
 	try {
 		const fromManager = managerOf(ctx)?.getCwd?.();

@@ -180,8 +180,8 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		// Missing any of the four required fields is rejected with INVALID_YIELD.
 		for (const partial of [
-			{ relax: "1. read, FULL" },
-			{ data: { ok: true }, error: null, relax: "1. read, FULL" },
+			{ relax: "1. read, compact 1 kept" },
+			{ data: { ok: true }, error: null, relax: "1. read, compact 1 kept" },
 			{ data: { ok: true }, error: null, key: null },
 		]) {
 			const bad = await yieldTool.execute("y-bad", partial, undefined, undefined, ctx);
@@ -193,7 +193,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		// Complete `{ data, error, key, relax }` applies relax AND forwards sanitized native `{ data }` only.
 		const ok = await yieldTool.execute(
 			"y-ok",
-			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "1. read, FULL" },
+			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "1. read, compact 1 kept" },
 			undefined,
 			undefined,
 			ctx,
@@ -215,7 +215,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			data: { files: ["src/auth.mjs"] },
 			error: null,
 			key: "recon-1",
-			relax: "1. read, FULL",
+			relax: "1. read, compact 1 kept",
 		});
 		expect(commit.ok).toBe(true);
 		expect(worker.yieldPayload()).toEqual({
@@ -410,7 +410,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const result = await executeControlTicket(
 			worker,
 			"yield",
-			{ data: { ok: true }, error: null, key: "wk", relax: "1. read, FULL" },
+			{ data: { ok: true }, error: null, key: "wk", relax: "1. read, compact 1 kept" },
 			{
 				callId: "y-worker-fail",
 				invokeNative: async (params) => {
@@ -433,7 +433,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(Object.hasOwn(received[0], "error")).toBe(false);
 
 		// A retry after delivery is a structured verdict, not a host crash.
-		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "1. read, FULL" });
+		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "1. read, compact 1 kept" });
 		expect(retry.ok).toBe(false);
 		expect(retry.result?.details?.code).toBe("ALREADY_DELIVERED");
 	});
@@ -470,7 +470,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		const pierced = await yieldTool.execute(
 			"c-yield",
-			{ data: {}, error: null, key: "k", relax: "1. read, FULL" },
+			{ data: {}, error: null, key: "k", relax: "1. read, compact 1 kept" },
 			undefined,
 			undefined,
 			ctx,

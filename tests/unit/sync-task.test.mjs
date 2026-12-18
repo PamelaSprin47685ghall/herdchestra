@@ -12,6 +12,7 @@ import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { noneRule } from "../../src/core/domain/relax.mjs";
 
 const ROLE_MODES = Object.freeze({
 	scout: "INVESTIGATE",
@@ -80,7 +81,7 @@ function mixedTaskArgs(syncRole = "devops", asyncItems = [item("qa", { name: "bg
 }
 
 function validYield(extra = {}) {
-	return { data: { outcome: "done" }, error: null, key: "sync-1", relax: "1. read, FULL", ...extra };
+	return { data: { outcome: "done" }, error: null, key: "sync-1", relax: "1. read, compact 1 kept", ...extra };
 }
 
 // Non-terminal sync exits are asserted from their exact details fields here;
@@ -438,7 +439,7 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 				timestamp: 1,
 			},
 		];
-		const out = await yieldTool.execute("sync-out", validYield({ relax: "1. read, NONE" }), undefined, undefined, ctx);
+		const out = await yieldTool.execute("sync-out", validYield({ relax: "1. read, none" }), undefined, undefined, ctx);
 		expect(out.isError).toBeUndefined();
 		expect(out.details.status).toBe("success");
 		expect(out.details.type).toEqual(["herd-sync"]);
@@ -446,7 +447,7 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		expect(out.details.stopLoop).not.toBe(true);
 		expect(out.details.result).toMatchObject({ sameSession: true, exitedScope: true, matched: 1, visibleCalls: 1 });
 		expect(out.details.result.counts).toMatchObject({ none: 1 });
-		expect(station.relaxRulesSnapshot()["sync-read"]).toBe("NONE");
+		expect(station.relaxRulesSnapshot()["sync-read"]).toEqual(noneRule());
 		const afterRelax = station.onContext(ctx.messages, ctx).messages;
 		expect(JSON.stringify(afterRelax)).not.toContain("sync-read");
 		expect(JSON.stringify(afterRelax)).not.toContain("READ_RAW_SHOULD_RELAX");
@@ -534,8 +535,8 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		for (const bad of [
 			{ data: {}, error: null, key: "k", relax: "not a numbered list" },
 			{ data: {}, error: null, key: "k", relax: "" },
-			{ data: {}, error: null, relax: "1. read, FULL" },
-			{ relax: "1. read, FULL" },
+			{ data: {}, error: null, relax: "1. read, compact 1 kept" },
+			{ relax: "1. read, compact 1 kept" },
 		]) {
 			const res = await yieldTool.execute("sync-bad-yield", bad, undefined, undefined, ctx);
 			expect(res.isError).toBe(true);

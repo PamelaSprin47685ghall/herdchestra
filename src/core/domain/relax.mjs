@@ -2,33 +2,35 @@
 //
 // Lets the model declare per-tool-call retention rules via a single-line-per-entry
 // numbered list `ol` covering only tool calls visible before this call (invisible
-// calls—earlier `NONE`, compacted away, `excludeFromContext`, parked `goal`, or
+// calls—earlier `none`, compacted away, `excludeFromContext`, parked `goal`, or
 // the current turn itself and its same-turn siblings—take no number and do not
 // participate in alignment; already-replaced calls stay visible and keep their
 // number). Each entry splits at its first delimiter into `<tool>` and `<value>`:
-//   - `NONE` (exact uppercase): hide both the tool call and its tool result
-//   - `FULL` (exact uppercase): keep the tool call and its current result (never
-//     restoring raw output once already replaced)
-//   - any other non-empty single-line string: keep the tool call and replace its
-//     tool result text with `REPLACED BY RELAX -- <value>`
+//   - `none`: hide both the tool call and its tool result immediately
+//   - `compact <0..1> <note>`: defer replacing the tool result with
+//     `REPLACED BY RELAX -- <note>` until pre-compaction preprocessing activates
+//     it. Unlisted calls keep their current result.
 //
 // Entries align against the tool-call sequence visible before this call via
 // minimum edit distance (with ordinal proximity tie-breaking) and merge
-// monotonically under the restriction lattice:
-//   NONE (0) < replacement string (1) < FULL (2)
-// where a newer replacement string refines an earlier replacement string without
-// ever restoring dropped raw output, and `NONE` never un-hides.
+// monotonically: `none` absorbs every later rule, and between two `compact`
+// rules the lower importance and the newer note win without ever restoring
+// dropped raw output.
 
 import { withoutParkedGoal } from "./transcript.mjs";
 
-export const RELAX_NONE = "NONE";
-export const RELAX_FULL = "FULL";
+export const RELAX_NONE = Object.freeze({ kind: "none" });
 export const RELAX_REPLACE_PREFIX = "REPLACED BY RELAX -- ";
+export const RELAX_DEFAULT_COMPACT_IMPORTANCE = 0.5;
+export const RELAX_COMPACT_TARGET_FRACTION = 1 / 3;
 
 const LEADING_INDEX_RE = /^\s*(?:(?:#|\[)?(\d+)\s*[.):、\]]\s*|[-*•]\s+)/;
 const CODE_FENCE_RE = /^```/;
 const COMMENT_LINE_RE = /^(?:\/\/|#\s)/;
 const FIRST_SEPARATOR_RE = /\s*(?:=>|->|→|[,，|]|：|:(?=\s))\s*|\s+[—–-]\s+/;
+const COMPACT_VALUE_RE = /^compact\s+(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s+(.+)$/;
+const COMPACT_VALUE_LOOSE_RE = /^compact\s+(\S+)\s+(.+)$/;
+const COMPACT_BARE_IMPORTANCE_RE = /^compact\s+(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/;
 
 function cleanToolName(raw) {
 	if (typeof raw !== "string") return "";
@@ -45,41 +47,100 @@ export function formatRelaxReplacement(text) {
 	return `${RELAX_REPLACE_PREFIX}${text}`;
 }
 
-/**
- * Normalize one single-line relax rule:
- * - `"NONE"` (exact uppercase) -> `"NONE"`
- * - `"FULL"` (exact uppercase) -> `"FULL"`
- * - any other non-empty single-line string -> trimmed verbatim replacement text
- * - empty, multiline, or non-string -> `null`
- */
-export function normalizeRelaxRule(raw) {
+function cleanImportance(raw) {
+	if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+	return Math.min(1, Math.max(0, raw));
+}
+
+function cleanNote(raw) {
+	if (typeof raw !== "string") return null;
+	const note = raw.trim().replace(/\s+/g, " ");
+	if (note === "" || /[\r\n]/.test(note)) return null;
+	return note;
+}
+
+export function noneRule() {
+	return Object.freeze({ kind: "none" });
+}
+
+export function compactRule(importance, note, applied = false) {
+	const imp = cleanImportance(importance);
+	const clean = cleanNote(note);
+	if (imp === null || clean === null) return null;
+	return Object.freeze({ kind: "compact", importance: imp, note: clean, applied: applied === true });
+}
+
+function ruleFromString(raw) {
 	if (typeof raw !== "string") return null;
 	const trimmed = raw.trim();
 	if (trimmed === "" || /[\r\n]/.test(trimmed)) return null;
-	return trimmed;
+	if (trimmed.toLowerCase() === "none") return noneRule();
+	const strict = COMPACT_VALUE_RE.exec(trimmed);
+	if (strict) return compactRule(Number(strict[1]), strict[2]);
+	if (COMPACT_BARE_IMPORTANCE_RE.test(trimmed) || COMPACT_VALUE_LOOSE_RE.test(trimmed)) return null;
+	return null;
+}
+
+function ruleFromObject(raw) {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const kind = typeof raw.kind === "string" ? raw.kind.trim().toLowerCase() : "";
+	if (kind === "none") return noneRule();
+	if (kind === "compact") return compactRule(raw.importance, raw.note, raw.applied);
+	return null;
+}
+
+/**
+ * Normalize one relax rule to the ADT `{ kind: "none" } |
+ * { kind: "compact", importance, note, applied }`, or `null` when invalid.
+ * String form is accepted only for the list grammar values (`none`,
+ * `compact <0..1> <note>`); bare notes and legacy keywords are invalid.
+ */
+export function normalizeRelaxRule(raw) {
+	if (typeof raw === "string") return ruleFromString(raw);
+	return ruleFromObject(raw);
+}
+
+export function isNoneRule(rule) {
+	return normalizeRelaxRule(rule)?.kind === "none";
+}
+
+export function isCompactRule(rule) {
+	return normalizeRelaxRule(rule)?.kind === "compact";
 }
 
 export function relaxRuleRank(rule) {
 	const normalized = normalizeRelaxRule(rule);
-	if (normalized === RELAX_NONE) return 0;
-	if (normalized === null || normalized === RELAX_FULL) return 2;
-	return 1;
+	if (normalized?.kind === "none") return 0;
+	if (normalized?.kind === "compact") return 1;
+	return 2;
+}
+
+export function relaxRuleEquals(left, right) {
+	const a = normalizeRelaxRule(left);
+	const b = normalizeRelaxRule(right);
+	if (a === null || b === null) return a === b;
+	if (a.kind !== b.kind) return false;
+	if (a.kind === "none") return true;
+	return a.importance === b.importance && a.note === b.note && a.applied === b.applied;
 }
 
 /**
- * Combine an existing rule and an incoming rule under the monotonic restriction
- * lattice `NONE (0) < replacement string (1) < FULL (2)`.
- * When both are replacement strings (rank 1), the newer incoming string refines
- * the earlier summary without ever restoring dropped raw output.
+ * Combine an existing rule and an incoming rule monotonically:
+ * `none` absorbs everything; between two `compact` rules the lower
+ * importance and the newer note win, and an already-applied compact stays
+ * applied. A missing/invalid side means "no restriction".
  */
 export function tightestRelaxRule(existing, incoming) {
-	const left = normalizeRelaxRule(existing) ?? RELAX_FULL;
-	const right = normalizeRelaxRule(incoming) ?? RELAX_FULL;
-	const leftRank = relaxRuleRank(left);
-	const rightRank = relaxRuleRank(right);
-	if (leftRank < rightRank) return left;
-	if (rightRank < leftRank) return right;
-	return right;
+	const left = normalizeRelaxRule(existing);
+	const right = normalizeRelaxRule(incoming);
+	if (!left) return right;
+	if (!right) return left;
+	if (left.kind === "none" || right.kind === "none") return noneRule();
+	return compactRule(
+		Math.min(left.importance, right.importance),
+		right.note,
+		left.applied || right.applied,
+	);
 }
 
 export function normalizeRelaxRules(raw) {
@@ -88,9 +149,7 @@ export function normalizeRelaxRules(raw) {
 	for (const [callId, rawRule] of Object.entries(raw)) {
 		if (typeof callId !== "string" || callId === "") continue;
 		const rule = normalizeRelaxRule(rawRule);
-		if (rule !== null && rule !== RELAX_FULL) {
-			out[callId] = rule;
-		}
+		if (rule !== null) out[callId] = rule;
 	}
 	return Object.freeze(out);
 }
@@ -101,11 +160,28 @@ export function mergeRelaxRules(existing, incoming) {
 	const merged = { ...base };
 	for (const [callId, nextRule] of Object.entries(delta)) {
 		const tightest = tightestRelaxRule(merged[callId], nextRule);
-		if (tightest !== RELAX_FULL) {
-			merged[callId] = tightest;
-		}
+		if (tightest !== null) merged[callId] = tightest;
 	}
 	return Object.freeze(merged);
+}
+
+export function cloneRelaxRule(rule) {
+	const normalized = normalizeRelaxRule(rule);
+	if (normalized === null) return null;
+	if (normalized.kind === "none") return noneRule();
+	return compactRule(normalized.importance, normalized.note, normalized.applied);
+}
+
+export function withCompactApplied(rule) {
+	const normalized = normalizeRelaxRule(rule);
+	if (normalized?.kind !== "compact") return normalized;
+	return compactRule(normalized.importance, normalized.note, true);
+}
+
+export function withCompactPending(rule) {
+	const normalized = normalizeRelaxRule(rule);
+	if (normalized?.kind !== "compact") return normalized;
+	return compactRule(normalized.importance, normalized.note, false);
 }
 
 function makeParsedEntry(rawTool, rawValue) {
@@ -136,12 +212,12 @@ function parseEntryBody(body) {
 		return null;
 	}
 
-	// 3. Space-separated explicit keyword (`5. edit() FULL`, `bash NONE`).
+	// 3. Space-separated explicit rule (`5. edit none`, `bash compact 0.3 note`).
 	const wsMatch = /\s+/.exec(body);
 	if (wsMatch) {
 		const rawLeft = body.slice(0, wsMatch.index).trim();
 		const rawRight = body.slice(wsMatch.index + wsMatch[0].length).trim();
-		if (rawRight === RELAX_NONE || rawRight === RELAX_FULL) {
+		if (normalizeRelaxRule(rawRight) !== null) {
 			return makeParsedEntry(rawLeft, rawRight);
 		}
 	}
@@ -152,9 +228,10 @@ function parseEntryBody(body) {
 /**
  * Parse a single-line-per-entry numbered tool retention list (`ol`).
  * Expected canonical form:
- *   1. bash, NONE
- *   2. read, exports verifyToken(jwt) and throws AuthError
- *   3. edit, FULL
+ *   1. bash, none
+ *   2. read, compact 0.3 exports verifyToken(jwt) and throws AuthError
+ *   3. edit, compact 0.9 edited a.mjs line 42
+ * Unlisted calls keep their current result. No brackets, quotes, or escapes.
  */
 export function parseRelaxList(ol) {
 	if (typeof ol !== "string" || ol.trim() === "") {
@@ -162,7 +239,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"Provide a non-empty single-line-per-entry numbered list in `ol`, e.g.:\n1. bash, NONE\n2. read, exports verifyToken()\n3. edit, FULL",
+				"Provide a non-empty single-line-per-entry numbered list in `ol`, e.g.:\n1. bash, none\n2. read, compact 0.3 exports verifyToken()\n3. edit, compact 0.9 edited a.mjs line 42\nUnlisted calls keep their current result.",
 		};
 	}
 
@@ -197,7 +274,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"No valid single-line `<index>. <tool>, <NONE|FULL|replacement text>` entries found in `ol`. Example:\n1. bash, NONE\n2. read, summary of file",
+				"No valid single-line `<index>. <tool>, <none|compact <0..1> <note>>` entries found in `ol`. Example:\n1. bash, none\n2. read, compact 0.3 summary of file",
 		};
 	}
 
@@ -226,7 +303,7 @@ function currentCallTargets(currentCallId) {
  *   outer `#` prefix) so the current call and its same-turn siblings never
  *   receive numbers,
  * - skips `excludeFromContext: true` messages, parked `goal` calls, explicit
- *   `excludeCallIds`, and calls already hidden with `NONE` (calls already
+ *   `excludeCallIds`, and calls already hidden with `none` (calls already
  *   replaced with `REPLACED BY RELAX -- ...` remain visible and keep their slot).
  */
 export function extractVisibleToolCalls(
@@ -281,7 +358,7 @@ export function extractVisibleToolCalls(
 			const id = typeof part.id === "string" ? part.id : "";
 			const name = cleanToolName(part.name);
 			if (!id || !name || seen.has(id) || excluded.has(id)) continue;
-			if (rules[id] === RELAX_NONE) continue;
+			if (rules[id]?.kind === "none") continue;
 			seen.add(id);
 			calls.push(Object.freeze({ id, name }));
 		}
@@ -314,7 +391,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 			unmatchedReal: m,
 			droppedEntries: n,
 			editDistance: m + n,
-			counts: Object.freeze({ none: 0, replace: 0, full: 0 }),
+			counts: Object.freeze({ none: 0, compact: 0, keep: 0 }),
 		};
 	}
 
@@ -340,7 +417,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 		const prevRow = (i - 1) * cols;
 		for (let j = 1; j <= n; j += 1) {
 			const input = inputs[j - 1];
-			// Candidate 1: skip real call (keep FULL safely).
+			// Candidate 1: skip real call (keep it safely).
 			let bestEdit = edit[prevRow + j] + 1;
 			let bestTie = tie[prevRow + j];
 			let bestOp = OP_SKIP_REAL;
@@ -374,7 +451,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 
 	// Backtrack optimal alignment.
 	const incoming = {};
-	const counts = { none: 0, replace: 0, full: 0 };
+	const counts = { none: 0, compact: 0, keep: 0 };
 	let matched = 0;
 	let i = m;
 	let j = n;
@@ -382,12 +459,12 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 		const step = op[i * cols + j];
 		if (step === OP_MATCH) {
 			const call = reals[i - 1];
-			const rule = normalizeRelaxRule(inputs[j - 1].rule) ?? RELAX_FULL;
+			const rule = normalizeRelaxRule(inputs[j - 1].rule);
 			matched += 1;
-			if (rule === RELAX_NONE) counts.none += 1;
-			else if (rule === RELAX_FULL) counts.full += 1;
-			else counts.replace += 1;
-			if (rule !== RELAX_FULL) {
+			if (rule?.kind === "none") counts.none += 1;
+			else if (rule?.kind === "compact") counts.compact += 1;
+			else counts.keep += 1;
+			if (rule !== null) {
 				incoming[call.id] = tightestRelaxRule(incoming[call.id], rule);
 			}
 			i -= 1;
@@ -427,10 +504,14 @@ export function planRelax(
 	const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
 	const relaxRules = mergeRelaxRules(existing, aligned.incomingRules);
 	let activeNone = 0;
-	let activeReplace = 0;
+	let activeCompact = 0;
+	let activeCompactApplied = 0;
 	for (const rule of Object.values(relaxRules)) {
-		if (rule === RELAX_NONE) activeNone += 1;
-		else activeReplace += 1;
+		if (rule.kind === "none") activeNone += 1;
+		else if (rule.kind === "compact") {
+			activeCompact += 1;
+			if (rule.applied) activeCompactApplied += 1;
+		}
 	}
 	return {
 		ok: true,
@@ -438,7 +519,7 @@ export function planRelax(
 		visibleCalls,
 		aligned,
 		relaxRules,
-		active: Object.freeze({ none: activeNone, replace: activeReplace }),
+		active: Object.freeze({ none: activeNone, compact: activeCompact, compactApplied: activeCompactApplied }),
 	};
 }
 
@@ -446,11 +527,11 @@ export function formatRelaxSummary(plan) {
 	const { aligned, parsed, visibleCalls, active } = plan;
 	return [
 		`Relaxed context view (non-destructive; tightest rules retained): matched ${aligned.matched}/${visibleCalls.length} tool calls visible before this call (edit distance ${aligned.editDistance}).`,
-		`Applied from this call: NONE=${aligned.counts.none}, replace=${aligned.counts.replace}, FULL=${aligned.counts.full}` +
+		`Declared from this call: none=${aligned.counts.none}, compact=${aligned.counts.compact}, keep=${aligned.counts.keep}` +
 			(aligned.droppedEntries > 0 ? `, dropped=${aligned.droppedEntries}` : "") +
 			(parsed.ignoredLines.length > 0 ? `, ignored_lines=${parsed.ignoredLines.length}` : "") +
 			".",
-		`Active restrictions across future context & async sub-sessions: NONE=${active.none}, replace=${active.replace}.`,
+		`Active restrictions across future context & async sub-sessions: none=${active.none}, compact=${active.compact} (applied=${active.compactApplied}).`,
 	].join("\n");
 }
 
@@ -484,13 +565,165 @@ function isAlreadyReplacedResult(message, formattedText) {
 	);
 }
 
+function messageTextSize(value) {
+	if (typeof value === "string") return value.length;
+	if (!value || typeof value !== "object") return 0;
+	if (Array.isArray(value)) return value.reduce((sum, item) => sum + messageTextSize(item), 0);
+	let size = 0;
+	for (const key of ["text", "thinking", "data", "summary", "content"]) {
+		if (typeof value[key] === "string") size += value[key].length;
+	}
+	if (Array.isArray(value.content)) size += messageTextSize(value.content);
+	if (Array.isArray(value.arguments)) size += messageTextSize(value.arguments);
+	if (value.arguments && typeof value.arguments === "object") size += messageTextSize(value.arguments);
+	return size;
+}
+
+function messageChars(message) {
+	if (!message || typeof message !== "object") return 0;
+	if (typeof message.content === "string") return message.content.length;
+	if (Array.isArray(message.content)) return messageTextSize(message.content);
+	if (typeof message.summary === "string") return message.summary.length;
+	return 0;
+}
+
+function lastAssistantUsageTokens(messages) {
+	if (!Array.isArray(messages)) return 0;
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		const message = messages[i];
+		if (message?.role !== "assistant") continue;
+		const usage = message.usage;
+		if (!usage || typeof usage !== "object") continue;
+		const total = Number(usage.totalTokens);
+		const prompt = Number(usage.input ?? 0) + Number(usage.cacheRead ?? usage.cache_read ?? 0) + Number(usage.cacheWrite ?? usage.cache_write ?? 0);
+		const reply = Number(usage.output ?? 0);
+		const tokens = Math.max(Number.isFinite(total) ? total : 0, prompt + reply);
+		if (tokens > 0) return tokens;
+	}
+	return 0;
+}
+
+export function estimateContextTokens(messages, { contextWindow = 0, usageTokens = 0 } = {}) {
+	const list = Array.isArray(messages) ? messages : [];
+	let chars = 0;
+	for (const message of list) chars += messageChars(message);
+	if (chars <= 0) return 0;
+	const reported = Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : lastAssistantUsageTokens(list);
+	const window = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0;
+	// Calibrate chars/token from the last provider-reported usage when one
+	// is available; otherwise use the 4 chars/token fallback. The same
+	// calibration is applied to every candidate view so savings stay
+	// proportional to the raw size delta.
+	const calibratedCharsPerToken = reported > 0 ? Math.max(0.25, chars / reported) : 4;
+	const estimate = Math.ceil(chars / calibratedCharsPerToken);
+	return window > 0 ? Math.min(window, estimate) : estimate;
+}
+
+export function contextWindowOf(ctxLike) {
+	if (!ctxLike || typeof ctxLike !== "object") return 0;
+	const direct = Number(ctxLike.contextWindow);
+	if (Number.isFinite(direct) && direct > 0) return direct;
+	const model = ctxLike.model;
+	if (model && typeof model === "object") {
+		const fromModel = Number(model.contextWindow ?? model.limits?.contextWindow);
+		if (Number.isFinite(fromModel) && fromModel > 0) return fromModel;
+	}
+	return 0;
+}
+
+/**
+ * Plan pre-compaction activation against the current visible view.
+ * `compact` rules activate in ascending importance (oldest first on ties)
+ * until the estimated size falls below target; if every pending compact
+ * still cannot reach the target, all newly activated rules roll back.
+ */
+export function planPreCompaction(messages, relaxRules, { contextWindow = 0, usageTokens = 0, targetFraction = RELAX_COMPACT_TARGET_FRACTION } = {}) {
+	const list = Array.isArray(messages) ? messages : [];
+	const baseRules = normalizeRelaxRules(relaxRules);
+	const window = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : contextWindowOf(messages);
+	const view = applyRelax(list, baseRules);
+	const beforeTokens = estimateContextTokens(view, { contextWindow: window, usageTokens });
+	const targetTokens = window > 0 && Number.isFinite(targetFraction) && targetFraction > 0
+		? Math.floor(window * targetFraction)
+		: 0;
+	const candidates = [];
+	for (const [callId, rule] of Object.entries(baseRules)) {
+		if (rule.kind === "compact" && !rule.applied) candidates.push({ callId, rule });
+	}
+	const orderOf = new Map();
+	extractVisibleToolCalls(list, Object.freeze({}), [], {}).forEach((call, index) => orderOf.set(call.id, index));
+	candidates.sort((a, b) => {
+		if (a.rule.importance !== b.rule.importance) return a.rule.importance - b.rule.importance;
+		const ao = orderOf.get(a.callId) ?? Number.MAX_SAFE_INTEGER;
+		const bo = orderOf.get(b.callId) ?? Number.MAX_SAFE_INTEGER;
+		return ao - bo;
+	});
+	if (window <= 0 || targetTokens <= 0 || beforeTokens < targetTokens) {
+		return Object.freeze({
+			activated: false,
+			rolledBack: false,
+			relaxRules: baseRules,
+			beforeTokens,
+			afterTokens: beforeTokens,
+			targetTokens,
+			contextWindow: window,
+			activatedCallIds: Object.freeze([]),
+			pendingCount: candidates.length,
+		});
+	}
+	const working = { ...baseRules };
+	const activatedCallIds = [];
+	let currentTokens = beforeTokens;
+	const resultByCallId = new Map();
+	for (const message of list) {
+		if (message?.role === "toolResult" && typeof message.toolCallId === "string") resultByCallId.set(message.toolCallId, message);
+	}
+	for (const { callId, rule } of candidates) {
+		if (currentTokens < targetTokens) break;
+		const result = resultByCallId.get(callId);
+		const currentRule = working[callId];
+		if (!result || currentRule?.kind !== "compact" || currentRule.applied) continue;
+		const replacedRule = withCompactApplied(currentRule);
+		working[callId] = replacedRule;
+		activatedCallIds.push(callId);
+		currentTokens = estimateContextTokens(applyRelax(list, { ...working }), { contextWindow: window, usageTokens });
+		if (currentTokens < targetTokens) break;
+	}
+	const reached = currentTokens < targetTokens;
+	if (!reached) {
+		return Object.freeze({
+			activated: false,
+			rolledBack: activatedCallIds.length > 0,
+			relaxRules: baseRules,
+			beforeTokens,
+			afterTokens: beforeTokens,
+			targetTokens,
+			contextWindow: window,
+			activatedCallIds: Object.freeze([]),
+			pendingCount: candidates.length,
+		});
+	}
+	return Object.freeze({
+		activated: true,
+		rolledBack: false,
+		relaxRules: Object.freeze(working),
+		beforeTokens,
+		afterTokens: currentTokens,
+		targetTokens,
+		contextWindow: window,
+		activatedCallIds: Object.freeze(activatedCallIds),
+		pendingCount: candidates.length,
+	});
+}
+
 /**
  * Non-destructively transform a message list according to `relaxRules`:
- * - `NONE`: remove both the toolCall block and its toolResult message (and drop
+ * - `none`: remove both the toolCall block and its toolResult message (and drop
  *   any assistant message left with no visible text or remaining tool calls).
- * - any other non-empty single-line string: keep the toolCall and replace the
- *   toolResult content with `REPLACED BY RELAX -- <string>` (stripping `details`).
- * - `FULL` / absent: preserve original object reference untouched (KV cache friendly).
+ * - applied `compact`: keep the toolCall and replace the toolResult content
+ *   with `REPLACED BY RELAX -- <note>` (stripping `details`).
+ * - pending `compact` / absent: preserve original object reference untouched
+ *   (KV cache friendly).
  */
 export function applyRelax(messages, relaxRules) {
 	const list = Array.isArray(messages) ? messages : [];
@@ -505,12 +738,12 @@ export function applyRelax(messages, relaxRules) {
 		if (message?.role === "toolResult") {
 			const id = typeof message.toolCallId === "string" ? message.toolCallId : "";
 			const rule = id ? rules[id] : undefined;
-			if (rule === RELAX_NONE) {
+			if (rule?.kind === "none") {
 				changed = true;
 				continue;
 			}
-			if (typeof rule === "string") {
-				const formatted = formatRelaxReplacement(rule);
+			if (rule?.kind === "compact" && rule.applied) {
+				const formatted = formatRelaxReplacement(rule.note);
 				if (isAlreadyReplacedResult(message, formatted)) {
 					out.push(message);
 				} else {
@@ -529,7 +762,7 @@ export function applyRelax(messages, relaxRules) {
 
 		if (message?.role === "assistant" && Array.isArray(message.content)) {
 			const blocks = message.content.filter(
-				(part) => !(part?.type === "toolCall" && typeof part.id === "string" && rules[part.id] === RELAX_NONE),
+				(part) => !(part?.type === "toolCall" && typeof part.id === "string" && rules[part.id]?.kind === "none"),
 			);
 			if (blocks.length === message.content.length) {
 				out.push(message);

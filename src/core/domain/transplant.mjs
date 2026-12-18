@@ -5,8 +5,8 @@
 // 1. Strip inherited parent prefix, parked Goal calls, all Herd injections
 //    (`herdSkill`, birth receipt, break nudges, console probes), and all
 //    `thinking` / `redactedThinking` / `redacted_thinking` blocks.
-// 2. Apply the worker's `relaxRules` (`NONE` drops call+result, replacement
-//    replaces result text, `FULL` keeps verbatim).
+// 2. Apply the worker's `relaxRules` (`none` drops call+result, applied
+//    `compact` replaces result text, pending `compact`/unlisted keep verbatim).
 // 3. Remove every exit-control (`yield`/`break`) call and its matching result
 //    from the transplant copy (including `js`-wrapped exits), so the structured
 //    payload appears exactly once: in the wake prompt below.
@@ -250,8 +250,8 @@ export function buildWorkerTransplantMessages(
 
 	if (cleaned.length === 0) return Object.freeze([]);
 
-	// 2. Strip every exit-control call/result BEFORE relax so a `FULL` or
-	//    replacement rule can never resurrect one into the transplant copy.
+	// 2. Strip every exit-control call/result BEFORE relax so no relax rule
+	//    can ever resurrect one into the transplant copy.
 	const stripped = stripExitControls(cleaned, { breakCallId });
 	if (stripped.length === 0) return Object.freeze([]);
 

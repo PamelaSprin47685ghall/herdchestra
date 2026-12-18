@@ -16,7 +16,7 @@ import {
 	mergePersistedStateRecords,
 	planStateRecord,
 } from "../../src/core/domain/state-delta.mjs";
-import { normalizeRelaxRules } from "../../src/core/domain/relax.mjs";
+import { compactRule, noneRule, normalizeRelaxRules } from "../../src/core/domain/relax.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 
 function fakeHost(messages = []) {
@@ -51,7 +51,7 @@ describe("state-delta domain functions", () => {
 			version: 1,
 			features: { chinese: "on", model: "inherit" },
 			ledger: { version: 1, seq: 0, readySeq: 0, order: [], scopes: {}, readyQueue: [] },
-			relax: { c1: "NONE" },
+			relax: { c1: noneRule() },
 			transplants: [],
 		};
 		const batch = {
@@ -65,11 +65,11 @@ describe("state-delta domain functions", () => {
 			...base,
 			features: { chinese: "off", model: "smol:high" },
 			ledger: { ...base.ledger, seq: 3 },
-			relax: { c1: "NONE", c2: "summary text" },
+			relax: { c1: noneRule(), c2: compactRule(0.5, "summary text") },
 			transplants: [batch],
 		};
 		const delta = diffStateSnapshot(base, next);
-		expect(delta.relax).toEqual({ c2: "summary text" });
+		expect(delta.relax).toEqual({ c2: compactRule(0.5, "summary text") });
 		expect(delta.transplantAppend).toHaveLength(1);
 		expect(delta.features).toEqual(next.features);
 		const folded = applyStateDelta(base, delta);
@@ -85,19 +85,19 @@ describe("state-delta domain functions", () => {
 		expect(applyStateDelta(next, replacement).transplants).toEqual([]);
 	});
 
-	test("merge treats legacy v1 snapshots as checkpoints and ignores orphan deltas", () => {
+	test("merge treats full snapshots as checkpoints and ignores orphan deltas", () => {
 		const legacy = {
 			version: 1,
 			features: { chinese: "on", model: "inherit" },
 			ledger: null,
-			relax: { c1: "NONE" },
+			relax: { c1: noneRule() },
 			transplants: [],
 		};
-		expect(mergePersistedStateRecords([legacy])?.relax).toEqual({ c1: "NONE" });
-		const orphan = { format: "delta", version: 2, seq: 1, delta: { relax: { c9: "NONE" } } };
+		expect(mergePersistedStateRecords([legacy])?.relax).toEqual({ c1: noneRule() });
+		const orphan = { format: "delta", version: 2, seq: 1, delta: { relax: { c9: noneRule() } } };
 		expect(mergePersistedStateRecords([orphan])).toBeNull();
 		const merged = mergePersistedStateRecords([legacy, orphan]);
-		expect(merged?.relax).toEqual({ c1: "NONE", c9: "NONE" });
+		expect(merged?.relax).toEqual({ c1: noneRule(), c9: noneRule() });
 		expect(mergePersistedStateRecords([])).toBeNull();
 		expect(mergePersistedStateRecords(null)).toBeNull();
 	});
@@ -122,7 +122,7 @@ describe("state-delta domain functions", () => {
 						status: "delivered",
 						prefixState: "captured",
 						report: `huge report ${"r".repeat(5000)}`,
-						relaxRules: { c1: "NONE" },
+						relaxRules: { c1: noneRule() },
 						transplantMessages: [{ role: "user", content: "x" }],
 						failed: false,
 						reason: null,
@@ -175,7 +175,7 @@ describe("StewardStation incremental persist", () => {
 		});
 		const ctx = { sessionManager: {}, agent: { id: "Main" } };
 		for (let i = 0; i < 40; i += 1) {
-			const out = station.commitBreak({ relax: `1. bash, rule-${i}` }, ctx, { callId: `b-${i}` });
+			const out = station.commitBreak({ relax: `1. bash, compact 0.5 rule-${i}` }, ctx, { callId: `b-${i}` });
 			expect(out.ok).toBe(true);
 		}
 		expect(records.length).toBeGreaterThan(0);
@@ -186,14 +186,15 @@ describe("StewardStation incremental persist", () => {
 		}
 		const merged = mergePersistedStateRecords(records);
 		expect(normalizeRelaxRules(merged.relax)).toEqual(station.relaxRulesSnapshot());
-		expect(station.relaxRulesSnapshot().c1).toBe("rule-39");
+		expect(station.relaxRulesSnapshot().c1).toEqual(compactRule(0.5, "rule-39"));
 
 		const totalBytes = records.reduce((sum, r) => sum + JSON.stringify(r).length, 0);
 		const fullSnapBytes = JSON.stringify(station.serializeState()).length;
-		// Each delta record carries fixed framing overhead (~70B), so compare
-		// against the *old* behavior: 40 full snapshots. Deltas must keep the
-		// total well under half of that, and every single delta stays tiny.
-		expect(totalBytes).toBeLessThan(fullSnapBytes * 40 * 0.5);
+		// Each delta record carries fixed framing overhead plus the ADT rule
+		// object (~135B), so compare against the *old* behavior: 40 full
+		// snapshots. Deltas must stay well under that total, and every single
+		// delta stays tiny (asserted above).
+		expect(totalBytes).toBeLessThan(fullSnapBytes * 40 * 0.75);
 	});
 
 	test("a failed append does not advance the baseline; the next persist retries the change", () => {
@@ -208,16 +209,16 @@ describe("StewardStation incremental persist", () => {
 			},
 		});
 		const ctx = { sessionManager: {}, agent: { id: "Main" } };
-		expect(station.commitBreak({ relax: "1. bash, first" }, ctx, { callId: "b-1" }).ok).toBe(true);
+		expect(station.commitBreak({ relax: "1. bash, compact 0.5 first" }, ctx, { callId: "b-1" }).ok).toBe(true);
 		// No mutation since the last successful persist: empty delta, no append,
 		// persist() is a successful no-op even with the sink armed to fail.
 		failNext = true;
 		expect(station.persist()).toBe(true);
 		expect(records).toHaveLength(1);
 		failNext = false;
-		expect(station.commitBreak({ relax: "1. bash, NONE" }, ctx, { callId: "b-2" }).ok).toBe(true);
+		expect(station.commitBreak({ relax: "1. bash, none" }, ctx, { callId: "b-2" }).ok).toBe(true);
 		failNext = true;
-		const failed = station.commitBreak({ relax: "1. bash, third" }, ctx, { callId: "b-3" });
+		const failed = station.commitBreak({ relax: "1. bash, compact 0.5 third" }, ctx, { callId: "b-3" });
 		// commitBreak reports ok based on planning; persist failure is recorded, not fatal.
 		expect(failed.ok).toBe(true);
 		failNext = false;
@@ -226,13 +227,13 @@ describe("StewardStation incremental persist", () => {
 		expect(normalizeRelaxRules(merged.relax)).toEqual(station.relaxRulesSnapshot());
 	});
 
-	test("restored legacy snapshot forces a checkpoint on first persist", () => {
+	test("restored snapshot forces a checkpoint on first persist", () => {
 		const records = [];
 		const legacy = {
 			version: 1,
 			features: { chinese: "on", model: "inherit" },
 			ledger: { version: 1, seq: 0, readySeq: 0, order: [], scopes: {}, readyQueue: [] },
-			relax: { c1: "NONE" },
+			relax: { c1: noneRule() },
 			transplants: [],
 		};
 		const station = new StewardStation({

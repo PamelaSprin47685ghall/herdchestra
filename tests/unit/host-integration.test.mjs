@@ -401,7 +401,7 @@ describe("activate(pi) end-to-end host integration", () => {
 
 				// QA completes by calling yield after stating its report in prose.
 				const breakTool = host.tools.get("yield");
-				await breakTool.execute("qa-brk", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk", { data: null, error: null, key: null, relax: "1. read, compact 1 kept" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -547,7 +547,7 @@ describe("activate(pi) end-to-end host integration", () => {
 					stopReason: "stop",
 					timestamp: 99,
 				});
-				await breakTool.execute("b-fast", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await breakTool.execute("b-fast", { data: null, error: null, key: null, relax: "1. read, compact 1 kept" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -658,7 +658,7 @@ describe("activate(pi) end-to-end host integration", () => {
 				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
 
 				const breakTool = host.tools.get("yield");
-				await breakTool.execute("qa-brk-compact", { data: null, error: null, key: null, relax: "1. read, FULL" }, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk-compact", { data: null, error: null, key: null, relax: "1. read, compact 1 kept" }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -893,7 +893,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 					data: { report: "QA-WITNESS-REPORT" },
 					error: null,
 					key: "wire",
-					relax: "1. read, FULL",
+					relax: "1. read, compact 1 kept",
 				};
 				const assistant = toolCallMessage("qa-yield", "yield", yieldArgs, 301);
 				subSession.sessionManager.appendMessage(assistant);
@@ -999,7 +999,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 			data: { marker: "SYNC_YIELD_OK" },
 			error: null,
 			key: "wire",
-			relax: "1. read, FULL",
+			relax: "1. read, compact 1 kept",
 		};
 		appendParent(toolCallMessage("sync-yield", "yield", syncYieldArgs, 12));
 		const syncYield = await yieldTool.execute(

@@ -17,6 +17,7 @@
 // This module is pure (zero I/O, zero mutation): diffing, applying and the
 // checkpoint/delta decision all live here; the station owns the seq counter
 // and the host owns the append.
+import { normalizeRelaxRule, relaxRuleEquals } from "./relax.mjs";
 
 export const STATE_FORMAT_VERSION = 2;
 export const STATE_CHECKPOINT_EVERY = 64; // deltas between checkpoints
@@ -30,11 +31,12 @@ function cloneTimes(value) {
 	return Array.isArray(value) ? value.map((item) => structuredClone(item)) : [];
 }
 
-// Append-only slices: `relax` is a monotonic per-call rule map (see relax.mjs
-// lattice) and `transplants` only ever grows by appending batches. Both can
+// Append-only slices: `relax` is a monotonic per-call ADT rule map (see
+// relax.mjs) and `transplants` only ever grows by appending batches. Both can
 // therefore be carried as *changed/new entries only* — except that a slot can
-// also move. Relax tightening only: a changed value replaces; there is no
-// removal. Transplant batches are append-only, so a length prefix suffices.
+// also move. A changed relax value replaces verbatim (including a
+// pre-compaction rollback of `applied`); there is no removal for slots that
+// stay. Transplant batches are append-only, so a length prefix suffices.
 export function diffStateSnapshot(prev, next) {
 	const featuresChanged =
 		JSON.stringify(prev?.features ?? null) !== JSON.stringify(next?.features ?? null);
@@ -45,7 +47,10 @@ export function diffStateSnapshot(prev, next) {
 	const nextRelax = isPlainObject(next?.relax) ? next.relax : {};
 	const relaxDelta = {};
 	for (const [callId, rule] of Object.entries(nextRelax)) {
-		if (prevRelax[callId] !== rule) relaxDelta[callId] = rule;
+		if (!relaxRuleEquals(prevRelax[callId], rule)) {
+			const normalized = normalizeRelaxRule(rule);
+			if (normalized !== null) relaxDelta[callId] = structuredClone(normalized);
+		}
 	}
 
 	const prevTransplants = Array.isArray(prev?.transplants) ? prev.transplants : [];
@@ -97,7 +102,10 @@ export function applyStateDelta(base, delta) {
 	if (isPlainObject(delta.features)) out.features = { ...delta.features };
 	if (isPlainObject(delta.ledger)) out.ledger = structuredClone(delta.ledger);
 	if (isPlainObject(delta.relax)) {
-		for (const [callId, rule] of Object.entries(delta.relax)) out.relax[callId] = rule;
+		for (const [callId, rule] of Object.entries(delta.relax)) {
+			const normalized = normalizeRelaxRule(rule);
+			if (normalized !== null) out.relax[callId] = structuredClone(normalized);
+		}
 	}
 	if (Array.isArray(delta.transplantAppend)) {
 		out.transplants = [...out.transplants, ...cloneTimes(delta.transplantAppend)];
@@ -108,8 +116,9 @@ export function applyStateDelta(base, delta) {
 	return out;
 }
 
-// Restore tolerates the legacy v1 full-snapshot records (no `format` field):
-// they act as checkpoints. Returns null when nothing usable was found.
+// Restore folds checkpoint records (full snapshots, with or without a
+// `format` field) and delta records in order. Returns null when nothing
+// usable was found.
 export function mergePersistedStateRecords(records) {
 	if (!Array.isArray(records) || records.length === 0) return null;
 	let current = null;
@@ -119,7 +128,7 @@ export function mergePersistedStateRecords(records) {
 			if (current === null) continue; // delta without a base: unusable
 			current = applyStateDelta(current, record.delta);
 		} else {
-			// checkpoint (v2) or legacy full snapshot (v1)
+			// checkpoint (full snapshot)
 			current = applyStateDelta(null, {
 				features: record.features,
 				ledger: record.ledger,
@@ -160,12 +169,19 @@ function pruneLedgerForCheckpoint(ledger) {
 }
 
 export function checkpointSnapshot(snapshot) {
+	const relax = {};
+	if (isPlainObject(snapshot?.relax)) {
+		for (const [callId, rule] of Object.entries(snapshot.relax)) {
+			const normalized = normalizeRelaxRule(rule);
+			if (normalized !== null) relax[callId] = structuredClone(normalized);
+		}
+	}
 	return {
 		format: "checkpoint",
 		version: STATE_FORMAT_VERSION,
 		features: structuredClone(snapshot?.features ?? {}),
 		ledger: pruneLedgerForCheckpoint(snapshot?.ledger ?? null),
-		relax: structuredClone(snapshot?.relax ?? {}),
+		relax,
 		transplants: cloneTimes(snapshot?.transplants),
 	};
 }

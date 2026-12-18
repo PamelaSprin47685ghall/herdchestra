@@ -17,6 +17,7 @@ import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import {
 	applyRelax,
 	formatRelaxSummary,
+	planPreCompaction,
 	planRelax,
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
@@ -271,6 +272,18 @@ export class WorkerStation extends ScopeStation {
 		this.resetTurnProjection();
 		this.resetReceiptDedup();
 		return undefined;
+	}
+
+	onBeforeCompact(event, ctx) {
+		if (event?.customInstructions) return undefined;
+		const contextWindow = Number(event?.contextWindow ?? this.host?.session?.contextWindowOf?.(ctx) ?? 0);
+		const usageTokens = Number(event?.usageTokens ?? this.host?.session?.usageTokensOf?.(ctx) ?? 0);
+		if (!(contextWindow > 0)) return undefined;
+		const messages = this.composeContext(this.resolveSessionMessages(ctx));
+		const planned = planPreCompaction(messages, this.relaxRules, { contextWindow, usageTokens });
+		if (!planned.activated) return undefined;
+		this.relaxRules = planned.relaxRules;
+		return { cancel: true };
 	}
 
 	onSessionSwitch(_event, _ctx) {

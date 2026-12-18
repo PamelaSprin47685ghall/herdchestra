@@ -27,6 +27,7 @@ import {
 	applyRelax,
 	formatRelaxSummary,
 	normalizeRelaxRules,
+	planPreCompaction,
 	planRelax,
 	relaxOutcomeDetails,
 } from "../domain/relax.mjs";
@@ -510,6 +511,19 @@ export class StewardStation extends ScopeStation {
 		this.transplants = normalizeTransplants(null);
 		this.persist();
 		return undefined;
+	}
+
+	onBeforeCompact(event, ctx) {
+		if (event?.customInstructions) return undefined;
+		const contextWindow = Number(event?.contextWindow ?? this.host?.session?.contextWindowOf?.(ctx) ?? 0);
+		const usageTokens = Number(event?.usageTokens ?? this.host?.session?.usageTokensOf?.(ctx) ?? 0);
+		if (!(contextWindow > 0)) return undefined;
+		const messages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
+		const planned = planPreCompaction(messages, this.relaxRules, { contextWindow, usageTokens });
+		if (!planned.activated) return undefined;
+		this.relaxRules = planned.relaxRules;
+		this.persist();
+		return { cancel: true };
 	}
 
 	onHerdCommand(args) {

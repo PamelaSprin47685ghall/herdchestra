@@ -15,7 +15,7 @@ const MODE_POINTERS = Object.freeze({
 	MAIN:
 		"Reminder: follow system prompt §Herdchestra Workflow & §Mode: MAIN (read-only orchestrator; fan out disjoint subagents, park when waiting, verify integration evidence before closing).",
 	INVESTIGATE:
-		"Reminder: follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data, error, key, relax }) keeping key anchors and dropping noise).",
+		"Reminder: follow system prompt §Mode: SCOUT (read-only; reuse inherited prefix, read edit anchors with ranges/:raw, finish with yield({ data, error, key, relax }) keeping key anchors, dropping noise via none).",
 	QA:
 		"Reminder: follow system prompt §Mode: QA (adversarial CCT + §Algorithm G axes, assigned test files only; finish with yield({ data, error, key, relax })).",
 	DEVOPS:

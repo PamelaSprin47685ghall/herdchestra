@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createMemoryPointer } from "../../src/core/domain/prefix-pointer.mjs";
+import { noneRule } from "../../src/core/domain/relax.mjs";
 import {
 	composeWorkerReport,
 	extractAssistantProse,
@@ -129,7 +130,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		}
 
 		// Valid break in outer Steward applies relax and leaves mode unchanged.
-		const relaxed = station.commitBreak({ relax: "1. read, NONE" });
+		const relaxed = station.commitBreak({ relax: "1. read, none" });
 		expect(relaxed.ok).toBe(true);
 		expect(relaxed.exitedScope).toBe(false);
 		expect(station.stewardMode()).toBe("dispatch");
@@ -265,11 +266,11 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ relax: "1. read, FULL" });
+		const brk = worker.commitBreak({ relax: "1. read, compact 1 kept" });
 		expect(brk.ok).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
 		expect(brk.result.details.result.delivered).toBe(true);
-		expect(worker.commitBreak({ relax: "1. read, FULL" }).ok).toBe(false);
+		expect(worker.commitBreak({ relax: "1. read, compact 1 kept" }).ok).toBe(false);
 	});
 
 	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
@@ -335,7 +336,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 
 	test("StewardStation compaction retirement keeps stale transplants out of later fork pointers while handoff switch still clears both state families", () => {
 		const makeRestoredState = () => ({
-			relax: { "fork-read": "NONE" },
+			relax: { "fork-read": noneRule() },
 			transplants: [
 				{
 					anchorKind: "toolResult",
@@ -396,7 +397,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(captured).toHaveLength(1);
 		expect(captured[0].pointer.transplants).toEqual([]);
 		expect(JSON.stringify(captured[0].pointer)).not.toContain("STALE_FORK_TRANSPLANT_TEXT");
-		expect(captured[0].pointer.relaxRules).toEqual({ "fork-read": "NONE" });
+		expect(captured[0].pointer.relaxRules).toEqual({ "fork-read": noneRule() });
 
 		const handoffStation = new StewardStation({
 			host: makeFakeHost({ read: () => ({}) }),
@@ -631,13 +632,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 									role: "assistant",
 									content: [
 										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
-										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, FULL" } },
+										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, compact 1 kept" } },
 									],
 									stopReason: "toolUse",
 									timestamp: 23,
 								},
 							);
-							workerStation.commitBreak({ relax: "1. read, FULL" });
+							workerStation.commitBreak({ relax: "1. read, compact 1 kept" });
 						},
 					};
 					return { ok: true, workerStation, session };
@@ -828,7 +829,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 							const brk = engine.tools.find((t) => t.name === "yield");
 							await brk.execute(
 								"call-brk",
-								{ data: { ok: true }, error: null, key: null, relax: "1. read, FULL" },
+								{ data: { ok: true }, error: null, key: null, relax: "1. read, compact 1 kept" },
 								undefined,
 								undefined,
 								{ agent: { id: scopeId } },
