@@ -1458,7 +1458,7 @@ describe("Exit-control (yield/break) is never transplanted back: payload lives o
 							data: { marker: "DRY_PAYLOAD_MARKER", from: "offline-worker" },
 							error: null,
 							key: "offline-smoke",
-							relax: "1. bash, compact 1 kept\n2. task, compact 1 kept",
+							relax: "1. bash, compact 0.9 ranked\n2. task, compact 0.9 ranked",
 						},
 					},
 				],

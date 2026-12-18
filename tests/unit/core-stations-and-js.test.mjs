@@ -121,27 +121,30 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		expect(station.stewardMode()).toBe("dispatch");
 
 		// Missing or malformed `relax` fails cleanly without mutating state.
+		// Note: with zero visible calls an empty relax is the exact-count valid form.
 		for (const badArgs of [
 			{},
-			{ relax: "" },
 			{ relax: "not a numbered list with no delimiter" },
 			{ relax: "1. \n2. " },
+			{ relax: "1. read, none" },
 		]) {
 			const bad = station.commitBreak(badArgs);
 			expect(bad.ok).toBe(false);
 			expect(bad.result.isError).toBe(true);
-			expect(bad.result.details.code).toBe("INVALID_RELAX_LIST");
+			expect(bad.result.details.code).toBe(
+				badArgs.relax === "1. read, none" ? "RELAX_COUNT_MISMATCH" : "INVALID_RELAX_LIST",
+			);
 			expect(station.stewardMode()).toBe("dispatch");
 		}
 
-		// Valid break in outer Steward applies relax and leaves mode unchanged.
-		const relaxed = station.commitBreak({ relax: "1. read, none" });
+		// Valid break (zero visible calls -> empty list) applies relax and leaves mode unchanged.
+		const relaxed = station.commitBreak({ relax: "" });
 		expect(relaxed.ok).toBe(true);
 		expect(relaxed.exitedScope).toBe(false);
 		expect(station.stewardMode()).toBe("dispatch");
 		expect(relaxed.result.details.result).toMatchObject({
 			visibleCalls: 0,
-			droppedEntries: 1,
+			matched: 0,
 		});
 	});
 
@@ -271,11 +274,11 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.consumeReturnNudge()).toBe(true);
 		expect(worker.consumeReturnNudge()).toBe(false);
 
-		const brk = worker.commitBreak({ relax: "1. read, compact 1 kept" });
+		const brk = worker.commitBreak({ relax: "" });
 		expect(brk.ok).toBe(true);
 		expect(brk.result.details.stopLoop).toBe(true);
 		expect(brk.result.details.result.delivered).toBe(true);
-		expect(worker.commitBreak({ relax: "1. read, compact 1 kept" }).ok).toBe(false);
+		expect(worker.commitBreak({ relax: "" }).ok).toBe(false);
 	});
 
 	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
@@ -637,13 +640,13 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 									role: "assistant",
 									content: [
 										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
-										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, compact 1 kept" } },
+										{ type: "toolCall", id: "w2", name: "break", arguments: { relax: "1. read, compact 0.9 most important here" } },
 									],
 									stopReason: "toolUse",
 									timestamp: 23,
 								},
 							);
-							workerStation.commitBreak({ relax: "1. read, compact 1 kept" });
+							workerStation.commitBreak({ relax: "" });
 						},
 					};
 					return { ok: true, workerStation, session };
@@ -834,7 +837,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 							const brk = engine.tools.find((t) => t.name === "yield");
 							await brk.execute(
 								"call-brk",
-								{ data: { ok: true }, error: null, key: null, relax: "1. read, compact 1 kept" },
+								{ data: { ok: true }, error: null, key: null, relax: "" },
 								undefined,
 								undefined,
 								{ agent: { id: scopeId } },

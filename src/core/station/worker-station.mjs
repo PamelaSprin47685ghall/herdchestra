@@ -16,6 +16,7 @@ import {
 import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import {
 	applyRelax,
+	extractVisibleToolCalls,
 	formatRelaxSummary,
 	planPreCompaction,
 	planRelax,
@@ -259,6 +260,21 @@ export class WorkerStation extends ScopeStation {
 
 	onContext(messages, ctx = null, materializePrefixFn = null) {
 		return { messages: this.composeContext(messages, materializePrefixFn) };
+	}
+
+	// Same visible-set definition as the worker yield path, evaluated at
+	// annotation time (no in-flight call to exclude).
+	countVisibleToolCalls(ctx = null) {
+		try {
+			const messages = this.composeContext(this.resolveSessionMessages(ctx));
+			return extractVisibleToolCalls(
+				messages,
+				this.relaxRules,
+				this.prefixPointer?.excludeToolCallIds ?? [],
+			).length;
+		} catch {
+			return 0;
+		}
 	}
 
 	onAgentEnd() {

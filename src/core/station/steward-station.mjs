@@ -25,6 +25,7 @@ import {
 } from "../domain/flight.mjs";
 import {
 	applyRelax,
+	extractVisibleToolCalls,
 	formatRelaxSummary,
 	normalizeRelaxRules,
 	planPreCompaction,
@@ -165,6 +166,19 @@ export class StewardStation extends ScopeStation {
 		const cleaned = withoutParkedGoal(Array.isArray(messages) ? messages : [], this.parkedGoalIds);
 		const spliced = applyLazyTransplants(cleaned, this.transplants);
 		return applyRelax(spliced, this.relaxRules);
+	}
+
+	// Count of tool calls a yield at this moment would number: composed
+	// visible context, minus parked Goal calls and already-none calls.
+	// The gateway annotates every tool result with this number so the model
+	// can size its relax list exactly; planRelax rejects any other count.
+	countVisibleToolCalls(ctx = null) {
+		try {
+			const messages = this.composeVisibleContext(this.resolveSessionMessages(ctx));
+			return extractVisibleToolCalls(messages, this.relaxRules, this.parkedGoalIds).length;
+		} catch {
+			return 0;
+		}
 	}
 
 	isReadOnlySubagent(ctx) {

@@ -16,6 +16,7 @@ import {
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
+import { formatRelaxAnnotation } from "../core/domain/relax.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
@@ -47,6 +48,31 @@ function waitNoopResult() {
 	return {
 		content: [{ type: "text", text: WAIT_NOOP_TEXT }],
 		details: { noOp: true, tool: "wait" },
+	};
+}
+
+// Append the relax annotation at the very end of a tool result, reusing the
+// steward-warning appendage: `NUL+BOM` separator, then the existing warning
+// (when any) followed by the visible-call count note. The count is taken
+// after the call has executed, from the station's composed visible context;
+// relax applies in every station mode, so the count is annotated in all of
+// them (native included).
+function withRelaxAnnotation(result, station, ctx, policy) {
+	const warning =
+		typeof policy === "string" ? policy : policy?.warning ?? policy?.reminder ?? null;
+	if (!station || typeof station.countVisibleToolCalls !== "function") {
+		return withStewardWarning(result, policy);
+	}
+	let visibleCount = 0;
+	try {
+		visibleCount = station.countVisibleToolCalls(ctx) ?? 0;
+	} catch {
+		visibleCount = 0;
+	}
+	const annotation = formatRelaxAnnotation({ warning, visibleCount });
+	return {
+		...result,
+		content: [...(result?.content ?? []), { type: "text", text: annotation }],
 	};
 }
 
@@ -232,10 +258,10 @@ function wrapDirectTool(tool, getEngine) {
 				{ execute: (...rest) => rawExecute.apply(this, rest) },
 				{ callId, signal, onUpdate },
 			);
-			return withStewardWarning(result, policy);
+			return withRelaxAnnotation(result, station, owner, policy);
 		}
 		const result = await runUnderlying(name, this, rawExecute, callId, args, signal, onUpdate, ctx);
-		return withStewardWarning(result, policy);
+		return withRelaxAnnotation(result, station, owner, policy);
 	};
 
 	WRAPPED_EXECUTES.add(wrapped);
@@ -377,7 +403,7 @@ export function createToolGateway(getEngine = () => null) {
 								: null,
 							{ callId, signal, onUpdate },
 						);
-			return Promise.resolve(goalPromise).then((result) => withStewardWarning(result, policy));
+			return Promise.resolve(goalPromise).then((result) => withRelaxAnnotation(result, station, ctx, policy));
 		}
 
 		if (name === "yield" && typeof ctx?.invokeTool === "function") {
@@ -397,7 +423,7 @@ export function createToolGateway(getEngine = () => null) {
 
 		return Promise.resolve(
 			runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, ctx),
-		).then((result) => withStewardWarning(result, policy));
+		).then((result) => withRelaxAnnotation(result, station, ctx, policy));
 	}
 
 	return { listSpecs, execute };

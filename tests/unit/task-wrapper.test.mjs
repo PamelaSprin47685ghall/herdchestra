@@ -180,8 +180,8 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		// Missing any of the four required fields is rejected with INVALID_YIELD.
 		for (const partial of [
-			{ relax: "1. read, compact 1 kept" },
-			{ data: { ok: true }, error: null, relax: "1. read, compact 1 kept" },
+			{ relax: "1. read, compact 0.9 most important here" },
+			{ data: { ok: true }, error: null, relax: "1. read, compact 0.9 most important here" },
 			{ data: { ok: true }, error: null, key: null },
 		]) {
 			const bad = await yieldTool.execute("y-bad", partial, undefined, undefined, ctx);
@@ -193,7 +193,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		// Complete `{ data, error, key, relax }` applies relax AND forwards sanitized native `{ data }` only.
 		const ok = await yieldTool.execute(
 			"y-ok",
-			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "1. read, compact 1 kept" },
+			{ data: { summary: "done" }, error: null, key: "slice-1", relax: "" },
 			undefined,
 			undefined,
 			ctx,
@@ -215,7 +215,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			data: { files: ["src/auth.mjs"] },
 			error: null,
 			key: "recon-1",
-			relax: "1. read, compact 1 kept",
+			relax: "",
 		});
 		expect(commit.ok).toBe(true);
 		expect(worker.yieldPayload()).toEqual({
@@ -410,7 +410,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		const result = await executeControlTicket(
 			worker,
 			"yield",
-			{ data: { ok: true }, error: null, key: "wk", relax: "1. read, compact 1 kept" },
+			{ data: { ok: true }, error: null, key: "wk", relax: "" },
 			{
 				callId: "y-worker-fail",
 				invokeNative: async (params) => {
@@ -433,7 +433,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		expect(Object.hasOwn(received[0], "error")).toBe(false);
 
 		// A retry after delivery is a structured verdict, not a host crash.
-		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "1. read, compact 1 kept" });
+		const retry = worker.commitYield({ data: { ok: true }, error: null, key: "wk", relax: "" });
 		expect(retry.ok).toBe(false);
 		expect(retry.result?.details?.code).toBe("ALREADY_DELIVERED");
 	});
@@ -470,7 +470,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 
 		const pierced = await yieldTool.execute(
 			"c-yield",
-			{ data: {}, error: null, key: "k", relax: "1. read, compact 1 kept" },
+			{ data: {}, error: null, key: "k", relax: "1. read, compact 0.9 most important here" },
 			undefined,
 			undefined,
 			ctx,
@@ -714,5 +714,51 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 		engine.station(ctx).beginTask({ context: "", sync: { agent: "qa", task: "check", solutionSpace: "" } }, ctx);
 		expect((await wait.execute("w", {})).details).toEqual({ noOp: true, tool: "wait" });
 		expect(await wait.execute("w", {}, undefined, undefined, { sessionManager: {} })).toBe("native");
+	});
+
+	test("engaged tool results append NUL+BOM annotation carrying the warning and exact visible-call count", async () => {
+		const station = {
+			stewardMode: () => "dispatch",
+			isTurnTerminated: () => false,
+			projectionFor: () => ({ mode: "MAIN", tools: ["read"] }),
+			countVisibleToolCalls: () => 3,
+		};
+		const getEngine = () => ({
+			hasStation: () => true,
+			peekStation: () => station,
+			station: () => station,
+		});
+		const readTool = {
+			name: "read",
+			description: "Read file",
+			execute: async () => ({ content: [{ type: "text", text: "file-body" }] }),
+		};
+		const writeTool = {
+			name: "write",
+			description: "Write file",
+			execute: async () => ({ content: [{ type: "text", text: "wrote" }] }),
+		};
+		const taskTool = { name: "task", description: "", execute: async () => ({ content: [] }) };
+		const yieldTool = { name: "yield", description: "", execute: async () => ({ content: [] }) };
+		const fakeAgent = { state: { tools: [readTool, writeTool, taskTool, yieldTool] } };
+		const ctx = { agent: fakeAgent, sessionManager: { id: "annotate" } };
+		prepareToolWrappers(getEngine, ctx);
+
+		const readRes = await readTool.execute("r1", { path: "a" }, undefined, undefined, ctx);
+		expect(readRes.content).toHaveLength(2);
+		expect(readRes.content[0].text).toBe("file-body");
+		const note = readRes.content[1].text;
+		expect(note.startsWith("\0\uFEFF")).toBe(true);
+		expect(note).toContain("Visible tool calls before a yield: 3");
+		expect(note).toContain("relative only");
+		expect(note).not.toContain("compact 1");
+
+		// Existing advisory warning is preserved before the count note, after the separator.
+		const writeRes = await writeTool.execute("w1", { path: "a" }, undefined, undefined, ctx);
+		expect(writeRes.content).toHaveLength(2);
+		const writeNote = writeRes.content[1].text;
+		expect(writeNote.startsWith("\0\uFEFF")).toBe(true);
+		expect(writeNote).toContain("Role reminder");
+		expect(writeNote).toContain("Visible tool calls before a yield: 3");
 	});
 });

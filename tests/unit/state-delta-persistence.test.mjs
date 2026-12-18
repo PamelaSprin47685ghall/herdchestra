@@ -216,7 +216,7 @@ describe("StewardStation incremental persist", () => {
 		expect(station.persist()).toBe(true);
 		expect(records).toHaveLength(1);
 		failNext = false;
-		expect(station.commitBreak({ relax: "1. bash, none" }, ctx, { callId: "b-2" }).ok).toBe(true);
+		expect(station.commitBreak({ relax: "1. bash, compact 0.5 second" }, ctx, { callId: "b-2" }).ok).toBe(true);
 		failNext = true;
 		const failed = station.commitBreak({ relax: "1. bash, compact 0.5 third" }, ctx, { callId: "b-3" });
 		// commitBreak reports ok based on planning; persist failure is recorded, not fatal.

@@ -81,7 +81,7 @@ function mixedTaskArgs(syncRole = "devops", asyncItems = [item("qa", { name: "bg
 }
 
 function validYield(extra = {}) {
-	return { data: { outcome: "done" }, error: null, key: "sync-1", relax: "1. read, compact 1 kept", ...extra };
+	return { data: { outcome: "done" }, error: null, key: "sync-1", relax: "", ...extra };
 }
 
 // Non-terminal sync exits are asserted from their exact details fields here;
@@ -537,9 +537,9 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 
 		for (const bad of [
 			{ data: {}, error: null, key: "k", relax: "not a numbered list" },
-			{ data: {}, error: null, key: "k", relax: "" },
-			{ data: {}, error: null, relax: "1. read, compact 1 kept" },
-			{ relax: "1. read, compact 1 kept" },
+			{ data: {}, error: null, key: "k", relax: "1. read, none" },
+			{ data: {}, error: null, relax: "1. read, compact 0.9 most important here" },
+			{ relax: "1. read, compact 0.9 most important here" },
 		]) {
 			const res = await yieldTool.execute("sync-bad-yield", bad, undefined, undefined, ctx);
 			expect(res.isError).toBe(true);

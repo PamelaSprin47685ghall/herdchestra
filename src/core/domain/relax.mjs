@@ -23,6 +23,11 @@ export const RELAX_NONE = Object.freeze({ kind: "none" });
 export const RELAX_REPLACE_PREFIX = "REPLACED BY RELAX -- ";
 export const RELAX_DEFAULT_COMPACT_IMPORTANCE = 0.5;
 export const RELAX_COMPACT_TARGET_FRACTION = 1 / 3;
+// Tool-result annotation separator: NUL (U+0000) + BOM (U+FEFF). The pair
+// cannot occur in ordinary tool output text, so everything after it in the
+// final text block is machine-appended annotation, never tool payload.
+export const RELAX_ANNOTATION_SEPARATOR = "\0\uFEFF";
+export const RELAX_COUNT_MISMATCH_CODE = "RELAX_COUNT_MISMATCH";
 
 const LEADING_INDEX_RE = /^\s*(?:(?:#|\[)?(\d+)\s*[.):、\]]\s*|[-*•]\s+)/;
 const CODE_FENCE_RE = /^```/;
@@ -45,6 +50,34 @@ function cleanToolName(raw) {
 
 export function formatRelaxReplacement(text) {
 	return `${RELAX_REPLACE_PREFIX}${text}`;
+}
+
+export function formatVisibleCountNote(count) {
+	const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+	return `Visible tool calls before a yield: ${n}. Your relax list must contain exactly ${n} entr${n === 1 ? "y" : "ies"}, one per visible tool call in order. Importance is relative only: rank calls against each other, because nothing is absolutely undeletable — under pressure even the most important call can be compacted away.`;
+}
+
+// Build the annotation block appended at the end of a tool result: the
+// existing advisory warning text (if any) followed by the visible-call
+// count note, separated from the payload by NUL+BOM.
+export function formatRelaxAnnotation({ warning = null, visibleCount = 0 } = {}) {
+	const parts = [];
+	if (typeof warning === "string" && warning.trim() !== "") parts.push(warning.trim());
+	parts.push(formatVisibleCountNote(visibleCount));
+	return `${RELAX_ANNOTATION_SEPARATOR}${parts.join("\n")}`;
+}
+
+function isEmptyRelaxList(rawList) {
+	return typeof rawList === "string" && rawList.trim() === "";
+}
+
+function countMismatchMessage(expected, actual, parsedEntries) {
+	const names = parsedEntries.map((entry) => entry.tool).join(", ");
+	return [
+		`Relax list rejected: it must contain exactly ${expected} entr${expected === 1 ? "y" : "ies"} (one per tool call visible before this call), but ${actual} valid entr${actual === 1 ? "y was" : "ies were"} provided.`,
+		names !== "" ? `Your entries named: ${names}.` : "",
+		`Rewrite relax with exactly ${expected} line(s), in visible order, e.g.:\n1. <tool>, none\n2. <tool>, compact <0..1> <note>`,
+	].filter(Boolean).join("\n");
 }
 
 function cleanImportance(raw) {
@@ -231,7 +264,8 @@ function parseEntryBody(body) {
  *   1. bash, none
  *   2. read, compact 0.3 exports verifyToken(jwt) and throws AuthError
  *   3. edit, compact 0.9 edited a.mjs line 42
- * Unlisted calls keep their current result. No brackets, quotes, or escapes.
+ * Exactly one entry per tool call visible before this call. Importance is
+ * relative only; nothing is absolutely undeletable. No brackets, quotes, or escapes.
  */
 export function parseRelaxList(ol) {
 	if (typeof ol !== "string" || ol.trim() === "") {
@@ -239,7 +273,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"Provide a non-empty single-line-per-entry numbered list in `ol`, e.g.:\n1. bash, none\n2. read, compact 0.3 exports verifyToken()\n3. edit, compact 0.9 edited a.mjs line 42\nUnlisted calls keep their current result.",
+				"Provide a single-line-per-entry numbered list in `ol` with exactly one entry per tool call visible before this call (an empty string is valid only when zero calls are visible), e.g.:\n1. bash, none\n2. read, compact 0.3 exports verifyToken()\n3. edit, compact 0.9 edited a.mjs line 42",
 		};
 	}
 
@@ -274,7 +308,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"No valid single-line `<index>. <tool>, <none|compact <0..1> <note>>` entries found in `ol`. Example:\n1. bash, none\n2. read, compact 0.3 summary of file",
+				"No valid single-line `<index>. <tool>, <none|compact <0..1> <note>>` entries found in `ol`. Example:\n1. bash, none\n2. read, compact 0.3 summary of file\nProvide exactly one entry per tool call visible before this call.",
 		};
 	}
 
@@ -495,12 +529,40 @@ export function planRelax(
 	rawList,
 	{ messages = [], existingRules = {}, excludeCallIds = [], currentCallId = null } = {},
 ) {
+	const existing = normalizeRelaxRules(existingRules);
+	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds, { currentCallId });
+	if (isEmptyRelaxList(rawList)) {
+		if (visibleCalls.length === 0) {
+			return {
+				ok: true,
+				parsed: Object.freeze({ ok: true, entries: Object.freeze([]), ignoredLines: Object.freeze([]) }),
+				visibleCalls,
+				aligned: alignRelaxEntries(visibleCalls, []),
+				relaxRules: existing,
+				active: Object.freeze({ none: 0, compact: 0, compactApplied: 0 }),
+			};
+		}
+		return {
+			ok: false,
+			code: RELAX_COUNT_MISMATCH_CODE,
+			message: countMismatchMessage(visibleCalls.length, 0, []),
+			expected: visibleCalls.length,
+			actual: 0,
+		};
+	}
 	const parsed = parseRelaxList(rawList);
 	if (!parsed.ok) {
 		return { ok: false, code: parsed.code, message: parsed.message };
 	}
-	const existing = normalizeRelaxRules(existingRules);
-	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds, { currentCallId });
+	if (parsed.entries.length !== visibleCalls.length) {
+		return {
+			ok: false,
+			code: RELAX_COUNT_MISMATCH_CODE,
+			message: countMismatchMessage(visibleCalls.length, parsed.entries.length, parsed.entries),
+			expected: visibleCalls.length,
+			actual: parsed.entries.length,
+		};
+	}
 	const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
 	const relaxRules = mergeRelaxRules(existing, aligned.incomingRules);
 	let activeNone = 0;

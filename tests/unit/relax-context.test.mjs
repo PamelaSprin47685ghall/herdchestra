@@ -4,13 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	RELAX_NONE,
+	RELAX_ANNOTATION_SEPARATOR,
 	RELAX_REPLACE_PREFIX,
 	alignRelaxEntries,
 	applyRelax,
 	compactRule,
 	extractVisibleToolCalls,
+	formatRelaxAnnotation,
 	formatRelaxReplacement,
 	formatRelaxSummary,
+	formatVisibleCountNote,
 	mergeRelaxRules,
 	noneRule,
 	normalizeRelaxRule,
@@ -589,8 +592,9 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			});
 
 			// 1. break in NATIVE mode applies relax, stays native, and projects rules through onContext.
+			// Visible calls are c1..c4, so the list must carry exactly 4 entries.
 			const first = station.commitBreak(
-				{ relax: "1. bash, compact 0.2 listed 12 files\n2. read, none\n3. read, compact 0.4 b.mjs exports helper()" },
+				{ relax: "1. bash, compact 0.2 listed 12 files\n2. read, none\n3. read, compact 0.4 b.mjs exports helper()\n4. edit, compact 0.9 most important here" },
 				ctx,
 				{ callId: "rx-1" },
 			);
@@ -601,12 +605,13 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 				c1: compactRule(0.2, "listed 12 files"),
 				c2: noneRule(),
 				c3: compactRule(0.4, "b.mjs exports helper()"),
+				c4: compactRule(0.9, "most important here"),
 			});
 
-			// Second break in native tightens c1 -> none, leaves c3 unlisted, declares c4;
+			// Second break in native tightens c1 -> none, redeclares c3 at higher relative importance, redeclares c4;
 			// visible calls exclude c2 (already none), so 1=bash(c1), 2=read(c3), 3=edit(c4).
 			const second = station.commitBreak(
-				{ relax: "1. bash, none\n3. edit, compact 0.5 patched a.mjs line 42" },
+				{ relax: "1. bash, none\n2. read, compact 0.9 c3 ranked highest here\n3. edit, compact 0.5 patched a.mjs line 42" },
 				ctx,
 				{ callId: "rx-2" },
 			);
@@ -616,7 +621,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			expect(station.relaxRulesSnapshot()).toEqual({
 				c1: noneRule(),
 				c2: noneRule(),
-				c3: compactRule(0.4, "b.mjs exports helper()"),
+				c3: compactRule(0.4, "c3 ranked highest here"),
 				c4: compactRule(0.5, "patched a.mjs line 42"),
 			});
 
@@ -639,7 +644,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			expect(pointer.relaxRules).toEqual({
 				c1: noneRule(),
 				c2: noneRule(),
-				c3: compactRule(0.4, "b.mjs exports helper()"),
+				c3: compactRule(0.4, "c3 ranked highest here"),
 				c4: compactRule(0.5, "patched a.mjs line 42"),
 			});
 
@@ -664,9 +669,10 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			);
 
 			// Worker break aligns against full composed context (parent prefix c3/c4 + own calls) and tightens c3 -> none!
+			// Composed visible calls are c3,c4 (c1/c2 already none), so exactly 2 entries.
 			expect(worker.commitBreak({}, ctx).ok).toBe(false);
 			expect(worker.hasDelivered()).toBe(false);
-			const workerBreak = worker.commitBreak({ relax: "1. read, none" }, ctx);
+			const workerBreak = worker.commitBreak({ relax: "1. read, none\n2. edit, compact 0.5 patched a.mjs line 42" }, ctx);
 			expect(workerBreak.ok).toBe(true);
 			expect(workerBreak.result.details.stopLoop).toBe(true);
 			expect(worker.hasDelivered()).toBe(true);
@@ -687,7 +693,7 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 			expect(restored.relaxRulesSnapshot()).toEqual({
 				c1: noneRule(),
 				c2: noneRule(),
-				c3: compactRule(0.4, "b.mjs exports helper()"),
+				c3: compactRule(0.4, "c3 ranked highest here"),
 				c4: compactRule(0.5, "patched a.mjs line 42"),
 			});
 
@@ -757,15 +763,15 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 
 		const res = await breakTool.execute(
 			"call-rx",
-			{ data: null, error: null, key: null, relax: "1. bash, none\n2. read, compact 0.3 a.mjs defines Foo, Bar" },
+			{ data: null, error: null, key: null, relax: "1. bash, none\n2. read, compact 0.3 a.mjs defines Foo, Bar\n3. read, compact 0.9 second read ranked highest\n4. edit, compact 0.9 edit ranked highest" },
 			undefined,
 			undefined,
 			ctx,
 		);
 		expect(res.isError).toBeUndefined();
-		expect(res.details.result.matched).toBe(2);
-		expect(res.details.result.counts).toEqual({ none: 1, compact: 1, keep: 0 });
-		expect(res.details.result.active).toEqual({ none: 1, compact: 1, compactApplied: 0 });
+		expect(res.details.result.matched).toBe(4);
+		expect(res.details.result.counts).toEqual({ none: 1, compact: 3, keep: 0 });
+		expect(res.details.result.active).toEqual({ none: 1, compact: 3, compactApplied: 0 });
 
 		const projected = engine.station(ctx).onContext(messages, ctx).messages;
 		expect(projected.some((m) => m.role === "toolResult" && m.toolCallId === "c1")).toBe(false);
@@ -778,11 +784,12 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(missing.details.code).toBe("INVALID_YIELD");
 
 		// Dispatch async subscope -> main stays in dispatch; yield applies relax without changing mode.
+		// Visible after first yield: c2,c3,c4 (c1 already none) — exactly 3 entries.
 		await taskTool.execute("t1", { context: "", async: [{ agent: "scout", task: "recon", solutionSpace: "" }] }, undefined, undefined, ctx);
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		const inDispatch = await breakTool.execute(
 			"b1",
-			{ data: null, error: null, key: null, relax: "1. read, none" },
+			{ data: null, error: null, key: null, relax: "1. read, none\n2. read, compact 0.9 ranked highest\n3. edit, compact 0.9 ranked highest" },
 			undefined,
 			undefined,
 			ctx,
@@ -790,9 +797,10 @@ describe("relax integration: unified break({ relax }) across all contexts, persi
 		expect(inDispatch.isError).toBeUndefined();
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
+		// Visible after b1: c3,c4 (c2 now none) — exactly 2 entries.
 		const outside = await breakTool.execute(
 			"b2",
-			{ data: null, error: null, key: null, relax: "1. read, none" },
+			{ data: null, error: null, key: null, relax: "1. read, none\n2. edit, compact 0.9 ranked highest" },
 			undefined,
 			undefined,
 			ctx,
@@ -906,5 +914,60 @@ describe("relax visibility contract: saying == doing across domain and both stat
 		expect(stuck.activated).toBe(false);
 		expect(stuck.rolledBack).toBe(true);
 		expect(stuck.relaxRules).toEqual(rules);
+	});
+
+	test("planRelax rejects wrong counts with RELAX_COUNT_MISMATCH and accepts empty only at zero visible", () => {
+		const msgs = makeConversation();
+		const tooFew = planRelax("1. bash, none\n2. read, compact 0.3 note", { messages: msgs });
+		expect(tooFew.ok).toBe(false);
+		expect(tooFew.code).toBe("RELAX_COUNT_MISMATCH");
+		expect(tooFew.expected).toBe(4);
+		expect(tooFew.actual).toBe(2);
+		expect(tooFew.message).toContain("exactly 4");
+		const tooMany = planRelax(
+			"1. bash, none\n2. read, compact 0.3 a\n3. read, compact 0.3 b\n4. edit, compact 0.3 c\n5. bash, none",
+			{ messages: msgs },
+		);
+		expect(tooMany.ok).toBe(false);
+		expect(tooMany.code).toBe("RELAX_COUNT_MISMATCH");
+		expect(tooMany.actual).toBe(5);
+		const emptyWithVisible = planRelax("", { messages: msgs });
+		expect(emptyWithVisible.ok).toBe(false);
+		expect(emptyWithVisible.code).toBe("RELAX_COUNT_MISMATCH");
+		const emptyZero = planRelax("", { messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] });
+		expect(emptyZero.ok).toBe(true);
+		expect(emptyZero.relaxRules).toEqual({});
+		// Exact count passes and station stays untouched on rejection.
+		const exact = planRelax("1. bash, none\n2. read, compact 0.3 a\n3. read, compact 0.3 b\n4. edit, compact 0.9 ranked highest", { messages: msgs });
+		expect(exact.ok).toBe(true);
+	});
+
+	test("formatRelaxAnnotation separates payload from warning+count with NUL+BOM and states relative importance", () => {
+		const note = formatVisibleCountNote(3);
+		expect(note).toContain("Visible tool calls before a yield: 3");
+		expect(note).toContain("exactly 3 entries");
+		expect(note).toContain("relative only");
+		expect(note).toContain("nothing is absolutely undeletable");
+		expect(note).not.toContain("compact 1");
+		const ann = formatRelaxAnnotation({ warning: "Role reminder: careful.", visibleCount: 3 });
+		expect(ann.startsWith("\0\uFEFF")).toBe(true);
+		expect(ann).toContain("Role reminder: careful.");
+		expect(ann).toContain("Visible tool calls before a yield: 3");
+		expect(RELAX_ANNOTATION_SEPARATOR).toBe("\0\uFEFF");
+	});
+
+	test("countVisibleToolCalls matches planRelax's visible set on the same station state", () => {
+		const messages = makeConversation();
+		const station = new StewardStation({ host: makeHost(messages) });
+		expect(station.countVisibleToolCalls(ctx)).toBe(4);
+		const verdict = station.commitBreak(
+			{ relax: "1. bash, none\n2. read, compact 0.3 a\n3. read, compact 0.3 b\n4. edit, compact 0.9 ranked" },
+			ctx,
+			{ callId: "yield-now" },
+		);
+		expect(verdict.ok).toBe(true);
+		expect(verdict.result.details.result.visibleCalls).toBe(4);
+		// c1 is now none: it disappears from both the annotated count and yield visibility.
+		expect(station.countVisibleToolCalls(ctx)).toBe(3);
 	});
 });
