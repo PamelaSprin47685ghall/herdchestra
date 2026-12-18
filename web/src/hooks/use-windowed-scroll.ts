@@ -294,16 +294,16 @@ export function useWindowedScroll({
         const nextCanScroll = el.scrollHeight > el.clientHeight + 8;
         setCanScroll((value) => (value === nextCanScroll ? value : nextCanScroll));
       }
-      if (!active || intent.current !== "following") return;
+      if (!active || !autoFollow || intent.current !== "following") return;
       if (!el) return;
       requestAnimationFrame(() => {
-        if (!active || intent.current !== "following") return;
+        if (!active || !autoFollow || intent.current !== "following") return;
         pinBottom();
       });
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, [active, pinBottom]);
+  }, [active, autoFollow, pinBottom]);
 
   return {
     scrollRef,
