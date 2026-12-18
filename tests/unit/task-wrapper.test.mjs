@@ -13,8 +13,8 @@ import { resolveModelSelection, stopAfterBreak } from "../../src/host/sub-sessio
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
 
-describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
-	test("wireExtension registers only `task` and `yield` wrappers (no `js`, `todo`, or `break`)", () => {
+describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogGet`", () => {
+	test("wireExtension registers `task`, `yield`, and `BlogGet` (no `js`, `todo`, or `break`)", () => {
 		const registered = new Map();
 		const pi = {
 			registerTool: (tool) => registered.set(tool.name, tool),
@@ -22,7 +22,7 @@ describe("Native omp `task` & `yield` wrappers (zero bespoke tools)", () => {
 			on: () => {},
 		};
 		wireExtension(pi, {});
-		expect([...registered.keys()].sort()).toEqual(["task", "yield"]);
+		expect([...registered.keys()].sort()).toEqual(["BlogGet", "task", "yield"]);
 		expect(registered.has("js")).toBe(false);
 		expect(registered.has("todo")).toBe(false);
 		expect(registered.has("break")).toBe(false);

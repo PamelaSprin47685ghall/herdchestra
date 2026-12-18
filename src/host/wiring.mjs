@@ -20,6 +20,7 @@ import {
 	attachBlogger,
 	blockRawBlogRead,
 	composeBlogSystemPrompt,
+	createGlobalBlogGetTool,
 	feedStationLazyContext,
 	freezeBlogSnapshot,
 	resetBlogSession,
@@ -272,6 +273,7 @@ export function wireExtension(pi, env = process.env) {
 	for (const tool of engine.tools) {
 		pi.registerTool?.(tool);
 	}
+	pi.registerTool?.(createGlobalBlogGetTool());
 
 	// Install direct-call tool wrappers.
 	installToolGateway(pi, () => engine);

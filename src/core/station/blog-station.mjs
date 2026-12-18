@@ -61,6 +61,13 @@ export class BlogStation {
 		return activeEntries([...this.entries.values()].sort((left, right) => left.id - right.id));
 	}
 
+	get(id) {
+		if (!isBlogId(id)) return null;
+		const entry = this.entries.get(id);
+		if (!entry || entry.removed === true) return null;
+		return Object.freeze({ id: entry.id, q: entry.q, a: entry.a });
+	}
+
 	// -- Commands -------------------------------------------------------------
 
 	append(q, a, { source = null } = {}) {

@@ -3,8 +3,9 @@
 // refuses raw reads of blog files.
 //
 // - The blogger is the session's first native advisor Agent
-//   (`session.getAdvisorAgent()`). It gains `BlogAppend` / `BlogDrop` and a
-//   blogger system-prompt block. No blog-read tool exists by design.
+//   (`session.getAdvisorAgent()`). It gains `BlogAppend` / `BlogDrop` /
+//   `BlogGet` and a blogger system-prompt block. `BlogGet` is also registered
+//   as a host tool so main and sub agents can read entries without broadcasting.
 // - One BlogStation per blog id is shared by the main session and every
 //   subagent of the process (process registry), so serial numbers share one
 //   namespace and changes broadcast to every other blogger.
@@ -20,20 +21,22 @@ import {
 	activeEntries,
 	injectManagedBlock,
 	isBlogJsonlPath,
+	normalizeOtherEntries,
+	parseBlogEntryRef,
 	renderBloggerBlock,
 	renderSnapshotBlock,
 } from "../core/domain/blog.mjs";
 import { renderLazyContext } from "../core/domain/advisor-feed.mjs";
 import { BlogStation } from "../core/station/blog-station.mjs";
-import { safeRead } from "./adapter.mjs";
-import { blogFilePath, createBlogPorts, loadBlogFile } from "./blog-store.mjs";
+import { cwdOf, safeRead, sessionOf } from "./adapter.mjs";
+import { blogFilePath, createBlogPorts, listOtherBlogQuestions, loadBlogFile, readBlogEntry } from "./blog-store.mjs";
 import { record } from "./diagnostics.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
-export const BLOG_TOOL_NAMES = Object.freeze(new Set(["BlogAppend", "BlogDrop"]));
+export const BLOG_TOOL_NAMES = Object.freeze(new Set(["BlogAppend", "BlogDrop", "BlogGet"]));
 export const RAW_BLOG_READ_REASON =
-	"Raw read of the SSOT blog is refused: it shows removed rows and JSON noise. Read it with jq as the `blog` skill teaches, e.g. `jq -c 'select(.removed==0) | {id,q,a}' .agents/blog/<id>.jsonl`.";
+	"Raw read of the SSOT blog is refused: it shows removed rows and JSON noise. Use the BlogGet tool instead (current entry `#12`, or `<session-id>#12` for another session's entry).";
 
 const BLOGGER_SLOT = Symbol.for("herdchestra.blogger-agent.v1");
 
@@ -117,6 +120,8 @@ export function blogStationFor(session, ctx = null) {
 
 // -- Snapshot ("one beat late" AGENTS.md appendix) ---------------------------
 
+const EMPTY_SNAPSHOT = Object.freeze({ entries: Object.freeze([]), others: Object.freeze([]) });
+
 function readPersistedSnapshot(session) {
 	try {
 		const branch = callZero(safeRead(session, "sessionManager"), "getBranch");
@@ -124,7 +129,10 @@ function readPersistedSnapshot(session) {
 		for (let index = branch.length - 1; index >= 0; index -= 1) {
 			const entry = branch[index];
 			if (entry?.type === "custom" && entry.customType === BLOG_SNAPSHOT_CUSTOM_TYPE) {
-				return activeEntries(entry.data?.entries);
+				return Object.freeze({
+					entries: activeEntries(entry.data?.entries),
+					others: normalizeOtherEntries(entry.data?.others),
+				});
 			}
 		}
 	} catch (error) {
@@ -137,14 +145,29 @@ export function snapshotOf(session) {
 	const state = blogState();
 	let snapshot = state.snapshots.get(session);
 	if (snapshot) return snapshot;
-	snapshot = readPersistedSnapshot(session) ?? Object.freeze([]);
+	snapshot = readPersistedSnapshot(session) ?? EMPTY_SNAPSHOT;
 	state.snapshots.set(session, snapshot);
 	return snapshot;
 }
 
 export function composeBlogSystemPrompt(session, prompt) {
 	if (!session) return prompt;
-	return injectManagedBlock(prompt, BLOG_SNAPSHOT_START, BLOG_SNAPSHOT_END, renderSnapshotBlock(snapshotOf(session)));
+	const snapshot = snapshotOf(session);
+	return injectManagedBlock(
+		prompt,
+		BLOG_SNAPSHOT_START,
+		BLOG_SNAPSHOT_END,
+		renderSnapshotBlock(snapshot.entries, snapshot.others),
+	);
+}
+
+function otherQuestionsFor(cwd, blogId) {
+	try {
+		return listOtherBlogQuestions(cwd, blogId);
+	} catch (error) {
+		record("blog", error, { phase: "list-other-sessions" });
+		return Object.freeze([]);
+	}
 }
 
 // Freeze the live blog as this session's snapshot at its compaction boundary.
@@ -152,11 +175,13 @@ export function freezeBlogSnapshot(session, ctx = null) {
 	const station = blogStationFor(session, ctx);
 	if (!station) return null;
 	const entries = station.activeEntries();
-	blogState().snapshots.set(session, entries);
+	const others = otherQuestionsFor(cwdOfSession(session), station.blogId);
+	blogState().snapshots.set(session, Object.freeze({ entries, others }));
 	try {
 		safeRead(session, "sessionManager")?.appendCustomEntry?.(BLOG_SNAPSHOT_CUSTOM_TYPE, {
 			blogId: station.blogId,
 			entries: entries.map((entry) => ({ ...entry })),
+			others: others.map((entry) => ({ ...entry })),
 		});
 	} catch (error) {
 		record("blog", error, { phase: "persist-snapshot" });
@@ -191,19 +216,74 @@ function textResult(text, details, isError = false) {
 	return { ...(isError ? { isError: true } : {}), content: [{ type: "text", text }], details };
 }
 
-export function createBlogTools(station, sourceKey) {
+function blogGetOutcome(scope, rawId) {
+	const target = parseBlogEntryRef(rawId);
+	if (!target.ok) {
+		return textResult(
+			"INVALID_BLOG_ID: BlogGet needs an entry id like 12, #12, or <session-id>#12.",
+			{ code: "INVALID_BLOG_ID" },
+			true,
+		);
+	}
+	const station = scope?.station ?? null;
+	const cwd = scope?.cwd ?? null;
+	let entry = null;
+	if (target.blogId === null || (station && target.blogId === station.blogId)) {
+		if (station) entry = station.get(target.id);
+	} else if (typeof cwd === "string" && cwd !== "") {
+		entry = readBlogEntry(cwd, target.blogId, target.id);
+	}
+	if (!entry) {
+		const label = target.blogId === null ? `#${target.id}` : `${target.blogId}#${target.id}`;
+		return textResult(`UNKNOWN_BLOG_ID: No active blog entry ${label}.`, { code: "UNKNOWN_BLOG_ID" }, true);
+	}
+	const blogId = target.blogId ?? station?.blogId ?? null;
+	const label = target.blogId === null ? `#${entry.id}` : `${blogId}#${entry.id}`;
+	return textResult(`#### ${label} ${entry.q}\n${entry.a}`, {
+		id: entry.id,
+		blogId,
+		q: entry.q,
+		a: entry.a,
+	});
+}
+
+function blogGetToolSpec(resolveScope) {
+	return {
+		name: "BlogGet",
+		label: "BlogGet",
+		description:
+			"Read one entry's full answer from the shared SSOT blog by id. Accepts a current-session serial number (12 or #12) or a <session-id>#12 reference from the other-sessions question index. Read-only; never broadcasts.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: {
+			type: "object",
+			additionalProperties: false,
+			required: ["id"],
+			properties: {
+				id: {
+					type: "string",
+					description:
+						'Entry id: "12" / "#12" for this session\'s blog, or "<session-id>#12" for another session\'s entry.',
+				},
+			},
+		},
+		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => blogGetOutcome(resolveScope(ctx), params?.id),
+	};
+}
+
+export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 	return [
 		{
 			name: "BlogAppend",
 			label: "BlogAppend",
-			description: "Append one q&a entry to the end of the shared SSOT blog. Returns its serial number.",
+			description: "Append one question-led explainer entry (a concise, encyclopedia-style mini-article, not a one-line FAQ) to the end of the shared SSOT blog. Returns its serial number.",
 			parameters: {
 				type: "object",
 				additionalProperties: false,
 				required: ["q", "a"],
 				properties: {
-					q: { type: "string", description: "Short, searchable question this entry answers." },
-					a: { type: "string", description: "Self-contained, exact current answer." },
+					q: { type: "string", description: "Clear, searchable question this explainer answers." },
+					a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed, not a bare one-liner." },
 				},
 			},
 			execute: async (_toolCallId, params) => {
@@ -230,7 +310,19 @@ export function createBlogTools(station, sourceKey) {
 				return textResult(text, { id: outcome.id, already: outcome.already });
 			},
 		},
+		blogGetToolSpec(() => ({ station, cwd })),
 	];
+}
+
+// Host tool available to main, sub, and native subagents; advisor/sub-advisor
+// get the same tool through createBlogTools. Reads never broadcast.
+export function createGlobalBlogGetTool() {
+	return blogGetToolSpec((ctx) => {
+		const session = sessionOf(ctx);
+		const station = session ? blogStationFor(session, ctx) : null;
+		const cwd = cwdOf(ctx) ?? (session ? cwdOfSession(session) : null) ?? process.cwd();
+		return { station, cwd };
+	});
 }
 
 function broadcastMessage(text) {
@@ -243,9 +335,15 @@ function asMessages(input) {
 	return input ? [input] : [];
 }
 
-function refreshBloggerPrompt(agent, station) {
+function refreshBloggerPrompt(agent, station, session) {
 	const prompt = safeRead(safeRead(agent, "state"), "systemPrompt");
-	const next = injectManagedBlock(prompt, BLOGGER_PROMPT_START, BLOGGER_PROMPT_END, renderBloggerBlock(station.activeEntries()));
+	const others = otherQuestionsFor(cwdOfSession(session), station.blogId);
+	const next = injectManagedBlock(
+		prompt,
+		BLOGGER_PROMPT_START,
+		BLOGGER_PROMPT_END,
+		renderBloggerBlock(station.activeEntries(), others),
+	);
 	if (next !== prompt) agent.setSystemPrompt?.(next);
 }
 
@@ -266,8 +364,11 @@ function promoteAdvisor(agent, session, station, label) {
 	// fed: lazy-context sources already delivered to this blogger's context.
 	const binding = { session, station, pending: [], fed: new WeakSet() };
 	const tools = Array.isArray(agent.state?.tools) ? agent.state.tools : [];
-	agent.setTools([...tools.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name)), ...createBlogTools(station, session)]);
-	refreshBloggerPrompt(agent, station);
+	agent.setTools([
+		...tools.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name)),
+		...createBlogTools(station, session, { cwd: cwdOfSession(session) }),
+	]);
+	refreshBloggerPrompt(agent, station, session);
 	agent.commitWireTools?.();
 
 	// Idle bloggers get pending items in front of their next update.
@@ -289,7 +390,7 @@ function promoteAdvisor(agent, session, station, label) {
 	const reseed = (full) => {
 		binding.pending = full ? [] : binding.pending.filter((item) => item.kind !== "broadcast");
 		if (full) binding.fed = new WeakSet();
-		refreshBloggerPrompt(agent, station);
+		refreshBloggerPrompt(agent, station, session);
 		agent.commitWireTools?.();
 	};
 	const originalReset = agent.reset;

@@ -12,6 +12,7 @@ import {
 	encodeBlogLine,
 	injectManagedBlock,
 	isBlogJsonlPath,
+	parseBlogEntryRef,
 	parseBlogJsonl,
 	renderSnapshotBlock,
 } from "../../src/core/domain/blog.mjs";
@@ -24,6 +25,7 @@ import {
 	blockRawBlogRead,
 	blogStationFor,
 	composeBlogSystemPrompt,
+	createGlobalBlogGetTool,
 	feedStationLazyContext,
 	freezeBlogSnapshot,
 	inheritBlog,
@@ -136,8 +138,19 @@ describe("blog domain: canonical lines and parsing", () => {
 		expect(isBlogJsonlPath(".agents/blog/abc.jsonl:raw")).toBe(true);
 		expect(isBlogJsonlPath(".agents/blog")).toBe(false);
 		expect(isBlogJsonlPath(".agents/blog/sub/x.jsonl")).toBe(false);
-		expect(isBlogJsonlPath(".agents/skills/blog/SKILL.md")).toBe(false);
+		expect(isBlogJsonlPath("docs/blog.md")).toBe(false);
+		expect(isBlogJsonlPath(".agents/notes.md")).toBe(false);
 		expect(isBlogJsonlPath("src/blog.jsonl")).toBe(false);
+	});
+
+	test("parseBlogEntryRef accepts current serials and qualified session refs, rejecting unsafe ids", () => {
+		expect(parseBlogEntryRef(12)).toEqual({ ok: true, blogId: null, id: 12 });
+		expect(parseBlogEntryRef("#12")).toEqual({ ok: true, blogId: null, id: 12 });
+		expect(parseBlogEntryRef("sess-a#7")).toEqual({ ok: true, blogId: "sess-a", id: 7 });
+		expect(parseBlogEntryRef("0").ok).toBe(false);
+		expect(parseBlogEntryRef("abc").ok).toBe(false);
+		expect(parseBlogEntryRef("../x#1").ok).toBe(false);
+		expect(parseBlogEntryRef("sess a#1").ok).toBe(false);
 	});
 
 	test("injectManagedBlock appends, replaces in place, and removes for string and array prompts", () => {
@@ -231,6 +244,8 @@ describe("BlogStation + disk store", () => {
 		expect(station.activeEntries()).toEqual([]);
 		expect(station.drop(0)).toMatchObject({ ok: false, code: "INVALID_BLOG_ID" });
 		expect(station.drop(9)).toMatchObject({ ok: false, code: "UNKNOWN_BLOG_ID" });
+		expect(station.get(0)).toBeNull();
+		expect(station.get(9)).toBeNull();
 	});
 
 	test("changes broadcast to every other blogger with the source label, never back to the source", () => {
@@ -250,17 +265,20 @@ describe("BlogStation + disk store", () => {
 });
 
 describe("blogger bridge", () => {
-	test("promotes the advisor once: BlogAppend/BlogDrop tools, blogger prompt with the live list, no read tool", async () => {
+	test("promotes the advisor once: BlogAppend/BlogDrop/BlogGet tools, blogger prompt with the live list", async () => {
 		const cwd = tmpDir();
 		const agent = fakeAgent();
 		const session = fakeSession({ id: uniqueId("main"), cwd, advisor: agent });
 		expect(attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
 		expect(attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
-		expect(agent.state.tools.map((tool) => tool.name)).toEqual(["advise", "BlogAppend", "BlogDrop"]);
+		expect(agent.state.tools.map((tool) => tool.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
 		expect(promptText(agent)).toContain(BLOGGER_PROMPT_START);
 		const appended = await toolByName(agent, "BlogAppend").execute("c1", { q: "who", a: "user" });
 		expect(appended.details.id).toBe(1);
 		expect(appended.content[0].text).toContain("#1");
+		const got = await toolByName(agent, "BlogGet").execute("c3", { id: "1" });
+		expect(got.details).toMatchObject({ id: 1, q: "who", a: "user" });
+		expect(got.content[0].text).toBe("#### #1 who\nuser");
 		const bad = await toolByName(agent, "BlogDrop").execute("c2", { id: 42 });
 		expect(bad.isError).toBe(true);
 		expect(fs.readFileSync(blogFilePath(cwd, session.sessionManager.getSessionId()), "utf8")).toContain('"q":"who"');
@@ -285,11 +303,12 @@ describe("blogger bridge", () => {
 		inheritBlog(child, main, "qa-1");
 		expect(enabled).toBe(true);
 		expect(blogStationFor(child)).toBe(blogStationFor(main));
-		expect(composeBlogSystemPrompt(child, ["sys"]).at(-1)).toContain("#1 Q: plan");
+		expect(composeBlogSystemPrompt(child, ["sys"]).at(-1)).toContain("#### #1 plan\nblogger");
 		attachBlogger(child, { agent: { id: "qa-1", kind: "sub" } });
 
 		const childAppend = await toolByName(child.advisor, "BlogAppend").execute("c1", { q: "found", a: "bug" });
 		expect(childAppend.details.id).toBe(2);
+		expect(child.advisor.state.tools.map((tool) => tool.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
 		expect(child.advisor.steered).toHaveLength(0);
 		await mainAgent.prompt("delta");
 		const delivered = textsOf(mainAgent.prompts.at(-1));
@@ -313,7 +332,7 @@ describe("blogger bridge", () => {
 		expect(composeBlogSystemPrompt(session, ["sys"])).toEqual(["sys"]);
 		freezeBlogSnapshot(session);
 		const frozen = composeBlogSystemPrompt(session, ["sys"]);
-		expect(frozen.at(-1)).toContain("#1 Q: k1");
+		expect(frozen.at(-1)).toContain("#### #1 k1\nv1");
 		await toolByName(agent, "BlogAppend").execute("b", { q: "k2", a: "v2" });
 		expect(composeBlogSystemPrompt(session, frozen)).toBe(frozen);
 		expect(session.custom.at(-1).type).toBe(BLOG_SNAPSHOT_CUSTOM_TYPE);
@@ -325,6 +344,57 @@ describe("blogger bridge", () => {
 			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
 		});
 		expect(composeBlogSystemPrompt(resumed, ["sys"])).toEqual(frozen);
+	});
+
+	test("other sessions' questions are indexed (Q only) in snapshot and blogger prompt; BlogGet reads answers without broadcasting", async () => {
+		const cwd = tmpDir();
+		const otherId = uniqueId("other");
+		const other = new BlogStation({
+			blogId: otherId,
+			restored: loadBlogFile(blogFilePath(cwd, otherId)),
+			ports: createBlogPorts(blogFilePath(cwd, otherId)),
+		});
+		other.append("Why is the sky blue?", "Rayleigh scattering favors short wavelengths.");
+
+		const mainId = uniqueId("main");
+		const agent = fakeAgent();
+		const session = fakeSession({ id: mainId, cwd, advisor: agent });
+		attachBlogger(session, { agent: { id: "Main" } });
+		await toolByName(agent, "BlogAppend").execute("m1", { q: "What is this session about?", a: "Testing cross-session reading." });
+		expect(promptText(agent)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
+		expect(promptText(agent)).not.toContain("Rayleigh scattering");
+
+		freezeBlogSnapshot(session);
+		const frozen = composeBlogSystemPrompt(session, ["sys"]);
+		expect(frozen.at(-1)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
+		expect(frozen.at(-1)).not.toContain("Rayleigh scattering");
+		const resumed = fakeSession({
+			id: `${mainId}-resumed`,
+			cwd,
+			advisor: null,
+			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
+		});
+		expect(composeBlogSystemPrompt(resumed, ["sys"])).toEqual(frozen);
+
+		const station = blogStationFor(session);
+		const inbox = [];
+		station.registerBlogger("watch", { label: "watch", deliver: (text) => inbox.push(text) });
+		const getTool = createGlobalBlogGetTool();
+		const ctx = { session, sessionManager: session.sessionManager };
+		const otherAnswer = await getTool.execute("g1", { id: `${otherId}#1` }, null, null, ctx);
+		expect(otherAnswer.isError).toBeUndefined();
+		expect(otherAnswer.content[0].text).toBe("#### " + otherId + "#1 Why is the sky blue?\nRayleigh scattering favors short wavelengths.");
+		expect(otherAnswer.details).toMatchObject({ id: 1, blogId: otherId, a: "Rayleigh scattering favors short wavelengths." });
+		const current = await getTool.execute("g2", { id: "1" }, null, null, ctx);
+		expect(current.content[0].text).toBe("#### #1 What is this session about?\nTesting cross-session reading.");
+		const missing = await getTool.execute("g3", { id: `${otherId}#99` }, null, null, ctx);
+		expect(missing.isError).toBe(true);
+		expect(missing.details.code).toBe("UNKNOWN_BLOG_ID");
+		const invalid = await getTool.execute("g4", { id: "../evil#1" }, null, null, ctx);
+		expect(invalid.isError).toBe(true);
+		expect(invalid.details.code).toBe("INVALID_BLOG_ID");
+		expect(inbox).toEqual([]);
+		station.unregisterBlogger("watch");
 	});
 
 	test("blogger compaction re-seeds with the live blog and drops stale broadcasts; reset forgets lazy context too", async () => {

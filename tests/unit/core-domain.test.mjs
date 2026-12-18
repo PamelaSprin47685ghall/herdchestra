@@ -445,6 +445,14 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 			}
 		}
 
+		const readOnlyBlog = projectCapabilities({
+			stewardMode: "worker",
+			workerRole: "qa",
+			readOnly: true,
+			hostToolNames: ["read", "BlogGet"],
+		});
+		expect(readOnlyBlog.tools).toContain("BlogGet");
+
 		// A prior wait capKey is retained (not deleted) when the new projection
 		// still carries wait.
 		const state = createProjectionState(["read", "wait"]);

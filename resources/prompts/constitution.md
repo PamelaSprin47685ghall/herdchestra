@@ -172,7 +172,7 @@ Put a task in `sync` when the next steps need this live session directly—verba
 - Inside an async subagent, `yield` ends the subagent and, upon delivery:
   1. **Lazy transcript transplant**: the subagent's own working record—stripped of thinking and Herd receipts, with the final `yield` call and its result omitted—is spliced lazily into the parent on every outbound context hook, right before the final wake prompt (and inherited by every subagent forked after it). Stored history is never mutated.
   2. **Structured wake delivery**: the `{ data, error }` payload lands inside that final wake prompt right after the transplanted record.
-- There is no compression list to maintain. Background bloggers keep a shared SSOT blog—a q&a list of everything non-transient in the conversation—and at each compaction its snapshot becomes the "SSOT blog" section of your system prompt, so durable facts survive compaction without you curating tool calls. To read the live blog, follow the `blog` skill (jq); never raw-read `.agents/blog/*.jsonl`.
+- There is no compression list to maintain. Background bloggers maintain a shared SSOT blog—a compendium of question-led explainer entries covering everything non-transient in the conversation—and at each compaction its snapshot becomes the "SSOT blog" section of your system prompt, so durable facts survive compaction without you curating tool calls. Each snapshot also indexes other sessions' questions as `<session-id>#<id>`; call `BlogGet(id)` to read any entry's full answer (main, sub, advisor, and sub-advisor may call it; it never broadcasts). Never raw-read `.agents/blog/*.jsonl`.
 
 #### The Golden Workflow (implementation floor)
 

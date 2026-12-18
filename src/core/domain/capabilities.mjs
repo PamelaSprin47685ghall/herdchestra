@@ -21,7 +21,7 @@ export const READ_ONLY_STEWARD_TOOLS = Object.freeze(
 );
 
 const STRICT_READ_ONLY_SUBAGENT_TOOLS = Object.freeze(
-	new Set(["read", "grep", "glob", "find", "ast_grep", "lsp", "web_search"]),
+	new Set(["read", "grep", "glob", "find", "ast_grep", "lsp", "web_search", "BlogGet"]),
 );
 
 const PROBE_COMMAND = '> eval("({ tool: Object.keys(tool), ...state })")';

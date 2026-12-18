@@ -1,7 +1,7 @@
 {
   "name": "herdchestra",
   "version": "6.0.0",
-  "description": "Herdchestra: zero-new-tool native omp wrappers for task, yield, and goal with lazy-prefix inheritance, an Advisor+Blogger SSOT blog, transcript transplanting, and a local Web Workbench",
+  "description": "Herdchestra: native omp wrappers for task, yield, and goal with lazy-prefix inheritance, an Advisor+Blogger SSOT blog with read-only BlogGet, transcript transplanting, and a local Web Workbench",
   "type": "module",
   "private": true,
   "exports": {

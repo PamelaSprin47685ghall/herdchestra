@@ -1,7 +1,8 @@
 // Pure synchronous SSOT blog domain (zero I/O, never mutates its inputs).
 //
-// The blog is the shared q&a list kept by background bloggers (native omp
-// advisors promoted to Advisor+Blogger). On disk it is `.agents/blog/<id>.jsonl`,
+// The blog is the shared compendium of question-led explainer entries kept by
+// background bloggers (native omp advisors promoted to Advisor+Blogger). On
+// disk it is `.agents/blog/<id>.jsonl`,
 // one entry per line in canonical key order:
 //   {"id":N,"q":"...","a":"...","removed":0}
 // A drop flips the single `removed` digit 0 -> 1 in place. Both digits are one
@@ -29,6 +30,35 @@ export function isBlogId(value) {
 	return Number.isSafeInteger(value) && value > 0;
 }
 
+const BLOG_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function isBlogSessionId(value) {
+	return typeof value === "string" && BLOG_SESSION_ID_RE.test(value);
+}
+
+const INVALID_BLOG_REF = Object.freeze({ ok: false, blogId: null, id: null });
+
+// Parse a BlogGet id: a current-blog serial (`12`, `#12`) or a qualified
+// other-session ref (`<session-id>#12`).
+export function parseBlogEntryRef(value) {
+	if (typeof value === "number") {
+		return isBlogId(value) ? Object.freeze({ ok: true, blogId: null, id: value }) : INVALID_BLOG_REF;
+	}
+	if (typeof value !== "string") return INVALID_BLOG_REF;
+	const text = value.trim();
+	const plain = /^#?(\d+)$/.exec(text);
+	if (plain) {
+		const id = Number(plain[1]);
+		return isBlogId(id) ? Object.freeze({ ok: true, blogId: null, id }) : INVALID_BLOG_REF;
+	}
+	const qualified = /^([^#\s]+)#(\d+)$/.exec(text);
+	if (!qualified) return INVALID_BLOG_REF;
+	const blogId = qualified[1];
+	const id = Number(qualified[2]);
+	if (!isBlogSessionId(blogId) || !isBlogId(id)) return INVALID_BLOG_REF;
+	return Object.freeze({ ok: true, blogId, id });
+}
+
 export function blogFileName(blogId) {
 	const safe = String(blogId ?? "")
 		.replace(/[^a-zA-Z0-9._-]+/g, "-")
@@ -38,7 +68,7 @@ export function blogFileName(blogId) {
 
 // True for any path (optionally carrying a `:range`/`:raw` read selector) that
 // names a blog JSONL file. Raw reads of these files are refused: they show
-// removed rows and drown the reader in JSON noise; the `blog` skill uses jq.
+// removed rows and drown the reader in JSON noise; use the BlogGet tool.
 export function isBlogJsonlPath(path) {
 	if (typeof path !== "string" || path === "") return false;
 	return BLOG_PATH_RE.test(path.trim());
@@ -110,31 +140,56 @@ export function activeEntries(entries) {
 	);
 }
 
-function indentContinuation(text) {
-	return String(text).replace(/\n/g, "\n   ");
+export function normalizeOtherEntries(entries) {
+	return Object.freeze(
+		(Array.isArray(entries) ? entries : [])
+			.filter(
+				(entry) =>
+					entry &&
+					isBlogSessionId(entry.blogId) &&
+					isBlogId(entry.id) &&
+					typeof entry.q === "string" &&
+					entry.q.trim() !== "",
+			)
+			.map((entry) => Object.freeze({ blogId: entry.blogId, id: entry.id, q: entry.q })),
+	);
+}
+
+export function renderOtherSessions(entries) {
+	const list = normalizeOtherEntries(entries);
+	if (list.length === 0) return "";
+	const lines = ["### Other sessions (questions only — call `BlogGet(id)` for an answer)"];
+	for (const entry of list) {
+		const question = entry.q.replace(/\s+/g, " ").trim();
+		lines.push(`- \`${entry.blogId}#${entry.id}\` ${question}`);
+	}
+	return lines.join("\n");
 }
 
 export function renderBlogEntries(entries) {
 	const list = Array.isArray(entries) ? entries : [];
 	if (list.length === 0) return "(empty)";
 	return list
-		.map((entry) => `#${entry.id} Q: ${indentContinuation(entry.q)}\n   A: ${indentContinuation(entry.a)}`)
-		.join("\n");
+		.map((entry) => `#### #${entry.id} ${entry.q}\n${entry.a}`)
+		.join("\n\n");
 }
 
 // The "AGENTS.md appendix" every main/sub session carries. It is always the
 // blog as frozen at that session's latest compaction, never the live list.
-export function renderSnapshotBlock(entries) {
+export function renderSnapshotBlock(entries, others = []) {
 	const list = Array.isArray(entries) ? entries : [];
-	if (list.length === 0) return "";
-	return [
+	const otherText = renderOtherSessions(others);
+	if (list.length === 0 && otherText === "") return "";
+	const lines = [
 		BLOG_SNAPSHOT_START,
 		"## SSOT blog (snapshot at the latest context compaction)",
-		"Background bloggers keep this q&a list as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it.",
+		"Background bloggers maintain this compendium of question-led explainer entries as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it.",
 		"",
 		renderBlogEntries(list),
-		BLOG_SNAPSHOT_END,
-	].join("\n");
+	];
+	if (otherText !== "") lines.push("", otherText);
+	lines.push(BLOG_SNAPSHOT_END);
+	return lines.join("\n");
 }
 
 function escapeAttribute(value) {
@@ -143,35 +198,38 @@ function escapeAttribute(value) {
 
 const BLOGGER_DUTY = [
 	"## You are also the SSOT blogger",
-	"Besides advising, you keep the shared SSOT blog: a q&a list that must faithfully state the single source of truth of this conversation as of now. Aim at the present, not at the path that led here.",
-	"- Tools: `BlogAppend(q, a)` appends one entry at the end and returns its serial number; `BlogDrop(id)` drops any entry by serial number. To revise an entry, drop it and append the new truth.",
+	"Besides advising, you maintain the shared SSOT blog: a compendium of question-led explainer articles (like a technical popular-science encyclopedia, not terse one-line FAQs) that must faithfully state the single source of truth of this conversation as of now. Aim at the present, not at the path that led here.",
+	"- Tools: `BlogAppend(q, a)` appends one entry at the end and returns its serial number; `BlogDrop(id)` drops any entry by serial number; `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, drop it and append the new truth.",
 	"- Ingest everything that is not transient: what the user says, what the agent does and answers, reserves and pending work, project facts, hints, goals and tasks, valid knowledge, 5W1H, methodology, decisions and their reasons. Drop entries that became false, stale, or superseded.",
 	"- Call the tools as many times as each update needs; more calls are encouraged. Blog before you finish a review: a turn that only calls `advise` ends it.",
 	"- The main session and its subagents share one blog and one serial-number namespace. Changes by other bloggers reach you as `<blog-broadcast source=… op=… id=…>` steers; your own changes are not echoed back.",
-	"- There is no read tool for the blog on purpose. The list below is the blog when your context began; track the current state from it, your own calls, and the broadcasts. Never raw-read `.agents/blog/*.jsonl`; if you must inspect it, use jq as the `blog` skill teaches.",
-	"- Keep each q short and searchable and each a self-contained and exact. Advice to the agent still goes through `advise`; blogging never replaces it.",
+	"- The list below is the blog when your context began; other sessions' questions are indexed by `<session-id>#<id>` so `BlogGet(id)` can read their answers on demand. Track the current state from the list, your own calls, and the broadcasts. Never raw-read `.agents/blog/*.jsonl`.",
+	"- Write each entry as a standalone mini-article: make `q` a clear, searchable question a reader would look up, and make `a` a thorough, self-contained explanation—covering the exact specifics, reasoning, mechanisms, constraints, and caveats in as much depth as the topic warrants, rather than a bare one-liner. Advice to the agent still goes through `advise`; blogging never replaces it.",
 ].join("\n");
 
 // System-prompt block for one blogger: its duties plus the live list at the
 // moment its own context (re)starts.
-export function renderBloggerBlock(entries) {
-	return [
+export function renderBloggerBlock(entries, others = []) {
+	const lines = [
 		BLOGGER_PROMPT_START,
 		BLOGGER_DUTY,
 		"",
 		"### Blog when your context began",
 		renderBlogEntries(entries),
-		BLOGGER_PROMPT_END,
-	].join("\n");
+	];
+	const otherText = renderOtherSessions(others);
+	if (otherText !== "") lines.push("", otherText);
+	lines.push(BLOGGER_PROMPT_END);
+	return lines.join("\n");
 }
 
 // Steer text for every blogger except the one that made the change.
 export function formatBlogBroadcast({ op, id, q = null, a = null, source = "unknown" }) {
 	const head = `<blog-broadcast source="${escapeAttribute(source)}" op="${escapeAttribute(op)}" id="${id}">`;
 	const body = op === "append"
-		? `Q: ${q ?? ""}\nA: ${a ?? ""}`
+		? `#### #${id} ${q ?? ""}\n${a ?? ""}`
 		: q !== null
-			? `Dropped #${id} (Q: ${q})`
+			? `Dropped #${id}: ${q}`
 			: `Dropped #${id}`;
 	return `${head}\n${body}\n</blog-broadcast>`;
 }
