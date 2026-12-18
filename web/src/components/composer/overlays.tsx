@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { CornerDownRightIcon, ListEndIcon } from "lucide-react";
 import type { CompletionState } from "../../protocol/types";
+import { isCompletionMenuVisible } from "../../lib/composer-action";
 
 export function QueueChips({
 	queue,
@@ -47,8 +48,7 @@ export function CompletionMenu({
 	onKeys: (data: string) => void;
 }) {
 	const listRef = useRef<HTMLDivElement | null>(null);
-	const visible =
-		completion.open && completion.items.length > 0 && text.startsWith("/");
+	const visible = isCompletionMenuVisible(completion, text);
 
 	// Keep the keyboard-selected item inside the scroller. Without this the list
 	// stays put and arrow-key navigation walks off the visible area.

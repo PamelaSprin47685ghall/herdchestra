@@ -43,7 +43,7 @@ export function UserBlocks({ message }: { message: UiMessage }) {
               <img
                 key={`${image.url}-${index}`}
                 src={image.url}
-                alt={image.alt ?? "attachment"}
+                alt={image.alt ?? "附件"}
                 className="max-h-64 rounded-md border object-contain"
               />
             ) : null,
@@ -109,10 +109,23 @@ export function BoundarySummary({ message }: { message: UiMessage }) {
   );
 }
 
+const ROLE_LABEL: Record<UiMessage["role"], string> = {
+  user: "用户",
+  assistant: "助手",
+  system: "系统",
+  tool: "工具",
+  toolResult: "工具结果",
+  custom: "自定义消息",
+  branchSummary: "分支摘要",
+  compactionSummary: "上下文已压缩",
+  bashExecution: "命令执行",
+  pythonExecution: "Python 执行",
+  developer: "开发者消息",
+  fileMention: "文件引用",
+};
+
 export function NeutralMessage({ message }: { message: UiMessage }) {
-  const label =
-    message.customType ??
-    (message.role === "compactionSummary" ? "compaction" : message.role);
+  const label = message.customType || ROLE_LABEL[message.role] || message.role;
   const body = message.summary || textBlocks(message, "text") || message.text || "";
   return (
     <div className="clearlooks-subframe overflow-hidden text-sm">

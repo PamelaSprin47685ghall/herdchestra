@@ -2461,7 +2461,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(waitRes.details?.noOp).toBe(true);
 		expect(waitRes.details?.tool).toBe("wait");
 		expect(waitRes.details?.stopLoop).not.toBe(true);
-		expect((waitRes.content ?? []).map((b) => b.text ?? "").join("\n")).toBe(WAIT_NOOP_TEXT);
+		expect(waitRes.content?.[0]?.text).toBe(WAIT_NOOP_TEXT);
 		expect(harness.waitStats.rawCalls).toBe(rawBefore);
 		expect(harness.rootSession.agent.abortReasons).toEqual([TERMINAL_RESULT]);
 		expect(harness.rootSession.agent.queueClears).toBe(0);

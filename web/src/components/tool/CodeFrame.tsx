@@ -1,7 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { highlightCode } from "@herd/deer-flow-ui/ai-elements/code-block";
+
+type CopyState = "idle" | "copied" | "failed";
 
 const darkListeners = new Set<() => void>();
 let darkSnapshot = false;
@@ -62,7 +64,8 @@ export function CodeFrame({
 }) {
 	const dark = useIsDark();
 	const [html, setHtml] = useState("");
-	const [copied, setCopied] = useState(false);
+	const [copyState, setCopyState] = useState<CopyState>("idle");
+	const resetTimer = useRef<number | undefined>(undefined);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -83,15 +86,51 @@ export function CodeFrame({
 		};
 	}, [code, lang, dark]);
 
+	useEffect(
+		() => () => {
+			window.clearTimeout(resetTimer.current);
+		},
+		[],
+	);
+
+	const copyable = code.trim().length > 0;
 	const copy = async () => {
+		if (!copyable) return;
 		try {
-			await navigator.clipboard?.writeText(code);
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1600);
+			if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+				throw new Error("clipboard unavailable");
+			}
+			await navigator.clipboard.writeText(code);
+			setCopyState("copied");
 		} catch {
-			// Ignore clipboard failures in restricted contexts.
+			setCopyState("failed");
 		}
+		window.clearTimeout(resetTimer.current);
+		resetTimer.current = window.setTimeout(() => setCopyState("idle"), 1800);
 	};
+
+	const copyLabel =
+		copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制";
+	const copyAria =
+		copyState === "copied"
+			? "已复制代码"
+			: copyState === "failed"
+				? "复制代码失败"
+				: "复制代码";
+	const copyButton = (
+		<button
+			type="button"
+			onClick={() => void copy()}
+			disabled={!copyable}
+			className={`clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
+				copyState === "failed" ? "text-[var(--bot-red-fg)]" : ""
+			}`}
+			aria-label={copyAria}
+		>
+			{copyState === "copied" ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+			<span aria-live="polite">{copyLabel}</span>
+		</button>
+	);
 
 	const codeBody = html ? (
 		<div
@@ -112,15 +151,7 @@ export function CodeFrame({
 						{lang && lang !== "text" && (
 							<span className="tool-chip opacity-85">{lang}</span>
 						)}
-						<button
-							type="button"
-							onClick={() => void copy()}
-							className="clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
-							aria-label="复制代码"
-						>
-							{copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-							<span>{copied ? "已复制" : "复制"}</span>
-						</button>
+						{copyButton}
 					</div>
 				</div>
 				<div className={`${maxHeightClass} overflow-auto`}>{codeBody}</div>
@@ -134,15 +165,7 @@ export function CodeFrame({
 				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 					{header ?? <span className="truncate font-mono font-medium">{lang || "text"}</span>}
 				</div>
-				<button
-					type="button"
-					onClick={() => void copy()}
-					className="clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
-					aria-label="复制代码"
-				>
-					{copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-					<span>{copied ? "已复制" : "复制"}</span>
-				</button>
+				{copyButton}
 			</div>
 			<div className={`clearlooks-well ${maxHeightClass} overflow-auto`}>{codeBody}</div>
 		</div>

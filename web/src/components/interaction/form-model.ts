@@ -23,6 +23,36 @@ export type FormField = {
 
 export type FormValue = string | string[];
 
+/** Shared field-constraint copy for both client and server validation paths. */
+export const FORM_ERROR_COPY = {
+  required: "请填写此项。",
+  chooseAtLeastOne: "请至少选择一项。",
+  otherRequired: "请填写“其他”内容。",
+  number: "请输入数字。",
+  email: "请输入合法的邮箱地址。",
+  url: "请输入以 http:// 或 https:// 开头的地址。",
+  listed: "请选择列表中的选项。",
+  pattern: "格式不符合要求。",
+  unknownField: "该项暂时无法识别，请刷新后重试。",
+  fallback: "提交未通过校验，请检查填写内容后重试。",
+} as const;
+
+export function formatFormBoundError(
+  kind: "min" | "max" | "minlength" | "maxlength",
+  value: string,
+): string {
+  switch (kind) {
+    case "min":
+      return `请填写不小于 ${value} 的数值。`;
+    case "max":
+      return `请填写不大于 ${value} 的数值。`;
+    case "minlength":
+      return `请至少填写 ${value} 个字符。`;
+    case "maxlength":
+      return `请最多填写 ${value} 个字符。`;
+  }
+}
+
 function normalizeField(raw: unknown): FormField | null {
   if (!isRecord(raw)) return null;
   const name = asString(raw.name);
@@ -104,65 +134,102 @@ export function fieldError(
   if (field.hidden) return undefined;
   if (field.type === "radio") {
     if (value === "__other__") {
-      if (!other.trim()) return "请填写“其他”内容";
+      if (!other.trim()) return FORM_ERROR_COPY.otherRequired;
       return undefined;
     }
-    if (!value) return field.required ? "必填" : undefined;
+    if (!value) return field.required ? FORM_ERROR_COPY.required : undefined;
     return undefined;
   }
   if (field.type === "checkbox") {
     const selected = Array.isArray(value) ? value : value ? [value] : [];
     if (!selected.length && !other.trim()) {
-      return field.required ? "至少选择一项" : undefined;
+      return field.required ? FORM_ERROR_COPY.chooseAtLeastOne : undefined;
     }
     return undefined;
   }
   if (field.type === "select") {
     const selected = Array.isArray(value) ? value : value ? [value] : [];
-    if (!selected.length) return field.required ? "必填" : undefined;
+    if (!selected.length) return field.required ? FORM_ERROR_COPY.required : undefined;
     return undefined;
   }
   const text = typeof value === "string" ? value : value.join(",");
-  if (!text.trim()) return field.required ? "必填" : undefined;
+  if (!text.trim()) return field.required ? FORM_ERROR_COPY.required : undefined;
   if (field.type === "number") {
     const number = Number(text);
-    if (!Number.isFinite(number)) return "请输入数字";
+    if (!Number.isFinite(number)) return FORM_ERROR_COPY.number;
     if (field.min !== undefined && number < Number(field.min)) {
-      return `不能小于 ${field.min}`;
+      return formatFormBoundError("min", field.min);
     }
     if (field.max !== undefined && number > Number(field.max)) {
-      return `不能大于 ${field.max}`;
+      return formatFormBoundError("max", field.max);
     }
   }
   if (field.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
-    return "请输入合法邮箱";
+    return FORM_ERROR_COPY.email;
   }
   if (field.type === "url") {
     try {
       const url = new URL(text);
       if (url.protocol !== "http:" && url.protocol !== "https:") {
-        return "请输入 http(s) 链接";
+        return FORM_ERROR_COPY.url;
       }
     } catch {
-      return "请输入合法链接";
+      return FORM_ERROR_COPY.url;
     }
   }
   if (field.minlength && text.length < Number(field.minlength)) {
-    return `至少 ${field.minlength} 个字符`;
+    return formatFormBoundError("minlength", field.minlength);
   }
   if (field.maxlength && text.length > Number(field.maxlength)) {
-    return `最多 ${field.maxlength} 个字符`;
+    return formatFormBoundError("maxlength", field.maxlength);
   }
   if (field.pattern) {
     try {
       if (!new RegExp(`^(?:${field.pattern})$`).test(text)) {
-        return "格式不匹配";
+        return FORM_ERROR_COPY.pattern;
       }
     } catch {
       // An invalid pattern is ignored, exactly as omp does.
     }
   }
   return undefined;
+}
+
+/**
+ * Translate an omp/server validation message into the same Chinese copy that
+ * `fieldError` produces locally. Chinese server remarks pass through; unknown
+ * English messages never leak into the form UI.
+ */
+export function translateFormServerError(
+  message: string | undefined,
+  field?: FormField,
+): string | undefined {
+  if (!message) return message;
+  if (/[\u3400-\u9fff]/.test(message)) return message;
+  const trimmed = message.trim();
+  if (!trimmed) return undefined;
+  if (/^required$/i.test(trimmed)) {
+    return field?.type === "checkbox"
+      ? FORM_ERROR_COPY.chooseAtLeastOne
+      : FORM_ERROR_COPY.required;
+  }
+  const minimum = /^Minimum is\s+(.+)$/.exec(trimmed);
+  if (minimum) return formatFormBoundError("min", minimum[1]);
+  const maximum = /^Maximum is\s+(.+)$/.exec(trimmed);
+  if (maximum) return formatFormBoundError("max", maximum[1]);
+  const minLength = /^At least\s+(.+)\s+characters?$/i.exec(trimmed);
+  if (minLength) return formatFormBoundError("minlength", minLength[1]);
+  const maxLength = /^At most\s+(.+)\s+characters?$/i.exec(trimmed);
+  if (maxLength) return formatFormBoundError("maxlength", maxLength[1]);
+  if (/^Enter a number$/i.test(trimmed)) return FORM_ERROR_COPY.number;
+  if (/^Enter a valid email$/i.test(trimmed)) return FORM_ERROR_COPY.email;
+  if (/^Enter an? http\(s\) URL$/i.test(trimmed) || /^Enter a valid URL$/i.test(trimmed)) {
+    return FORM_ERROR_COPY.url;
+  }
+  if (/^Does not match the pattern$/i.test(trimmed)) return FORM_ERROR_COPY.pattern;
+  if (/^Choose a listed option$/i.test(trimmed)) return FORM_ERROR_COPY.listed;
+  if (/^Unknown field$/i.test(trimmed)) return FORM_ERROR_COPY.unknownField;
+  return FORM_ERROR_COPY.fallback;
 }
 
 export function serializeForm(

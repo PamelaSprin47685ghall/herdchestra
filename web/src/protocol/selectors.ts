@@ -44,6 +44,7 @@ export function selectDisplayGroups(state: WebState): DisplayGroup[] {
 
 export type UsageView = {
   percent: number;
+  percentKnown: boolean;
   tokens: number | null;
   input: number;
   output: number;
@@ -52,6 +53,10 @@ export type UsageView = {
   contextWindow: number | null;
   cost: number | null;
 };
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
 
 export function selectUsage(state: WebState): UsageView {
   const usage = state.usage;
@@ -64,35 +69,34 @@ export function selectUsage(state: WebState): UsageView {
   const cacheWrite = asNumber(tokenRecord?.cacheWrite) ?? 0;
   const summed = input + output + cacheRead + cacheWrite;
   const total =
-    typeof tokenValue === "number"
-      ? tokenValue
-      : asNumber(tokenRecord?.total) ?? (summed > 0 ? summed : null);
-  const contextTokens =
-    asNumber(context?.tokens) ?? asNumber(context?.token_count) ?? 0;
+    finiteNumber(tokenValue) ??
+    asNumber(tokenRecord?.total) ??
+    (summed > 0 ? summed : null);
+  const contextTokensRaw =
+    finiteNumber(context?.tokens) ?? finiteNumber(context?.token_count);
+  const contextTokens = contextTokensRaw ?? 0;
   const contextWindow =
-    asNumber(usage?.contextWindow) ??
-    asNumber(context?.contextWindow) ??
-    asNumber(context?.max_context_tokens) ??
+    finiteNumber(usage?.contextWindow) ??
+    finiteNumber(context?.contextWindow) ??
+    finiteNumber(context?.max_context_tokens) ??
     null;
+  const explicitPercent =
+    finiteNumber(usage?.percent) ?? finiteNumber(context?.percent);
   const percentFromContext =
-    contextTokens > 0 && contextWindow
-      ? (contextTokens / contextWindow) * 100
-      : 0;
+    contextTokensRaw !== null && contextWindow !== null && contextWindow > 0
+      ? (contextTokensRaw / contextWindow) * 100
+      : null;
+  const percentRawValue = explicitPercent ?? percentFromContext;
+  const percentKnown = percentRawValue !== null;
   const cost = isRecord(usage?.cost)
     ? asNumber(usage.cost.total)
     : asNumber(usage?.cost);
   return {
-    percent: Math.max(
-      0,
-      Math.min(
-        100,
-        Math.round(
-          asNumber(usage?.percent) ??
-            asNumber(context?.percent) ??
-            percentFromContext,
-        ),
-      ),
-    ),
+    percent:
+      percentRawValue === null
+        ? 0
+        : Math.max(0, Math.min(100, Math.floor(percentRawValue))),
+    percentKnown,
     tokens: total ?? (contextTokens || null),
     input,
     output,

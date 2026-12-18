@@ -1,29 +1,21 @@
-import { useState } from "react";
-import type { ArtifactItem, SubagentRun, SubagentTranscriptResponse } from "../protocol/types";
+import { useEffect, useRef, useState } from "react";
+import type {
+	ArtifactItem,
+	SubagentRun,
+	SubagentTranscriptResponse,
+	ToolExecution,
+} from "../protocol/types";
 import {
 	filterChangedArtifacts,
+	resolveArtifactPresentation,
 	resolveArtifactSelection,
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
 import { CodeFrame } from "./tool/CodeFrame";
 import { DiffView } from "./tool/DiffView";
-import { describeTool, type EditView } from "../protocol/tool-view";
-import type { ToolExecution } from "../protocol/types";
 
-/** 改动面：只列 changed 文件点开看 diff；附子代理摘要（运行中/已完成可见 + 查看报告入口）。 */
-export function ChangesPanel({
-	open,
-	onClose,
-	state,
-	artifacts,
-	subagents,
-	toolExecutions,
-	selectedSubagentId,
-	onSelectSubagent,
-	onSelectPath,
-	onFetchSubagentTranscript,
-}: {
+type ChangesPanelProps = {
 	open: boolean;
 	onClose: () => void;
 	state: ChangesState;
@@ -34,11 +26,34 @@ export function ChangesPanel({
 	onSelectSubagent?: (id: string | null) => void;
 	onSelectPath?: (path: string | null) => void;
 	onFetchSubagentTranscript?: (file: string) => Promise<SubagentTranscriptResponse>;
-}) {
-	const [report, setReport] = useState<string | null>(null);
-	const [reportLoading, setReportLoading] = useState(false);
+};
+
+type ReportView = { runId: string; label: string; text: string };
+type ReportLoading = { runId: string; label: string };
+
+/** 改动面：只列 changed 文件点开看 diff；附子代理摘要（运行中/已完成可见 + 查看报告入口）。 */
+export function ChangesPanel(props: ChangesPanelProps) {
+	if (!props.open) return null;
+	return <ChangesPanelBody {...props} />;
+}
+
+function ChangesPanelBody({
+	onClose,
+	state,
+	artifacts,
+	subagents,
+	toolExecutions,
+	selectedSubagentId,
+	onSelectSubagent,
+	onSelectPath,
+	onFetchSubagentTranscript,
+}: ChangesPanelProps) {
+	const [report, setReport] = useState<ReportView | null>(null);
+	const [reportLoading, setReportLoading] = useState<ReportLoading | null>(null);
 	const [showAllSubagents, setShowAllSubagents] = useState(false);
-	if (!open) return null;
+	const reportRequest = useRef(0);
+	const mountedRef = useRef(true);
+
 	const changed = filterChangedArtifacts(artifacts);
 	const summary = summarizeSubagents(subagents);
 	const { item: selected, missingRequestedPath } = resolveArtifactSelection(
@@ -55,19 +70,60 @@ export function ChangesPanel({
 			? subagents
 			: subagents.slice(0, 8);
 
-	const openReport = async (run: (typeof subagents)[number]) => {
+	const previousSelectionRef = useRef<string | null>(effectiveSelectedSubagentId);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			reportRequest.current += 1;
+		};
+	}, []);
+
+	// Selection changed: drop a report (or in-flight load) that belongs to another run.
+	useEffect(() => {
+		if (previousSelectionRef.current === effectiveSelectedSubagentId) return;
+		previousSelectionRef.current = effectiveSelectedSubagentId;
+		if (report && report.runId !== effectiveSelectedSubagentId) {
+			reportRequest.current += 1;
+			setReport(null);
+		}
+		if (reportLoading && reportLoading.runId !== effectiveSelectedSubagentId) {
+			reportRequest.current += 1;
+			setReportLoading(null);
+		}
+	}, [effectiveSelectedSubagentId, report, reportLoading]);
+
+	// Session switch / history prune: the owning run is gone, so is its report.
+	useEffect(() => {
+		if (report && !subagents.some((run) => run.id === report.runId)) {
+			reportRequest.current += 1;
+			setReport(null);
+		}
+		if (reportLoading && !subagents.some((run) => run.id === reportLoading.runId)) {
+			reportRequest.current += 1;
+			setReportLoading(null);
+		}
+	}, [subagents, report, reportLoading]);
+
+	const openReport = async (run: SubagentRun) => {
 		if (!run.sessionFile || !onFetchSubagentTranscript) return;
-		setReportLoading(true);
+		const generation = ++reportRequest.current;
+		const label = run.description || run.id;
+		setReport(null);
+		setReportLoading({ runId: run.id, label });
 		try {
 			const res = await onFetchSubagentTranscript(run.sessionFile);
+			if (!mountedRef.current || generation !== reportRequest.current) return;
 			const texts = res.messages
 				.map((m) => m.text ?? m.blocks?.map((b) => ("text" in b ? b.text : "")).join("") ?? "")
 				.filter(Boolean);
-			setReport(texts.join("\n") || "（无文本报告）");
+			setReport({ runId: run.id, label, text: texts.join("\n") || "（无文本报告）" });
 		} catch {
-			setReport("报告加载失败");
+			if (!mountedRef.current || generation !== reportRequest.current) return;
+			setReport({ runId: run.id, label, text: "报告加载失败" });
 		} finally {
-			setReportLoading(false);
+			if (mountedRef.current && generation === reportRequest.current) setReportLoading(null);
 		}
 	};
 
@@ -111,7 +167,7 @@ export function ChangesPanel({
 						{missingRequestedPath && (
 							<p className="text-muted-foreground mt-2 break-all text-xs">
 								{missingRequestedPath} 暂无改动记录。
-						</p>
+							</p>
 						)}
 						{selected && (
 							<div className="mt-3">
@@ -129,81 +185,98 @@ export function ChangesPanel({
 						</p>
 					</div>
 					<div className="clearlooks-well p-2.5">
-					{subagents.length > 0 && (
-						<>
-						<ul className="space-y-1.5">
-								{visibleSubagents.map((run) => (
-									<li
-										key={run.id}
-										data-active={effectiveSelectedSubagentId === run.id ? "true" : undefined}
-										className="clearlooks-subframe bg-card flex items-center gap-2 px-2.5 py-1.5 text-xs"
+						{subagents.length > 0 && (
+							<>
+								<ul className="space-y-1.5">
+									{visibleSubagents.map((run) => (
+										<li
+											key={run.id}
+											data-active={effectiveSelectedSubagentId === run.id ? "true" : undefined}
+											className="clearlooks-subframe bg-card flex items-center gap-2 px-2.5 py-1.5 text-xs"
 										>
-									<span
-										data-tone={
-											run.status === "running" || run.status === "completed"
-												? "green"
-												: run.status === "aborted"
-													? "orange"
-													: "red"
-										}
-										className={`bot-dot size-1.5 shrink-0 rounded-full ${
-											run.status === "running" ? "animate-pulse" : ""
-										}`}
-									/>
-										<button
-											type="button"
-										onClick={() =>
-											onSelectSubagent?.(
-												effectiveSelectedSubagentId === run.id ? null : run.id,
-											)
-										}
-										className="min-w-0 flex-1 truncate text-left"
-										title={run.description || run.id}
-										aria-pressed={effectiveSelectedSubagentId === run.id}
-										>
-										{run.description || run.id}
-										</button>
-									<span className="text-muted-foreground shrink-0">
-										{run.status === "running" ? "运行中" : run.status === "completed" ? "已完成" : run.status === "failed" ? "失败" : "已中止"}
-									</span>
-									{run.status !== "running" && run.sessionFile && onFetchSubagentTranscript && (
-										<button
-											type="button"
-											onClick={() => void openReport(run)}
-											className="clearlooks-btn text-brand shrink-0 px-2 py-0.5 text-[11px]"
-										>
-											查看报告
-										</button>
+											<span
+												data-tone={
+													run.status === "running" || run.status === "completed"
+														? "green"
+														: run.status === "aborted"
+															? "orange"
+															: "red"
+												}
+												className={`bot-dot size-1.5 shrink-0 rounded-full ${
+													run.status === "running" ? "animate-pulse" : ""
+												}`}
+											/>
+											<button
+												type="button"
+												onClick={() =>
+													onSelectSubagent?.(
+														effectiveSelectedSubagentId === run.id ? null : run.id,
+													)
+												}
+												className="min-w-0 flex-1 truncate text-left"
+												title={run.description || run.id}
+												aria-pressed={effectiveSelectedSubagentId === run.id}
+											>
+												{run.description || run.id}
+											</button>
+											<span className="text-muted-foreground shrink-0">
+												{run.status === "running" ? "运行中" : run.status === "completed" ? "已完成" : run.status === "failed" ? "失败" : "已中止"}
+											</span>
+											{run.status !== "running" && run.sessionFile && onFetchSubagentTranscript && (
+												<button
+													type="button"
+													onClick={() => void openReport(run)}
+													className="clearlooks-btn text-brand shrink-0 px-2 py-0.5 text-[11px]"
+												>
+													查看报告
+												</button>
+											)}
+										</li>
+									))}
+								</ul>
+								{subagents.length > 8 && effectiveSelectedSubagentId === null && (
+									<button
+										type="button"
+										onClick={() => setShowAllSubagents((current) => !current)}
+										className="clearlooks-btn text-brand mt-2 px-2 py-0.5 text-[11px]"
+										aria-expanded={showAllSubagents}
+									>
+										{showAllSubagents ? "收起其余子代理" : `展开其余 ${subagents.length - 8} 条`}
+									</button>
+								)}
+							</>
 						)}
-								</li>
-							))}
-						</ul>
-							{subagents.length > 8 && effectiveSelectedSubagentId === null && (
-										<button
-											type="button"
-									onClick={() => setShowAllSubagents((current) => !current)}
-									className="clearlooks-btn text-brand mt-2 px-2 py-0.5 text-[11px]"
-									aria-expanded={showAllSubagents}
-										>
-									{showAllSubagents ? "收起其余子代理" : `展开其余 ${subagents.length - 8} 条`}
-										</button>
-				)}
-					</>
-					)}
-					{subagents.length === 0 && (
-						<p className="text-muted-foreground py-2 text-center text-xs">暂无子代理记录</p>
-					)}
-					{reportLoading && <p className="text-muted-foreground mt-2 text-xs">加载报告…</p>}
-					{report && (
-						<div className="clearlooks-subframe mt-2 overflow-hidden">
-							<div className="clearlooks-bar text-muted-foreground border-b px-3 py-1 text-[11px] font-medium">
-								子代理报告
+						{subagents.length === 0 && (
+							<p className="text-muted-foreground py-2 text-center text-xs">暂无子代理记录</p>
+						)}
+						{reportLoading && (
+							<p className="text-muted-foreground mt-2 truncate text-xs" role="status">
+								正在加载「{reportLoading.label}」的报告…
+							</p>
+						)}
+						{report && (
+							<div className="clearlooks-subframe mt-2 overflow-hidden" data-report-run={report.runId}>
+								<div className="clearlooks-bar text-muted-foreground flex items-center gap-2 border-b px-3 py-1 text-[11px] font-medium">
+									<span className="shrink-0">子代理报告</span>
+									<span className="min-w-0 flex-1 truncate" title={report.label}>
+										{report.label}
+									</span>
+									<button
+										type="button"
+										className="clearlooks-btn hover:text-foreground shrink-0 px-1.5 py-0.5 text-[10px]"
+										onClick={() => {
+											reportRequest.current += 1;
+											setReport(null);
+										}}
+									>
+										收起报告
+									</button>
+								</div>
+								<pre className="tool-terminal clearlooks-well border-0 rounded-none max-h-64 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
+									{report.text}
+								</pre>
 							</div>
-							<pre className="tool-terminal clearlooks-well border-0 rounded-none max-h-64 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
-								{report}
-							</pre>
-						</div>
-					)}
+						)}
 					</div>
 				</div>
 			</div>
@@ -218,30 +291,69 @@ function ArtifactDiff({
 	artifact: ArtifactItem;
 	toolExecutions: Record<string, ToolExecution>;
 }) {
-	// 优先用工具执行里的真实 edit view（含完整 diff 行）；否则退回 artifact 自带 diff/previous。
-	const match = Object.values(toolExecutions).find((tool) => {
-		const view = describeTool(tool);
-		return view.kind === "edit" && view.path === artifact.path;
-	});
-	if (match) {
-		const view = describeTool(match);
-		if (view.kind === "edit") return <DiffView view={view as EditView} />;
+	const presentation = resolveArtifactPresentation(artifact, toolExecutions);
+	switch (presentation.kind) {
+		case "diff":
+			return <DiffView key={presentation.key} view={presentation.view} />;
+		case "code":
+			return (
+				<CodeFrame
+					key={presentation.key}
+					code={presentation.text}
+					lang={presentation.language}
+					header={
+						<>
+							<span className="min-w-0 truncate font-mono font-medium">
+								{artifact.path || "当前内容"}
+							</span>
+							<span className="tool-chip">{presentation.label}</span>
+						</>
+					}
+				/>
+			);
+		case "diff-text":
+			return (
+				<CodeFrame
+					key={presentation.key}
+					code={presentation.text}
+					lang="diff"
+					header={
+						<>
+							<span className="min-w-0 truncate font-mono font-medium">
+								{artifact.path || "diff"}
+							</span>
+							<span className="tool-chip">差异文本</span>
+						</>
+					}
+				/>
+			);
+		case "diff-stat":
+			return (
+				<section className="clearlooks-subframe overflow-hidden">
+					<div className="clearlooks-bar clearlooks-code-bar flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
+						<span className="min-w-0 truncate font-mono font-medium">
+							{artifact.path || "diff"}
+						</span>
+						<span className="tool-chip">仅差异统计</span>
+						{presentation.added !== null && (
+							<span className="tool-chip" style={{ color: "var(--diff-add-fg)" }}>
+								+{presentation.added}
+							</span>
+						)}
+						{presentation.removed !== null && (
+							<span className="tool-chip" style={{ color: "var(--diff-del-fg)" }}>
+								−{presentation.removed}
+							</span>
+						)}
+					</div>
+					<div className="clearlooks-well text-muted-foreground px-3 py-2.5 text-xs">
+						{presentation.hunks > 0
+							? `共 ${presentation.hunks} 处变更；快照仅含统计，没有可展开的具体行文本。`
+							: "快照仅含差异统计，没有可展开的具体行文本。"}
+					</div>
+				</section>
+			);
+		case "empty":
+			return <p className="text-muted-foreground text-xs">该改动没有可显示的差异内容。</p>;
 	}
-	if (typeof artifact.content === "string") {
-		const hasComparableDiff =
-			typeof artifact.previous === "string" && artifact.previous !== artifact.content;
-		return (
-			<CodeFrame
-				code={artifact.content}
-				lang={artifact.path?.split(".").pop() || "text"}
-				header={
-					<>
-						<span className="truncate font-mono font-medium">{artifact.path || "当前内容"}</span>
-						<span className="tool-chip">{hasComparableDiff ? "先前 → 当前" : "当前内容"}</span>
-					</>
-				}
-			/>
-		);
-	}
-	return <p className="text-muted-foreground text-xs">该改动暂无可对比的差异内容。</p>;
 }

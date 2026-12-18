@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Loader2Icon, WifiOffIcon } from "lucide-react";
+import { WifiOffIcon } from "lucide-react";
 import { Toaster, toast } from "sonner";
 import { TooltipProvider } from "@herd/deer-flow-ui/ui/tooltip";
 import { createBridgeClient, type ConnectionState } from "../protocol/client";
@@ -84,7 +84,9 @@ export function AppShell() {
 		previousId: string | null;
 		previousInstanceId?: string;
 		requestId?: string;
+		switched: boolean;
 	} | null>(null);
+	const openingRequests = useRef<Set<string>>(new Set());
 	const lastToast = useRef<{ key: string; at: number } | null>(null);
 	const socketHydrated = useRef(false);
 
@@ -160,46 +162,73 @@ export function AppShell() {
 				typeof serverFrame.requestId === "string"
 			) {
 				openingRef.current.requestId = serverFrame.requestId;
+				openingRequests.current.add(serverFrame.requestId);
+			}
+			if (type === "session.select") {
+				const operation = openingRef.current;
+				const sessionId =
+					typeof serverFrame.sessionId === "string" ? serverFrame.sessionId : null;
+				if (operation && sessionId && sessionId !== operation.previousId) {
+					operation.switched = true;
+				}
+				// The manager announces the target session before its barrier snapshot
+				// arrives, and restores the previous session when that snapshot times out.
+				// Applying this frame immediately would blank the visible conversation
+				// before the new session has contents and blank it again on rollback.
+				// Wait for the snapshot; the conversation stays intact until then.
+				return;
 			}
 			if (type === "snapshot") {
 				socketHydrated.current = true;
-				const session = isRecord(serverFrame.session) ? serverFrame.session : null;
-				if (
-					!openingRef.current ||
-					session?.id === openingRef.current.id ||
-					(openingRef.current.id === "" &&
-						typeof session?.id === "string" &&
-						session.id !== openingRef.current.previousId)
-				) {
-					openingRef.current = null;
-					setOpening(null);
+				const operation = openingRef.current;
+				if (operation) {
+					const session = isRecord(serverFrame.session) ? serverFrame.session : null;
+					if (typeof session?.id === "string" && session.id !== operation.previousId) {
+						operation.switched = true;
+					}
+					// A new session has no known id until the server assigns one, so its
+					// snapshot cannot be attributed safely during rapid switching; the
+					// matching command.result clears it once the barrier completes.
+					if (operation.id !== "" && session?.id === operation.id) {
+						openingRef.current = null;
+						setOpening(null);
+					}
 				}
 			}
-			if (type === "command.result" && serverFrame.ok === false) {
+			if (type === "command.result") {
+				const requestId =
+					typeof serverFrame.requestId === "string" ? serverFrame.requestId : null;
+				const wasOpeningRequest =
+					requestId !== null && openingRequests.current.delete(requestId);
 				const operation = openingRef.current;
-				if (operation && serverFrame.requestId === operation.requestId) {
+				const matchesCurrent =
+					operation !== null && requestId !== null && operation.requestId === requestId;
+				if (matchesCurrent && operation) {
 					openingRef.current = null;
 					setOpening(null);
-					if (operation.previousId) {
-						setState((current) =>
-							reduceWebState(current, {
-								type: "session.select",
-								sessionId: operation.previousId,
-							}),
-						);
+					// Only a selection that actually reached the server needs a switch
+					// back. Launch/preflight failures leave the current session untouched.
+					if (serverFrame.ok === false && operation.switched && operation.previousId && client.state === "connected") {
 						if (operation.previousInstanceId) {
 							client.sendCommand("manager.select", {
 								instanceId: operation.previousInstanceId,
 							});
+						} else {
+							client.sendCommand("manager.open_session", {
+								sessionId: operation.previousId,
+							});
 						}
 					}
 				}
-				toast.error(
-					describeClientError(
-						typeof serverFrame.code === "string" ? serverFrame.code : null,
-						typeof serverFrame.message === "string" ? serverFrame.message : null,
-					),
-				);
+				const staleOpeningFailure = wasOpeningRequest && !matchesCurrent;
+				if (serverFrame.ok === false && !staleOpeningFailure) {
+					toast.error(
+						describeClientError(
+							typeof serverFrame.code === "string" ? serverFrame.code : null,
+							typeof serverFrame.message === "string" ? serverFrame.message : null,
+						),
+					);
+				}
 			}
 			if (type === "interaction.error" && typeof serverFrame.code === "string") {
 				toast.error(describeClientError(serverFrame.code));
@@ -259,15 +288,16 @@ export function AppShell() {
 	const openSession = useCallback(
 		(id: string) => {
 			if (id === state.liveSession.session?.id && !opening) return;
+			if (openingRef.current?.id === id) return;
 			const instance = instances.find((item) => item.session?.id === id);
 			const previousId = state.liveSession.session?.id ?? null;
 			openingRef.current = {
 				id,
 				previousId,
 				previousInstanceId: instances.find((item) => item.session?.id === previousId)?.instanceId,
+				switched: false,
 			};
 			setOpening(id);
-			setState((current) => reduceWebState(current, { type: "session.select", sessionId: id }));
 			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId });
 			else client.sendCommand("manager.open_session", { sessionId: id });
 		},
@@ -276,6 +306,7 @@ export function AppShell() {
 
 	const newSession = useCallback(
 		(explicitCwd?: string) => {
+			if (openingRef.current?.id === "") return;
 			const previousId = state.liveSession.session?.id ?? null;
 			const instance = instances.find((item) => item.session?.id === previousId);
 			const cwd = explicitCwd || instance?.session?.cwd || instances[0]?.session?.cwd;
@@ -283,7 +314,12 @@ export function AppShell() {
 				toast.error("当前没有可用的运行中项目目录；请先在终端启动一个 Herdchestra 会话");
 				return;
 			}
-			openingRef.current = { id: "", previousId, previousInstanceId: instance?.instanceId };
+			openingRef.current = {
+				id: "",
+				previousId,
+				previousInstanceId: instance?.instanceId,
+				switched: false,
+			};
 			setOpening("正在启动新会话");
 			client.sendCommand("manager.new_session", { cwd });
 		},
@@ -563,6 +599,7 @@ export function AppShell() {
 						submitSeq={submitSeq}
 						toolExecutions={state.toolExecutions}
 						streaming={state.streaming}
+						changedCount={changedCount}
 						cwd={currentCwd}
 						onLoadHistory={loadHistory}
 						onInspectArtifact={handleInspectArtifact}
@@ -577,15 +614,6 @@ export function AppShell() {
 						connected={connected}
 						connection={connection}
 					/>
-					{opening && (
-						<div
-							data-tone="orange"
-							className="clearlooks-bar bot-surface flex items-center gap-2 border-t px-4 py-1 text-xs"
-						>
-							<Loader2Icon className="size-3.5 animate-spin" />
-							正在启动或连接会话…
-						</div>
-					)}
 					<ComposerDock
 						key={`composer:${composerKey}`}
 						draft={state.draft}

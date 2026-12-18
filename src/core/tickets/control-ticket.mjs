@@ -2,6 +2,7 @@
 // (wrapping native omp `yield` with required `{ data, error, key, relax }`).
 
 import { isSubagentContext, taskRefusal } from "../domain/tool-policy.mjs";
+import { appendRelaxAnnotation } from "../domain/relax.mjs";
 import { errorResult } from "../results.mjs";
 
 import { taskParameters } from "../domain/task-dispatch.mjs";
@@ -41,16 +42,18 @@ export const stewardControlSpecs = Object.freeze({
 				relax: Object.freeze({
 					type: "string",
 					description: [
-						"Required on every yield call. Single-line-per-entry numbered list with exactly one entry per tool call visible before this call, in order (the count is annotated at the end of every tool result after a NUL+BOM separator), split at the first delimiter into `<tool>` and a relax rule (compresses future context presentation, including inherited and transplanted subagent context, without mutating stored history). A wrong entry count is rejected with RELAX_COUNT_MISMATCH and must be rewritten:",
+						"Required on every yield call. Single-line-per-entry numbered list with exactly one entry per tool call visible before this call, in order (the count is annotated at the end of every tool result after a NUL+BOM separator), split at the first delimiter into `<tool>` and a relax rule (compresses future context presentation, including inherited and transplanted subagent context, without mutating stored history). A wrong entry count is rejected with RELAX_COUNT_MISMATCH; invalid or out-of-range compact ranks are rejected with INVALID_RELAX_RANK. Rewrite from the latest count annotation:",
 						"1. bash, none",
-						"2. read, compact 0.3 exports verifyToken(jwt) and throws AuthError",
-						"3. edit, compact 0.9 edited a.mjs line 42",
+						"2. read, compact 2 exports verifyToken(jwt) and throws AuthError",
+						"3. edit, compact 1 edited a.mjs line 42",
 						"- Invisible calls (earlier `none`, compacted away, excluded from context, parked `goal`, or this call and its same-turn siblings) are naturally invisible and take no number.",
 						"- A call already replaced by `REPLACED BY RELAX -- <text>` is still visible and keeps its number.",
 						"- `none`: hide both the tool call and its result from future context immediately; it absorbs every later rule.",
-						"- `compact <0..1> <note>`: defer replacing the result with `REPLACED BY RELAX -- <note>` until pre-compaction preprocessing activates it (lowest importance first, until the view falls below 1/3 of the context window; if that cannot be reached, all activations roll back and host compaction proceeds). Importance is relative only — rank calls against each other; nothing is absolutely undeletable, and under pressure even the most important call can be compacted away.",
+						"- `compact <rank> <note>`: rank is an integer in 1..N (N = exact visible tool-call count); compact ranks must be distinct (a partial permutation of 1..N; `none` entries omit their rank, so missing ranks are allowed), and a higher rank means more important (compacted later). Never write 0.0..1.0 decimals. Defer replacing the result with `REPLACED BY RELAX -- <note>` until pre-compaction preprocessing activates it (lowest rank first, until the view falls below 1/3 of the context window; if that cannot be reached, all activations roll back and host compaction proceeds). Importance is relative only — rank calls against each other; nothing is absolutely undeletable, and under pressure even the most important call can be compacted away.",
 						"- No brackets, quotes, or escapes; the note is the rest of the line verbatim.",
 						"- An empty string is valid only when zero tool calls are visible before this call.",
+						"- After a RELAX_COUNT_MISMATCH or INVALID_RELAX_RANK rejection, the rejected yield call and its same-turn siblings become visible before your next attempt. Size the retry from the latest \"Visible tool calls before a yield\" count annotated at the end of that tool result (and re-rank within the new 1..N range); do not reuse the rejected count. Every visible tool call must appear exactly once.",
+						"- Strictly forbidden: filling `relax` mechanically. Never repeat identical placeholder rules, invent tool names, or copy one rule for every call. Each entry must name the real visible tool call and give a semantically accurate rule: dead-end calls get `none`; retained context gets `compact <rank> <note>` with a truthful, specific note.",
 						"Repeating tool names enables minimum-edit-distance alignment for fault tolerance. Repeated yield calls merge monotonically (`none` absorbs everything; between two `compact` rules the lower importance and the newer note win without restoring dropped raw output).",
 					].join("\n"),
 				}),
@@ -140,7 +143,7 @@ function validateYieldFields(args) {
 	return { ok: true };
 }
 
-export async function executeControlTicket(
+async function runControlTicket(
 	station,
 	name,
 	args,
@@ -227,4 +230,22 @@ export async function executeControlTicket(
 	} catch (error) {
 		return errorResult("STEWARD_TICKET_FAILED", String(error?.message ?? error));
 	}
+}
+
+function annotateControlResult(result, station, ctx) {
+	if (!result || !station || typeof station.countVisibleToolCalls !== "function") return result;
+	let visibleCount = 0;
+	try {
+		visibleCount = station.countVisibleToolCalls(ctx) ?? 0;
+	} catch {
+		visibleCount = 0;
+	}
+	return appendRelaxAnnotation(result, { visibleCount });
+}
+
+export async function executeControlTicket(station, name, args, options = {}) {
+	const opts = options ?? {};
+	const ctx = opts.ctx ?? null;
+	const result = await runControlTicket(station, name, args, opts);
+	return annotateControlResult(result, station, ctx);
 }

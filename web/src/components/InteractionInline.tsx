@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { InteractionError, InteractionRequest } from "../protocol/types";
 import type { ConnectionState } from "../protocol/client";
 import { AskDialogCard } from "./interaction/ask-dialog";
@@ -71,16 +72,72 @@ export function InteractionInline({
 	connected?: boolean;
 	connection?: ConnectionState;
 }) {
+	const [pendingIds, setPendingIds] = useState<Record<string, true>>({});
+	const pendingRef = useRef<Set<string>>(new Set());
+	const pendingErrorsRef = useRef<Map<string, InteractionError | undefined>>(new Map());
+	const disconnected =
+		connection === "offline" ||
+		connection === "unauthorized" ||
+		(connection === undefined && connected === false);
+	const blocked =
+		connection !== undefined ? connection !== "connected" : connected === false;
+	const blockedRef = useRef(blocked);
+	blockedRef.current = blocked;
+	const errorsRef = useRef(errors);
+	errorsRef.current = errors;
+
+	const releasePending = useCallback((id: string) => {
+		pendingErrorsRef.current.delete(id);
+		if (!pendingRef.current.delete(id)) return;
+		setPendingIds((current) => {
+			if (!current[id]) return current;
+			const next = { ...current };
+			delete next[id];
+			return next;
+		});
+	}, []);
+
+	// A submitted answer stays locked until the card leaves, a fresh server
+	// error arrives (retryable), or the socket drops (retry after reconnect).
+	useEffect(() => {
+		for (const id of Array.from(pendingRef.current)) {
+			const stillOpen = items.some((item) => item.id === id);
+			const baseline = pendingErrorsRef.current.get(id);
+			if (!stillOpen || errors[id] !== baseline || blocked) {
+				releasePending(id);
+			}
+		}
+	}, [items, errors, blocked, releasePending]);
+
+	const respondOnce = useCallback(
+		(requestId: string, payload: Record<string, unknown>) => {
+			if (blockedRef.current || pendingRef.current.has(requestId)) return;
+			pendingRef.current.add(requestId);
+			pendingErrorsRef.current.set(requestId, errorsRef.current[requestId]);
+			setPendingIds((current) =>
+				current[requestId] ? current : { ...current, [requestId]: true },
+			);
+			onRespond(requestId, payload);
+		},
+		[onRespond],
+	);
+
 	if (!items.length) return null;
 	return (
 		<div className="mx-auto w-full max-w-[var(--chat-max-w)] space-y-2 px-4 pb-2">
 			{items.map((item) => {
 				const error = errors[item.id];
-				const disconnected =
-					connection === "offline" || connection === "unauthorized" || (connection === undefined && connected === false);
-				const tone = error || disconnected ? "red" : "orange";
-				const statusText =
-					connection === "connecting"
+				const baseline = pendingErrorsRef.current.get(item.id);
+				const pending =
+					!blocked &&
+					pendingIds[item.id] === true &&
+					error === baseline;
+				const visibleError = pending ? undefined : error;
+				const controlsDisabled = blocked || pending;
+				const tone = visibleError || disconnected ? "red" : "orange";
+				const statusText = pending
+					? "提交中…"
+					: connection === "connecting"
 						? "正在连接 · 待连接就绪后作答"
 						: connection === "reconnecting"
 							? "重连中 · 待重连后作答"
@@ -91,6 +148,8 @@ export function InteractionInline({
 					<section
 						key={item.id}
 						data-tone={tone}
+						data-submitting={pending ? "true" : undefined}
+						aria-busy={pending || undefined}
 						className="clearlooks-frame overflow-hidden border-[var(--bot-orange-border)] data-[tone=red]:border-[var(--bot-red-border)]"
 						aria-label="等待你的回答"
 					>
@@ -101,20 +160,32 @@ export function InteractionInline({
 							<KindIcon kind={item.kind} />
 							<span className="font-medium">{KIND_LABEL[item.kind] ?? item.kind}</span>
 							<span className="truncate opacity-80">{titleOf(item)}</span>
-							<span className="tool-chip ml-auto shrink-0">
+							<span className="tool-chip ml-auto shrink-0" aria-live="polite">
 								{statusText}
 							</span>
 						</div>
 						<div className="clearlooks-well p-3">
-							{error && item.kind !== "formDialog" && (
-								<p
-									data-tone="red"
-									className="clearlooks-subframe bot-surface mb-2 px-3 py-1.5 text-xs"
-								>
-									{error.message || error.code || "交互提交失败"}
-								</p>
-							)}
-							<InteractionBody item={item} error={error} onRespond={onRespond} />
+							<fieldset
+								disabled={controlsDisabled}
+								aria-busy={pending || undefined}
+								data-blocked={blocked ? "true" : undefined}
+								data-submitting={pending ? "true" : undefined}
+								className="m-0 min-w-0 border-0 p-0 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50 [&_input:disabled]:opacity-55 [&_select:disabled]:opacity-55 [&_textarea:disabled]:opacity-55"
+							>
+								{visibleError && item.kind !== "formDialog" && (
+									<p
+										data-tone="red"
+										className="clearlooks-subframe bot-surface mb-2 px-3 py-1.5 text-xs"
+									>
+										{visibleError.message || visibleError.code || "交互提交失败"}
+									</p>
+								)}
+								<InteractionBody
+									item={item}
+									error={visibleError}
+									onRespond={respondOnce}
+								/>
+							</fieldset>
 						</div>
 					</section>
 				);

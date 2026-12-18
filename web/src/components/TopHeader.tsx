@@ -63,7 +63,9 @@ export function TopHeader({
 			: linking
 				? "orange"
 				: "red";
-	const usageKnown =
+	const percentKnown = usage.percentKnown;
+	const hasUsageData =
+		percentKnown ||
 		usage.tokens !== null ||
 		usage.contextWindow !== null ||
 		usage.input > 0 ||
@@ -71,8 +73,15 @@ export function TopHeader({
 		usage.cacheRead > 0 ||
 		usage.cacheWrite > 0 ||
 		usage.cost !== null;
-	const fill = usageKnown ? Math.min(100, Math.max(usage.percent, usage.percent > 0 ? 2 : 0)) : 0;
-	const percentOnFill = fill > 50;
+	const fill = percentKnown ? Math.min(100, Math.max(usage.percent, usage.percent > 0 ? 2 : 0)) : 0;
+	const percentOnFill = percentKnown && fill > 50;
+	const meterSeverity = !percentKnown ? "none" : usage.percent > 85 ? "red" : usage.percent > 65 ? "orange" : "normal";
+	const meterFillClass = meterSeverity === "none" ? "bg-transparent" : meterSeverity === "red" ? "bg-[var(--bot-red-dot)]" : meterSeverity === "orange" ? "bg-[var(--bot-orange-dot)]" : "bg-primary";
+	const meterFillStyle = theme === "dark" && (meterSeverity === "orange" || meterSeverity === "red") ? { width: `${fill}%`, backgroundColor: meterSeverity === "orange" ? "color-mix(in oklab, var(--bot-orange-dot) 78%, black)" : "color-mix(in oklab, var(--bot-red-dot) 78%, black)" } : { width: `${fill}%` };
+	const meterLabelClass = percentOnFill && meterSeverity === "normal" ? "text-primary-foreground" : percentOnFill ? "" : "text-muted-foreground";
+	const meterLabelStyle = percentOnFill ? { left: `calc(${fill}% - 5px)`, transform: "translate(-100%, -50%)", ...(meterSeverity === "orange" || meterSeverity === "red" ? { color: "#fffdf7", textShadow: "0 1px 1px rgb(0 0 0 / 0.35)" } : {}) } : { left: `calc(${fill}% + 5px)`, transform: "translate(0, -50%)" };
+	const compactUsageStyle = meterSeverity === "red" ? { color: "var(--bot-red-fg)" } : meterSeverity === "orange" ? { color: "var(--bot-orange-fg)" } : undefined;
+	const usageTooltipText = formatContextTooltip(hasUsageData ? usage : null);
 
 	return (
 		<header className="clearlooks-chrome bg-background/95 flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5 md:px-4">
@@ -101,7 +110,7 @@ export function TopHeader({
 			)}
 			<Tooltip>
 				<TooltipTrigger asChild>
-					<span className="flex shrink-0 items-center outline-none" tabIndex={0} aria-label={CONNECTION_LABEL[connection]}>
+					<span className="flex shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-background" tabIndex={0} aria-label={CONNECTION_LABEL[connection]}>
 						<span data-tone={tone} className={`bot-dot size-2 rounded-full ${busy || linking ? "animate-pulse" : ""}`} />
 					</span>
 				</TooltipTrigger>
@@ -137,30 +146,26 @@ export function TopHeader({
 			)}
 			<Tooltip>
 				<TooltipTrigger asChild>
-					<div className="hidden cursor-default items-center gap-1.5 sm:flex">
-						<span className="text-muted-foreground shrink-0 text-[10px]">上下文</span>
-						<div className="clearlooks-progress relative h-4 w-20 overflow-hidden xl:w-24">
+					<div className="flex cursor-default items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-background" tabIndex={0} aria-label={usageTooltipText}>
+						<span className="text-muted-foreground shrink-0 text-[10px] font-medium tabular-nums sm:hidden" style={compactUsageStyle} aria-hidden="true">{percentKnown ? `${usage.percent}%` : "—"}</span>
+						<span className="text-muted-foreground hidden shrink-0 text-[10px] sm:inline">上下文</span>
+						<div className="clearlooks-progress relative hidden h-4 w-20 overflow-hidden sm:block xl:w-24" role="meter" aria-label="上下文用量" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentKnown ? usage.percent : undefined} aria-valuetext={usageTooltipText}>
 							<div
-								className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${!usageKnown ? "bg-transparent" : usage.percent > 85 ? "bg-[var(--bot-red-dot)]" : usage.percent > 65 ? "bg-[var(--bot-orange-dot)]" : "bg-primary"}`}
-								style={{ width: `${fill}%` }}
+								className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${meterFillClass}`}
+								style={meterFillStyle}
 							/>
 							<span
-								className={`absolute top-1/2 -translate-y-1/2 text-[10px] font-medium tabular-nums ${
-									percentOnFill ? "text-primary-foreground" : "text-muted-foreground"
-								}`}
-								style={
-									percentOnFill
-										? { right: `calc(${100 - Math.min(fill, 100)}% + 5px)` }
-										: { left: `min(calc(${fill}% + 5px), calc(100% - 1.5rem))` }
-								}
+								className={`pointer-events-none absolute top-1/2 text-[10px] font-medium whitespace-nowrap tabular-nums ${meterLabelClass}`}
+								style={meterLabelStyle}
+								aria-hidden="true"
 							>
-								{usageKnown ? `${usage.percent}%` : "—"}
+								{percentKnown ? `${usage.percent}%` : "—"}
 							</span>
 						</div>
 					</div>
 				</TooltipTrigger>
 				<TooltipContent>
-					<div className="text-xs">{formatContextTooltip(usageKnown ? usage : null)}</div>
+					<div className="text-xs">{usageTooltipText}</div>
 				</TooltipContent>
 			</Tooltip>
 			<Tooltip>

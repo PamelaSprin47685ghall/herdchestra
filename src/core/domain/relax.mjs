@@ -7,9 +7,11 @@
 // participate in alignment; already-replaced calls stay visible and keep their
 // number). Each entry splits at its first delimiter into `<tool>` and `<value>`:
 //   - `none`: hide both the tool call and its tool result immediately
-//   - `compact <0..1> <note>`: defer replacing the tool result with
+//   - `compact <rank> <note>`: defer replacing the tool result with
 //     `REPLACED BY RELAX -- <note>` until pre-compaction preprocessing activates
-//     it. Unlisted calls keep their current result.
+//     it. Ranks are distinct integers in 1..N (N = visible calls before this
+//     call; higher = more important; `none` entries omit their rank), secretly
+//     normalized to a 0.0..1.0 importance score for merge/activation ordering.
 //
 // Entries align against the tool-call sequence visible before this call via
 // minimum edit distance (with ordinal proximity tie-breaking) and merge
@@ -28,12 +30,14 @@ export const RELAX_COMPACT_TARGET_FRACTION = 1 / 3;
 // final text block is machine-appended annotation, never tool payload.
 export const RELAX_ANNOTATION_SEPARATOR = "\0\uFEFF";
 export const RELAX_COUNT_MISMATCH_CODE = "RELAX_COUNT_MISMATCH";
+export const RELAX_INVALID_RANK_CODE = "INVALID_RELAX_RANK";
 
 const LEADING_INDEX_RE = /^\s*(?:(?:#|\[)?(\d+)\s*[.):、\]]\s*|[-*•]\s+)/;
 const CODE_FENCE_RE = /^```/;
 const COMMENT_LINE_RE = /^(?:\/\/|#\s)/;
 const FIRST_SEPARATOR_RE = /\s*(?:=>|->|→|[,，|]|：|:(?=\s))\s*|\s+[—–-]\s+/;
 const COMPACT_VALUE_RE = /^compact\s+(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s+(.+)$/;
+const COMPACT_RANK_VALUE_RE = /^compact\s+([1-9]\d*)\s+(.+)$/;
 const COMPACT_VALUE_LOOSE_RE = /^compact\s+(\S+)\s+(.+)$/;
 const COMPACT_BARE_IMPORTANCE_RE = /^compact\s+(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/;
 
@@ -54,7 +58,7 @@ export function formatRelaxReplacement(text) {
 
 export function formatVisibleCountNote(count) {
 	const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-	return `Visible tool calls before a yield: ${n}. Your relax list must contain exactly ${n} entr${n === 1 ? "y" : "ies"}, one per visible tool call in order. Importance is relative only: rank calls against each other, because nothing is absolutely undeletable — under pressure even the most important call can be compacted away.`;
+	return `Visible tool calls before a yield: ${n}. Your relax list must contain exactly ${n} entr${n === 1 ? "y" : "ies"}, one per visible tool call in order, each with a semantically accurate rule; never fill mechanically. For compact entries use distinct integer ranks from 1..${n} (higher = more important; none entries omit their rank). Importance is relative only: rank calls against each other, because nothing is absolutely undeletable — under pressure even the most important call can be compacted away.`;
 }
 
 // Build the annotation block appended at the end of a tool result: the
@@ -67,17 +71,57 @@ export function formatRelaxAnnotation({ warning = null, visibleCount = 0 } = {})
 	return `${RELAX_ANNOTATION_SEPARATOR}${parts.join("\n")}`;
 }
 
+export function appendRelaxAnnotation(result, { warning = null, visibleCount = 0 } = {}) {
+	if (!result || typeof result !== "object") return result;
+	const annotation = formatRelaxAnnotation({ warning, visibleCount });
+	const content = Array.isArray(result.content) ? result.content : [];
+	return {
+		...result,
+		content: [...content, { type: "text", text: annotation }],
+	};
+}
+
+export function hasRelaxAnnotation(result) {
+	if (!Array.isArray(result?.content)) return false;
+	return result.content.some(
+		(block) => typeof block?.text === "string" && block.text.startsWith(RELAX_ANNOTATION_SEPARATOR),
+	);
+}
+
 function isEmptyRelaxList(rawList) {
 	return typeof rawList === "string" && rawList.trim() === "";
 }
 
-function countMismatchMessage(expected, actual, parsedEntries) {
+function retryTargetLine(expected, nextExpected) {
+	if (nextExpected !== null && nextExpected !== expected) {
+		return `The rejected yield call (and its same-turn siblings) becomes visible before your next attempt: the next call needs exactly ${nextExpected} line(s) with rank range 1..${nextExpected} if no other tool calls or context changes occur. Use the latest "Visible tool calls before a yield" count annotated at the end of this tool result as authoritative.`;
+	} else if (nextExpected !== null) {
+		return `The rejected yield call does not add another numbered call in this context; the next call needs exactly ${nextExpected} line(s) with rank range 1..${nextExpected}. Use the latest "Visible tool calls before a yield" count annotated at the end of this tool result as authoritative.`;
+	}
+	return `If this rejection came from a yield call, that rejected call becomes visible before your next attempt; recount from the latest "Visible tool calls before a yield" count annotated at the end of the tool result instead of reusing ${expected}.`;
+}
+
+function countMismatchMessage(expected, actual, parsedEntries, nextExpected = null) {
 	const names = parsedEntries.map((entry) => entry.tool).join(", ");
 	return [
 		`Relax list rejected: it must contain exactly ${expected} entr${expected === 1 ? "y" : "ies"} (one per tool call visible before this call), but ${actual} valid entr${actual === 1 ? "y was" : "ies were"} provided.`,
 		names !== "" ? `Your entries named: ${names}.` : "",
-		`Rewrite relax with exactly ${expected} line(s), in visible order, e.g.:\n1. <tool>, none\n2. <tool>, compact <0..1> <note>`,
+		retryTargetLine(expected, nextExpected),
+		`List every visible tool call exactly once, in visible order, with a semantically accurate rule for that call; never fill relax mechanically, reuse placeholder tool names, or copy one rule for every line, e.g.:\n1. <tool>, none\n2. <tool>, compact <rank> <note>`,
 	].filter(Boolean).join("\n");
+}
+
+function rankMismatchMessage(visibleCount, invalid, nextExpected = null) {
+	const entry = invalid.entry;
+	const label =
+		entry?.ordinal !== null && entry?.ordinal !== undefined
+			? `entry ${entry.ordinal} (${entry.tool})`
+			: `entry ${entry?.tool ?? "?"}`;
+	return [
+		`Relax list rejected: compact entries must use distinct integer ranks in 1..${visibleCount} (higher = more important; none entries omit their rank), but rank ${invalid.rank} at ${label} is outside 1..${visibleCount}.`,
+		retryTargetLine(visibleCount, nextExpected),
+		`List every visible tool call exactly once, in visible order, with semantically accurate rules; never fill relax mechanically, reuse placeholder tool names, or copy one rule for every line, e.g.:\n1. <tool>, none\n2. <tool>, compact <rank> <note>`,
+	].join("\n");
 }
 
 function cleanImportance(raw) {
@@ -125,8 +169,8 @@ function ruleFromObject(raw) {
 /**
  * Normalize one relax rule to the ADT `{ kind: "none" } |
  * { kind: "compact", importance, note, applied }`, or `null` when invalid.
- * String form is accepted only for the list grammar values (`none`,
- * `compact <0..1> <note>`); bare notes and legacy keywords are invalid.
+ * String form accepts `none` and legacy `compact <0..1> <note>` for persisted
+ * compatibility; user relax lists are parsed by `parseRelaxList` using ranks.
  */
 export function normalizeRelaxRule(raw) {
 	if (typeof raw === "string") return ruleFromString(raw);
@@ -217,9 +261,28 @@ export function withCompactPending(rule) {
 	return compactRule(normalized.importance, normalized.note, false);
 }
 
+function parseRelaxValue(raw) {
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim();
+	if (trimmed === "" || /[\r\n]/.test(trimmed)) return null;
+	if (trimmed.toLowerCase() === "none") return noneRule();
+	const match = COMPACT_RANK_VALUE_RE.exec(trimmed);
+	if (match) {
+		const rank = Number.parseInt(match[1], 10);
+		const note = cleanNote(match[2]);
+		if (!Number.isSafeInteger(rank) || rank < 1 || note === null) return null;
+		return Object.freeze({ kind: "compact", rank, note });
+	}
+	// Legacy 0.0..1.0 list strings stay accepted silently for backward
+	// compatibility; the public prompt/schema require integer ranks only.
+	const legacy = COMPACT_VALUE_RE.exec(trimmed);
+	if (legacy) return compactRule(Number(legacy[1]), legacy[2]);
+	return null;
+}
+
 function makeParsedEntry(rawTool, rawValue) {
 	const tool = cleanToolName(rawTool);
-	const rule = normalizeRelaxRule(rawValue);
+	const rule = parseRelaxValue(rawValue);
 	if (!tool || rule === null) return null;
 	return { tool, rawTool: rawTool.trim(), rule };
 }
@@ -245,12 +308,12 @@ function parseEntryBody(body) {
 		return null;
 	}
 
-	// 3. Space-separated explicit rule (`5. edit none`, `bash compact 0.3 note`).
+	// 3. Space-separated explicit rule (`5. edit none`, `bash compact 3 note`).
 	const wsMatch = /\s+/.exec(body);
 	if (wsMatch) {
 		const rawLeft = body.slice(0, wsMatch.index).trim();
 		const rawRight = body.slice(wsMatch.index + wsMatch[0].length).trim();
-		if (normalizeRelaxRule(rawRight) !== null) {
+		if (parseRelaxValue(rawRight) !== null) {
 			return makeParsedEntry(rawLeft, rawRight);
 		}
 	}
@@ -262,10 +325,11 @@ function parseEntryBody(body) {
  * Parse a single-line-per-entry numbered tool retention list (`ol`).
  * Expected canonical form:
  *   1. bash, none
- *   2. read, compact 0.3 exports verifyToken(jwt) and throws AuthError
- *   3. edit, compact 0.9 edited a.mjs line 42
- * Exactly one entry per tool call visible before this call. Importance is
- * relative only; nothing is absolutely undeletable. No brackets, quotes, or escapes.
+ *   2. read, compact 2 exports verifyToken(jwt) and throws AuthError
+ *   3. edit, compact 1 edited a.mjs line 42
+ * Exactly one entry per tool call visible before this call. Compact ranks are
+ * distinct integers in 1..N (higher = more important; `none` omits a rank).
+ * No brackets, quotes, or escapes.
  */
 export function parseRelaxList(ol) {
 	if (typeof ol !== "string" || ol.trim() === "") {
@@ -273,7 +337,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"Provide a single-line-per-entry numbered list in `ol` with exactly one entry per tool call visible before this call (an empty string is valid only when zero calls are visible), e.g.:\n1. bash, none\n2. read, compact 0.3 exports verifyToken()\n3. edit, compact 0.9 edited a.mjs line 42",
+				"Provide a single-line-per-entry numbered list in `ol` with exactly one entry per tool call visible before this call (an empty string is valid only when zero calls are visible), using `none` or `compact <rank> <note>` where ranks are distinct integers in 1..N (higher = more important; `none` entries omit their rank), e.g.:\n1. bash, none\n2. read, compact 2 exports verifyToken()\n3. edit, compact 1 edited a.mjs line 42",
 		};
 	}
 
@@ -308,7 +372,7 @@ export function parseRelaxList(ol) {
 			ok: false,
 			code: "INVALID_RELAX_LIST",
 			message:
-				"No valid single-line `<index>. <tool>, <none|compact <0..1> <note>>` entries found in `ol`. Example:\n1. bash, none\n2. read, compact 0.3 summary of file\nProvide exactly one entry per tool call visible before this call.",
+				"No valid single-line `<index>. <tool>, <none|compact <rank> <note>>` entries found in `ol`. Example:\n1. bash, none\n2. read, compact 1 summary of file\nProvide exactly one entry per tool call visible before this call.",
 		};
 	}
 
@@ -319,6 +383,45 @@ export function parseRelaxList(ol) {
 	};
 }
 
+function rankToImportance(rank, visibleCount) {
+	if (visibleCount <= 1) return 1;
+	return (rank - 1) / (visibleCount - 1);
+}
+
+function prepareRankedEntries(entries, visibleCount) {
+	const prepared = [];
+	for (const entry of entries) {
+		const rule = entry.rule;
+		if (!rule || rule.kind !== "compact" || typeof rule.rank !== "number") {
+			prepared.push(entry);
+			continue;
+		}
+		const rank = rule.rank;
+		if (!Number.isSafeInteger(rank) || rank < 1 || rank > visibleCount) {
+			return { ok: false, reason: "range", entry, rank };
+		}
+		prepared.push({
+			...entry,
+			rule: compactRule(rankToImportance(rank, visibleCount), rule.note),
+		});
+	}
+	return { ok: true, entries: prepared };
+}
+
+function normalizeAlignedRule(rawRule, visibleCount) {
+	if (
+		rawRule &&
+		typeof rawRule === "object" &&
+		rawRule.kind === "compact" &&
+		typeof rawRule.rank === "number" &&
+		!Object.hasOwn(rawRule, "importance")
+	) {
+		if (!Number.isSafeInteger(rawRule.rank) || rawRule.rank < 1 || rawRule.rank > visibleCount) return null;
+		return compactRule(rankToImportance(rawRule.rank, visibleCount), rawRule.note);
+	}
+	return normalizeRelaxRule(rawRule);
+}
+
 function currentCallTargets(currentCallId) {
 	const targets = new Set();
 	if (typeof currentCallId !== "string" || currentCallId === "") return targets;
@@ -326,6 +429,27 @@ function currentCallTargets(currentCallId) {
 	const hashIdx = currentCallId.indexOf("#");
 	if (hashIdx > 0) targets.add(currentCallId.slice(0, hashIdx));
 	return targets;
+}
+
+function scopeMessagesAfterCompaction(messages) {
+	const list = Array.isArray(messages) ? messages : [];
+	for (let i = list.length - 1; i >= 0; i -= 1) {
+		if (list[i]?.role === "compactionSummary") return list.slice(i + 1);
+	}
+	return list;
+}
+
+function findCurrentCallTurn(scoped, currentCallId) {
+	const targets = currentCallTargets(currentCallId);
+	if (targets.size === 0) return { targets, cutIndex: -1 };
+	for (let i = scoped.length - 1; i >= 0; i -= 1) {
+		const message = scoped[i];
+		if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+		if (message.content.some((part) => part?.type === "toolCall" && typeof part.id === "string" && targets.has(part.id))) {
+			return { targets, cutIndex: i };
+		}
+	}
+	return { targets, cutIndex: -1 };
 }
 
 /**
@@ -354,25 +478,9 @@ export function extractVisibleToolCalls(
 		}
 	}
 
-	let scoped = Array.isArray(messages) ? messages : [];
-	for (let i = scoped.length - 1; i >= 0; i -= 1) {
-		if (scoped[i]?.role === "compactionSummary") {
-			scoped = scoped.slice(i + 1);
-			break;
-		}
-	}
-
-	const targets = currentCallTargets(currentCallId);
+	let scoped = scopeMessagesAfterCompaction(messages);
+	const { targets, cutIndex } = findCurrentCallTurn(scoped, currentCallId);
 	if (targets.size > 0) {
-		let cutIndex = -1;
-		for (let i = scoped.length - 1; i >= 0; i -= 1) {
-			const message = scoped[i];
-			if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
-			if (message.content.some((part) => part?.type === "toolCall" && typeof part.id === "string" && targets.has(part.id))) {
-				cutIndex = i;
-				break;
-			}
-		}
 		if (cutIndex >= 0) {
 			scoped = scoped.slice(0, cutIndex);
 		} else {
@@ -398,6 +506,23 @@ export function extractVisibleToolCalls(
 		}
 	}
 	return Object.freeze(calls);
+}
+
+function nextVisibleCountAfterRejection(
+	messages,
+	existingRules,
+	excludeCallIds,
+	currentCallId,
+	visibleCount,
+) {
+	if (typeof currentCallId !== "string" || currentCallId === "") return null;
+	const scoped = scopeMessagesAfterCompaction(messages);
+	const { cutIndex } = findCurrentCallTurn(scoped, currentCallId);
+	if (cutIndex >= 0) {
+		if (scoped[cutIndex]?.excludeFromContext === true) return visibleCount;
+		return extractVisibleToolCalls(messages, existingRules, excludeCallIds).length;
+	}
+	return visibleCount + 1;
 }
 
 // Backtrack operation codes for DP alignment.
@@ -493,7 +618,7 @@ export function alignRelaxEntries(realCalls, parsedEntries) {
 		const step = op[i * cols + j];
 		if (step === OP_MATCH) {
 			const call = reals[i - 1];
-			const rule = normalizeRelaxRule(inputs[j - 1].rule);
+			const rule = normalizeAlignedRule(inputs[j - 1].rule, m);
 			matched += 1;
 			if (rule?.kind === "none") counts.none += 1;
 			else if (rule?.kind === "compact") counts.compact += 1;
@@ -531,6 +656,13 @@ export function planRelax(
 ) {
 	const existing = normalizeRelaxRules(existingRules);
 	const visibleCalls = extractVisibleToolCalls(messages, existing, excludeCallIds, { currentCallId });
+	const nextExpected = nextVisibleCountAfterRejection(
+		messages,
+		existing,
+		excludeCallIds,
+		currentCallId,
+		visibleCalls.length,
+	);
 	if (isEmptyRelaxList(rawList)) {
 		if (visibleCalls.length === 0) {
 			return {
@@ -545,9 +677,10 @@ export function planRelax(
 		return {
 			ok: false,
 			code: RELAX_COUNT_MISMATCH_CODE,
-			message: countMismatchMessage(visibleCalls.length, 0, []),
+			message: countMismatchMessage(visibleCalls.length, 0, [], nextExpected),
 			expected: visibleCalls.length,
 			actual: 0,
+			nextExpected,
 		};
 	}
 	const parsed = parseRelaxList(rawList);
@@ -558,12 +691,25 @@ export function planRelax(
 		return {
 			ok: false,
 			code: RELAX_COUNT_MISMATCH_CODE,
-			message: countMismatchMessage(visibleCalls.length, parsed.entries.length, parsed.entries),
+			message: countMismatchMessage(visibleCalls.length, parsed.entries.length, parsed.entries, nextExpected),
 			expected: visibleCalls.length,
 			actual: parsed.entries.length,
+			nextExpected,
 		};
 	}
-	const aligned = alignRelaxEntries(visibleCalls, parsed.entries);
+	const prepared = prepareRankedEntries(parsed.entries, visibleCalls.length);
+	if (!prepared.ok) {
+		return {
+			ok: false,
+			code: RELAX_INVALID_RANK_CODE,
+			message: rankMismatchMessage(visibleCalls.length, prepared, nextExpected),
+			expected: visibleCalls.length,
+			actual: parsed.entries.length,
+			nextExpected,
+			rank: prepared.rank,
+		};
+	}
+	const aligned = alignRelaxEntries(visibleCalls, prepared.entries);
 	const relaxRules = mergeRelaxRules(existing, aligned.incomingRules);
 	let activeNone = 0;
 	let activeCompact = 0;

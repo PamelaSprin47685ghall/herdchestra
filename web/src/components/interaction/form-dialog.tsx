@@ -9,27 +9,51 @@ import {
 } from "@herd/deer-flow-ui/ui/select";
 import { asString, isRecord } from "../../protocol/guards";
 import type { InteractionError, InteractionRequest } from "../../protocol/types";
+import { describeClientError } from "../../lib/shell-view";
 import { payloadRecord, type Respond } from "./shared";
 import {
+	FORM_ERROR_COPY,
 	fieldError,
 	initialValues,
 	normalizeForm,
 	serializeForm,
+	translateFormServerError,
 	type FormField,
 	type FormValue,
 } from "./form-model";
 
-function friendlyFormError(message: string | undefined): string | undefined {
-	if (!message) return message;
-	const minimum = /^Minimum is\s+(.+)$/.exec(message);
-	if (minimum) return `请填写不小于 ${minimum[1]} 的数值。`;
-	if (/^Maximum is\s+/.test(message)) {
-		return `请填写不大于 ${message.replace(/^Maximum is\s+/, "")} 的数值。`;
+function generalFormError(error: InteractionError | undefined): string | undefined {
+	if (!error) return undefined;
+	const described = describeClientError(error.code ?? null, error.message ?? null);
+	if (/[\u3400-\u9fff]/.test(described)) return described;
+	return translateFormServerError(error.message ?? error.code, undefined) ?? FORM_ERROR_COPY.fallback;
+}
+
+function serverFieldError(
+	field: FormField,
+	serverErrors: Record<string, string>,
+): string | undefined {
+	for (const key of [field.name, field.label, field.question]) {
+		const message = serverErrors[key];
+		if (message === undefined) continue;
+		const translated = translateFormServerError(message, field);
+		if (translated) return translated;
 	}
-	if (message === "Enter an http(s) URL") return "请填写以 http:// 或 https:// 开头的地址。";
-	if (message === "Unknown field") return "该项暂时无法识别，请刷新后重试。";
-	if (/^required$/i.test(message)) return "请填写此项。";
-	return message;
+	return undefined;
+}
+
+function resolveFieldLabel(
+	key: string,
+	fields: readonly FormField[],
+): string | null {
+	const normalized = key.trim().toLowerCase();
+	const matched = fields.find(
+		(field) =>
+			field.name.toLowerCase() === normalized ||
+			field.label.toLowerCase() === normalized ||
+			field.question.toLowerCase() === normalized,
+	);
+	return matched?.label ?? null;
 }
 
 function Contexts({ contexts }: { contexts: unknown[] }) {
@@ -299,9 +323,17 @@ export function FormDialogCard({
 	const [submitted, setSubmitted] = useState(false);
 	const serverErrors = error?.errors ?? {};
 	const generalError =
-		Object.keys(serverErrors).length > 0
-			? undefined
-			: error?.message || (error?.code ? `提交失败：${error.code}` : undefined);
+		Object.keys(serverErrors).length > 0 ? undefined : generalFormError(error);
+	const fieldKeys = new Set(
+		fields.flatMap((field) => [field.name, field.label, field.question]),
+	);
+	const extraServerErrors = Object.entries(serverErrors)
+		.filter(([key]) => !fieldKeys.has(key))
+		.map(([key, message]) => ({
+			key,
+			label: resolveFieldLabel(key, fields),
+			text: translateFormServerError(message, undefined) ?? FORM_ERROR_COPY.fallback,
+		}));
 
 	useEffect(() => {
 		setSubmitted(false);
@@ -357,24 +389,22 @@ export function FormDialogCard({
 					{generalError}
 				</p>
 			)}
-			{Object.entries(serverErrors)
-				.filter(([key]) => !fields.some((field) => field.name === key))
-				.map(([key, message]) => (
-					<p
-						key={key}
-						data-tone="red"
-						className="clearlooks-subframe bot-surface px-3 py-2 text-xs"
-					>
-						{key}: {friendlyFormError(message)}
-					</p>
-				))}
+			{extraServerErrors.map(({ key, label, text }) => (
+				<p
+					key={key}
+					data-tone="red"
+					className="clearlooks-subframe bot-surface px-3 py-2 text-xs"
+				>
+					{label ? `${label}：${text}` : text}
+				</p>
+			))}
 			{fields.map((field) => (
 				<FormControl
 					key={field.name}
 					field={field}
 					value={values[field.name] ?? ""}
 					other={others[field.name] ?? ""}
-					error={localErrors[field.name] ?? friendlyFormError(serverErrors[field.name])}
+					error={localErrors[field.name] ?? serverFieldError(field, serverErrors)}
 					onChange={(value) =>
 						setValues((current) => ({ ...current, [field.name]: value }))
 					}

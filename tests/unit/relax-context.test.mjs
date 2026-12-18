@@ -139,11 +139,11 @@ describe("relax domain: first-delimiter single-line parsing, none/compact ADT, a
 			{ ordinal: 4, tool: "mcp_ide-tools_read", rule: compactRule(0.1, "核心逻辑在 40-80 行，无副作用") },
 			{ ordinal: 5, tool: "edit", rule: compactRule(0.8, "edited a.mjs") },
 			{ ordinal: 6, tool: "grep", rule: RELAX_NONE },
+			{ ordinal: 8, tool: "bash", rule: { kind: "compact", rank: 2, note: "out of range note" } },
 			{ ordinal: 10, tool: "read", rule: compactRule(0.6, "exports Foo, Bar") },
 		]);
 		expect(parsed.ignoredLines).toEqual([
 			"7. read, bare note without importance",
-			"8. bash, compact 2 out of range note",
 			"9. bash, compact 0.3",
 			"11. bash, action",
 			"12. bash,",

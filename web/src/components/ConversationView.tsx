@@ -42,15 +42,35 @@ import {
 	UserBlocks,
 } from "./conversation/content-blocks";
 
-function isEditableTarget(target: EventTarget | null): boolean {
-	if (!(target instanceof HTMLElement)) return false;
-	const tag = target.tagName;
-	return (
-		tag === "INPUT" ||
-		tag === "TEXTAREA" ||
-		tag === "SELECT" ||
-		target.isContentEditable
-	);
+const INTERACTIVE_TARGET_SELECTOR = [
+	"button",
+	"a",
+	"input",
+	"textarea",
+	"select",
+	"[role='button']",
+	"[role='tab']",
+	"[role='combobox']",
+	"[role='menuitem']",
+	"[role='option']",
+	"[role='switch']",
+	"[role='checkbox']",
+	"[role='radio']",
+	"[contenteditable]:not([contenteditable='false'])",
+].join(",");
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+	if (!(target instanceof Element)) return false;
+	if (target instanceof HTMLElement && target.isContentEditable) return true;
+	return target.closest(INTERACTIVE_TARGET_SELECTOR) !== null;
+}
+
+function middleEllipsizePath(path: string, maxLength = 56): string {
+	const characters = Array.from(path);
+	if (characters.length <= maxLength) return path;
+	const tailLength = Math.ceil((maxLength - 1) / 2);
+	const headLength = Math.floor((maxLength - 1) / 2);
+	return `${characters.slice(0, headLength).join("")}…${characters.slice(-tailLength).join("")}`;
 }
 
 function insideHorizontalScroller(target: EventTarget | null): boolean {
@@ -149,6 +169,7 @@ function ConversationViewInner({
 	const activeIndex = resolveActivePageIndex(pages, pinnedPageId);
 	const activePage = activeIndex >= 0 ? pages[activeIndex] : null;
 	const isEmpty = messages.length === 0;
+	const emptyCwd = cwd && cwd !== "/" && cwd !== "\\" ? middleEllipsizePath(cwd) : null;
 
 	const activePageHasOutput = Boolean(
 		activePage && (Boolean(activePage.processing?.body) || activePage.extras.length > 0),
@@ -221,7 +242,7 @@ function ConversationViewInner({
 	useEffect(() => {
 		if (pages.length <= 1) return;
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (isEditableTarget(event.target)) return;
+			if (isInteractiveTarget(event.target)) return;
 			if (event.metaKey || event.ctrlKey) return;
 			if (event.key === "ArrowLeft" && activeIndex > 0) {
 				event.preventDefault();
@@ -354,32 +375,39 @@ function ConversationViewInner({
 	if (isEmpty) {
 		return (
 			<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-4">
-				<ConversationEmptyState
-					icon={
-						<span
-							aria-hidden
-							className="clearlooks-frame flex size-14 items-center justify-center text-3xl"
-						>
-							🐘
-						</span>
-					}
-					title={streaming ? "Herdchestra 正在准备回复" : "Herdchestra 工作台已就绪"}
-					description={
-						cwd ? `当前项目：${cwd}` : "Enter 发送，Shift+Enter 换行，支持粘贴截图。"
-					}
-				>
-					<div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
-						{onOpenWorkbench && effectiveChangedCount > 0 && (
-							<button
-								type="button"
-								onClick={onOpenWorkbench}
-								className="clearlooks-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+				<ConversationEmptyState className="min-w-0">
+					<span
+						aria-hidden
+						className="clearlooks-frame flex size-14 items-center justify-center text-3xl"
+					>
+						🐘
+					</span>
+					<div className="min-w-0 max-w-full space-y-1.5">
+						<h3 className="text-base font-semibold">
+							{streaming ? "Herdchestra 正在准备回复" : "Herdchestra 工作台已就绪"}
+						</h3>
+						{emptyCwd && (
+							<p
+								className="text-muted-foreground max-w-full text-sm break-all"
+								title={cwd ?? undefined}
 							>
-								<FileDiffIcon className="text-brand size-3.5" />
-								<span>查看改动</span>
-							</button>
+								当前项目：{emptyCwd}
+							</p>
 						)}
+						<p className="text-muted-foreground text-sm">
+							Enter 发送，Shift+Enter 换行，支持粘贴截图。
+						</p>
 					</div>
+					{onOpenWorkbench && effectiveChangedCount > 0 && (
+						<button
+							type="button"
+							onClick={onOpenWorkbench}
+							className="clearlooks-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+						>
+							<FileDiffIcon className="text-brand size-3.5" />
+							<span>查看改动</span>
+						</button>
+					)}
 				</ConversationEmptyState>
 			</div>
 		);

@@ -73,6 +73,7 @@ export function ProcessingSteps({
 	const isControlled = open !== undefined;
 	const currentOpen = isControlled ? open : internalOpen;
 	const [everOpened, setEverOpened] = useState(currentOpen);
+	const shouldRenderSteps = currentOpen || everOpened;
 	const [accordion, setAccordion] = useState<ToolAccordionState>(INITIAL_TOOL_ACCORDION);
 	const toolItemsRef = useRef<ToolAccordionItem[]>([]);
 	const lastScrollTopRef = useRef(0);
@@ -150,7 +151,7 @@ export function ProcessingSteps({
 
 	if (!totalSteps) return null;
 	const window = windowed.range;
-	const visibleSteps = !everOpened
+	const visibleSteps = !shouldRenderSteps
 		? []
 		: (() => {
 				const out: StepEntry[] = [];
@@ -241,7 +242,7 @@ export function ProcessingSteps({
 					</button>
 				)}
 			</div>
-			{everOpened && (
+			{shouldRenderSteps && (
 				<CollapsibleContent
 					className={
 						currentOpen

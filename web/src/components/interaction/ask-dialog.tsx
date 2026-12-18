@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { asString, isRecord } from "../../protocol/guards";
 import type { InteractionRequest } from "../../protocol/types";
 import { payloadRecord, type Respond } from "./shared";
+import { DialogFooter } from "./typed-dialogs";
 
 type AskOption = { label: string; description?: string; preview?: string };
 
@@ -93,9 +94,12 @@ export function AskDialogCard({
 
 	if (!questions.length) {
 		return (
-			<p className="text-muted-foreground text-sm">
-				没有可显示的问题，请稍后重试或取消。
-			</p>
+			<div className="space-y-2">
+				<p className="text-muted-foreground text-sm">
+					没有可显示的问题，请稍后重试或取消。
+				</p>
+				<DialogFooter item={item} onRespond={onRespond} />
+			</div>
 		);
 	}
 

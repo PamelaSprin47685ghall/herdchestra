@@ -16,7 +16,7 @@ import {
 import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
-import { formatRelaxAnnotation } from "../core/domain/relax.mjs";
+import { appendRelaxAnnotation, hasRelaxAnnotation } from "../core/domain/relax.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
@@ -58,6 +58,7 @@ function waitNoopResult() {
 // relax applies in every station mode, so the count is annotated in all of
 // them (native included).
 function withRelaxAnnotation(result, station, ctx, policy) {
+	if (hasRelaxAnnotation(result)) return result;
 	const warning =
 		typeof policy === "string" ? policy : policy?.warning ?? policy?.reminder ?? null;
 	if (!station || typeof station.countVisibleToolCalls !== "function") {
@@ -69,11 +70,7 @@ function withRelaxAnnotation(result, station, ctx, policy) {
 	} catch {
 		visibleCount = 0;
 	}
-	const annotation = formatRelaxAnnotation({ warning, visibleCount });
-	return {
-		...result,
-		content: [...(result?.content ?? []), { type: "text", text: annotation }],
-	};
+	return appendRelaxAnnotation(result, { warning, visibleCount });
 }
 
 // Native tools may have no extension context. Only use the roster owner
@@ -233,11 +230,12 @@ function wrapDirectTool(tool, getEngine) {
 		const owner = ownerContext(ctx, tool);
 		const station = resolveStation(getEngine, owner);
 		const intercepted = intercept(name, station, owner);
-		if (intercepted) return intercepted;
+		if (intercepted) return withRelaxAnnotation(intercepted, station, owner, null);
 		// The registered control tools already resolve the station and call the
 		// control ticket. Keep the host-provided native invoker on their context.
 		if (CONTROL_TOOL_NAMES.has(name)) {
-			return rawExecute.call(this, callId, args, signal, onUpdate, ctx);
+			const result = await rawExecute.call(this, callId, args, signal, onUpdate, ctx);
+			return withRelaxAnnotation(result, station, owner, null);
 		}
 		if (!station || station.stewardMode() === "native") {
 			return nativeGoalCall(station, name, args, () =>
@@ -376,9 +374,12 @@ export function createToolGateway(getEngine = () => null) {
 		}
 		const station = resolveStation(getEngine, ctx);
 		const intercepted = intercept(name, station, ctx);
-		if (intercepted) return Promise.resolve(intercepted);
+		if (intercepted) return Promise.resolve(withRelaxAnnotation(intercepted, station, ctx, null));
 		if (name === "task" || (station && name === "yield")) {
-			return executeControlTicket(station ?? getEngine()?.station?.(ctx), name, args, { callId, ctx, signal, onUpdate });
+			const controlStation = station ?? getEngine()?.station?.(ctx);
+			return executeControlTicket(controlStation, name, args, { callId, ctx, signal, onUpdate }).then(
+				(result) => withRelaxAnnotation(result, station, ctx, null),
+			);
 		}
 		const entry = entryFor(ctx, name);
 		const tool = entry?.tool ?? null;

@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckIcon, CopyIcon, TerminalIcon } from "lucide-react";
 import { ansiSegments, stripAnsi } from "../../protocol/tool-view";
+
+type CopyState = "idle" | "copied" | "failed";
 
 export function TerminalView({
 	output,
@@ -21,27 +23,54 @@ export function TerminalView({
 	showHeader?: boolean;
 	embedded?: boolean;
 }) {
-	const [copied, setCopied] = useState(false);
+	const [copyState, setCopyState] = useState<CopyState>("idle");
+	const resetTimer = useRef<number | undefined>(undefined);
 	const segments = ansiSegments(output);
+	const copyable = stripAnsi(output).trim().length > 0;
+
+	useEffect(
+		() => () => {
+			window.clearTimeout(resetTimer.current);
+		},
+		[],
+	);
+
 	const copy = async () => {
+		if (!copyable) return;
 		try {
-			await navigator.clipboard?.writeText(stripAnsi(output));
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1600);
+			if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+				throw new Error("clipboard unavailable");
+			}
+			await navigator.clipboard.writeText(stripAnsi(output));
+			setCopyState("copied");
 		} catch {
-			// Ignore clipboard failures in restricted contexts.
+			setCopyState("failed");
 		}
+		window.clearTimeout(resetTimer.current);
+		resetTimer.current = window.setTimeout(() => setCopyState("idle"), 1800);
 	};
+
+	const copyLabel =
+		copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制";
+	const copyAria =
+		copyState === "copied"
+			? "已复制终端输出"
+			: copyState === "failed"
+				? "复制终端输出失败"
+				: "复制终端输出";
 
 	const copyBtn = (
 		<button
 			type="button"
 			onClick={() => void copy()}
-			className="clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
-			aria-label="复制终端输出"
+			disabled={!copyable}
+			className={`clearlooks-btn inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
+				copyState === "failed" ? "text-[var(--bot-red-fg)]" : ""
+			}`}
+			aria-label={copyAria}
 		>
-			{copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-			<span>{copied ? "已复制" : "复制"}</span>
+			{copyState === "copied" ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+			<span aria-live="polite">{copyLabel}</span>
 		</button>
 	);
 
@@ -50,11 +79,6 @@ export function TerminalView({
 			{!showHeader && (
 				<div className="pointer-events-none sticky top-0 z-10 flex h-0 justify-end overflow-visible">
 					<div className="pointer-events-auto mr-2 mt-1.5 flex items-center gap-1.5">
-						{exitCode !== undefined && (
-							<span className="tool-chip" data-tone={exitCode === 0 ? "ok" : "err"}>
-								退出码 {exitCode}
-							</span>
-						)}
 						{copyBtn}
 					</div>
 				</div>
@@ -85,7 +109,7 @@ export function TerminalView({
 			</pre>
 			{truncated && (
 				<div className="border-border/60 text-muted-foreground border-t px-3.5 py-1 text-[11px]">
-					输出过长，仅展示末尾内容。
+					输出过长，已截断显示。
 				</div>
 			)}
 		</div>

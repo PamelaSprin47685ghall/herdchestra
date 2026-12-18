@@ -575,6 +575,33 @@ html.dark .shiki span {
   ) {
     cursor: pointer;
   }
+
+  /* Keyboard focus stays visible on every control (:focus-visible never rings on
+     mouse clicks). Uses the existing --ring token and leaves :focus-visible
+     styles that set their own offset/colour (trislice, close slice, tool-call
+     summary) to win by source order. Zero specificity so explicit utilities
+     such as outline-none + custom ring still take precedence. */
+  :where(
+    button,
+    a[href],
+    input,
+    select,
+    textarea,
+    summary,
+    [contenteditable="true"],
+    [role="button"],
+    [role="tab"],
+    [role="option"],
+    [role="menuitem"],
+    [role="switch"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="combobox"],
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 @layer utilities {
@@ -940,6 +967,10 @@ html.dark .shiki span {
   .clearlooks-btn:hover:not(:disabled) {
     filter: brightness(1.04);
     border-color: color-mix(in oklab, var(--brand) 48%, var(--border-soft));
+  }
+  .clearlooks-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   .clearlooks-btn:active:not(:disabled),
   .clearlooks-btn[data-active="true"] {

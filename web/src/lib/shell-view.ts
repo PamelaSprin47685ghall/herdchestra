@@ -49,6 +49,7 @@ export function formatModeBadge(
 
 export interface ContextUsageView {
 	percent?: number;
+	percentKnown?: boolean;
 	tokens?: number | null;
 	contextWindow?: number | null;
 	input?: number;
@@ -75,9 +76,9 @@ export function formatContextTooltip(
 ): string {
 	if (!usage) return "上下文用量暂未获取";
 
-	const percentRaw = finiteNumber(usage.percent);
+	const percentRaw = usage.percentKnown === false ? null : finiteNumber(usage.percent);
 	const percent =
-		percentRaw === null ? null : Math.round(Math.max(0, Math.min(100, percentRaw)));
+		percentRaw === null ? null : Math.floor(Math.max(0, Math.min(100, percentRaw)));
 	const tokens = finiteNumber(usage.tokens);
 	const contextWindow = finiteNumber(usage.contextWindow);
 	const input = finiteNumber(usage.input);
@@ -173,14 +174,36 @@ export function resolveSidebarRowState(input: {
 	if (isStarting) return { tone: "orange", statusTag: "启动中" };
 
 	if (isActive) {
-		if (activeHasError) return { tone: "red", statusTag: "异常" };
-		if (connection === "offline" || connection === "unauthorized") {
-			return { tone: "red", statusTag: "已断开" };
+		// Concurrent conditions must not collapse into one label: a session that is
+		// both offline and waiting for an answer loses whichever fact is dropped.
+		// Collect every hit in severity order and show at most two.
+		const tags: string[] = [];
+		let tone: BotanicalTone = "yellow";
+		if (activeHasError) {
+			tags.push("异常");
+			tone = "red";
 		}
-		if (activeHasPendingInteraction) return { tone: "orange", statusTag: "待确认" };
-		if (activeHasFailedSubagent) return { tone: "orange", statusTag: "需关注" };
-		if (connection === "connecting" || connection === "reconnecting") {
-			return { tone: "orange", statusTag: "需关注" };
+		if (connection === "offline" || connection === "unauthorized") {
+			tags.push("已断开");
+			tone = "red";
+		}
+		if (activeHasPendingInteraction) {
+			tags.push("待确认");
+			if (tone !== "red") tone = "orange";
+		}
+		if (activeHasFailedSubagent) {
+			tags.push("需关注");
+			if (tone !== "red") tone = "orange";
+		}
+		if (
+			tags.length === 0 &&
+			(connection === "connecting" || connection === "reconnecting")
+		) {
+			tags.push("需关注");
+			tone = "orange";
+		}
+		if (tags.length > 0) {
+			return { tone, statusTag: tags.slice(0, 2).join(" · ") };
 		}
 		if (isLive) return { tone: "green", statusTag: null };
 		return { tone: "yellow", statusTag: null };

@@ -57,6 +57,16 @@ export function resolveComposerBlockedReason(input: {
 	return DISCONNECTED_REASON;
 }
 
+/**
+ * 命令补全菜单的唯一可见性判定：菜单渲染与键盘拦截共用，避免菜单不可见时仍吞掉按键。
+ */
+export function isCompletionMenuVisible(
+	completion: { open: boolean; items: readonly unknown[] },
+	text: string,
+): boolean {
+	return completion.open && completion.items.length > 0 && text.startsWith("/");
+}
+
 export interface InteractionCardStateView {
 	status: "waiting" | "answered" | "error" | "gone";
 	label: string;

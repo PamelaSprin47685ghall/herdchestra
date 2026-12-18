@@ -39,6 +39,8 @@ export function DiffView({
 		rows.push(numbered[i++]);
 	}
 	const total = added + removed;
+	const lineDigits = String(Math.max(oldLine, newLine, 1)).length;
+	const lineNoStyle = { width: `max(2.5rem, calc(${lineDigits}ch + 1rem))` };
 
 	const diffRows = (
 		<div className="max-h-96 overflow-auto font-mono text-xs leading-relaxed">
@@ -71,10 +73,16 @@ export function DiffView({
 										: undefined,
 						}}
 					>
-						<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
+						<span
+							className="text-muted-foreground border-border/40 shrink-0 select-none border-r px-1.5 text-right tabular-nums"
+							style={lineNoStyle}
+						>
 							{line.oldLine ?? ""}
 						</span>
-						<span className="text-muted-foreground border-border/40 w-10 shrink-0 select-none border-r px-1.5 text-right">
+						<span
+							className="text-muted-foreground border-border/40 shrink-0 select-none border-r px-1.5 text-right tabular-nums"
+							style={lineNoStyle}
+						>
 							{line.newLine ?? ""}
 						</span>
 						<span className="w-5 shrink-0 select-none text-center font-semibold">
@@ -129,11 +137,12 @@ export function DiffView({
 				</span>
 				{total > 0 && (
 					<span
+						role="img"
 						className="clearlooks-progress ml-auto flex h-2 w-20 shrink-0"
 						aria-label={`新增 ${added} 行，删除 ${removed} 行`}
 					>
-						<span style={{ width: `${(added / total) * 100}%`, background: "var(--diff-add-fg)" }} />
-						<span style={{ width: `${(removed / total) * 100}%`, background: "var(--diff-del-fg)" }} />
+						<span aria-hidden="true" style={{ width: `${(added / total) * 100}%`, background: "var(--diff-add-fg)" }} />
+						<span aria-hidden="true" style={{ width: `${(removed / total) * 100}%`, background: "var(--diff-del-fg)" }} />
 					</span>
 				)}
 			</div>

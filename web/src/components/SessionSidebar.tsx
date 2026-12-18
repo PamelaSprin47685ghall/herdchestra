@@ -210,6 +210,11 @@ export function SessionSidebarContent({
 	};
 	const filtered = sessions.filter((session) => matches(session.title, session.id, session.cwd));
 	const uniqueCwds = Array.from(new Set(availableCwds.filter(Boolean)));
+	const startNewSession = () => {
+		if (!onNew) return;
+		if (uniqueCwds.length <= 1) onNew(uniqueCwds[0]);
+		else setDirMenuOpen((open) => !open);
+	};
 
 	return (
 		<div className="bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col">
@@ -226,10 +231,7 @@ export function SessionSidebarContent({
 						<button
 							type="button"
 							className="clearlooks-btn inline-flex size-7 items-center justify-center"
-							onClick={() => {
-								if (uniqueCwds.length <= 1) onNew(uniqueCwds[0]);
-								else setDirMenuOpen((open) => !open);
-							}}
+							onClick={startNewSession}
 							aria-label="新建会话"
 							aria-haspopup={uniqueCwds.length > 1 ? "menu" : undefined}
 							aria-expanded={uniqueCwds.length > 1 ? dirMenuOpen : undefined}
@@ -449,6 +451,7 @@ export function SessionSidebarContent({
 										)}
 										{modelLabel && (
 											<span
+												title={modelLabel}
 												className={`inline-flex max-w-full shrink-0 items-center rounded-full border px-1.5 py-px text-[9px] ${modelTone(modelLabel)}`}
 											>
 												<span className="truncate">{modelLabel}</span>
@@ -469,21 +472,60 @@ export function SessionSidebarContent({
 						);
 					};
 
-					if (!starting.length && !liveSessions.length && !recentSessions.length) {
-						return (
-							<p className="text-muted-foreground px-3 py-8 text-center text-xs">
-								没有匹配的会话
-							</p>
-						);
-					}
+						if (!starting.length && !liveSessions.length && !recentSessions.length) {
+							if (q === "") {
+								return (
+									<div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+										<p className="text-muted-foreground text-xs">还没有会话</p>
+										{onNew ? (
+											<button
+												type="button"
+												className="clearlooks-btn h-7 px-3 text-xs font-medium"
+												onClick={startNewSession}
+												title={
+													uniqueCwds.length > 1
+														? "选择项目目录后新建会话"
+														: "在当前项目新建会话"
+												}
+											>
+												新建会话
+											</button>
+										) : (
+											<p className="text-muted-foreground text-[11px]">
+												在终端启动一个 Herdchestra 会话后，这里会列出会话。
+											</p>
+										)}
+									</div>
+								);
+							}
+							return (
+								<div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+									<p className="text-muted-foreground text-xs">没有匹配的会话</p>
+									<button
+										type="button"
+										className="clearlooks-btn h-7 px-3 text-xs font-medium"
+										onClick={() => setQuery("")}
+									>
+										清除筛选
+									</button>
+								</div>
+							);
+						}
 
-					return (
-						<>
-							{(starting.length > 0 || liveSessions.length > 0) && (
-								<p className="text-muted-foreground/80 px-2 pt-2 pb-1 text-[11px] font-medium">
-									运行中
-								</p>
-							)}
+						const runningGroupLabel =
+							starting.length > 0 && liveSessions.length === 0
+								? "启动中"
+								: starting.length === 0 && liveSessions.length > 0
+									? "运行中"
+									: "运行中与启动中";
+
+						return (
+							<>
+								{(starting.length > 0 || liveSessions.length > 0) && (
+									<p className="text-muted-foreground/80 px-2 pt-2 pb-1 text-[11px] font-medium">
+										{runningGroupLabel}
+									</p>
+								)}
 							<div className="space-y-1.5">
 								{starting.map((instance) => (
 									<div

@@ -33,6 +33,7 @@ import type { InstanceCapabilities } from "../lib/instance-capabilities";
 import {
 	describeConnectionNotice,
 	describeSubmitError,
+	isCompletionMenuVisible,
 	resolveComposerPlaceholder,
 	resolveComposerSubmit,
 	resolveComposerBlockedReason,
@@ -164,6 +165,7 @@ function ComposerForm({
 	const [attachments, setAttachments] = useState<File[]>([]);
 	const [attachmentError, setAttachmentError] = useState("");
 	const [dragging, setDragging] = useState(false);
+	const dragDepthRef = useRef(0);
 	const syncedRev = useRef<number | null>(null);
 	const userEdited = useRef(false);
 	const onDraftRef = useRef(onDraft);
@@ -179,7 +181,7 @@ function ComposerForm({
 		if (!el) return;
 		const handler = (event: KeyboardEvent) => {
 			const current = completionRef.current;
-			if (!current.open || current.items.length === 0 || event.isComposing) return;
+			if (event.isComposing || !isCompletionMenuVisible(current, controller.textInput.value)) return;
 			const arrows: Record<string, string> = {
 				ArrowUp: "\u001b[A",
 				ArrowDown: "\u001b[B",
@@ -222,10 +224,10 @@ function ComposerForm({
 			if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
 			const current = completionRef.current;
-			if (current.open && current.items.length > 0) return;
+			const value = controller.textInput.value;
+			if (isCompletionMenuVisible(current, value)) return;
 			const items = historyRef.current;
 			if (items.length === 0) return;
-			const value = controller.textInput.value;
 			const start = el.selectionStart ?? 0;
 			const end = el.selectionEnd ?? start;
 			// In a single-line draft the arrow keys have no caret meaning, so recall
@@ -292,6 +294,9 @@ function ComposerForm({
 
 	const busy = Boolean(streaming || working);
 	const noAttachments = capabilities?.canAttachments === false;
+	const effectiveConnected =
+		connection !== undefined ? connection === "connected" : connected === true;
+	const dragActive = dragging && !blocked && !noAttachments;
 
 	const appendFiles = (incoming: File[]) => {
 		if (noAttachments || blocked || incoming.length === 0) return;
@@ -310,8 +315,12 @@ function ComposerForm({
 		});
 	};
 
+	const removeAttachment = (index: number) => {
+		setAttachments((current) => current.filter((_, i) => i !== index));
+		setAttachmentError("");
+	};
+
 	const sendWithAttachments = async (value: string, mode: SubmitMode) => {
-		const effectiveConnected = connection !== undefined ? connection === "connected" : connected === true;
 		const delivery = resolveComposerDeliveryChoice({ working: busy, hasContent: Boolean(value.trim() || attachments.length), connected: effectiveConnected });
 		if (delivery.kind === "rejected") {
 			setAttachmentError(delivery.reason);
@@ -371,15 +380,25 @@ function ComposerForm({
 	return (
 		<div
 			className="mx-auto w-full max-w-[var(--chat-max-w)] px-4 pb-3"
+			onDragEnter={(event) => {
+				if (noAttachments || blocked || !event.dataTransfer?.types?.includes("Files")) return;
+				dragDepthRef.current += 1;
+				setDragging(true);
+			}}
 			onDragOver={(event) => {
 				if (noAttachments || blocked) return;
 				if (event.dataTransfer?.types?.includes("Files")) {
 					event.preventDefault();
-					setDragging(true);
+					if (!dragging) setDragging(true);
 				}
 			}}
-			onDragLeave={() => setDragging(false)}
+			onDragLeave={() => {
+				if (dragDepthRef.current === 0 && !dragging) return;
+				dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+				if (dragDepthRef.current === 0) setDragging(false);
+			}}
 			onDrop={(event) => {
+				dragDepthRef.current = 0;
 				setDragging(false);
 				if (noAttachments || blocked) return;
 				const files = Array.from(event.dataTransfer?.files ?? []);
@@ -402,21 +421,19 @@ function ComposerForm({
 				onCompositionStart={() => setComposing(true)}
 				onCompositionEnd={() => setComposing(false)}
 				className={`[&_[data-slot=input-group]]:clearlooks-input [&_[data-slot=input-group]]:rounded-[8px] [&_[data-slot=input-group]]:bg-card ${
-					dragging ? "[&_[data-slot=input-group]]:border-brand [&_[data-slot=input-group]]:ring-brand/30 [&_[data-slot=input-group]]:ring-2" : ""
+					dragActive ? "[&_[data-slot=input-group]]:border-brand [&_[data-slot=input-group]]:ring-brand/30 [&_[data-slot=input-group]]:ring-2" : ""
 				}`}
 			>
-				{(attachments.length > 0 || attachmentError || dragging) && (
+				{(attachments.length > 0 || attachmentError || dragActive) && (
 					<div className="flex w-full shrink-0 flex-wrap items-center gap-2 px-3 pt-2.5 pb-1 text-xs">
-						{dragging && (
+						{dragActive && (
 							<span className="text-brand w-full font-medium">松开即可添加文件附件</span>
 						)}
 						{attachments.map((file, index) => (
 							<AttachmentCard
 								key={`${file.name}-${file.size}-${index}`}
 								file={file}
-								onRemove={() =>
-									setAttachments((current) => current.filter((_, i) => i !== index))
-								}
+								onRemove={() => removeAttachment(index)}
 							/>
 						))}
 						{attachmentError && (
@@ -460,7 +477,9 @@ function ComposerForm({
 								!event.nativeEvent.isComposing &&
 								busy &&
 								!text.trim() &&
-								attachments.length === 0
+								attachments.length === 0 &&
+								!blocked &&
+								effectiveConnected
 							) {
 								event.preventDefault();
 								onAbort();
@@ -509,7 +528,6 @@ function ComposerForm({
 								working: Boolean(streaming || working),
 								hasContent,
 							});
-							const effectiveConnected = connection !== undefined ? connection === "connected" : connected === true;
 							if (busy && hasContent) {
 								const disabledSlice = blocked || !effectiveConnected;
 								return (
@@ -577,7 +595,8 @@ function ComposerForm({
 											<button
 												type="button"
 												data-tone="red"
-												className="clearlooks-btn bot-surface inline-flex size-8 items-center justify-center"
+												disabled={blocked || !effectiveConnected}
+												className="clearlooks-btn bot-surface inline-flex size-8 items-center justify-center disabled:opacity-45"
 												aria-label="停止生成"
 												title="停止生成"
 												onClick={onAbort}
@@ -692,7 +711,7 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 					<Loader2Icon className="size-3.5 animate-spin" />
 					正在启动或连接会话…
 				</div>
-			) : connectionNotice ? (
+			) : effectiveConnection === "offline" ? null : connectionNotice ? (
 				<div
 					data-tone={connectionNotice.tone}
 					className="clearlooks-subframe bot-surface mx-4 mb-2 flex items-center gap-2 px-3 py-1.5 text-xs"
