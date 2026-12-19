@@ -13,6 +13,7 @@ import {
 	closeInstanceTicket,
 } from "../tickets/manager-tickets.mjs";
 import { readSubagentTranscript } from "./subagent-reader.mjs";
+import { formatHostForUrl, isLoopbackHost } from "../domain/manager-config.mjs";
 
 const MIME = {
 	".html": "text/html; charset=utf-8",
@@ -34,11 +35,13 @@ function isRegularFile(target) {
 }
 
 export async function createManagerServer({
+	hostname = "127.0.0.1",
 	preferredPort = 37421,
 	token,
 	staticDir,
 	idleTimeoutMs = 3000,
-	keepaliveCwd = join(homedir(), "Desktop"),
+	startupIdleTimeoutMs = null,
+	remoteOnly = false,
 	onListSessions,
 	ensureSession,
 	newSession,
@@ -47,8 +50,13 @@ export async function createManagerServer({
 	diagnostics,
 	onClose,
 } = {}) {
+	const isLoopback = isLoopbackHost(hostname);
 	if (typeof token !== "string" || !token) {
-		throw new Error("createManagerServer 需要非空的 options.token（本机 Web 管理器鉴权用的共享令牌）。");
+		throw new Error(
+			isLoopback
+				? "createManagerServer 需要非空的 options.token（本机 Web 管理器鉴权用的共享令牌）。"
+				: `createManagerServer 绑定非回环地址（${hostname}）时必须显式提供 options.token。`,
+		);
 	}
 
 	const report = (where, error) => {
@@ -78,11 +86,14 @@ export async function createManagerServer({
 		idleTimer = null;
 	};
 
-	const armIdle = () => {
+	const armIdle = (timeoutMs = idleTimeoutMs) => {
 		disarmIdle();
+		if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+			return;
+		}
 		idleTimer = setTimeout(() => {
 			close().catch((error) => report("manager-close", error));
-		}, idleTimeoutMs);
+		}, timeoutMs);
 	};
 
 	async function close() {
@@ -128,6 +139,16 @@ export async function createManagerServer({
 			return;
 		}
 		if (command.type === "manager.open_session") {
+			if (remoteOnly) {
+				station.result(
+					client,
+					requestId,
+					false,
+					"unsupported_remote",
+					"远端 Web 管理器暂不支持直接启动本地会话。",
+				);
+				return;
+			}
 			openSessionTicket({ station, client, command, ensureSession }).catch((error) => {
 				report("manager-open-session", error);
 					station.result(
@@ -141,6 +162,16 @@ export async function createManagerServer({
 			return;
 		}
 		if (command.type === "manager.new_session") {
+			if (remoteOnly) {
+				station.result(
+					client,
+					requestId,
+					false,
+					"unsupported_remote",
+					"远端 Web 管理器暂不支持直接新建本地会话。",
+				);
+				return;
+			}
 			newSessionTicket({ station, client, command, newSession }).catch((error) => {
 				report("manager-new-session", error);
 				station.result(client, requestId, false, "failed");
@@ -148,7 +179,7 @@ export async function createManagerServer({
 			return;
 		}
 		if (command.type === "manager.close_instance") {
-			closeInstanceTicket({ station, client, command, newSession, keepaliveCwd }).catch((error) => {
+			closeInstanceTicket({ station, client, command }).catch((error) => {
 				report("manager-close-instance", error);
 				station.result(client, requestId, false, "failed");
 			});
@@ -167,6 +198,16 @@ export async function createManagerServer({
 	}
 
 	async function handleSubagentTranscript(file) {
+		if (remoteOnly) {
+			return Response.json(
+				{
+					ok: false,
+					code: "unsupported_remote",
+					message: "远端 Web 管理器不支持读取本地子代理转录文件。",
+				},
+				{ status: 501 },
+			);
+		}
 		const access = station.subagentAccessOptions();
 		const allowedDirs = [
 			join(homedir(), ".omp", "agent", "sessions"),
@@ -193,7 +234,7 @@ export async function createManagerServer({
 	}
 
 	const server = Bun.serve({
-		hostname: "127.0.0.1",
+		hostname,
 		port: preferredPort,
 		async fetch(request, host) {
 			let apiRequest = false;
@@ -251,6 +292,7 @@ export async function createManagerServer({
 						);
 					}
 					if (path === "/api/sessions") {
+						if (remoteOnly) return Response.json([]);
 						return Response.json((await onListSessions?.(station.catalogOptions())) ?? []);
 					}
 					if (path === "/api/instances") return Response.json(station.list());
@@ -352,5 +394,10 @@ export async function createManagerServer({
 		},
 	});
 
-	return { port: server.port, url: `http://127.0.0.1:${server.port}`, token, close };
+	if (typeof startupIdleTimeoutMs === "number" && startupIdleTimeoutMs > 0) {
+		armIdle(startupIdleTimeoutMs);
+	}
+
+	const displayHost = formatHostForUrl(hostname);
+	return { port: server.port, hostname, url: `http://${displayHost}:${server.port}`, token, close };
 }

@@ -9,6 +9,7 @@ import { createSessionService } from "./session-service.mjs";
 import { buildNewLaunch, buildResumeLaunch } from "./session-catalog.mjs";
 import { createClientCommandHandler } from "./client-command.mjs";
 import { createManagerClient, sharedManagerToken } from "./manager-client.mjs";
+import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import {
 	consumeLaunchContext,
 	createLaunchContext,
@@ -59,9 +60,9 @@ function createTmuxRunner() {
 	};
 }
 
-function createLaunch({ env, port, token, record }) {
+function createLaunch({ env, url, port, token, record }) {
 	return async (plan, session) => {
-		const path = await createLaunchContext({ directory: launchContextDirectory(), port, token });
+		const path = await createLaunchContext({ directory: launchContextDirectory(), url, port, token });
 		const cleanup = () => {
 			void removeLaunchContext(path).catch((error) => record("launch-context-cleanup", error));
 		};
@@ -97,9 +98,9 @@ function createLaunch({ env, port, token, record }) {
 	};
 }
 
-function createListSessions({ ctx, record }) {
+function createListSessions({ ctx, record } = {}) {
 	return async ({ extraDirs = [] } = {}) => {
-		const sessionDir = ctx.sessionManager?.getSessionDir?.();
+		const sessionDir = ctx?.sessionManager?.getSessionDir?.();
 		const { sessions, diagnostics: errors } = await scanMachineSessions({
 			roots: [join(homedir(), ".omp", "agent", "sessions")],
 			extraDirs: [...extraDirs, ...(sessionDir ? [sessionDir] : [])],
@@ -113,16 +114,16 @@ export async function createSessionHost({ env, ctx, record }) {
 	const contextPath = process.env.OMP_UI_LAUNCH_CONTEXT;
 	delete process.env.OMP_UI_LAUNCH_CONTEXT;
 	const launchContext = contextPath ? await consumeLaunchContext(contextPath) : null;
-	const token =
-		launchContext?.token ??
-		env.token ??
-		process.env.HERD_OMP_UI_TOKEN ??
-		process.env.OMP_UI_TOKEN ??
-		(await sharedManagerToken());
-	const port =
-		launchContext?.port ??
-		env.port ??
-		Number(process.env.HERD_OMP_UI_PORT ?? process.env.OMP_UI_PORT ?? 37421);
+	const configEnv = {
+		...process.env,
+		...(env?.url ? { HERD_OMP_UI_URL: env.url } : {}),
+		...(env?.port ? { HERD_OMP_UI_PORT: String(env.port) } : {}),
+		...(env?.token ? { HERD_OMP_UI_TOKEN: env.token } : {}),
+	};
+	const config = resolveManagerConfig({ env: configEnv, launchContext, forManager: false });
+	const token = config.token ?? (config.isLoopback ? await sharedManagerToken() : null);
+	const port = config.port;
+	const managerUrl = config.managerUrl;
 	const staticDir = env.staticDir ?? new URL("../../../web/dist/", import.meta.url).pathname;
 	try {
 		const { diagnostics: cleanupErrors } = await pruneLaunchContexts({
@@ -137,9 +138,19 @@ export async function createSessionHost({ env, ctx, record }) {
 		loadSessions: listSessions,
 		buildNewPlan: ({ cwd }) => buildNewLaunch({ cwd, ompPath: resolveOmpPath(env) }),
 		buildPlan: (session) => buildResumeLaunch({ session, ompPath: resolveOmpPath(env) }),
-		launch: createLaunch({ env, port, token, record }),
+		launch: createLaunch({ env, url: managerUrl, port, token, record }),
 	});
-	return { token, port, staticDir, listSessions, sessionService };
+	return {
+		token,
+		port,
+		managerUrl,
+		hostname: config.hostname,
+		isLoopback: config.isLoopback,
+		autoSpawn: config.autoSpawn,
+		staticDir,
+		listSessions,
+		sessionService,
+	};
 }
 
 export async function hydrateStation(station, adapter, ctx) {
@@ -240,15 +251,18 @@ export function createStartRuntimeTicket({ record }) {
 					canAttachments: isTui,
 					canSlashCommands: isTui,
 				},
-				host: env.host ?? "127.0.0.1",
+				managerUrl: host.managerUrl,
+				url: host.managerUrl,
 				preferredPort: host.port,
+				port: host.port,
 				token: host.token,
-				staticDir: host.staticDir,
+				autoSpawn: host.autoSpawn,
+				ompPath: env?.ompPath,
 				onBootstrap: createBootstrapSnapshot({ station: runtimeRef.station, adapter, ctx }),
 				onStatus: (state, reason) => {
 					if (runtimeRef.disposed) return;
 					if (state === "connected") {
-						runtimeRef.url = `http://127.0.0.1:${host.port}/?token=${encodeURIComponent(host.token)}`;
+						runtimeRef.url = `${host.managerUrl}/?token=${encodeURIComponent(host.token)}`;
 						runtimeRef.reason = null;
 					} else {
 						runtimeRef.url = null;

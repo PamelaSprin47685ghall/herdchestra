@@ -101,25 +101,10 @@ export async function newSessionTicket({ station, client, command, newSession })
 	}
 }
 
-function awaitRegistration(station, { instanceId, exceptId, timeout = 5000 }) {
-	const deadline = Date.now() + timeout;
-	return new Promise((resolve) => {
-		const tick = () => {
-			const candidate = instanceId ? station.agentById(instanceId) : station.firstAgent(exceptId);
-			if (candidate) return resolve(candidate);
-			if (Date.now() >= deadline) return resolve(null);
-			setTimeout(tick, 10);
-		};
-		tick();
-	});
-}
-
 export async function closeInstanceTicket({
 	station,
 	client,
 	command,
-	newSession,
-	keepaliveCwd,
 }) {
 	const requestId = command.requestId;
 	const target = station.agentById(command.instanceId);
@@ -128,38 +113,10 @@ export async function closeInstanceTicket({
 		return;
 	}
 
-	if (station.agentCount() > 1) {
-		const survivor = station.firstAgent(command.instanceId);
-		station.moveClients(command.instanceId, survivor?.instanceId);
-		station.shutdown(target, requestId);
-		station.publish();
-		station.result(client, requestId, true);
-		return;
+	const survivor = station.firstAgent(command.instanceId);
+	if (survivor) {
+		station.moveClients(command.instanceId, survivor.instanceId);
 	}
-
-	if (typeof newSession !== "function") {
-		station.result(client, requestId, false, "unavailable");
-		return;
-	}
-
-	await Promise.resolve();
-	const outcome = await newSession({ cwd: keepaliveCwd }, station.waitForLaunch);
-	if (!outcome?.ok) {
-		station.result(client, requestId, false, outcome?.code || "launch_failed", outcome?.message);
-		return;
-	}
-
-	const keepalive = await awaitRegistration(station, {
-		instanceId: outcome.instanceId,
-		exceptId: command.instanceId,
-	});
-	if (!keepalive || keepalive.instanceId === command.instanceId) {
-		station.result(client, requestId, false, "registration_failed");
-		return;
-	}
-
-	station.moveClients(command.instanceId, keepalive.instanceId);
-	if (client.selected !== keepalive.instanceId) station.select(client, keepalive.instanceId);
 	station.shutdown(target, requestId);
 	station.publish();
 	station.result(client, requestId, true);

@@ -37,7 +37,24 @@ function checkPrivate(info, kind, path) {
   }
 }
 
-function validate(port, token) {
+function validateUrl(url) {
+  if (url === undefined || url === null) return null;
+  if (typeof url !== "string" || !url.trim()) {
+    throw launchContextError("INVALID_LAUNCH_CONTEXT", "Invalid launch context: url must be a non-empty http(s) URL.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw launchContextError("INVALID_LAUNCH_CONTEXT", `Invalid launch context: malformed url ${url}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw launchContextError("INVALID_LAUNCH_CONTEXT", `Invalid launch context: unsupported protocol ${parsed.protocol}`);
+  }
+  return parsed.origin;
+}
+
+function validate(port, token, url) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !token) {
     throw launchContextError(
       "INVALID_LAUNCH_CONTEXT",
@@ -49,6 +66,7 @@ function validate(port, token) {
       },
     );
   }
+  return validateUrl(url);
 }
 
 async function privateDirectory(directory, create = false) {
@@ -95,14 +113,15 @@ export async function pruneLaunchContexts({ directory, maxAgeMs = 600_000, now =
   return result;
 }
 
-export async function createLaunchContext({ directory, port, token }) {
-  validate(port, token);
+export async function createLaunchContext({ directory, url, port, token }) {
+  const normalizedUrl = validate(port, token, url);
   await privateDirectory(directory, true);
   const path = join(directory, `${randomUUID()}.json`);
   let handle;
   try {
     handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o600);
-    await handle.writeFile(JSON.stringify({ port, token }), "utf8");
+    const payload = normalizedUrl ? { url: normalizedUrl, port, token } : { port, token };
+    await handle.writeFile(JSON.stringify(payload), "utf8");
     await handle.close();
     return path;
   } catch (error) {
@@ -130,8 +149,8 @@ export async function consumeLaunchContext(path) {
     checkPrivate(await handle.stat(), "file");
     const content = await handle.readFile("utf8");
     const data = JSON.parse(content);
-    validate(data?.port, data?.token);
-    return { port: data.port, token: data.token };
+    const normalizedUrl = validate(data?.port, data?.token, data?.url);
+    return normalizedUrl ? { url: normalizedUrl, port: data.port, token: data.token } : { port: data.port, token: data.token };
   } catch (error) {
     throw launchContextError(
       "LAUNCH_CONTEXT_CONSUME_FAILED",

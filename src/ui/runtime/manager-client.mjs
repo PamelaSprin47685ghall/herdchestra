@@ -1,23 +1,34 @@
-// Per-OMP agent client that elects or connects to the fixed-port machine manager.
+// Per-OMP agent client that probes, optionally auto-spawns, and connects to the
+// standalone Herdchestra Web UI manager process.
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, lstat } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join } from "node:path";
+import { lstat, mkdir, open, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { createManagerServer } from "./server.mjs";
-import { createManagerTray } from "./manager-tray.mjs";
-import { systemTray } from "./system-tray.mjs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createLaunchContext, removeLaunchContext } from "./launch-context.mjs";
+
+const MANAGER_MAIN_PATH = fileURLToPath(new URL("./manager-main.mjs", import.meta.url));
+const LOCK_STALE_MS = 15_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const portBusyMessage = (port) =>
-	`固定端口 ${port} 已被其他服务占用；请退出占用端口的旧实例，或通过 OMP_UI_PORT 指定其他端口后重启。`;
+	`固定端口 ${port} 已被其他服务占用；请退出占用端口的旧实例，或通过 HERD_OMP_UI_URL 指定其他地址后重启。`;
 
 const modeText = (mode) => `0${(mode & 0o777).toString(8)}`;
 
-export async function sharedManagerToken() {
-	const dir = join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".omp", "run"), "herd-omp-ui");
+function runtimeDirPath() {
+	return join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".omp", "run"), "herd-omp-ui");
+}
+
+function launchContextDirectory() {
+	return join(runtimeDirPath(), "launch");
+}
+
+async function ensurePrivateRuntimeDir() {
+	const dir = runtimeDirPath();
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const dirStat = await lstat(dir);
 	const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
@@ -28,10 +39,17 @@ export async function sharedManagerToken() {
 		dirStat.mode & 0o077
 	) {
 		throw new Error(
-			`共享管理器 token 目录 ${dir} 不安全：期望是仅属于${ownerHint}且 mode=700 的目录，` +
+			`共享管理器 runtime 目录 ${dir} 不安全：期望是仅属于${ownerHint}且 mode=700 的目录，` +
 				`实际 uid=${dirStat.uid}、mode=${modeText(dirStat.mode)}。请运行 chmod 700 或删除该目录后重试。`,
 		);
 	}
+	return dir;
+}
+
+export async function sharedManagerToken() {
+	const dir = await ensurePrivateRuntimeDir();
+	const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
+	const ownerHint = currentUid === null ? "当前用户" : `当前用户（uid=${currentUid}）`;
 	const path = join(dir, "token");
 	try {
 		const file = await open(path, "wx", 0o600);
@@ -49,15 +67,15 @@ export async function sharedManagerToken() {
 		const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 		let token;
 		try {
-			const stat = await file.stat();
+			const info = await file.stat();
 			if (
-				!stat.isFile() ||
-				(currentUid !== null && stat.uid !== currentUid) ||
-				stat.mode & 0o077
+				!info.isFile() ||
+				(currentUid !== null && info.uid !== currentUid) ||
+				info.mode & 0o077
 			) {
 				throw new Error(
 					`共享管理器 token 文件 ${path} 不安全：期望是仅属于${ownerHint}且 mode=600 的普通文件，` +
-						`实际 uid=${stat.uid}、mode=${modeText(stat.mode)}。请运行 chmod 600 或删除该文件后重试。`,
+						`实际 uid=${info.uid}、mode=${modeText(info.mode)}。请运行 chmod 600 或删除该文件后重试。`,
 				);
 			}
 			token = (await file.readFile("utf8")).trim();
@@ -70,11 +88,100 @@ export async function sharedManagerToken() {
 	throw new Error(`共享管理器 token 文件 ${path} 在等待后仍为空；请检查该文件内容或删除后重试。`);
 }
 
+async function probeIdentity(url, timeoutMs = 750) {
+	try {
+		const response = await fetch(`${url}/api/manager/identity`, {
+			signal: AbortSignal.timeout(timeoutMs),
+		});
+		if (!response.ok) return null;
+		return await response.json();
+	} catch {
+		return null;
+	}
+}
+
+async function acquireManagerLock({ timeoutMs = 5_000 } = {}) {
+	const dir = await ensurePrivateRuntimeDir();
+	const lockPath = join(dir, "manager.lock");
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try {
+			const handle = await open(lockPath, "wx", 0o600);
+			try {
+				await handle.writeFile(String(process.pid), "utf8");
+			} finally {
+				await handle.close();
+			}
+			return async () => {
+				await unlink(lockPath).catch(() => {});
+			};
+		} catch (error) {
+			if (error?.code !== "EEXIST") throw error;
+			try {
+				const info = await stat(lockPath);
+				if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+					await unlink(lockPath).catch(() => {});
+					continue;
+				}
+			} catch {
+				continue;
+			}
+			await sleep(50);
+		}
+	}
+	return null;
+}
+
+export async function spawnStandaloneManager({ ompPath, url, port, token, diagnostics } = {}) {
+	const binary = ompPath ?? Bun.which("omp") ?? process.execPath;
+	const contextPath = await createLaunchContext({
+		directory: launchContextDirectory(),
+		url,
+		port,
+		token,
+	});
+	const env = {
+		...process.env,
+		BUN_BE_BUN: "1",
+		OMP_UI_LAUNCH_CONTEXT: contextPath,
+	};
+	try {
+		const child = Bun.spawn([binary, MANAGER_MAIN_PATH, "--ephemeral"], {
+			env,
+			stdin: "ignore",
+			stdout: "ignore",
+			stderr: "ignore",
+			detached: true,
+		});
+		child.unref?.();
+		const timer = setTimeout(() => {
+			void removeLaunchContext(contextPath).catch((error) =>
+				diagnostics?.record?.("launch-context-cleanup", error),
+			);
+		}, 60_000);
+		timer.unref?.();
+		return child;
+	} catch (error) {
+		await removeLaunchContext(contextPath).catch((cleanupError) =>
+			diagnostics?.record?.("launch-context-cleanup", cleanupError),
+		);
+		throw error;
+	}
+}
+
 export async function createManagerClient(options = {}) {
-	const { preferredPort = 37421, token, staticDir, diagnostics } = options;
+	const {
+		preferredPort = 37421,
+		token,
+		autoSpawn = false,
+		spawnManager = spawnStandaloneManager,
+		ompPath,
+		diagnostics,
+	} = options;
+	const rawUrl = options.managerUrl ?? options.url ?? options.baseUrl ?? `http://127.0.0.1:${preferredPort}`;
+	const url = String(rawUrl).replace(/\/+$/, "");
+	const port = Number(options.port ?? preferredPort);
 	const instanceId = randomUUID();
-	const url = `http://127.0.0.1:${preferredPort}`;
-	let leader = null;
 	let socket = null;
 	let closed = false;
 	let reconnectTimer = null;
@@ -90,7 +197,7 @@ export async function createManagerClient(options = {}) {
 		clients.clear();
 	};
 	const facade = {
-		port: preferredPort,
+		port,
 		url,
 		token,
 		get clientCount() {
@@ -110,71 +217,50 @@ export async function createManagerClient(options = {}) {
 			clearTimeout(reconnectTimer);
 			disconnectAll();
 			socket?.close();
-			if (leader) await leader.close();
 		},
 	};
+
+	async function ensureManagerReady() {
+		let identity = await probeIdentity(url);
+		if (identity) return identity;
+		if (!autoSpawn) return null;
+
+		const release = await acquireManagerLock();
+		try {
+			identity = await probeIdentity(url);
+			if (identity) return identity;
+			await spawnManager({ ompPath, url, port, token, diagnostics });
+			const deadline = Date.now() + 8_000;
+			while (!closed && Date.now() < deadline) {
+				identity = await probeIdentity(url, 500);
+				if (identity) return identity;
+				await sleep(80);
+			}
+			return null;
+		} finally {
+			if (release) await release();
+		}
+	}
+
 	async function connect() {
 		if (closed) return;
 		try {
-			let identity;
-			try {
-				const response = await fetch(`${url}/api/manager/identity`, {
-					signal: AbortSignal.timeout(750),
-				});
-				identity = response.ok ? await response.json() : null;
-			} catch {
-				// Port may be free.
-			}
-			if (!identity) {
-				try {
-					const tray = createManagerTray({ url, token, adapter: systemTray, diagnostics });
-					let owner;
-					owner = await createManagerServer({
-						preferredPort,
-						token,
-						staticDir,
-						onListSessions: options.onListSessions,
-						ensureSession: options.ensureSession,
-						newSession: options.newSession,
-						diagnostics,
-						onClose: async () => {
-							await tray.stop();
-							if (leader === owner) leader = null;
-						},
-					});
-					leader = owner;
-					void tray.start();
-				} catch (error) {
-					await sleep(100);
-					let listenerResponded = false;
-					try {
-						const response = await fetch(`${url}/api/manager/identity`, {
-							signal: AbortSignal.timeout(750),
-						});
-						listenerResponded = true;
-						identity = response.ok ? await response.json() : null;
-					} catch {
-						// Preserve the original bind error.
-					}
-					if (!identity) {
-						if (
-							listenerResponded ||
-							error?.code === "EADDRINUSE" ||
-							String(error).includes("EADDRINUSE")
-						) {
-							throw new Error(portBusyMessage(preferredPort));
-						}
-						throw error;
-					}
-				}
-			}
+			const identity = await ensureManagerReady();
 			if (identity && identity.name !== "herd-omp-ui-manager") {
-				throw new Error(portBusyMessage(preferredPort));
+				throw new Error(portBusyMessage(port));
 			}
-			if (closed) {
-				await leader?.close();
+			if (closed) return;
+			if (!identity) {
+				status(
+					"disconnected",
+					autoSpawn
+						? "本地 Web 管理器尚未就绪，正在重试；请稍后再次输入 /web。"
+						: `无法连接到远端 Web 管理器（${url}），正在重试。`,
+				);
+				reconnectTimer = setTimeout(() => void connect(), 500);
 				return;
 			}
+
 			const ws = new WebSocket(`${url.replace(/^http/, "ws")}/agent?token=${encodeURIComponent(token)}`);
 			socket = ws;
 			ws.onopen = async () => {
@@ -267,7 +353,7 @@ export async function createManagerClient(options = {}) {
 				"error",
 				/[\u4e00-\u9fff]/.test(detail)
 					? detail
-					: "无法启动本地 Web 管理器，正在重试；请检查端口是否被占用（可用 OMP_UI_PORT 指定其他端口），或稍后再次输入 /web。",
+					: "无法连接本地 Web 管理器，正在重试；请检查 HERD_OMP_UI_URL 或端口占用后稍后重试。",
 			);
 			if (!closed) reconnectTimer = setTimeout(() => void connect(), 1000);
 		}
