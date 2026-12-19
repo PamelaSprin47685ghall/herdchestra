@@ -1,6 +1,11 @@
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import {
+	ChevronDownIcon,
 	FileDiffIcon,
+	FolderIcon,
 	GitForkIcon,
+	Loader2Icon,
 	MoonIcon,
 	PanelLeftIcon,
 	PanelLeftOpenIcon,
@@ -10,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@herd/deer-flow-ui/ui/t
 import type { ConnectionState } from "../protocol/client";
 import { selectModeStatus, selectUsage } from "../protocol/store";
 import type { WebState } from "../protocol/types";
-import { formatContextTooltip, formatModeBadge } from "../lib/shell-view";
+import { describeClientError, formatContextTooltip, formatModeBadge, splitAbsolutePath } from "../lib/shell-view";
 
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
 	connecting: "连接中",
@@ -28,10 +33,12 @@ export function TopHeader({
 	changesOpen,
 	changedCount,
 	runningSubagents,
+	candidateCwds = [],
 	onMenu,
 	onToggleSidebar,
 	onToggleTheme,
 	onToggleChanges,
+	onMoveDirectory,
 }: {
 	state: WebState;
 	connection: ConnectionState;
@@ -40,10 +47,12 @@ export function TopHeader({
 	changesOpen: boolean;
 	changedCount: number;
 	runningSubagents: number;
+	candidateCwds?: string[];
 	onMenu: () => void;
 	onToggleSidebar: () => void;
 	onToggleTheme: () => void;
 	onToggleChanges: () => void;
+	onMoveDirectory?: (targetCwd: string) => Promise<void>;
 }) {
 	const usage = selectUsage(state);
 	const goal = selectModeStatus(state.modes, "goal");
@@ -54,8 +63,73 @@ export function TopHeader({
 	const planBadge = formatModeBadge("plan", plan);
 	const busy = state.streaming || Boolean(state.meta.busy);
 	const cwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? "";
-	const split = cwd.lastIndexOf("/");
-	const base = split >= 0 ? cwd.slice(split + 1) : cwd;
+	const pathParts = splitAbsolutePath(cwd);
+	const [pathOpen, setPathOpen] = useState(false);
+	const [pathDraft, setPathDraft] = useState("");
+	const [pathError, setPathError] = useState<string | null>(null);
+	const [moving, setMoving] = useState(false);
+	const pathWrapRef = useRef<HTMLDivElement | null>(null);
+	const pathInputRef = useRef<HTMLInputElement | null>(null);
+	const connected = connection === "connected";
+	const canMove = Boolean(onMoveDirectory);
+
+	useEffect(() => {
+		if (!pathOpen) return;
+		setPathDraft(pathParts.full);
+		setPathError(null);
+		const frame = window.requestAnimationFrame(() => {
+			pathInputRef.current?.focus();
+			pathInputRef.current?.select();
+		});
+		const onPointerDown = (event: MouseEvent) => {
+			if (pathWrapRef.current && !pathWrapRef.current.contains(event.target as Node)) {
+				setPathOpen(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setPathOpen(false);
+		};
+		window.addEventListener("mousedown", onPointerDown, true);
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			window.cancelAnimationFrame(frame);
+			window.removeEventListener("mousedown", onPointerDown, true);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [pathOpen, pathParts.full]);
+
+	const submitMove = async (rawTarget: string) => {
+		if (!onMoveDirectory || moving) return;
+		const target = rawTarget.trim();
+		if (!target) {
+			setPathError("请输入要切换的目录路径。");
+			return;
+		}
+		if (!connected) {
+			setPathError("当前未连接，暂无法切换目录。");
+			return;
+		}
+		if (target === pathParts.full) {
+			setPathOpen(false);
+			return;
+		}
+		setMoving(true);
+		setPathError(null);
+		try {
+			await onMoveDirectory(target);
+			setPathOpen(false);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error ?? "");
+			setPathError(describeClientError(null, message));
+		} finally {
+			setMoving(false);
+		}
+	};
+
+	const handleMoveForm = (event: FormEvent<HTMLFormElement>) => {
+		event.preventDefault();
+		void submitMove(pathDraft);
+	};
 	const linking = connection === "connecting" || connection === "reconnecting";
 	const tone =
 		connection === "connected"
@@ -119,8 +193,120 @@ export function TopHeader({
 					{busy ? " · 工作中" : ""}
 				</TooltipContent>
 			</Tooltip>
-			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={cwd || undefined}>
-				{base && <span className="min-w-0 truncate text-xs font-medium">{base}</span>}
+			<div className="flex min-w-0 flex-1 items-center gap-1.5">
+				{pathParts.full && (
+					<div ref={pathWrapRef} className="relative flex min-w-0 items-center">
+						{canMove ? (
+							<button
+								type="button"
+								aria-haspopup="dialog"
+								aria-expanded={pathOpen}
+								aria-label={`当前目录：${pathParts.full}，点击切换工作目录`}
+								title={`${pathParts.full}\n点击切换工作目录（/move）`}
+								onClick={() => setPathOpen((open) => !open)}
+								className="group hover:bg-accent/70 focus-visible:ring-[var(--brand)] flex max-w-full min-w-0 items-center rounded px-1.5 py-0.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+							>
+								{pathParts.parent && (
+									<span className="text-muted-foreground min-w-0 truncate font-normal">
+										{pathParts.parent}
+									</span>
+								)}
+								<span className="text-foreground max-w-[65%] shrink-0 truncate font-medium">
+									{pathParts.base}
+								</span>
+								<ChevronDownIcon
+									className={`text-muted-foreground ml-1 size-3 shrink-0 transition-all ${
+										pathOpen ? "rotate-180 opacity-85" : "opacity-45 group-hover:opacity-85"
+									}`}
+								/>
+							</button>
+						) : (
+							<span className="flex max-w-full min-w-0 items-center px-1 py-0.5 font-mono text-xs" title={pathParts.full}>
+								{pathParts.parent && (
+									<span className="text-muted-foreground min-w-0 truncate font-normal">
+										{pathParts.parent}
+									</span>
+								)}
+								<span className="text-foreground max-w-[65%] shrink-0 truncate font-medium">
+									{pathParts.base}
+								</span>
+							</span>
+						)}
+						{pathOpen && canMove && (
+							<div
+								role="dialog"
+								aria-label="切换工作目录"
+								className="clearlooks-frame absolute top-full left-0 z-50 mt-1.5 w-[min(28rem,calc(100vw-2rem))] overflow-hidden p-2.5"
+							>
+								<form onSubmit={handleMoveForm} className="space-y-2">
+									<label htmlFor="header-move-cwd" className="text-muted-foreground flex items-center gap-1.5 text-[11px] font-medium">
+										<FolderIcon className="size-3 shrink-0" />
+										<span>切换工作目录</span>
+									</label>
+									<input
+										id="header-move-cwd"
+										ref={pathInputRef}
+										type="text"
+										value={pathDraft}
+										disabled={moving}
+										spellCheck={false}
+										autoComplete="off"
+										onChange={(event) => {
+											setPathDraft(event.target.value);
+											if (pathError) setPathError(null);
+										}}
+										placeholder="/path/to/project"
+										aria-invalid={Boolean(pathError)}
+										className="clearlooks-input text-foreground h-8 w-full px-2.5 font-mono text-xs outline-none disabled:opacity-60"
+									/>
+									{pathError && (
+										<p role="alert" data-tone="red" className="clearlooks-subframe bot-surface px-2.5 py-1.5 text-[11px]">
+											{pathError}
+										</p>
+									)}
+									{!connected && !pathError && (
+										<p className="text-muted-foreground text-[11px]">当前未连接，暂无法切换目录。</p>
+									)}
+									<div className="flex items-center justify-end gap-1.5">
+										<button type="button" className="clearlooks-btn h-7 px-2.5 text-xs" disabled={moving} onClick={() => setPathOpen(false)}>取消</button>
+										<button
+											type="submit"
+											data-primary="true"
+											className="clearlooks-btn inline-flex h-7 items-center gap-1 px-3 text-xs font-medium disabled:opacity-50"
+											disabled={moving || !connected || !pathDraft.trim() || pathDraft.trim() === pathParts.full}
+										>
+											{moving && <Loader2Icon className="size-3 animate-spin" />}
+											<span>{moving ? "切换中…" : "切换"}</span>
+										</button>
+									</div>
+								</form>
+								{candidateCwds.length > 0 && (
+									<div className="border-border mt-2.5 border-t pt-2">
+										<p className="text-muted-foreground mb-1 px-1 text-[10px] font-medium">其他常用目录</p>
+										<div className="max-h-40 space-y-0.5 overflow-y-auto">
+											{candidateCwds.map((candidate) => {
+												const item = splitAbsolutePath(candidate);
+												return (
+													<button
+														key={candidate}
+														type="button"
+														disabled={moving || !connected}
+														title={candidate}
+														onClick={() => void submitMove(candidate)}
+														className="hover:bg-accent hover:text-accent-foreground flex w-full flex-col items-start rounded px-2 py-1 text-left transition-colors disabled:opacity-50"
+													>
+														<span className="text-foreground w-full truncate text-xs font-medium">{item.base}</span>
+														<span className="text-muted-foreground w-full truncate font-mono text-[10px]">{item.full}</span>
+													</button>
+												);
+											})}
+										</div>
+									</div>
+								)}
+							</div>
+						)}
+					</div>
+				)}
 				{planBadge && (
 					<span className="tool-chip shrink-0">{planBadge}</span>
 				)}

@@ -158,6 +158,63 @@ export function hasClientErrorCopy(code: string | null | undefined): boolean {
 	return cleanCode !== "" && Object.hasOwn(CLIENT_ERROR_COPY, cleanCode);
 }
 
+export interface SplitPath {
+	parent: string;
+	base: string;
+	full: string;
+}
+
+/**
+ * 将绝对路径拆分为父路径与末尾目录名，便于在页头保留完整绝对路径的同时
+ * 弱化前缀、突出当前项目名；窄屏截断时优先保留末尾目录名。
+ */
+export function splitAbsolutePath(cwd: string | null | undefined): SplitPath {
+	const full = typeof cwd === "string" ? cwd.trim() : "";
+	if (!full) return { parent: "", base: "", full: "" };
+	// Strip trailing slashes except root "/"
+	const normalized = full.length > 1 ? full.replace(/\/+$/, "") : full;
+	if (normalized === "/" || normalized === "") {
+		return { parent: "", base: "/", full: "/" };
+	}
+	const lastSlash = normalized.lastIndexOf("/");
+	if (lastSlash < 0) {
+		return { parent: "", base: normalized, full: normalized };
+	}
+	if (lastSlash === 0) {
+		return { parent: "/", base: normalized.slice(1), full: normalized };
+	}
+	return {
+		parent: normalized.slice(0, lastSlash + 1),
+		base: normalized.slice(lastSlash + 1),
+		full: normalized,
+	};
+}
+
+/**
+ * 汇总可快速切换的目录列表：去重、排除当前目录、按出现顺序保留前 limit 条。
+ */
+export function collectCandidateCwds(
+	currentCwd: string | null | undefined,
+	candidates: ReadonlyArray<string | null | undefined>,
+	limit = 5,
+): string[] {
+	const current = typeof currentCwd === "string" ? currentCwd.trim().replace(/\/+$/, "") || "/" : "";
+	const seen = new Set<string>();
+	if (currentCwd && currentCwd.trim()) seen.add(current);
+	const out: string[] = [];
+	for (const raw of candidates) {
+		if (typeof raw !== "string") continue;
+		const trimmed = raw.trim();
+		if (!trimmed) continue;
+		const key = trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(key);
+		if (out.length >= limit) break;
+	}
+	return out;
+}
+
 export interface SidebarRowState {
 	tone: BotanicalTone;
 	statusTag: string | null;

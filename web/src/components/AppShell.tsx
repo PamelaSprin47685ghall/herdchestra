@@ -38,7 +38,7 @@ import {
 	summarizeSubagents,
 	type ChangesState,
 } from "../lib/changes";
-import { describeClientError } from "../lib/shell-view";
+import { collectCandidateCwds, describeClientError } from "../lib/shell-view";
 
 const THEME_KEY = "herd.omp-ui.theme";
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
@@ -427,6 +427,10 @@ export function AppShell() {
 			send("session.set_mode", { mode, action }),
 		[send],
 	);
+	const handleMoveDirectory = useCallback(
+		(targetCwd: string) => submit(`/move ${targetCwd}`, "default"),
+		[submit],
+	);
 
 	const handleInspectArtifact = useCallback((path: string) => {
 		setChanges((current) => openChangesPanel(current, path));
@@ -554,6 +558,10 @@ export function AppShell() {
 	const subSummary = summarizeSubagents(state.subagents);
 	const connected = connection === "connected";
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
+	const candidateCwds = collectCandidateCwds(currentCwd, [
+		...availableCwds,
+		...sidebarState.sessions.map((session) => session.cwd),
+	]);
 
 	return (
 		<TooltipProvider>
@@ -595,12 +603,14 @@ export function AppShell() {
 						changesOpen={changes.open}
 						changedCount={changedCount}
 						runningSubagents={subSummary.runningCount}
+						candidateCwds={candidateCwds}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
 						onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
 						onMenu={() => setMobileSidebar(true)}
 						onToggleChanges={() =>
 							setChanges((current) => (current.open ? closeChangesPanel(current) : openChangesPanel(current)))
 						}
+						onMoveDirectory={handleMoveDirectory}
 					/>
 					{connection === "offline" && (
 						<div
