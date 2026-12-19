@@ -24,7 +24,7 @@ import {
 	blockRawBlogRead,
 	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
-	feedStationLazyContext,
+	feedInheritedPrefixContext,
 	freezeBlogSnapshot,
 	resetBlogSession,
 } from "./blogger-bridge.mjs";
@@ -186,8 +186,8 @@ export function wireExtension(pi, env = process.env) {
 		buildSessionContext: pi?.pi?.buildSessionContext ?? null,
 	});
 
-	const capturePointer = (ctx, liveMessages, parkedGoalIds, transplants) =>
-		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds, transplants);
+	const capturePointer = (ctx, liveMessages, parkedGoalIds) =>
+		capturePrefixPointer(managerOf(ctx), liveMessages, parkedGoalIds);
 
 	const readSessionMessages = (ctx) => {
 		const live = messagesOf(ctx);
@@ -444,11 +444,10 @@ export function wireExtension(pi, env = process.env) {
 	on("context", (event, ctx) => {
 		const station = ensureBound(ctx);
 		const result = station?.onContext(event?.messages, ctx);
-		// Advisors review stored messages only: hand the content this hook
-		// splices in (subagent records, inherited prefix) to the blogger,
-		// attributed to its real author.
+		// Advisors review stored messages only: hand a worker's lazily composed
+		// inherited prefix to its blogger, attributed to the parent.
 		const session = station ? dispatchSession(ctx) : null;
-		if (session) feedStationLazyContext(session, station);
+		if (session) feedInheritedPrefixContext(session, station);
 		return result;
 	});
 

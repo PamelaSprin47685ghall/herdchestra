@@ -4,11 +4,10 @@
 //    context hook once the todo tool ends, or at agent_end/session_stop fallback).
 // 2. Opens an independent omp sub-session (separate JSONL, zero copied parent history).
 // 3. Drives the subscope birth prompt and up to 2 break nudges if the worker stops early.
-// 4. Delivers the cleaned transplant messages, structured yield payload, and prose
-//    summary back via the injected callback and disposes cleanly.
+// 4. Delivers only the report and structured yield payload back via the injected
+//    callback, then disposes cleanly.
 
 import { roleSpec } from "../domain/roles.mjs";
-import { buildWorkerTransplantMessages } from "../domain/transplant.mjs";
 import { composeWorkerReport, extractWorkerProseList } from "../domain/worker-report.mjs";
 
 function readWorkerSessionMessages(session) {
@@ -122,22 +121,11 @@ export async function spawnQaTicket(
 		const prose = typeof workerStation?.collectOwnProse === "function"
 			? workerStation.collectOwnProse(sessionMessages)
 			: extractWorkerProseList(sessionMessages, { birthReceipt, scopeId });
-		const rawReport = delivered
-			? (workerStation?.deliveredReport?.() ?? ports.deliveredReport?.(session) ?? "")
-			: "";
-		const report = composeWorkerReport({ prose, report: rawReport });
-		const transplantMessages =
-			typeof workerStation?.collectTransplantMessages === "function"
-				? workerStation.collectTransplantMessages(sessionMessages)
-				: buildWorkerTransplantMessages(sessionMessages, {
-						birthReceipt,
-						scopeId,
-						role: workerRole,
-					});
+		const report = composeWorkerReport({ prose });
 		const yieldPayload = delivered && typeof workerStation?.yieldPayload === "function"
 			? workerStation.yieldPayload()
 			: null;
-		return { prose, report, transplantMessages, yieldPayload };
+		return { prose, report, yieldPayload };
 	};
 
 	try {
@@ -159,13 +147,13 @@ export async function spawnQaTicket(
 		}
 		if (!prefixOutcome?.ok || !prefixOutcome.pointer) {
 			const reason = String(prefixOutcome?.error?.message ?? prefixOutcome?.error ?? "prefix capture unavailable");
-			settle({ report: "", transplantMessages: [], failed: true, reason });
+			settle({ report: "", failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
 		if (typeof ports.createSubSession !== "function") {
 			const reason = "createSubSession port is unavailable";
-			settle({ report: "", transplantMessages: [], failed: true, reason });
+			settle({ report: "", failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
@@ -183,7 +171,7 @@ export async function spawnQaTicket(
 			const reason = String(
 				created?.error?.message ?? created?.detail ?? created?.reason ?? `failed to create ${roleLabel} sub-session`,
 			);
-			settle({ report: "", transplantMessages: [], failed: true, reason });
+			settle({ report: "", failed: true, reason });
 			return { ok: false, scopeId, failed: true, reason };
 		}
 
@@ -240,12 +228,12 @@ export async function spawnQaTicket(
 		}
 
 		const sessionMessages = readWorkerSessionMessages(session);
-		const { prose, report, transplantMessages, yieldPayload } = collectSettlementArtifacts(
+		const { prose, report, yieldPayload } = collectSettlementArtifacts(
 			sessionMessages,
 			isDelivered(),
 		);
-		settle({ report, transplantMessages, yieldPayload, failed, reason });
-		return { ok: true, scopeId, failed, reason, report, prose, transplantMessages, yieldPayload };
+		settle({ report, yieldPayload, failed, reason });
+		return { ok: true, scopeId, failed, reason, report, prose, yieldPayload };
 	} catch (error) {
 		if (abortSignal?.aborted || workerStation?.isAborted?.()) {
 			return { ok: true, scopeId, aborted: true, failed: true, reason: "aborted" };
@@ -253,12 +241,12 @@ export async function spawnQaTicket(
 		const reason = String(error?.message ?? error);
 		ports.report?.(workerRole, error, { scopeId, phase: "run" });
 		const sessionMessages = session ? readWorkerSessionMessages(session) : [];
-		const { prose, report, transplantMessages } = collectSettlementArtifacts(
+		const { prose, report } = collectSettlementArtifacts(
 			sessionMessages,
 			false,
 		);
-		settle({ report, transplantMessages, failed: true, reason });
-		return { ok: false, scopeId, failed: true, reason, report, prose, transplantMessages };
+		settle({ report, failed: true, reason });
+		return { ok: false, scopeId, failed: true, reason, report, prose };
 	} finally {
 		detachAbort?.();
 		if (session) {

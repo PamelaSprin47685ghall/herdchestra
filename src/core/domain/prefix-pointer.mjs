@@ -2,12 +2,8 @@
 //
 // An asynchronous subscope stores zero parent history in its own JSONL.
 // At fork time the parent records a lightweight DiskPrefixPointer (sessionFile +
-// byteOffset + leafId) or a MemoryPrefixPointer fallback (--no-session), along
-// with its lazily-transplanted subscope batches (`transplants`). On every child
-// LLM request the context hook prepends the materialized prefix.
-
-import { withoutParkedGoal } from "./transcript.mjs";
-import { applyLazyTransplants, normalizeTransplants } from "./transplant.mjs";
+// byteOffset + leafId) or a MemoryPrefixPointer fallback (--no-session). On
+// every child LLM request the context hook prepends the materialized prefix.
 
 function normalizeIds(ids) {
 	if (!ids) return Object.freeze([]);
@@ -37,7 +33,6 @@ export function createDiskPointer({
 	leafId = null,
 	excludeToolCallIds = [],
 	trailingMessages = [],
-	transplants = [],
 } = {}) {
 	if (typeof sessionFile !== "string" || sessionFile.trim() === "") {
 		throw new TypeError(`Disk prefix pointer requires a non-empty sessionFile; received ${describeValue(sessionFile)}.`);
@@ -56,14 +51,12 @@ export function createDiskPointer({
 		leafId,
 		excludeToolCallIds: normalizeIds(excludeToolCallIds),
 		trailingMessages: trailing,
-		transplants: normalizeTransplants(transplants),
 	});
 }
 
 export function createMemoryPointer({
 	messages = [],
 	excludeToolCallIds = [],
-	transplants = [],
 } = {}) {
 	if (!Array.isArray(messages)) {
 		throw new TypeError(`Memory prefix pointer requires a messages array; received ${describeValue(messages)}.`);
@@ -72,7 +65,6 @@ export function createMemoryPointer({
 		kind: "memory",
 		messages: Object.freeze(messages.slice()),
 		excludeToolCallIds: normalizeIds(excludeToolCallIds),
-		transplants: normalizeTransplants(transplants),
 	});
 }
 
@@ -133,19 +125,14 @@ export function startsWithPrefix(messages, prefix) {
 export function composeChildContextMessages(
 	prefixMessages,
 	childMessages,
-	excludeToolCallIds = [],
-	transplants = [],
 ) {
 	const basePrefix = Array.isArray(prefixMessages) ? prefixMessages : [];
 	const ownMessages = Array.isArray(childMessages) ? childMessages : [];
-	const withoutGoal = withoutParkedGoal(basePrefix, excludeToolCallIds);
-	const withTransplants = applyLazyTransplants(withoutGoal, transplants);
-		if (withTransplants.length === 0) return ownMessages;
-	if (startsWithPrefix(ownMessages, withTransplants)) return ownMessages;
+	if (basePrefix.length === 0) return ownMessages;
+	if (startsWithPrefix(ownMessages, basePrefix)) return ownMessages;
 	// Once the child session itself has compacted (its own messages carry a
-	// compaction/branch summary that did not come from `withTransplants`), that
-	// summary already absorbs the inherited prefix semantics—never prepend the
-	// stale pre-compaction parent prefix again.
+	// compaction/branch summary), that summary already absorbs the inherited
+	// prefix semantics—never prepend the stale pre-compaction parent prefix again.
 	if (hasCompactionBoundary(ownMessages)) return ownMessages;
-	return [...withTransplants, ...ownMessages];
+	return [...basePrefix, ...ownMessages];
 }

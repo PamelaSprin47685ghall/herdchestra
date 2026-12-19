@@ -134,26 +134,16 @@ export function extractWorkerProseList(messages, options = {}) {
 }
 
 /**
- * Compose the main-conversation report payload from optional explicit report
- * text (legacy callers) and all of the worker's own prose outputs.
- *
- * - No prose: returns `report` verbatim.
- * - Prose only: returns `Prose:\n...`.
- * - Single prose segment identical to `report`: returns `report` without duplication.
- * - Both present: returns clearly separated `Report:` and `Prose:` sections.
+ * Compose the main-conversation report payload from all of the worker's own
+ * prose outputs. An empty list composes to the empty report.
  */
-export function composeWorkerReport({ prose = [], report = "" } = {}) {
-	const reportText = typeof report === "string" ? report.trim() : "";
+export function composeWorkerReport({ prose = [] } = {}) {
 	const proseList = [];
 	for (const item of Array.isArray(prose) ? prose : []) {
 		if (typeof item === "string" && item.trim() !== "") {
 			proseList.push(item.trim());
 		}
 	}
-
-	if (proseList.length === 0) return reportText;
-	if (reportText === "") return `Prose:\n${proseList.join("\n\n")}`;
-	if (proseList.length === 1 && proseList[0] === reportText) return reportText;
-
-	return `Report:\n${reportText}\n\nProse:\n${proseList.join("\n\n")}`;
+	if (proseList.length === 0) return "";
+	return `Prose:\n${proseList.join("\n\n")}`;
 }

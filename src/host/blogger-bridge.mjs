@@ -26,7 +26,7 @@ import {
 	renderBloggerBlock,
 	renderSnapshotBlock,
 } from "../core/domain/blog.mjs";
-import { renderLazyContext } from "../core/domain/advisor-feed.mjs";
+import { renderInheritedPrefix } from "../core/domain/advisor-feed.mjs";
 import { BlogStation } from "../core/station/blog-station.mjs";
 import { cwdOf, safeRead, sessionOf } from "./adapter.mjs";
 import { blogFilePath, createBlogPorts, listOtherBlogQuestions, loadBlogFile, readBlogEntry } from "./blog-store.mjs";
@@ -430,42 +430,27 @@ function feedOnce(live, source, render) {
 	return true;
 }
 
-// Feed the content a station splices in at the `context` hook to this
-// session's blogger, attributed to its real author, once per source object.
-export function feedStationLazyContext(session, station) {
+// Feed the inherited parent prefix a worker station composes at the `context`
+// hook to this session's blogger, attributed to the parent, once per pointer.
+export function feedInheritedPrefixContext(session, station) {
 	if (!session || !station) return 0;
 	const live = liveBinding(session);
 	if (!live) return 0;
-	let fed = 0;
 	try {
 		const pointer = station.prefixPointer;
 		if (station.role?.() === "worker" && pointer && station.isPrefixRetired?.() !== true) {
 			const rendered = feedOnce(live, pointer, () =>
-				renderLazyContext({
-					kind: "inherited-prefix",
-					author: "the parent session (main) and its settled subagents",
+				renderInheritedPrefix({
+					author: "the parent session (main)",
 					messages: station.materializeParentPrefix?.() ?? [],
 				}),
 			);
-			if (rendered) fed += 1;
-		}
-		const batches = station.transplantsSnapshot?.() ?? [];
-		for (const batch of batches) {
-			for (const scope of batch?.scopes ?? []) {
-				const rendered = feedOnce(live, scope, () =>
-					renderLazyContext({
-						kind: "subagent-record",
-						author: `subagent ${scope.scopeId} (${scope.role})`,
-						messages: scope.messages,
-					}),
-				);
-				if (rendered) fed += 1;
-			}
+			return rendered ? 1 : 0;
 		}
 	} catch (error) {
-		record("blog", error, { phase: "lazy-context-feed" });
+		record("blog", error, { phase: "inherited-prefix-feed" });
 	}
-	return fed;
+	return 0;
 }
 
 // Idempotent: call on every lifecycle hook. Re-promotes after an advisor rebuild.

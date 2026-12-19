@@ -4,7 +4,7 @@
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Unifies root-only dispatch (`beginTask`), lazy prefix capture, settlement,
-//   wake coordination, and lazy transplant splicing
+//   wake coordination, and report-only delivery
 //   so the root session owns every dispatch without duplication.
 
 import { injectSystemPrompt } from "../prompts.mjs";
@@ -42,7 +42,6 @@ import {
 } from "./scope-ledger.mjs";
 import { isSubagentContext, taskRefusal } from "./tool-policy.mjs";
 import { classifyTaskCall } from "./task-dispatch.mjs";
-import { normalizeTransplants } from "./transplant.mjs";
 
 export function listHostToolNames(host, ctx) {
 	try {
@@ -62,7 +61,6 @@ export class ScopeStation {
 	constructor({
 		scopeId = "main",
 		host = {},
-		transplants = null,
 		ledger = null,
 		onLaunchQa = null,
 		onPrefixCaptured = null,
@@ -89,7 +87,6 @@ export class ScopeStation {
 		this._prefixExcludeIds = new Set();
 		this._soleWaitPending = false;
 		this.ledger = ledger ?? createScopeLedger();
-		this.transplants = normalizeTransplants(transplants);
 		this.turnProjection = null;
 		this.terminatedTurn = false;
 		this.lastEmittedReceiptSig = null;
@@ -131,10 +128,6 @@ export class ScopeStation {
 
 	scopeId() {
 		return this._scopeId;
-	}
-
-	transplantsSnapshot() {
-		return this.transplants;
 	}
 
 	workSummary() {
@@ -436,23 +429,13 @@ export class ScopeStation {
 	capturePendingPrefixes(capturePointerFn) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);
 		if (pendingIds.length === 0 || typeof capturePointerFn !== "function") return [];
-		const transplantsSnapshot = this.transplantsSnapshot();
 		const excludedIds = this.prefixExcludeIds();
-		const rawPointer = capturePointerFn({
-			scopeIds: pendingIds,
-			parkedGoalIds: excludedIds,
-			transplants: transplantsSnapshot,
-		});
+		const rawPointer = capturePointerFn();
 		if (!rawPointer) return [];
-		const rawTransplants = Array.isArray(rawPointer.transplants) ? rawPointer.transplants : [];
 		// Apply at the common boundary for receipt, context and end-of-turn captures.
 		const pointer = Object.freeze({
 			...rawPointer,
 			excludeToolCallIds: Object.freeze([...new Set([...(rawPointer.excludeToolCallIds ?? []), ...excludedIds])]),
-			transplants:
-				rawTransplants.length >= transplantsSnapshot.length
-					? rawTransplants
-					: transplantsSnapshot,
 		});
 		const attached = attachPrefixPointer(this.ledger, pendingIds, pointer);
 		this.ledger = attached.ledger;
@@ -475,8 +458,7 @@ export class ScopeStation {
 				ctx,
 				liveMessages,
 				this.prefixExcludeIds(),
-				this.transplantsSnapshot(),
-			),
+			)
 		);
 	}
 
@@ -493,43 +475,15 @@ export class ScopeStation {
 		return formatReports(peekReadyReports(this.ledger), this.syncScopeRole());
 	}
 
-	drainReadyReports({ anchorKind = "user", anchorText = null, anchorToolCallId = null } = {}) {
+	drainReadyReports() {
 		this.resumeDispatchFromWake();
 		const { ledger, reports } = drainLedgerReports(this.ledger);
 		this.ledger = ledger;
 		if (reports.length === 0) return "";
-
-		const scopes = [];
-		for (const item of reports) {
-			if (Array.isArray(item.transplantMessages) && item.transplantMessages.length > 0) {
-				scopes.push({
-					scopeId: item.scope,
-					role: item.role,
-					messages: item.transplantMessages,
-				});
-			}
-		}
-
 		const wakeText = formatReports(reports, this.syncScopeRole());
-		if (scopes.length > 0) {
-			const batch = normalizeTransplants([
-				{
-					anchorKind,
-					anchorText: typeof anchorText === "string" && anchorText.trim() !== "" ? anchorText : wakeText,
-					anchorToolCallId,
-					exitPromptText: wakeText,
-					scopes,
-				},
-			]);
-			if (batch.length > 0) {
-				this.transplants = Object.freeze([...this.transplants, ...batch]);
-			}
-		}
-
 		this.onLedgerMutated();
 		return wakeText;
 	}
-
 	abortRunningChildren(reason, ctx = null) {
 		this.clearSyncScope();
 		this._prefixExcludeIds.clear();

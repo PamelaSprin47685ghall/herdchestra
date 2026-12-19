@@ -18,7 +18,7 @@ export const stewardControlSpecs = Object.freeze({
 	yield: Object.freeze({
 		description: [
 			'Submit your result: success as {"data": <output>} or failure as {"error": "message"}.',
-			"- **Inside an async subagent**: ends it; its working record transplants into MAIN without this call, and `{ data, error }` lands once in the wake prompt.",
+			"- **Inside an async subagent**: ends it; only its report and structured `{ data, error }` payload return in the wake prompt, while its working transcript stays in the sub-session.",
 			"- **Inside sync**: exits only the role overlay back to MAIN in the same session; it does not end the session or loop.",
 			"- **In MAIN**: forwards to native `yield` when it is active.",
 		].join("\n"),

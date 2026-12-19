@@ -24,16 +24,6 @@ function plainOutcome(marker) {
 	return { report: marker, failed: false };
 }
 
-function transplantOutcome(marker, workText) {
-	return {
-		report: marker,
-		failed: false,
-		transplantMessages: [
-			{ role: "assistant", content: [{ type: "text", text: workText }], stopReason: "stop", timestamp: 42 },
-		],
-	};
-}
-
 const REQUIRED_SYNC = Object.freeze({ agent: "devops", name: "foreground", task: "foreground work", solutionSpace: "" });
 
 // The task contract requires sync; tests that need MAIN/dispatch mode dispatch
@@ -69,25 +59,21 @@ const READY_VARIANTS = [
 		name: "single plain report",
 		outcomes: [plainOutcome("REPORT_ALPHA")],
 		markers: ["REPORT_ALPHA"],
-		hasTransplant: false,
 	},
 	{
-		name: "single transplant report",
-		outcomes: [transplantOutcome("REPORT_BETA", "beta work text")],
-		markers: ["REPORT_BETA"],
-		hasTransplant: true,
+		name: "single structured report",
+		outcomes: [{ report: "REPORT_BETA", failed: false, yieldPayload: { data: { note: "BETA_PAYLOAD" }, error: null } }],
+		markers: ["REPORT_BETA", "BETA_PAYLOAD"],
 	},
 	{
 		name: "two plain reports",
 		outcomes: [plainOutcome("REPORT_ONE"), plainOutcome("REPORT_TWO")],
 		markers: ["REPORT_ONE", "REPORT_TWO"],
-		hasTransplant: false,
 	},
 	{
-		name: "plain plus transplant report",
-		outcomes: [plainOutcome("REPORT_M1"), transplantOutcome("REPORT_M2", "m2 work text")],
-		markers: ["REPORT_M1", "REPORT_M2"],
-		hasTransplant: true,
+		name: "failed report with reason",
+		outcomes: [{ report: "", failed: true, reason: "STOP_REASON_MARKER" }],
+		markers: ["STOP_REASON_MARKER"],
 	},
 ];
 
@@ -156,32 +142,16 @@ describe("task dispatch never drains ready reports (CCT: ready shape x task shap
 				readyEntries.forEach((entry, index) => {
 					const expected = variant.outcomes[index];
 					expect(entry.report).toBe(expected.report);
-					if (expected.transplantMessages) {
-						expect(entry.transplantMessages).toHaveLength(expected.transplantMessages.length);
-						expect(JSON.stringify(entry.transplantMessages)).toContain(
-							expected.transplantMessages[0].content[0].text,
-						);
-					} else {
-						expect(entry.transplantMessages).toHaveLength(0);
-					}
+					expect(Object.hasOwn(entry, "transplantMessages")).toBe(false);
 				});
-				if (!variant.hasTransplant) {
-					for (const marker of variant.markers) {
-						expect(station.peekReadyReportText()).toContain(marker);
-					}
-				} else {
-					expect(station.peekReadyReportText()).toContain("working record");
+				for (const marker of variant.markers) {
+					expect(station.peekReadyReportText()).toContain(marker);
 				}
 
 				// The standard wake/drain path still delivers exactly once.
-				const drainedText = station.drainReadyReports({ anchorKind: "user" });
-				if (variant.hasTransplant) {
-					expect(drainedText).toContain("working record");
-					expect(station.transplantsSnapshot().length).toBeGreaterThan(0);
-				} else {
-					for (const marker of variant.markers) {
-						expect(drainedText).toContain(marker);
-					}
+				const drainedText = station.drainReadyReports();
+				for (const marker of variant.markers) {
+					expect(drainedText).toContain(marker);
 				}
 				expect(peekReadyReports(station.ledger)).toEqual([]);
 				expect(station.workSummary().readyCount).toBe(0);
@@ -255,7 +225,7 @@ describe("Goal completion stays blocked while ready reports are pending", () => 
 		expect(station.workSummary().readyCount).toBe(1);
 		expect(station.peekReadyReportText()).toContain("REPORT_GATE");
 
-		expect(station.drainReadyReports({ anchorKind: "user" })).toContain("REPORT_GATE");
+		expect(station.drainReadyReports()).toContain("REPORT_GATE");
 		const allowed = station.checkGoalToolCall("complete", {});
 		expect(allowed.allowed).toBe(true);
 	});

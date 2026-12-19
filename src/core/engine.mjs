@@ -167,7 +167,7 @@ export function createEngine({
 			return;
 		}
 		if (steerResult !== false) {
-			station.drainReadyReports({ anchorKind: "user", anchorText: report });
+			station.drainReadyReports();
 			Promise.resolve(steerResult)
 				.catch((error) => host?.report?.record?.("tickets", error))
 				.finally(() => {

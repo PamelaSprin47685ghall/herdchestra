@@ -3,9 +3,9 @@
 // Ticket Station Method (AGENTS.md §2.1 & §3):
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Completely decoupled from StewardStation (zero cross-station imports).
-// - Inherits prefix capture, settlement, and lazy transplant machinery from
-//   ScopeStation, adding only parent-prefix materialization, worker `yield`
-//   exit, and own-prose extraction. Dispatch is root-only: `beginTask`
+// - Inherits prefix capture and settlement from ScopeStation, adding only
+//   parent-prefix materialization, worker `yield` exit, and own-prose
+//   extraction. Dispatch is root-only: `beginTask`
 //   refuses every task shape before classification or mutation.
 
 import { errorResult, textResult } from "../results.mjs";
@@ -17,10 +17,6 @@ import { composeChildContextMessages } from "../domain/prefix-pointer.mjs";
 import { normalizeRole, roleSpec } from "../domain/roles.mjs";
 import { withoutParkedGoal } from "../domain/transcript.mjs";
 import {
-	applyLazyTransplants,
-	buildWorkerTransplantMessages,
-} from "../domain/transplant.mjs";
-import {
 	extractAssistantProse,
 	extractWorkerProseList,
 	stripInheritedWorkerPrefix,
@@ -31,7 +27,7 @@ export const MAX_RETURN_NUDGES = 2;
 
 /**
  * Child-scope ScopeStation: owns parent-prefix materialization, worker `yield`
- * exit, prose/transplant collection, and root-only dispatch refusal.
+ * exit, prose/report collection, and root-only dispatch refusal.
  */
 export class WorkerStation extends ScopeStation {
 	constructor({
@@ -62,9 +58,7 @@ export class WorkerStation extends ScopeStation {
 		this.projectionState = createProjectionState(parentCapKeys);
 		this.returnNudges = 0;
 		this.delivered = false;
-		this._deliveredReport = null;
 		this._yieldPayload = null;
-		this._breakCallId = null;
 		this._ownAssistantRecords = [];
 		this.aborted = false;
 	}
@@ -95,16 +89,8 @@ export class WorkerStation extends ScopeStation {
 		return this.delivered === true;
 	}
 
-	deliveredReport() {
-		return this._deliveredReport;
-	}
-
 	yieldPayload() {
 		return this._yieldPayload;
-	}
-
-	breakCallId() {
-		return this._breakCallId;
 	}
 
 	isAborted() {
@@ -134,11 +120,11 @@ export class WorkerStation extends ScopeStation {
 		return roleSpec(this._workerRole).label;
 	}
 
-	commitYield(args, ctx = null, options = {}) {
-		return this.commitBreak(args, ctx, options);
+	commitYield(args, ctx = null) {
+		return this.commitBreak(args, ctx);
 	}
 
-	commitBreak(args, _ctx = null, { callId = null } = {}) {
+	commitBreak(args, _ctx = null) {
 		const label = this.roleLabel();
 		if (this.aborted) {
 			return {
@@ -153,9 +139,7 @@ export class WorkerStation extends ScopeStation {
 			};
 		}
 
-		this._breakCallId = typeof callId === "string" && callId !== "" ? callId : null;
 		this.delivered = true;
-		this._deliveredReport = "";
 		this._yieldPayload =
 			args && (Object.hasOwn(args, "data") || Object.hasOwn(args, "error"))
 				? Object.freeze({
@@ -218,16 +202,15 @@ export class WorkerStation extends ScopeStation {
 					: this.host?.prefix?.materialize;
 		if (!this.prefixPointer || typeof resolver !== "function") return [];
 		const raw = resolver(this.prefixPointer);
-		const withoutGoal = withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
-		return applyLazyTransplants(withoutGoal, this.prefixPointer?.transplants ?? []);
+		return withoutParkedGoal(Array.isArray(raw) ? raw : [], this.prefixPointer?.excludeToolCallIds ?? []);
 	}
 
 	composeContext(messages, materializePrefixFn = null) {
-		const ownMessages = applyLazyTransplants(Array.isArray(messages) ? messages : [], this.transplants);
+		const ownMessages = Array.isArray(messages) ? messages : [];
 		if (this.prefixRetired) return ownMessages;
 		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
 		if (parentPrefix.length === 0) return ownMessages;
-		return composeChildContextMessages(parentPrefix, ownMessages, this.prefixPointer?.excludeToolCallIds ?? []);
+		return composeChildContextMessages(parentPrefix, ownMessages);
 	}
 
 	onContext(messages, ctx = null, materializePrefixFn = null) {
@@ -299,21 +282,6 @@ export class WorkerStation extends ScopeStation {
 			}
 		}
 		return Object.freeze(this._ownAssistantRecords.map((record) => record.prose));
-	}
-
-	collectTransplantMessages(sessionMessages = null, materializePrefixFn = null) {
-		const rawMessages = Array.isArray(sessionMessages) && sessionMessages.length > 0
-			? sessionMessages
-			: this._ownAssistantRecords.map((record) => record.message);
-		if (rawMessages.length === 0) return Object.freeze([]);
-		const parentPrefix = this.materializeParentPrefix(materializePrefixFn);
-		return buildWorkerTransplantMessages(rawMessages, {
-			parentPrefix,
-			birthReceipt: this.birthReceipt,
-			scopeId: this._scopeId,
-			role: this._workerRole,
-			breakCallId: this._breakCallId,
-		});
 	}
 
 	onAssistantMessage(message) {

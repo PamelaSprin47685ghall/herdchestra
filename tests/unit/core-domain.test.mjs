@@ -207,7 +207,7 @@ describe("flight state machine & stop decisions", () => {
 });
 
 describe("prefix-pointer & transcript filtering", () => {
-	test("validates disk/memory pointers and strips parked goal calls on composition", () => {
+	test("validates disk/memory pointers, strips parked goal calls, and composes child context", () => {
 		expect(() => createDiskPointer({ sessionFile: "", byteOffset: 0 })).toThrow();
 		expect(() => createDiskPointer({ sessionFile: "/a.jsonl", byteOffset: -1 })).toThrow();
 		expect(() => createMemoryPointer({ messages: "bad" })).toThrow();
@@ -233,7 +233,8 @@ describe("prefix-pointer & transcript filtering", () => {
 			{ role: "toolResult", toolCallId: "park-1", details: { stewardPark: true }, content: [] },
 		];
 		const childMessages = [{ role: "user", content: [{ type: "text", text: "qa birth" }] }];
-		const composed = composeChildContextMessages(parentMessages, childMessages, ["park-1"]);
+		const filteredParent = withoutParkedGoal(parentMessages, ["park-1"]);
+		const composed = composeChildContextMessages(filteredParent, childMessages);
 		expect(composed).toHaveLength(3);
 		expect(composed[1].content).toEqual([{ type: "text", text: "parking" }]);
 		expect(composed[2].content[0].text).toBe("qa birth");

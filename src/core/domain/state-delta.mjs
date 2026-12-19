@@ -1,10 +1,9 @@
 // Incremental (delta) persistence for the steward state snapshot.
 //
-// Why: serializeState() is a *full* snapshot {features, ledger, transplants}
-// and every persist() appended one whole copy to the session journal.
-// transplants only grow, so a long session accumulated
-// O(snaps x state) bytes — a real 28 GiB session file, 99.9% of it stale
-// snapshots (the loader only ever reads the newest one).
+// Why: serializeState() is a *full* snapshot {features, ledger} and every
+// persist() appended one whole copy to the session journal. A long session
+// accumulated O(snaps x state) bytes — a real 28 GiB session file, 99.9% of
+// it stale snapshots (the loader only ever reads the newest one).
 //
 // Scheme: persist() appends either
 //   - a checkpoint: the full snapshot, but with already-delivered scopes
@@ -25,45 +24,18 @@ function isPlainObject(value) {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function cloneTimes(value) {
-	return Array.isArray(value) ? value.map((item) => structuredClone(item)) : [];
-}
-
-// Append-only slice: `transplants` only ever grows by appending batches, so a
-// length prefix suffices and a delta carries only the new batches. Legacy
-// records may still carry a `relax` slice; it is ignored.
+// Legacy records may carry `relax` or `transplants` slices; both are ignored.
 export function diffStateSnapshot(prev, next) {
 	const featuresChanged =
 		JSON.stringify(prev?.features ?? null) !== JSON.stringify(next?.features ?? null);
 	const ledgerChanged =
 		JSON.stringify(prev?.ledger ?? null) !== JSON.stringify(next?.ledger ?? null);
 
-	const prevTransplants = Array.isArray(prev?.transplants) ? prev.transplants : [];
-	const nextTransplants = Array.isArray(next?.transplants) ? next.transplants : [];
-	// Appends are detected by identity of the shared prefix; a shared-prefix
-	// mismatch means the list was rebuilt (session switch / handoff reset) and
-	// the delta must carry the whole new list.
-	let shared = 0;
-	const sharedLimit = Math.min(prevTransplants.length, nextTransplants.length);
-	while (shared < sharedLimit && prevTransplants[shared] === nextTransplants[shared]) {
-		shared += 1;
-	}
-	const transplantAppend =
-		shared === prevTransplants.length
-			? nextTransplants.slice(prevTransplants.length).map((batch) => structuredClone(batch))
-			: null;
-
 	return {
 		...((featuresChanged || ledgerChanged) && isPlainObject(next?.features)
 			? { features: structuredClone(next.features) }
 			: {}),
 		...(ledgerChanged && isPlainObject(next?.ledger) ? { ledger: structuredClone(next.ledger) } : {}),
-		...(transplantAppend !== null && transplantAppend.length > 0
-			? { transplantAppend }
-			: {}),
-		...(transplantAppend === null
-			? { transplants: nextTransplants.map((batch) => structuredClone(batch)) }
-			: {}),
 	};
 }
 
@@ -79,17 +51,10 @@ export function applyStateDelta(base, delta) {
 		version: STATE_FORMAT_VERSION,
 		features: isPlainObject(base?.features) ? { ...base.features } : {},
 		ledger: base?.ledger ?? null,
-		transplants: isPlainObject(base) && Array.isArray(base.transplants) ? [...base.transplants] : [],
 	};
 	if (!isPlainObject(delta)) return out;
 	if (isPlainObject(delta.features)) out.features = { ...delta.features };
 	if (isPlainObject(delta.ledger)) out.ledger = structuredClone(delta.ledger);
-	if (Array.isArray(delta.transplantAppend)) {
-		out.transplants = [...out.transplants, ...cloneTimes(delta.transplantAppend)];
-	}
-	if (Array.isArray(delta.transplants)) {
-		out.transplants = cloneTimes(delta.transplants);
-	}
 	return out;
 }
 
@@ -109,7 +74,6 @@ export function mergePersistedStateRecords(records) {
 			current = applyStateDelta(null, {
 				features: record.features,
 				ledger: record.ledger,
-				transplants: record.transplants,
 			});
 		}
 	}
@@ -117,8 +81,8 @@ export function mergePersistedStateRecords(records) {
 }
 
 // Delivered scopes already had their reports drained into the model-visible
-// transcript; restoreScopeLedger nulls their report/transplant payloads
-// anyway. Serializing them verbatim still costs the task text per scope —
+// transcript; restoreScopeLedger nulls their report payloads anyway.
+// Serializing them verbatim still costs the task text per scope —
 // prune to a tombstone carrying only what restore reads.
 function pruneLedgerForCheckpoint(ledger) {
 	if (!isPlainObject(ledger) || !isPlainObject(ledger.scopes)) return structuredClone(ledger);
@@ -150,7 +114,6 @@ export function checkpointSnapshot(snapshot) {
 		version: STATE_FORMAT_VERSION,
 		features: structuredClone(snapshot?.features ?? {}),
 		ledger: pruneLedgerForCheckpoint(snapshot?.ledger ?? null),
-		transplants: cloneTimes(snapshot?.transplants),
 	};
 }
 

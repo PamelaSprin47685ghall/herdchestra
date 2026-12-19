@@ -1,6 +1,6 @@
 // SSOT blog contract: byte-exact JSONL store, shared serial namespace,
 // broadcast-except-source, one-beat-late snapshot, blogger re-seed on its own
-// compaction/reset, raw-read refusal, and attributed lazy-context feeds.
+// compaction/reset, raw-read refusal, and attributed inherited-prefix feeds.
 
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -16,7 +16,7 @@ import {
 	parseBlogJsonl,
 	renderSnapshotBlock,
 } from "../../src/core/domain/blog.mjs";
-import { renderLazyContext } from "../../src/core/domain/advisor-feed.mjs";
+import { renderInheritedPrefix } from "../../src/core/domain/advisor-feed.mjs";
 import { BlogStation } from "../../src/core/station/blog-station.mjs";
 import { blogFilePath, createBlogPorts, loadBlogFile } from "../../src/host/blog-store.mjs";
 import {
@@ -26,7 +26,7 @@ import {
 	blogStationFor,
 	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
-	feedStationLazyContext,
+	feedInheritedPrefixContext,
 	freezeBlogSnapshot,
 	inheritBlog,
 	resetBlogSession,
@@ -397,7 +397,7 @@ describe("blogger bridge", () => {
 		station.unregisterBlogger("watch");
 	});
 
-	test("blogger compaction re-seeds with the live blog and drops stale broadcasts; reset forgets lazy context too", async () => {
+	test("blogger compaction re-seeds with the live blog and drops stale broadcasts; reset forgets inherited prefix context too", async () => {
 		const cwd = tmpDir();
 		const agent = fakeAgent();
 		const session = fakeSession({ id: uniqueId("main"), cwd, advisor: agent });
@@ -407,20 +407,27 @@ describe("blogger bridge", () => {
 		station.append("peer fact", "x", { source: "peer" });
 		expect(promptText(agent)).not.toContain("peer fact");
 
-		const transplantScope = { scopeId: "qa-9", role: "qa", messages: [{ role: "assistant", content: [{ type: "text", text: "qa finding" }] }] };
-		const mainStation = { role: () => "steward", transplantsSnapshot: () => [{ scopes: [transplantScope] }] };
-		expect(feedStationLazyContext(session, mainStation)).toBe(1);
-		expect(feedStationLazyContext(session, mainStation)).toBe(0);
+		const pointer = { kind: "memory" };
+		const worker = {
+			role: () => "worker",
+			prefixPointer: pointer,
+			isPrefixRetired: () => false,
+			materializeParentPrefix: () => [
+				{ role: "user", content: [{ type: "text", text: "inherited parent finding" }] },
+			],
+		};
+		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
+		expect(feedInheritedPrefixContext(session, worker)).toBe(0);
 
 		agent.replaceMessages([{ role: "compactionSummary", summary: "s" }]);
 		expect(promptText(agent)).toContain("peer fact");
 		await agent.prompt("next");
 		const afterCompaction = textsOf(agent.prompts.at(-1));
 		expect(afterCompaction.some((text) => text.includes("blog-broadcast"))).toBe(false);
-		expect(afterCompaction.some((text) => text.includes('kind="subagent-record"'))).toBe(true);
+		expect(afterCompaction.some((text) => text.includes('kind="inherited-prefix"'))).toBe(true);
 
 		agent.reset();
-		expect(feedStationLazyContext(session, mainStation)).toBe(1);
+		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
 		station.unregisterBlogger("peer");
 	});
 
@@ -440,18 +447,17 @@ describe("blogger bridge", () => {
 				{ role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "a.mjs" } }] },
 				{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(5000) }] },
 			],
-			transplantsSnapshot: () => [],
 		};
-		expect(feedStationLazyContext(session, worker)).toBe(1);
+		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
 		await agent.prompt("birth receipt delta");
 		const [fed, delta] = textsOf(agent.prompts.at(-1));
-		expect(fed).toContain('kind="inherited-prefix" author="the parent session (main) and its settled subagents"');
+		expect(fed).toContain('kind="inherited-prefix" author="the parent session (main)"');
 		expect(fed).toContain("[user] build the blogger");
 		expect(fed).toContain("chars elided");
 		expect(delta).toBe("birth receipt delta");
 		retired = true;
 		agent.reset();
-		expect(feedStationLazyContext(session, worker)).toBe(0);
+		expect(feedInheritedPrefixContext(session, worker)).toBe(0);
 	});
 
 	test("raw reads of blog files are blocked for any agent; other reads pass", () => {
@@ -461,10 +467,9 @@ describe("blogger bridge", () => {
 	});
 });
 
-describe("lazy context rendering", () => {
+describe("inherited prefix rendering", () => {
 	test("attributes the author, never emits assistant-role messages, and elides long results", () => {
-		const text = renderLazyContext({
-			kind: "inherited-prefix",
+		const text = renderInheritedPrefix({
 			author: "the parent session (main)",
 			messages: [
 				{ role: "user", content: [{ type: "text", text: "do X" }] },
@@ -479,6 +484,6 @@ describe("lazy context rendering", () => {
 		expect(text).toContain('[tool call read] {"path":"a"}');
 		expect(text).toContain("[2900 chars elided]");
 		expect(text).not.toContain("secret");
-		expect(renderLazyContext({ kind: "subagent-record", author: "x", messages: [] })).toBe("");
+		expect(renderInheritedPrefix({ author: "x", messages: [] })).toBe("");
 	});
 });

@@ -2188,19 +2188,18 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const wakeIdx = wire.indexOf(wakeMsg);
 		expect(wakeIdx).toBeGreaterThan(0);
 		const beforeWake = wire.slice(0, wakeIdx);
-		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
-		const slice = beforeWake.slice(lastReceiptIdx + 1);
-		const sliceJson = JSON.stringify(slice);
-		expect(sliceJson).toContain("MIXED_WAKE_REPORT");
-		expect(sliceJson).not.toContain(WAKE_PAYLOAD);
-		const sliceYieldCalls = slice.flatMap((m) =>
+		const beforeWakeYieldCalls = beforeWake.flatMap((m) =>
 			Array.isArray(m.content) ? m.content.filter((b) => b?.type === "toolCall" && b.name === "yield") : [],
 		);
-		expect(sliceYieldCalls).toHaveLength(0);
+		expect(beforeWakeYieldCalls).toHaveLength(0);
+		// Report-only: the child report and payload exist only in the wake prompt,
+		// never spliced into parent context before it.
+		expect(JSON.stringify(beforeWake)).not.toContain("MIXED_WAKE_REPORT");
+		expect(JSON.stringify(beforeWake)).not.toContain(WAKE_PAYLOAD);
 		expect(station.stewardMode()).toBe("sync");
 	});
 
-	test("async settle inside sync: steer arrives before yield, role survives, delivered once, transplant has no yield call or payload duplicate", async () => {
+	test("async settle inside sync: steer arrives before yield, role survives, delivered once, report-only wake has no yield call or payload duplicate", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
 		const station = harness.engine.station(harness.rootCtx);
@@ -2244,15 +2243,14 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const wakeIdx = wire.indexOf(wakeMsg);
 		expect(wakeIdx).toBeGreaterThan(0);
 		const beforeWake = wire.slice(0, wakeIdx);
-		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
-		const slice = beforeWake.slice(lastReceiptIdx + 1);
-		const sliceJson = JSON.stringify(slice);
-		expect(sliceJson).toContain("WORKER_REPORT_MARKER");
-		expect(sliceJson).not.toContain(WAKE_PAYLOAD);
-		const sliceYieldCalls = slice.flatMap((m) =>
+		expect(harness.steered[0].text).toContain("WORKER_REPORT_MARKER");
+		expect(harness.steered[0].text).toContain(WAKE_PAYLOAD);
+		const beforeWakeJson = JSON.stringify(beforeWake);
+		expect(beforeWakeJson).not.toContain("WORKER_REPORT_MARKER");
+		const beforeWakeYieldCalls = beforeWake.flatMap((m) =>
 			Array.isArray(m.content) ? m.content.filter((b) => b?.type === "toolCall" && b.name === "yield") : [],
 		);
-		expect(sliceYieldCalls).toHaveLength(0);
+		expect(beforeWakeYieldCalls).toHaveLength(0);
 		expect(station.stewardMode()).toBe("sync");
 	});
 

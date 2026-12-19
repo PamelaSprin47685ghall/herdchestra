@@ -3,7 +3,7 @@ import { createEngine } from "../../src/core/engine.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
 import { classifyTaskCall } from "../../src/core/domain/task-dispatch.mjs";
 import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
-import { formatSubscopeWakePrompt } from "../../src/core/domain/transplant.mjs";
+import { formatSubscopeWakePrompt } from "../../src/core/domain/guidance.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
@@ -179,7 +179,7 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(fallback.heterogeneous).toBe(false);
 	});
 
-	test("`yield` schema has optional data/error only; forwards native payload via ctx.invokeTool and delivers structured yield in final wake prompt after lazy transplant", async () => {
+	test("`yield` schema has optional data/error only; forwards native payload via ctx.invokeTool and delivers report-only structured yield in final wake prompt", async () => {
 		const params = stewardControlSpecs.yield.parameters;
 		expect(params.required).toBeUndefined();
 		expect(params.additionalProperties).toBe(false);
@@ -222,8 +222,8 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" } });
 		expect(ok.details.nativeYield).toEqual({ accepted: true });
 
-		// Worker yield captures structured `{ data, error }`, and outer Steward splices
-		// lazy transplant BEFORE the final wake prompt containing the structured JSON block.
+		// Worker yield captures structured `{ data, error }`, and outer Steward reports it
+		// in the final wake prompt without copying the worker transcript.
 		const station = new StewardStation({ host: {} });
 		const started = station.beginTask(
 			{
@@ -246,10 +246,8 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 			error: null,
 		});
 
-		const transplantMsg = { role: "assistant", content: [{ type: "text", text: "Found auth contract." }], timestamp: 10 };
 		station.settleQaResult(started.scopeId, {
 			report: "Found auth contract.",
-			transplantMessages: [transplantMsg],
 			yieldPayload: worker.yieldPayload(),
 			failed: false,
 		});
@@ -257,22 +255,22 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 			{
 				scope: started.scopeId,
 				role: "scout",
-				transplantMessages: [transplantMsg],
+				report: "Found auth contract.",
 				yieldPayload: worker.yieldPayload(),
 				failed: false,
 			},
 		]);
 		expect(wakeText).toContain("Structured yield (scout-auth):");
-		expect(wakeText).toContain("messages above are the working record");
+		expect(wakeText).toContain("Found auth contract.");
+		expect(wakeText).not.toContain("working record");
 		expect(wakeText).toContain('"src/auth.mjs"');
 		expect(wakeText).not.toContain('"key"');
 
-		station.drainReadyReports({ anchorKind: "user", anchorText: wakeText });
+		station.drainReadyReports();
 		const wakeUserMsg = { role: "user", content: [{ type: "text", text: wakeText }], timestamp: 20 };
 		const wired = station.onContext([wakeUserMsg], {}).messages;
-		expect(wired).toHaveLength(2);
-		expect(wired[0]).toEqual(transplantMsg); // Lazy transplant sits BEFORE the final structured wake prompt!
-		expect(wired[1]).toBe(wakeUserMsg);
+		expect(wired).toHaveLength(1);
+		expect(wired[0]).toBe(wakeUserMsg);
 	});
 
 	test("only root dispatches: nested worker task is rejected, native `todo` stays intact, and workflow cards project all 4 roles", async () => {

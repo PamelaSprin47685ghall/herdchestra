@@ -1,9 +1,8 @@
-// Pure synchronous rendering of lazily injected context for advisors/bloggers
-// (zero I/O, zero host imports).
+// Pure synchronous rendering of the lazily inherited parent prefix for worker
+// advisors/bloggers (zero I/O, zero host imports).
 //
 // omp advisors review the primary's *stored* messages. Content that Herd splices
 // in at the `context` hook never reaches them:
-// - MAIN: settled subagent records (lazy transplants) before each wake prompt.
 // - WORKER: the parent prefix inherited at fork time.
 // Feeding those messages raw would make the advisor read another agent's
 // assistant turns and tool calls as its own agent's (or its own) work. So they
@@ -63,20 +62,14 @@ function escapeAttribute(value) {
 	return String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
-const LAZY_KIND_NOTES = Object.freeze({
-	"subagent-record":
-		"This is work done by {author}, not by the agent you watch. It entered your agent's context as evidence right before the wake prompt that follows. Its own blogger already blogged it into the shared blog: do not blog it as your agent's work; blog only what your agent decides or does with it.",
-	"inherited-prefix":
-		"This is the conversation of {author} before the agent you watch was spawned. Your agent inherits it as background; it is not your agent's work, and the parent's blogger already blogged it. Review and blog only what your agent does from here.",
-});
-
 // One attributed block, or "" when the record renders empty.
-export function renderLazyContext({ kind, author, messages, cap = LAZY_CONTEXT_RESULT_CAP }) {
+export function renderInheritedPrefix({ author, messages, cap = LAZY_CONTEXT_RESULT_CAP }) {
 	const body = renderLazyMessages(messages, { cap });
 	if (body === "") return "";
-	const template = LAZY_KIND_NOTES[kind] ?? "This content was injected into your agent's context by {author}.";
+	const template =
+		"This is the conversation of {author} before the agent you watch was spawned. Your agent inherits it as background; it is not your agent's work, and the parent's blogger already blogged it. Review and blog only what your agent does from here.";
 	return [
-		`<lazy-context kind="${escapeAttribute(kind)}" author="${escapeAttribute(author)}">`,
+		`<lazy-context kind="inherited-prefix" author="${escapeAttribute(author)}">`,
 		template.replace("{author}", author),
 		`Tool results longer than ${cap} chars are elided.`,
 		"",

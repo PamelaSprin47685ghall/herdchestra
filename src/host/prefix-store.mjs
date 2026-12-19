@@ -2,9 +2,9 @@
 //
 // An asynchronous subscope never copies parent history into its own JSONL.
 // At the fork point the parent flushes its SessionManager and captures a tiny
-// DiskPrefixPointer { sessionFile, byteOffset, leafId, transplants }.
+// DiskPrefixPointer { sessionFile, byteOffset, leafId }.
 // Every subscope LLM call then materializes [0, byteOffset) from disk (memoized
-// per pointer in a WeakMap) and splices lazily transplanted subscope records.
+// per pointer in a WeakMap).
 
 import fs from "node:fs";
 import {
@@ -13,7 +13,6 @@ import {
 	isValidPrefixPointer,
 } from "../core/domain/prefix-pointer.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
-import { applyLazyTransplants } from "../core/domain/transplant.mjs";
 import { record } from "./diagnostics.mjs";
 
 const TITLE_SLOT_PREFIX = '{"type":"title_slot"';
@@ -61,7 +60,6 @@ export function capturePrefixPointer(
 	sessionManager,
 	liveMessages = null,
 	parkedGoalIds = null,
-	transplants = null,
 ) {
 	const excludeToolCallIds = parkedGoalIds ? [...parkedGoalIds] : [];
 	try {
@@ -110,7 +108,6 @@ export function capturePrefixPointer(
 					leafId,
 					excludeToolCallIds,
 					trailingMessages,
-					transplants,
 				});
 			}
 		} catch (error) {
@@ -142,7 +139,6 @@ export function capturePrefixPointer(
 	return createMemoryPointer({
 		messages: fallbackMessages ?? [],
 		excludeToolCallIds,
-		transplants,
 	});
 }
 
@@ -369,8 +365,7 @@ export function createPrefixMaterializer({ parseSessionContent = null, buildSess
 		}
 
 		const withoutGoal = withoutParkedGoal(baseMessages, pointer.excludeToolCallIds);
-		const withTransplants = applyLazyTransplants(withoutGoal, pointer.transplants ?? []);
-		const cleaned = Object.freeze(withTransplants);
+		const cleaned = Object.freeze(withoutGoal);
 		cache.set(pointer, cleaned);
 		return cleaned;
 	}

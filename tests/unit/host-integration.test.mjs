@@ -510,26 +510,24 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(lastWidget).toContain("Σ:");
 		expect(lastWidget).toContain("𝟬.𝟭𝟱𝟬");
 
-		// Wake prompt arrived and outbound onContext lazily transplants ALL child prose
-		// with ZERO thinking blocks, ZERO Herd injections, and ZERO duplicated parent prose!
+		// Wake prompt arrived and carries the child report (prose) without copying
+		// the child transcript or Herd injections into the parent context.
 		expect(host.steered).toHaveLength(1);
 		expect(host.steered[0]).toContain("qa-adversarial");
 		const wakeMsg = { role: "user", content: [{ type: "text", text: host.steered[0] }], timestamp: 500 };
 		const nextWire = await host.runModelCall(host.rootSession, host.rootCtx, [wakeMsg]);
 		const wakeIdx = nextWire.indexOf(wakeMsg);
 		expect(wakeIdx).toBeGreaterThan(2);
-		// Outer Steward's own per-turn receipts precede the transplanted child record.
 		const beforeWake = nextWire.slice(0, wakeIdx);
 		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
 		expect(lastReceiptIdx).toBeGreaterThanOrEqual(2);
-		const transplantedSlice = beforeWake.slice(lastReceiptIdx + 1);
-		expect(transplantedSlice.length).toBeGreaterThan(0);
-		const transplantedJson = JSON.stringify(transplantedSlice);
-		expect(transplantedJson).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
-		expect(transplantedJson).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
-		expect(transplantedJson).not.toContain("CHILD-THINKING-HIDDEN");
-		expect(transplantedJson).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
-		expect(transplantedSlice.some((m) => m.herdSkill === true)).toBe(false);
+		// No child working-record messages are spliced before the wake prompt; the
+		// report text lives only inside the append-only wake message.
+		expect(beforeWake.slice(lastReceiptIdx + 1).some((m) => m.role === "assistant")).toBe(false);
+		expect(host.steered[0]).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
+		expect(host.steered[0]).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
+		expect(host.steered[0]).not.toContain("CHILD-THINKING-HIDDEN");
+		expect(host.steered[0]).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
 
 		// Commands `/herd chinese off` and `/herd-diag` work cleanly.
 		const herdRes = host.commands.get("herd").handler("chinese off", host.rootCtx);

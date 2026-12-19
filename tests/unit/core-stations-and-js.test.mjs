@@ -405,8 +405,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);
 	});
 
-	test("StewardStation compaction retirement keeps stale transplants out of later fork pointers while handoff switch still clears them", () => {
-		const makeRestoredState = () => ({
+	test("StewardStation ignores legacy transplant state and captures clean fork pointers after compaction or handoff", () => {
+		const legacyState = {
 			transplants: [
 				{
 					anchorKind: "toolResult",
@@ -429,29 +429,16 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 					],
 				},
 			],
-		});
+		};
 		const captured = [];
 		const station = new StewardStation({
-			host: makeFakeHost(
-				{ read: () => ({}) },
-				{
-					prefix: {
-						capture: (_ctx, live, parkedIds, transplants) =>
-							createMemoryPointer({
-								messages: live ?? [],
-								excludeToolCallIds: [...(parkedIds ?? [])],
-								transplants: transplants ?? [],
-							}),
-						materialize: (pointer) => (pointer?.kind === "memory" ? pointer.messages : []),
-					},
-				},
-			),
+			host: makeFakeHost({ read: () => ({}) }),
 			env: {},
-			restoredState: makeRestoredState(),
+			restoredState: legacyState,
 			onPrefixCaptured: (items) => captured.push(...items),
 		});
 
-		expect(station.transplantsSnapshot()).toHaveLength(1);
+		expect(Object.hasOwn(station.serializeState(), "transplants")).toBe(false);
 		station.onSessionCompact({});
 		const started = station.beginTask(
 			{
@@ -469,17 +456,18 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			{},
 		);
 		expect(captured).toHaveLength(1);
-		expect(captured[0].pointer.transplants).toEqual([]);
+		expect(captured[0].pointer.kind).toBe("memory");
+		expect(Object.hasOwn(captured[0].pointer, "transplants")).toBe(false);
 		expect(JSON.stringify(captured[0].pointer)).not.toContain("STALE_FORK_TRANSPLANT_TEXT");
 
 		const handoffStation = new StewardStation({
 			host: makeFakeHost({ read: () => ({}) }),
 			env: {},
-			restoredState: makeRestoredState(),
+			restoredState: legacyState,
 		});
 		handoffStation.onSessionSwitch({ reason: "handoff" }, {});
-		expect(handoffStation.transplants).toEqual([]);
 		expect(Object.hasOwn(handoffStation.serializeState(), "relax")).toBe(false);
+		expect(Object.hasOwn(handoffStation.serializeState(), "transplants")).toBe(false);
 	});
 
 	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
@@ -629,13 +617,12 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			"Worker turn 2 prose",
 		]);
 
-		// Composition cases: empty prose, identical single prose deduplicated, report+prose, prose-only on failure.
-		expect(composeWorkerReport({ prose: [], report: "Only report" })).toBe("Only report");
-		expect(composeWorkerReport({ prose: ["Exact same"], report: "Exact same" })).toBe("Exact same");
-		expect(composeWorkerReport({ prose: ["Turn 1", "Turn 2"], report: "Final summary" })).toBe(
-			"Report:\nFinal summary\n\nProse:\nTurn 1\n\nTurn 2",
+		// Composition cases: empty prose composes to an empty report; prose-only joins turn outputs.
+		expect(composeWorkerReport({ prose: [] })).toBe("");
+		expect(composeWorkerReport({ prose: ["Turn 1", "Turn 2"] })).toBe(
+			"Prose:\nTurn 1\n\nTurn 2",
 		);
-		expect(composeWorkerReport({ prose: ["Partial finding"], report: "" })).toBe("Prose:\nPartial finding");
+		expect(composeWorkerReport({ prose: ["Partial finding"] })).toBe("Prose:\nPartial finding");
 
 		// WorkerStation deduplicates when both assistant_message and message_end fire for the same turn.
 		const pointer = createMemoryPointer({ messages: parentPrefix });
@@ -787,8 +774,8 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const station = new StewardStation({
 			host: makeFakeHost({}, {
 				prefix: {
-					capture: (_ctx, live, parkedIds, transplants) =>
-						createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])], transplants: transplants ?? [] }),
+					capture: (_ctx, live, parkedIds) =>
+						createMemoryPointer({ messages: live ?? [], excludeToolCallIds: [...(parkedIds ?? [])] }),
 					materialize: (pointer) => (pointer.kind === "memory" ? pointer.messages : []),
 				},
 			}),
@@ -950,15 +937,18 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(steered[0].split("Structured yield (qa-edge)").length).toBe(2);
 		expect(steered[0]).toContain('"ok": true');
 
-		// Outbound onContext lazily splices the worker's working record right before the wake user prompt.
+		// Report-only delivery appends the wake user prompt without splicing any
+		// child working transcript into the parent context.
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 200 };
 		const outbound = station.onContext([wakeMsg], ownerCtx).messages;
-		expect(outbound.at(-1)).toBe(wakeMsg);
-		expect(outbound.some((m) => m.role === "assistant" && m.content?.[0]?.text === "Done qa-edge")).toBe(true);
-		// Transplanted record carries no yield call or result; the payload lives only in the final wake message.
-		const transplanted = JSON.stringify(outbound.slice(0, -1));
-		expect(transplanted).not.toContain("call-brk");
-		expect(transplanted).not.toMatch(/"name"\s*:\s*"yield"/);
-		expect(transplanted).not.toContain("Structured yield (qa-edge)");
+		expect(outbound).toHaveLength(1);
+		expect(outbound[0]).toBe(wakeMsg);
+		// The worker's prose and structured payload appear once, inside the wake prompt; no yield call/result leaks.
+		expect(steered[0]).toContain("Done qa-edge");
+		expect(steered[0]).toContain("Structured yield (qa-edge)");
+		const wakeJson = JSON.stringify(outbound);
+		expect(wakeJson).not.toContain("call-brk");
+		expect(wakeJson).not.toMatch(/"name"\s*:\s*"yield"/);
+		expect(wakeJson.split("Structured yield (qa-edge)").length).toBe(2);
 	});
 });

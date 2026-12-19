@@ -926,15 +926,15 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(steered[0]).toContain("scout-recon");
 		expect(steered[0]).toContain("qa-a");
 		expect(steered[0]).toContain("devops-b");
-		// Lazy transplant: the wake prompt is the anchor, and the prose reports of all
-		// three subscopes splices immediately before it on outbound context.
+		// Report-only wake: all three reports are in the appended wake prompt; no
+		// child working record is spliced into outbound parent context.
+		expect(steered[0]).toContain("CONCLUSION_STEWARD");
+		expect(steered[0]).toContain("REPORT_QA_ALPHA");
+		expect(steered[0]).toContain("REPORT_DEVOPS_BETA");
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 901 };
 		const wired = station.onContext([wakeMsg], ctx).messages;
-		const wiredJson = JSON.stringify(wired);
-		expect(wiredJson).toContain("CONCLUSION_STEWARD");
-		expect(wiredJson).toContain("REPORT_QA_ALPHA");
-		expect(wiredJson).toContain("REPORT_DEVOPS_BETA");
-		expect(wired.at(-1)).toBe(wakeMsg);
+		expect(wired).toHaveLength(1);
+		expect(wired[0]).toBe(wakeMsg);
 	});
 
 	test("4.2 wakes on coalescing timer if sibling worker stays slow, and cancels cleanly on user abort", async () => {
@@ -970,7 +970,8 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		expect(steered).toHaveLength(1);
 		expect(steered[0]).toContain("scout-fast");
 		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 902 };
-		expect(JSON.stringify(ctxStation.onContext([wakeMsg], ctx).messages)).toContain("FAST_DONE");
+		expect(steered[0]).toContain("FAST_DONE");
+		expect(ctxStation.onContext([wakeMsg], ctx).messages).toEqual([wakeMsg]);
 
 		const ABORT_WAKE_WINDOW_MS = 200;
 		const abortHarness = createControlledEngine(ABORT_WAKE_WINDOW_MS);

@@ -4,7 +4,7 @@
 // - Strictly synchronous: zero async/await, zero disk I/O.
 // - Never imports WorkerStation or host modules.
 // - Inherits unified child-scope dispatch, prefix capture, settlement, wake
-//   coordination, and lazy transplant machinery from ScopeStation, adding only
+//   coordination, and report delivery from ScopeStation, adding only
 //   root-session Goal coordination, compaction-window tool freeze, `/herd`
 //   commands, and incremental checkpoint+delta persistence.
 
@@ -40,10 +40,6 @@ import {
 	nativeStewardBoundary,
 	withoutParkedGoal,
 } from "../domain/transcript.mjs";
-import {
-	applyLazyTransplants,
-	normalizeTransplants,
-} from "../domain/transplant.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 
 const MAX_PARKED_GOAL_IDS = 256;
@@ -75,7 +71,6 @@ export class StewardStation extends ScopeStation {
 		super({
 			scopeId: "main",
 			host,
-			transplants: restoredState?.transplants,
 			ledger: restoredState?.ledger
 				? restoreScopeLedger(restoredState.ledger)
 				: createScopeLedger(),
@@ -154,11 +149,6 @@ export class StewardStation extends ScopeStation {
 
 	modelSpec() {
 		return "@task";
-	}
-
-	composeVisibleContext(messages) {
-		const cleaned = withoutParkedGoal(Array.isArray(messages) ? messages : [], this.parkedGoalIds);
-		return applyLazyTransplants(cleaned, this.transplants);
 	}
 
 	isReadOnlySubagent(ctx) {
@@ -392,13 +382,12 @@ export class StewardStation extends ScopeStation {
 								ctx,
 								cleaned,
 								this.parkedGoalIds,
-								this.transplantsSnapshot(),
 							)
 					: null;
 		if (captureFn && this.hasPendingPrefixCaptures()) {
 			this.capturePendingPrefixes(captureFn);
 		}
-		return { messages: applyLazyTransplants(cleaned, this.transplants) };
+		return { messages: cleaned };
 	}
 
 	onAssistantMessage(_message, _ctx) {
@@ -444,7 +433,7 @@ export class StewardStation extends ScopeStation {
 		}
 		const decision = this.stopDecision(workCounts(this.ledger), evidence?.hostAwaitingAsyncWork);
 		this.flight = decision.state;
-		if (decision.action === "drain") return continueFeedback(this.drainReadyReports({ anchorKind: "user" }));
+		if (decision.action === "drain") return continueFeedback(this.drainReadyReports());
 		if (decision.action === "nudge") return continueFeedback(decision.reason);
 		if (decision.action === "await-host") return undefined;
 		if (decision.action === "stop") this.optedIn = false;
@@ -468,9 +457,6 @@ export class StewardStation extends ScopeStation {
 		this.resetTurnProjection();
 		this.resetReceiptDedup();
 		resetToolWindowState(this.toolWindow);
-		if (event?.reason === "handoff" || event?.handoff === true) {
-			this.transplants = normalizeTransplants(null);
-		}
 		this.syncOfficialGoalState(null, false);
 		this.wakeTokens.clear();
 		this.onCancelWake?.(this);
@@ -483,7 +469,6 @@ export class StewardStation extends ScopeStation {
 		this.resetTurnProjection();
 		this.resetReceiptDedup();
 		resetToolWindowState(this.toolWindow);
-		this.transplants = normalizeTransplants(null);
 		this.persist();
 		return undefined;
 	}
@@ -511,17 +496,6 @@ export class StewardStation extends ScopeStation {
 			version: 1,
 			features: { ...this.features },
 			ledger: serializeScopeLedger(this.ledger),
-			transplants: this.transplants.map((batch) => ({
-				anchorKind: batch.anchorKind,
-				anchorText: batch.anchorText,
-				anchorToolCallId: batch.anchorToolCallId,
-				exitPromptText: batch.exitPromptText,
-				scopes: batch.scopes.map((scope) => ({
-					scopeId: scope.scopeId,
-					role: scope.role,
-					messages: scope.messages.map((m) => structuredClone(m)),
-				})),
-			})),
 		};
 	}
 

@@ -26,7 +26,6 @@ export interface YieldPayload {
 
 export interface WorkerOutcome {
   report?: string;
-  transplantMessages?: unknown[] | null;
   yieldPayload?: YieldPayload | null;
   failed?: boolean;
   reason?: string | null;
@@ -64,7 +63,6 @@ export interface HostPorts {
       ctx: unknown,
       liveMessages: unknown[] | null,
       excludeIds: Set<string>,
-      transplants: unknown[],
     ) => unknown;
     materialize?: (pointer: unknown) => unknown[];
   };
