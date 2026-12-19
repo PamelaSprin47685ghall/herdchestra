@@ -81,7 +81,7 @@ export function applyQaToolPrefix(session, payload, model) {
 		const parentInfo = inspectWireTool(parentRaw);
 		if (!parentInfo) return undefined;
 		const local = worker.get(parentInfo.name);
-		if (!local && parentInfo.name === "goal") continue;
+		if (!local && (parentInfo.name === "goal" || parentInfo.name === "todo")) continue;
 		if (!local || !isDeepStrictEqual(parentInfo.contract, local.contract)) return undefined;
 		worker.delete(parentInfo.name);
 	}

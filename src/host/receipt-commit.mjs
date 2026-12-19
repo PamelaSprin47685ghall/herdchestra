@@ -185,11 +185,15 @@ function appendReceiptToSession(session, receipt) {
 	return true;
 }
 
-function runPreparation(registration, signal, context) {
+async function runPreparation(registration, signal, context) {
 	if (signal?.aborted || !registration.active) return;
 	if (!Array.isArray(context?.messages)) return;
 
-	const { session, station, ctx, capturePointer } = registration.binding;
+	const { session, station: initialStation, ctx, capturePointer, prepareChild } = registration.binding;
+	let station = initialStation;
+	if (!station && typeof prepareChild === "function") {
+		station = (await prepareChild(signal)) ?? registration.binding.station ?? null;
+	}
 	const committed = messagesOf(session) ?? [];
 	const split = splitCommittedAndPending(context.messages, committed);
 
@@ -206,17 +210,19 @@ function runPreparation(registration, signal, context) {
 		station.hasPendingPrefixCaptures() &&
 		typeof capturePointer === "function"
 	) {
-		station.capturePendingPrefixes(() =>
-			capturePointer(
-				ctx,
-				split.prefix,
-				station.parkedGoalIds,
-			),
+		station.capturePendingPrefixes(
+			() =>
+				capturePointer(
+					ctx,
+					split.prefix,
+					station.parkedGoalIds,
+				),
+			ctx,
 		);
 	}
 
 	const previous = split.prefix.at(-1) ?? null;
-	const receipt = station.prepareReceipt(ctx, previous, split.prefix);
+	const receipt = station?.prepareReceipt?.(ctx, previous, split.prefix) ?? null;
 	let nextMessages = context.messages;
 
 	if (receipt && receipt !== previous && !sameMessage(previous, receipt)) {
@@ -250,12 +256,12 @@ function runPreparation(registration, signal, context) {
  * Install one removable before-model-call hook per agent.
  * Re-calling on the same agent updates the station/context binding cleanly.
  */
-export function installReceiptCommit(session, { station, ctx, capturePointer = null } = {}) {
+export function installReceiptCommit(session, { station = null, ctx, capturePointer = null, prepareChild = null } = {}) {
 	const agent = session?.agent;
 	if (typeof agent?.addBeforeModelCallHook !== "function") {
 		return () => {};
 	}
-	if (typeof station?.prepareReceipt !== "function") {
+	if (typeof station?.prepareReceipt !== "function" && typeof prepareChild !== "function") {
 		return () => {};
 	}
 	if (!sessionMatchesContext(session, ctx)) {
@@ -263,7 +269,7 @@ export function installReceiptCommit(session, { station, ctx, capturePointer = n
 	}
 
 	rememberSession(session);
-	const binding = { session, station, ctx, capturePointer };
+	const binding = { session, station, ctx, capturePointer, prepareChild };
 	const installed = agent[RECEIPT_COMMIT_SLOT];
 	if (installed?.active) {
 		installed.binding = binding;
@@ -289,19 +295,11 @@ export function installReceiptCommit(session, { station, ctx, capturePointer = n
 	detach = agent.addBeforeModelCallHook((signal, context) => {
 		if (!registration.active) return undefined;
 		const settle = registration.binding.session?.settleInFlightMessagePersistence;
-		if (typeof settle === "function") {
-			return Promise.resolve(settle.call(registration.binding.session))
-				.then(() => runPreparation(registration, signal, context))
-				.catch((error) => {
-					record("context", error, { phase: "settle" });
-				});
-		}
-		try {
-			runPreparation(registration, signal, context);
-		} catch (error) {
-			record("context", error, { phase: "prepare" });
-		}
-		return undefined;
+		return Promise.resolve(typeof settle === "function" ? settle.call(registration.binding.session) : undefined)
+			.then(() => runPreparation(registration, signal, context))
+			.catch((error) => {
+				record("context", error, { phase: "prepare" });
+			});
 	});
 
 	return registration.remove;

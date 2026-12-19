@@ -53,6 +53,8 @@ export interface HostPorts {
     messagesOf?: (ctx: unknown) => unknown[] | null;
     hasWakeSource?: (ctx: unknown) => boolean;
     settingsOf?: (ctx: unknown) => unknown;
+    isTaskBatchEnabled?: (ctx: unknown) => boolean;
+    pinTaskStructured?: (ctx: unknown, enabled?: boolean) => boolean;
     contextWindowOf?: (ctx: unknown) => number | null;
     usageTokensOf?: (ctx: unknown) => unknown;
     readPersistedState?: (ctx: unknown) => unknown;
@@ -65,6 +67,14 @@ export interface HostPorts {
       excludeIds: Set<string>,
     ) => unknown;
     materialize?: (pointer: unknown) => unknown[];
+  recordForks?: (
+    ctx: unknown,
+    forks: Array<{ scopeKey: string; role: string; pointer: unknown; task?: string }>,
+  ) => boolean;
+  markPendingForks?: (
+    ctx: unknown,
+    scopes: Array<{ scopeKey: string; role: string }>,
+  ) => boolean;
   };
   tools?: {
     listSpecs?: (ctx: unknown) => Array<{
@@ -84,16 +94,6 @@ export interface TicketsPort {
   steer?: (text: string, ctx?: unknown) => boolean | void | Promise<unknown>;
   canPrompt?: boolean;
   prompt?: (text: string) => unknown;
-  registerWorkerJob?: (input: {
-    scopeId: string;
-    role: Role | string;
-    ownerCtx?: unknown;
-    onCancel?: (reason?: unknown) => void;
-  }) => WorkerJobHandle;
-  createWorkerSubSession?: (input: Record<string, unknown>) => Promise<WorkerSubSessionResult>;
-  createQaSubSession?: TicketsPort["createWorkerSubSession"];
-  abortSubSession?: (session: unknown) => void;
-  disposeSubSession?: (session: unknown) => Promise<void> | void;
 }
 
 export interface EngineToolSpec {
@@ -114,6 +114,7 @@ export interface Engine {
   isReadOnlySubagent: (ctx: unknown) => boolean;
   registerWorker: (scopeId: string, workerStation: unknown) => unknown;
   unregisterWorker: (scopeId: string) => void;
+  hydrateWorker: (scopeId: string, options?: Record<string, unknown>) => unknown;
   resolvePrefix: (scopeId: string, pointer: unknown) => boolean;
   rejectPrefix: (scopeId: string, error: unknown) => boolean;
   tools: ReadonlyArray<EngineToolSpec>;
@@ -124,7 +125,6 @@ export interface CreateEngineOptions {
   host?: HostPorts;
   tickets?: TicketsPort;
   env?: Record<string, string | undefined>;
-  wakeCoalesceMs?: number;
 }
 
 export function createEngine(options?: CreateEngineOptions): Engine;

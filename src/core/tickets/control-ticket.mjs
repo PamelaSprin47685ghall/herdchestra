@@ -46,20 +46,6 @@ export function endsScopeTurn(name) {
 	return name === "yield";
 }
 
-function mergeNativeYield(herdResult, nativeResult) {
-	if (!nativeResult) return herdResult;
-	const herdContent = Array.isArray(herdResult?.content) ? herdResult.content : [];
-	const nativeContent = Array.isArray(nativeResult?.content) ? nativeResult.content : [];
-	return {
-		...(nativeResult.isError ? { isError: true } : {}),
-		content: [...herdContent, ...nativeContent],
-		details: {
-			...(herdResult?.details ?? {}),
-			nativeYield: nativeResult?.details ?? null,
-		},
-	};
-}
-
 function resolveNativeInvoker(ctx, invokeNative) {
 	if (typeof invokeNative === "function") return invokeNative;
 	if (typeof ctx?.invokeTool === "function") {
@@ -82,22 +68,31 @@ export function sanitizeNativeYieldArgs(args) {
 	return {};
 }
 
-function nativeYieldErrorText(result) {
-	const parts = [];
-	for (const block of Array.isArray(result?.content) ? result.content : []) {
-		if (typeof block?.text === "string" && block.text !== "") parts.push(block.text);
+function mergeNativeTaskResult(herdResult, nativeResults) {
+	const list = Array.isArray(nativeResults) ? nativeResults : [nativeResults];
+	const herdContent = Array.isArray(herdResult?.content) ? herdResult.content : [];
+	const extraContent = [];
+	let mergedDetails = { ...(herdResult?.details ?? {}) };
+	for (const item of list) {
+		if (!item) continue;
+		if (Array.isArray(item.content)) extraContent.push(...item.content);
+		if (item.details && typeof item.details === "object") {
+			mergedDetails = { ...mergedDetails, ...item.details };
+		}
 	}
-	const text = parts.join("\n").trim();
-	return text !== "" ? text : "native yield returned error";
+	return {
+		content: [...herdContent, ...extraContent],
+		details: mergedDetails,
+	};
 }
 
-function withNativeYieldError(herdResult, message) {
+function buildOfficialTaskItem(spec) {
 	return {
-		content: Array.isArray(herdResult?.content) ? herdResult.content : [],
-		details: {
-			...(herdResult?.details ?? {}),
-			nativeYieldError: message,
-		},
+		agent: "task",
+		name: spec.scopeId,
+		task: spec.birthReceipt || spec.task,
+		solutionSpace: spec.solutionSpace ?? "standard",
+		outputSchema: {},
 	};
 }
 
@@ -124,6 +119,7 @@ async function runControlTicket(
 		invokeNative = null,
 		onLaunchQa = null,
 		onDeliverQa = null,
+		onBeforeOfficialTask = null,
 	} = {},
 ) {
 	try {
@@ -137,10 +133,47 @@ async function runControlTicket(
 		}
 		if (name === "task") {
 			const verdict = station.beginTask(args, ctx, { callId });
-			if (verdict.launchSpecs && !verdict.tickets.length && onLaunchQa) {
-				const results = await Promise.all(verdict.launchSpecs.map(spec => onLaunchQa(spec, ctx, { callId, signal })));
-				const failed = results.find(result => result?.isError);
-				if (failed) return failed;
+			if (verdict.launchSpecs?.length) {
+				const nativeInvoker = resolveNativeInvoker(ctx, invokeNative);
+				if (nativeInvoker) {
+					// Mark scopes delegated BEFORE invoking TaskTool so Steward sees
+					// runningCount=0 (hostAwaitingAsyncWork drives parking), while
+					// keeping prefixState="pending" until the parent's tool-batch
+					// boundary (`receipt-commit` / `agent_end` / `session_stop`)
+					// flushes matching toolResults before recording `herdchestra.fork`.
+					station.prepareOfficialAsyncPending?.(verdict.launchSpecs, ctx);
+					station.markOfficialAsyncDelegated?.(verdict.launchSpecs);
+					await onBeforeOfficialTask?.(verdict.launchSpecs, ctx);
+					const invokeOpts = {
+						signal: signal ?? undefined,
+						onUpdate: onUpdate ?? undefined,
+					};
+					const batchEnabled = station.isTaskBatchEnabled?.(ctx) !== false;
+					const nativeResults = batchEnabled
+						? [
+								await nativeInvoker(
+									{
+										context: typeof args?.context === "string" ? args.context.trim() : "",
+										wake: "all",
+										tasks: verdict.launchSpecs.map(buildOfficialTaskItem),
+									},
+									invokeOpts,
+								),
+							]
+						: await Promise.all(
+								verdict.launchSpecs.map(spec => nativeInvoker(buildOfficialTaskItem(spec), invokeOpts)),
+							);
+					const failed = nativeResults.find(result => result?.isError);
+					if (failed) return failed;
+					return mergeNativeTaskResult(verdict.result, nativeResults);
+				}
+				if (!verdict.tickets?.length && onLaunchQa) {
+					const results = await Promise.all(
+						verdict.launchSpecs.map(spec => onLaunchQa(spec, ctx, { callId, signal })),
+					);
+					const failed = results.find(result => result?.isError);
+					if (failed) return failed;
+				}
 			}
 			return verdict.result;
 		}
@@ -168,29 +201,14 @@ async function runControlTicket(
 			}
 
 			const nativeArgs = sanitizeNativeYieldArgs(args);
-			if (nativeInvoker && Object.keys(nativeArgs).length > 0) {
-				if (isWorker) {
-					// The worker is already delivered (hasDelivered settles the
-					// subscope; stopAfterBreak only fires on !isError+stopLoop).
-					// A native failure here must never flip the herd success.
-					try {
-						const nativeResult = await nativeInvoker(nativeArgs, {
-							signal: signal ?? undefined,
-							onUpdate: onUpdate ?? undefined,
-						});
-						if (nativeResult?.isError) {
-							return withNativeYieldError(verdict.result, nativeYieldErrorText(nativeResult));
-						}
-						return mergeNativeYield(verdict.result, nativeResult);
-					} catch (error) {
-						return withNativeYieldError(verdict.result, String(error?.message ?? error));
-					}
-				}
-				const nativeResult = await nativeInvoker(nativeArgs, {
+			if (nativeInvoker && (isWorker || Object.keys(nativeArgs).length > 0)) {
+				// Return native YieldTool result directly with top-level YieldDetails
+				// (`status`, `data`, `error`, `type`, `complete`, `schemaOverridden`)
+				// intact so official TaskTool `yieldItem()` settles the subagent.
+				return await nativeInvoker(nativeArgs, {
 					signal: signal ?? undefined,
 					onUpdate: onUpdate ?? undefined,
 				});
-				return mergeNativeYield(verdict.result, nativeResult);
 			}
 
 			return verdict.result;

@@ -22,9 +22,10 @@ afterEach(() => {
 
 /** Minimal disk-backed fake SessionManager matching omp's real surface. */
 class FakeSessionManager {
-	constructor(cwd, sessionFile = null) {
+	constructor(cwd, sessionFile = null, parentSession = null) {
 		this.cwd = cwd;
 		this.sessionFile = sessionFile;
+		this.parentSession = parentSession;
 		this.sessionId = `sess-${Math.random().toString(36).slice(2, 8)}`;
 		this.entries = [];
 		this.leafId = null;
@@ -33,14 +34,14 @@ class FakeSessionManager {
 			fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
 			fs.writeFileSync(
 				sessionFile,
-				`${JSON.stringify({ type: "session", version: 3, id: this.sessionId, cwd })}\n`,
+				`${JSON.stringify({ type: "session", version: 3, id: this.sessionId, cwd, ...(parentSession ? { parentSession } : {}) })}\n`,
 				"utf8",
 			);
 		}
 	}
 
 	static async open(file, _a, _b, opts = {}) {
-		return new FakeSessionManager(opts.initialCwd ?? process.cwd(), file);
+		return new FakeSessionManager(opts.initialCwd ?? process.cwd(), file, opts.parentSession ?? null);
 	}
 
 	static inMemory(cwd) {
@@ -63,7 +64,7 @@ class FakeSessionManager {
 		return this.leafId;
 	}
 	getHeader() {
-		return { id: this.sessionId, cwd: this.cwd };
+		return { id: this.sessionId, cwd: this.cwd, ...(this.parentSession ? { parentSession: this.parentSession } : {}) };
 	}
 	getBranch() {
 		return this.entries.slice();
@@ -98,11 +99,11 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 	const hooks = new Map();
 	const tools = new Map();
 	const commands = new Map();
-	const emittedEvents = [];
-	const steered = [];
+	const deliveredAsyncResults = [];
 	const widgetWrites = [];
 	const notices = [];
 	const spawnedSubSessions = [];
+	const activeChildAborts = new Set();
 
 	class FakeAgentSession {
 		constructor({ agentId = "Main", sessionManager, toolList, isSub = false }) {
@@ -111,7 +112,7 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 			this.cwd = cwd;
 			this.model = { api: "openai-completions", provider: "fake", id: "fake-model", baseUrl: "http://127.0.0.1" };
 			this.modelRegistry = { authStorage: {} };
-			this.settings = { setOverride: () => {}, get: () => ["interactive"] };
+			this.settings = { setOverride: () => {}, get: () => ["interactive"], writeValue: () => {} };
 			this.costGate = {};
 			this.systemPrompt = ["System base"];
 			this.preparedExtensions = [{ id: "herdchestra" }];
@@ -135,6 +136,8 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 				id: agentId,
 				kind: isSub ? "sub" : "main",
 				depth: isSub ? 1 : 0,
+				promptCacheKey: undefined,
+				wireTools: undefined,
 				state: {
 					messages: [],
 					tools: toolList,
@@ -149,10 +152,16 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 						if (idx >= 0) this.beforeModelCallHooks.splice(idx, 1);
 					};
 				},
+				setWireTools: (wire) => {
+					this.agent.wireTools = wire;
+				},
 				abort: () => {
 					this.agent.isAborting = true;
 				},
 				clearAllQueues: () => {},
+			};
+			this.adoptWireTools = (wire) => {
+				this.agent.wireTools = wire;
 			};
 			this.goalRuntime = {
 				state: null,
@@ -178,7 +187,7 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 				},
 			};
 			this.extensionRunner = {
-				createContext: () => ({
+				createContext: (extra = {}) => ({
 					session: this,
 					sessionManager: this.sessionManager,
 					agent: { id: agentId, kind: isSub ? "sub" : "main", depth: isSub ? 1 : 0 },
@@ -188,10 +197,15 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 						setWidget: (name, lines) => widgetWrites.push({ name, lines }),
 						notify: (msg, level) => notices.push({ msg, level }),
 					},
+					...extra,
 				}),
 			};
 		}
 
+		get wakeSources() {
+			const pending = this.asyncJobManager.jobs.filter((j) => !j.done);
+			return pending.length > 0 ? { jobs: pending.map((j) => j.label), agents: [], queued: false } : undefined;
+		}
 		getAgentId() {
 			return this.agent.id;
 		}
@@ -211,15 +225,12 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 		async prompt(text) {
 			if (this.agent.kind === "sub" && typeof onQaPrompt === "function") {
 				await onQaPrompt(this, text);
-			} else {
-				steered.push(text);
 			}
 		}
-		sendUserMessage(text) {
-			steered.push(text);
-		}
+		sendUserMessage() {}
 		abort() {
 			this.agent.isAborting = true;
+			this.onAbortChildren?.();
 		}
 		async dispose() {
 			this.disposed = true;
@@ -261,25 +272,10 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 	});
 
 	const pi = {
-		events: {
-			emit: (channel, payload) => emittedEvents.push({ channel, payload }),
-		},
+		events: { emit: () => {} },
 		pi: {
 			AgentSession: FakeAgentSession,
 			SessionManager: FakeSessionManager,
-			TASK_SUBAGENT_LIFECYCLE_CHANNEL: "task:subagent:lifecycle",
-			TASK_SUBAGENT_PROGRESS_CHANNEL: "task:subagent:progress",
-			createAgentSession: async (config) => {
-				const childTools = [...makeBaseTools(), ...tools.values()];
-				const sub = new FakeAgentSession({
-					agentId: config.agentId,
-					sessionManager: config.sessionManager,
-					toolList: childTools,
-					isSub: true,
-				});
-				spawnedSubSessions.push({ session: sub, config });
-				return { session: sub, setToolUIContext: () => {} };
-			},
 		},
 		on: (event, handler) => {
 			if (!hooks.has(event)) hooks.set(event, []);
@@ -290,7 +286,7 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 			rootTools.push(tool);
 		},
 		registerCommand: (name, def) => commands.set(name, def),
-		sendUserMessage: (text) => steered.push(text),
+		sendUserMessage: () => {},
 	};
 
 	const fire = async (eventName, eventPayload, ctx) => {
@@ -311,17 +307,87 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 		return transformed?.messages ?? modelCtx.messages;
 	};
 
+	// Simulate official TaskTool invoked via rootCtx.invokeTool.
+	const invokeOfficialTask = async (params) => {
+		const items = Array.isArray(params?.tasks) ? params.tasks : [params];
+		const spawned = [];
+		for (const item of items) {
+			const agentId = item.name;
+			const parentFile = rootManager.getSessionFile();
+			const subFile = parentFile
+				? path.join(path.dirname(parentFile), path.basename(parentFile, ".jsonl"), `${agentId}.jsonl`)
+				: null;
+			const subManager = subFile
+				? await FakeSessionManager.open(subFile, undefined, undefined, { parentSession: parentFile })
+				: FakeSessionManager.inMemory(cwd);
+			const childTools = [...makeBaseTools().filter((t) => t.name !== "todo"), ...tools.values()];
+			const subSession = new FakeAgentSession({
+				agentId,
+				sessionManager: subManager,
+				toolList: childTools,
+				isSub: true,
+			});
+			spawned.push({ item, subSession });
+			spawnedSubSessions.push({ session: subSession, config: { agentId, sessionManager: subManager } });
+			rootSession.asyncJobManager.register(
+				"task",
+				agentId,
+				async () => {
+					const cancel = () => { subSession.agent.isAborting = true; subSession.onCancelTest?.(); };
+					activeChildAborts.add(cancel);
+					try {
+						const subCtx = subSession.extensionRunner.createContext({
+							invokeTool: async (yieldParams) => ({
+								content: [{ type: "text", text: "Yielded" }],
+								details: {
+									status: yieldParams.error ? "aborted" : "success",
+									...(yieldParams.data !== undefined ? { data: yieldParams.data } : {}),
+									...(yieldParams.error !== undefined ? { error: yieldParams.error } : {}),
+								},
+							}),
+						});
+						await fire("session_start", {}, subCtx);
+						const beforeRes = await fire("before_agent_start", { systemPrompt: [...subSession.systemPrompt] }, subCtx);
+						if (Array.isArray(beforeRes?.systemPrompt)) {
+							subSession.systemPrompt = beforeRes.systemPrompt;
+							subSession.agent.state.systemPrompt = beforeRes.systemPrompt;
+						}
+						if (typeof onQaPrompt === "function") {
+							await onQaPrompt(subSession, item.task, subCtx);
+						}
+						await fire("session_shutdown", {}, subCtx);
+						deliveredAsyncResults.push({ id: agentId, status: subSession.agent.isAborting ? "aborted" : "completed" });
+					} finally {
+						activeChildAborts.delete(cancel);
+						await subSession.dispose();
+					}
+				},
+				{ id: agentId },
+			);
+		}
+		return {
+			content: [{ type: "text", text: `Spawned ${spawned.length} background agent(s).` }],
+			details: { async: { state: "running", jobId: spawned[0]?.item.name, type: "task" } },
+		};
+	};
+
+	const rootCtx = rootSession.extensionRunner.createContext({
+		invokeTool: invokeOfficialTask,
+	});
+	rootSession.onAbortChildren = () => {
+		for (const cancel of activeChildAborts) cancel();
+	};
+
 	return {
 		pi,
 		rootSession,
-		rootCtx: rootSession.extensionRunner.createContext(),
+		rootCtx,
 		tools,
 		commands,
 		fire,
 		runModelCall,
 		writeSpy,
-		steered,
-		emittedEvents,
+		deliveredAsyncResults,
 		widgetWrites,
 		notices,
 		spawnedSubSessions,
@@ -359,8 +425,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		const host = createFakeHost({
 			cwd: dir,
 			sessionFile: parentFile,
-			onQaPrompt: async (subSession, birthText) => {
-				const subCtx = subSession.extensionRunner.createContext();
+			onQaPrompt: async (subSession, birthText, subCtx) => {
 				const userMsg = { role: "user", content: [{ type: "text", text: birthText }], timestamp: Date.now() };
 				// Run QA's beforeModelCall + context hooks just like omp's agent-loop!
 				childWireMessages = await host.runModelCall(subSession, subCtx, [userMsg]);
@@ -473,10 +538,11 @@ describe("activate(pi) end-to-end host integration", () => {
 		);
 
 		// Park outer Steward while QA runs.
-		await host.fire("session_stop", {}, host.rootCtx);
+		const stopRes = await host.fire("session_stop", { hostAwaitingAsyncWork: true }, host.rootCtx);
+		expect(stopRes).toBeUndefined();
 
 		// Wait for async QA coroutine to finish, wake Steward, and dispose cleanly.
-		await new Promise((resolve) => setTimeout(resolve, 40));
+		await new Promise((resolve) => setTimeout(resolve, 60));
 
 		// Verify independent child JSONL file exists and contains ZERO copied parent history!
 		expect(host.spawnedSubSessions).toHaveLength(1);
@@ -496,12 +562,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(childWireTexts.some((t) => t.includes("Role: QA"))).toBe(true);
 		expect(childWireTexts.some((t) => t.includes("qa-adversarial"))).toBe(true);
 
-		// Verify omp TASK_SUBAGENT_LIFECYCLE_CHANNEL started + completed events fired.
-		const lifecycles = host.emittedEvents.filter((e) => e.channel === "task:subagent:lifecycle");
-		expect(lifecycles.map((e) => e.payload.status)).toEqual(["started", "completed"]);
-		expect(lifecycles[0].payload.detached).toBe(true);
-
-		// Verify owner.asyncJobManager tracked and completed the companion QA job.
+		// Verify owner.asyncJobManager tracked and completed the official TaskTool QA job.
 		expect(host.rootSession.asyncJobManager.jobs).toHaveLength(1);
 		expect(host.rootSession.asyncJobManager.jobs[0].done).toBe(true);
 
@@ -510,24 +571,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(lastWidget).toContain("Σ:");
 		expect(lastWidget).toContain("𝟬.𝟭𝟱𝟬");
 
-		// Wake prompt arrived and carries the child report (prose) without copying
-		// the child transcript or Herd injections into the parent context.
-		expect(host.steered).toHaveLength(1);
-		expect(host.steered[0]).toContain("qa-adversarial");
-		const wakeMsg = { role: "user", content: [{ type: "text", text: host.steered[0] }], timestamp: 500 };
-		const nextWire = await host.runModelCall(host.rootSession, host.rootCtx, [wakeMsg]);
-		const wakeIdx = nextWire.indexOf(wakeMsg);
-		expect(wakeIdx).toBeGreaterThan(2);
-		const beforeWake = nextWire.slice(0, wakeIdx);
-		const lastReceiptIdx = beforeWake.map((m) => m.herdSkill === true).lastIndexOf(true);
-		expect(lastReceiptIdx).toBeGreaterThanOrEqual(2);
-		// No child working-record messages are spliced before the wake prompt; the
-		// report text lives only inside the append-only wake message.
-		expect(beforeWake.slice(lastReceiptIdx + 1).some((m) => m.role === "assistant")).toBe(false);
-		expect(host.steered[0]).toContain("CHILD-PROSE-TURN-1: checked boundary invariants.");
-		expect(host.steered[0]).toContain("CHILD-PROSE-TURN-2: all edge cases verified.");
-		expect(host.steered[0]).not.toContain("CHILD-THINKING-HIDDEN");
-		expect(host.steered[0]).not.toContain("PARENT-ASSISTANT-PROSE-MUST-NOT-LEAK");
+		expect(host.deliveredAsyncResults).toEqual([{ id: "qa-adversarial", status: "completed" }]);
 
 		// Commands `/herd chinese off` and `/herd-diag` work cleanly.
 		const herdRes = host.commands.get("herd").handler("chinese off", host.rootCtx);
@@ -540,10 +584,12 @@ describe("activate(pi) end-to-end host integration", () => {
 
 	test("same-turn todo(async) + goal(complete) park captures prefix and wakes Steward without deadlock", async () => {
 		const dir = makeTempDir();
+		let releaseChild;
+		const childGate = new Promise((r) => { releaseChild = r; });
 		const host = createFakeHost({
 			cwd: dir,
-			onQaPrompt: async (subSession) => {
-				const subCtx = subSession.extensionRunner.createContext();
+			onQaPrompt: async (subSession, _taskText, subCtx) => {
+				await childGate;
 				const breakTool = host.tools.get("yield");
 				subSession.agent.state.messages.push({
 					role: "assistant",
@@ -551,7 +597,7 @@ describe("activate(pi) end-to-end host integration", () => {
 					stopReason: "stop",
 					timestamp: 99,
 				});
-				await breakTool.execute("b-fast", {}, undefined, undefined, subCtx);
+				await breakTool.execute("b-fast", { data: { report: "Fast QA report" } }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -574,19 +620,19 @@ describe("activate(pi) end-to-end host integration", () => {
 		const parkSyncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
 		expect(parkSyncExit.exitedScope).toBe(true);
 
+		// Flush parent prefix before park.
+		await host.runModelCall(host.rootSession, host.rootCtx);
+
 		// Calling goal(complete) right away triggers stewardPark AND captures prefix immediately!
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
 		const parkRes = await goalTool.execute("g-close", { op: "complete" }, undefined, undefined, host.rootCtx);
 		expect(parkRes.details?.stewardPark).toBe(true);
 		expect(parkRes.details?.stopLoop).toBe(true);
 
-		// Wait for QA completion + microtask wake steer.
-		await new Promise((resolve) => setTimeout(resolve, 40));
-		expect(host.steered).toHaveLength(1);
-		expect(host.steered[0]).toContain("qa-1");
-		const wakeMsg = { role: "user", content: [{ type: "text", text: host.steered[0] }], timestamp: 200 };
-		const nextWire = await host.runModelCall(host.rootSession, host.rootCtx, [wakeMsg]);
-		expect(JSON.stringify(nextWire)).toContain("Fast QA report");
+		releaseChild();
+		// Wait for QA completion via official AsyncJobManager.
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(host.deliveredAsyncResults).toEqual([{ id: "qa-1", status: "completed" }]);
 	});
 
 	test("USER_ABORT cancels running QA workers cleanly", async () => {
@@ -596,10 +642,8 @@ describe("activate(pi) end-to-end host integration", () => {
 			cwd: dir,
 			onQaPrompt: async (subSession) => {
 				await new Promise((resolve) => {
-					const origAbort = subSession.abort.bind(subSession);
-					subSession.abort = () => {
+					subSession.onCancelTest = () => {
 						abortedInChild = true;
-						origAbort();
 						resolve();
 					};
 				});
@@ -642,8 +686,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		const host = createFakeHost({
 			cwd: dir,
 			sessionFile: parentFile,
-			onQaPrompt: async (subSession, birthText) => {
-				const subCtx = subSession.extensionRunner.createContext();
+			onQaPrompt: async (subSession, birthText, subCtx) => {
 				const userMsg = { role: "user", content: [{ type: "text", text: birthText }], timestamp: 100 };
 
 				// Turn 1 (before compaction): inherits parent prefix.
@@ -686,7 +729,7 @@ describe("activate(pi) end-to-end host integration", () => {
 				postCompactWire = await host.runModelCall(subSession, subCtx, [followUp]);
 
 				const breakTool = host.tools.get("yield");
-				await breakTool.execute("qa-brk-compact", {}, undefined, undefined, subCtx);
+				await breakTool.execute("qa-brk-compact", { data: { done: true } }, undefined, undefined, subCtx);
 			},
 		});
 
@@ -911,9 +954,8 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const host = createFakeHost({
 			cwd: dir,
 			sessionFile: parentFile,
-			onQaPrompt: async (subSession, birthText) => {
+			onQaPrompt: async (subSession, birthText, subCtx) => {
 				await childGate;
-				const subCtx = subSession.extensionRunner.createContext();
 				const userMsg = textMessage("user", birthText, 300);
 				const messages = await host.runModelCall(subSession, subCtx, [userMsg]);
 				const config = host.spawnedSubSessions.find((entry) => entry.session === subSession)?.config;
@@ -923,8 +965,8 @@ describe("wire prefix parity & zero-copy isolation", () => {
 					ctx: subCtx,
 					messages,
 					cacheKeyEnabled,
-					sessionId: config?.providerSessionId,
-					promptCacheKey: config?.providerPromptCacheKey,
+					sessionId: subSession.sessionId,
+					promptCacheKey: subSession.agent.promptCacheKey,
 				});
 
 				subSession.sessionManager.appendMessage(userMsg);
@@ -972,12 +1014,37 @@ describe("wire prefix parity & zero-copy isolation", () => {
 
 		const root = host.rootSession;
 		root.agent.promptCacheKey = "wire-cache-key";
+		if (cacheKeyEnabled) {
+			const origGetHeader = root.sessionManager.getHeader.bind(root.sessionManager);
+			root.sessionManager.getHeader = () => ({
+				...origGetHeader(),
+				providerPromptCacheKey: "wire-cache-key",
+			});
+			fs.writeFileSync(
+				parentFile,
+				`${JSON.stringify({ type: "session", version: 3, id: root.sessionId, cwd: dir, providerPromptCacheKey: "wire-cache-key" })}\n`,
+				"utf8",
+			);
+		}
+		root.sessionManager.appendCustomEntry("committed-head", {
+			version: "19.8.2",
+			modelKey: "fake\u0000fake-model\u0000",
+			systemPrompt: [...root.systemPrompt],
+			wire: {
+				modelKey: "fake\u0000fake-model\u0000",
+				tools: wireTools(root),
+				standby: [],
+				dialect: undefined,
+				intentTracing: false,
+				pruned: false,
+			},
+		});
 		const appendParent = (message) => {
 			root.sessionManager.appendMessage(message);
 			root.agent.state.messages.push(message);
 		};
 		const parentSessionId = root.sessionId;
-		const parentPromptCacheKey = root.agent.promptCacheKey;
+		const parentPromptCacheKey = cacheKeyEnabled ? "wire-cache-key" : undefined;
 		const parentRequest = (messages) =>
 			providerRequest({
 				session: root,
@@ -1086,15 +1153,14 @@ describe("wire prefix parity & zero-copy isolation", () => {
 
 		// Natural idle stop parks the parent while QA is still running.
 		appendParent(textMessage("assistant", "Waiting for QA.", 16));
-		await host.fire("session_stop", {}, host.rootCtx);
+		await host.fire("session_stop", { hostAwaitingAsyncWork: true }, host.rootCtx);
 		releaseChild();
 		await childDone;
-		await new Promise((resolve) => setTimeout(resolve, 40));
-		expect(host.steered).toHaveLength(1);
-		expect(host.steered[0]).toContain("QA-WITNESS-REPORT");
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(host.deliveredAsyncResults).toEqual([{ id: "qa-wire", status: "completed" }]);
 
-		// R5: QA wake arrives; parent history stays append-only.
-		const wakeMsg = textMessage("user", host.steered[0], 17);
+		// R5: official async-result wake arrives; parent history stays append-only.
+		const wakeMsg = textMessage("user", "<system-notice>qa-wire completed</system-notice>", 17);
 		const r5 = await parentRequest(await host.runModelCall(root, host.rootCtx, [wakeMsg]));
 		appendParent(wakeMsg);
 
@@ -1141,11 +1207,15 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// configuration, including inherited prompt_cache_key route behavior.
 		expect(childWireRequest.messages.slice(0, p.messages.length)).toEqual(p.messages);
 		expect(childWireRequest.tools).toEqual(p.tools);
-		expect(strip(childWireRequest)).toEqual(strip(p));
-		expect(Boolean(p.prompt_cache_key)).toBe(cacheKeyEnabled);
-		expect(childWireRequest.prompt_cache_key).toBe(p.prompt_cache_key);
-		expect(childWireRequest.session_id).toBe(p.session_id);
-		expect(wireRouteKey(childWireRequest, childCtx.model)).toBe(routeKeys[0]);
+		if (cacheKeyEnabled) {
+			expect(childWireRequest.prompt_cache_key).toBe("wire-cache-key");
+		} else {
+			expect(childWireRequest.prompt_cache_key).toBeUndefined();
+			expect(host.spawnedSubSessions[0].session.agent.promptCacheKey).toBe(root.sessionId);
+		}
+		expect(JSON.parse(wireRouteKey(childWireRequest, childCtx.model)).slice(0, 6)).toEqual(
+			JSON.parse(routeKeys[0]).slice(0, 6),
+		);
 		expect(JSON.stringify(childWireRequest.messages)).toContain("Exercise QA prefix parity offline.");
 		expect(JSON.stringify(childWireRequest.messages)).toContain("Ticket Station Method");
 
@@ -1157,6 +1227,8 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const childDisk = fs.readFileSync(path.join(subDir, subFiles[0]), "utf8");
 		expect(childDisk).not.toContain("Exercise QA prefix parity offline.");
 		expect(childDisk).not.toContain("Ticket Station Method");
+		// Verify adoptWireTools ran from parent committed-head!
+		expect(host.spawnedSubSessions[0].session.agent.wireTools?.tools).toEqual(wireTools(root));
 		expect(host.spawnedSubSessions).toHaveLength(1);
 		expect(host.spawnedSubSessions[0].session.disposed).toBe(true);
 	}

@@ -35,6 +35,7 @@ import {
 	createScopeLedger,
 	drainReadyReports as drainLedgerReports,
 	markScopeReady,
+	markScopesDelegated,
 	peekReadyReports,
 	pendingPrefixScopeIds,
 	registerScope,
@@ -347,7 +348,7 @@ export class ScopeStation {
 			: [...this.peekProjection(ctx).tools];
 		let nextLedger = this.ledger;
 		const launchSpecs = [];
-		for (const item of asyncItems) {
+		for (const [index, item] of asyncItems.entries()) {
 			const registered = registerScope(nextLedger, {
 				task: item.task,
 				name: item.name,
@@ -360,11 +361,17 @@ export class ScopeStation {
 				};
 			}
 			nextLedger = registered.ledger;
+			const rawSolutionSpace = args?.async?.[index]?.solutionSpace;
+			const solutionSpace =
+				typeof rawSolutionSpace === "string" && rawSolutionSpace.trim() !== ""
+					? rawSolutionSpace.trim()
+					: "standard";
 			launchSpecs.push(
 				Object.freeze({
 					scopeId: registered.scopeId,
 					role: item.role,
 					task: item.task,
+					solutionSpace,
 					label: registered.record.label,
 					birthReceipt: workerBirthReceipt(registered.scopeId, item.task, item.role),
 					parentCapKeys,
@@ -426,7 +433,7 @@ export class ScopeStation {
 
 	// -- Unified prefix capture, settlement, and abort ----------------------
 
-	capturePendingPrefixes(capturePointerFn) {
+	capturePendingPrefixes(capturePointerFn, ctx = null) {
 		const pendingIds = pendingPrefixScopeIds(this.ledger);
 		if (pendingIds.length === 0 || typeof capturePointerFn !== "function") return [];
 		const excludedIds = this.prefixExcludeIds();
@@ -445,6 +452,21 @@ export class ScopeStation {
 			scopeId: id,
 			pointer,
 		}));
+		try {
+			const forks = captures.map(({ scopeId, pointer: p }) => ({
+				scopeKey: scopeId,
+				role: this.ledger?.scopes?.[scopeId]?.role ?? "qa",
+				task: this.ledger?.scopes?.[scopeId]?.task ?? "",
+				birthReceipt:
+					this._delegatedForkMeta?.get(scopeId)?.birthReceipt ??
+					workerBirthReceipt(scopeId, this.ledger?.scopes?.[scopeId]?.task ?? "", this.ledger?.scopes?.[scopeId]?.role ?? "qa"),
+				parentCapKeys: this._delegatedForkMeta?.get(scopeId)?.parentCapKeys ?? [],
+				pointer: p,
+			}));
+			this.host?.prefix?.recordForks?.(ctx ?? this._activeCaptureCtx ?? null, forks);
+		} catch {
+			// Host port records diagnostics if JSONL append fails.
+		}
 		this.onPrefixCaptured?.(captures);
 		return captures;
 	}
@@ -453,13 +475,68 @@ export class ScopeStation {
 		if (!this.hasPendingPrefixCaptures()) return [];
 		const capture = this.host?.prefix?.capture;
 		if (typeof capture !== "function") return [];
-		return this.capturePendingPrefixes(() =>
-			capture(
+		this._activeCaptureCtx = ctx;
+		try {
+			return this.capturePendingPrefixes(() =>
+				capture(
+					ctx,
+					liveMessages,
+					this.prefixExcludeIds(),
+				),
 				ctx,
-				liveMessages,
-				this.prefixExcludeIds(),
-			)
-		);
+			);
+		} finally {
+			this._activeCaptureCtx = null;
+		}
+	}
+
+	isTaskBatchEnabled(ctx = null) {
+		try {
+			if (typeof this.host?.session?.isTaskBatchEnabled === "function") {
+				return this.host.session.isTaskBatchEnabled(ctx) !== false;
+			}
+			const settings = this.host?.session?.settingsOf?.(ctx);
+			if (typeof settings?.get === "function") {
+				return settings.get("task.batch") !== false;
+			}
+		} catch {
+			// Default to batch enabled when host omits the setting.
+		}
+		return true;
+	}
+
+	prepareOfficialAsyncPending(launchSpecs = [], ctx = null) {
+		try {
+			this.host?.session?.pinTaskStructured?.(ctx, true);
+		} catch {
+			// Best-effort setting pin; native preflight still validates agent schema.
+		}
+		const scopes = (Array.isArray(launchSpecs) ? launchSpecs : []).map((spec) => ({
+			scopeKey: spec.scopeId,
+			role: spec.role,
+		}));
+		try {
+			this.host?.prefix?.markPendingForks?.(ctx, scopes);
+		} catch {
+			// Best-effort pending marker for zero-wait non-Herd subagent fast exit.
+		}
+		return true;
+	}
+
+	markOfficialAsyncDelegated(launchSpecs = []) {
+		const list = Array.isArray(launchSpecs) ? launchSpecs : [];
+		this._delegatedForkMeta ??= new Map();
+		for (const spec of list) {
+			if (!spec?.scopeId) continue;
+			this._delegatedForkMeta.set(spec.scopeId, {
+				birthReceipt: spec.birthReceipt ?? "",
+				parentCapKeys: Array.isArray(spec.parentCapKeys) ? [...spec.parentCapKeys] : [],
+			});
+		}
+		const ids = list.map((spec) => spec?.scopeId).filter(Boolean);
+		if (ids.length === 0) return;
+		this.ledger = markScopesDelegated(this.ledger, ids);
+		this.onLedgerMutated();
 	}
 
 	settleQaResult(scopeId, outcome, ctx = null) {

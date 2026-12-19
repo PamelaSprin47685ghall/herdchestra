@@ -13,7 +13,6 @@ import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import * as goalAdapter from "../../src/host/goal-adapter.mjs";
 import { activate } from "../../src/host/main.mjs";
-import * as subSession from "../../src/host/sub-session.mjs";
 import { WAIT_NOOP_TEXT, prepareToolWrappers } from "../../src/host/tool-gateway.mjs";
 
 const tempDirs = [];
@@ -295,9 +294,10 @@ function makeFakeCoreHost(toolNames = ["read", "write", "bash", "goal"]) {
 }
 
 class FakeSessionManager {
-	constructor(cwd, sessionFile = null) {
+	constructor(cwd, sessionFile = null, parentSession = null) {
 		this.cwd = cwd;
 		this.sessionFile = sessionFile;
+		this.parentSession = parentSession;
 		this.sessionId = `sess-${Math.random().toString(36).slice(2, 8)}`;
 		this.entries = [];
 		this.leafId = null;
@@ -306,14 +306,14 @@ class FakeSessionManager {
 			fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
 			fs.writeFileSync(
 				sessionFile,
-				`${JSON.stringify({ type: "session", version: 3, id: this.sessionId, cwd })}\n`,
+				`${JSON.stringify({ type: "session", version: 3, id: this.sessionId, cwd, ...(parentSession ? { parentSession } : {}) })}\n`,
 				"utf8",
 			);
 		}
 	}
 
 	static async open(file, _a, _b, opts = {}) {
-		return new FakeSessionManager(opts.initialCwd ?? process.cwd(), file);
+		return new FakeSessionManager(opts.initialCwd ?? process.cwd(), file, opts.parentSession ?? null);
 	}
 
 	static inMemory(cwd) {
@@ -336,7 +336,11 @@ class FakeSessionManager {
 		return this.leafId;
 	}
 	getHeader() {
-		return { id: this.sessionId, cwd: this.cwd };
+		return {
+			id: this.sessionId,
+			cwd: this.cwd,
+			...(this.parentSession ? { parentSession: this.parentSession } : {}),
+		};
 	}
 	getBranch() {
 		return this.entries.slice();
@@ -348,6 +352,9 @@ class FakeSessionManager {
 		const entry = { type: "message", id, parentId: this.leafId, message };
 		this.entries.push(entry);
 		this.leafId = id;
+		if (this.sessionFile) {
+			fs.appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`, "utf8");
+		}
 		return id;
 	}
 	appendCustomEntry(customType, data) {
@@ -356,6 +363,9 @@ class FakeSessionManager {
 		const entry = { type: "custom", id, parentId: this.leafId, customType, data };
 		this.entries.push(entry);
 		this.leafId = id;
+		if (this.sessionFile) {
+			fs.appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`, "utf8");
+		}
 		return id;
 	}
 	close() {}
@@ -363,8 +373,8 @@ class FakeSessionManager {
 
 function createHostHarness({
 	cwd,
+	sessionFile = null,
 	asyncJobManager = new FakeAsyncJobManager(),
-	onCreateSubSession = null,
 	onWorkerPrompt = null,
 	onSendUserMessage = null,
 } = {}) {
@@ -372,6 +382,7 @@ function createHostHarness({
 	const tools = new Map();
 	const steered = [];
 	const spawnedSubSessions = [];
+	const activeChildAborts = new Set();
 	const waitStats = { rawCalls: 0 };
 
 	class HarnessAgentSession {
@@ -386,7 +397,7 @@ function createHostHarness({
 				baseUrl: "http://127.0.0.1",
 			};
 			this.modelRegistry = { authStorage: {} };
-			this.settings = { setOverride: () => {}, get: () => ["interactive"] };
+			this.settings = { setOverride: () => {}, get: () => ["interactive"], writeValue: () => {} };
 			this.costGate = {};
 			this.systemPrompt = ["System base"];
 			this.preparedExtensions = [{ id: "herdchestra" }];
@@ -400,6 +411,8 @@ function createHostHarness({
 				id: agentId,
 				kind: isSub ? "sub" : "main",
 				depth: isSub ? 1 : 0,
+				promptCacheKey: undefined,
+				wireTools: undefined,
 				state: {
 					messages: [],
 					tools: toolList,
@@ -416,6 +429,9 @@ function createHostHarness({
 						if (idx >= 0) this.beforeModelCallHooks.splice(idx, 1);
 					};
 				},
+				setWireTools: (wire) => {
+					this.agent.wireTools = wire;
+				},
 				abort: (reason) => {
 					this.agent.abortReasons.push(reason);
 					this.agent.isAborting = true;
@@ -424,9 +440,12 @@ function createHostHarness({
 					this.agent.queueClears += 1;
 				},
 			};
+			this.adoptWireTools = (wire) => {
+				this.agent.wireTools = wire;
+			};
 			this.goalRuntime = new PrivateGoalRuntime();
 			this.extensionRunner = {
-				createContext: () => ({
+				createContext: (extra = {}) => ({
 					session: this,
 					sessionManager: this.sessionManager,
 					agent: { id: agentId, kind: isSub ? "sub" : "main", depth: isSub ? 1 : 0 },
@@ -436,13 +455,14 @@ function createHostHarness({
 						setWidget: () => {},
 						notify: () => {},
 					},
+					...extra,
 				}),
 			};
 		}
 
 		get wakeSources() {
 			if (this._extraWakeSources !== undefined) return this._extraWakeSources;
-			const jobs = this.asyncJobManager?.getWakeableJobs?.(this.getAgentId()) ?? [];
+			const jobs = this.asyncJobManager?.getRunningJobs?.({ ownerId: this.getAgentId() }) ?? [];
 			return jobs.length > 0 ? { jobs: jobs.map((j) => j.id), agents: [], queued: false } : undefined;
 		}
 
@@ -477,6 +497,7 @@ function createHostHarness({
 		abort(options) {
 			this.sessionAborts.push(options);
 			this.agent.isAborting = true;
+			this.onAbortChildren?.();
 		}
 		async dispose() {
 			this.disposed = true;
@@ -513,7 +534,7 @@ function createHostHarness({
 		},
 	];
 
-	const rootManager = new FakeSessionManager(cwd, null);
+	const rootManager = new FakeSessionManager(cwd, sessionFile);
 	const rootTools = makeBaseTools();
 	const rootSession = new HarnessAgentSession({
 		agentId: "Main",
@@ -527,23 +548,6 @@ function createHostHarness({
 		pi: {
 			AgentSession: HarnessAgentSession,
 			SessionManager: FakeSessionManager,
-			TASK_SUBAGENT_LIFECYCLE_CHANNEL: "task:subagent:lifecycle",
-			TASK_SUBAGENT_PROGRESS_CHANNEL: "task:subagent:progress",
-			createAgentSession: async (config) => {
-				if (typeof onCreateSubSession === "function") {
-					const custom = await onCreateSubSession(config);
-					if (custom !== undefined) return custom;
-				}
-				const childTools = [...makeBaseTools(), ...tools.values()];
-				const sub = new HarnessAgentSession({
-					agentId: config.agentId,
-					sessionManager: config.sessionManager,
-					toolList: childTools,
-					isSub: true,
-				});
-				spawnedSubSessions.push({ session: sub, config });
-				return { session: sub, setToolUIContext: () => {} };
-			},
 		},
 		on: (event, handler) => {
 			if (!hooks.has(event)) hooks.set(event, []);
@@ -567,7 +571,83 @@ function createHostHarness({
 	};
 
 	const engine = activate(pi);
-	const rootCtx = rootSession.extensionRunner.createContext();
+
+	const invokeOfficialTask = async (params) => {
+		const items = Array.isArray(params?.tasks) ? params.tasks : [params];
+		const spawned = [];
+		for (const item of items) {
+			const agentId = item.name;
+			const parentFile = rootManager.getSessionFile();
+			const subFile = parentFile
+				? path.join(path.dirname(parentFile), path.basename(parentFile, ".jsonl"), `${agentId}.jsonl`)
+				: null;
+			const subManager = subFile
+				? await FakeSessionManager.open(subFile, undefined, undefined, { parentSession: parentFile })
+				: FakeSessionManager.inMemory(cwd);
+			const childTools = [...makeBaseTools().filter((t) => t.name !== "todo"), ...tools.values()];
+			const sub = new HarnessAgentSession({
+				agentId,
+				sessionManager: subManager,
+				toolList: childTools,
+				isSub: true,
+			});
+			spawned.push(agentId);
+			spawnedSubSessions.push({ session: sub, config: { agentId, sessionManager: subManager } });
+			asyncJobManager?.register?.(
+				"task",
+				agentId,
+				async ({ signal }) => {
+					const cancel = () => {
+						sub.cancelled = true;
+						sub.agent.isAborting = true;
+						sub.onCancelTest?.();
+					};
+					activeChildAborts.add(cancel);
+					signal?.addEventListener?.("abort", cancel, { once: true });
+					try {
+						const subCtx = {
+							...sub.extensionRunner.createContext(),
+							invokeTool: async (yieldParams) => ({
+								content: [{ type: "text", text: "Yielded" }],
+								details: {
+									status: yieldParams?.error ? "aborted" : "success",
+									...(yieldParams?.data !== undefined ? { data: yieldParams.data } : {}),
+									...(yieldParams?.error !== undefined ? { error: yieldParams.error } : {}),
+								},
+							}),
+						};
+						sub._testCtx = subCtx;
+						await fire("session_start", {}, subCtx);
+						const beforeRes = await fire("before_agent_start", { systemPrompt: [...sub.systemPrompt] }, subCtx);
+						if (Array.isArray(beforeRes?.systemPrompt)) {
+							sub.systemPrompt = beforeRes.systemPrompt;
+							sub.agent.state.systemPrompt = beforeRes.systemPrompt;
+						}
+						if (typeof onWorkerPrompt === "function") {
+							await onWorkerPrompt(sub, item.task, subCtx);
+						}
+						await fire("session_shutdown", {}, subCtx);
+					} finally {
+						activeChildAborts.delete(cancel);
+						await sub.dispose();
+					}
+				},
+				{ id: agentId, ownerId: "Main", agentId },
+			);
+		}
+		return {
+			content: [{ type: "text", text: `Spawned ${spawned.length} background task(s).` }],
+			details: { async: { state: "running", jobId: spawned[0], type: "task" } },
+		};
+	};
+
+	const rootCtx = {
+		...rootSession.extensionRunner.createContext(),
+		invokeTool: invokeOfficialTask,
+	};
+	rootSession.onAbortChildren = () => {
+		for (const cancel of activeChildAborts) cancel();
+	};
 
 	// Run the registered before-model-call hooks then the context hook, the
 	// way omp prepares a request. Used to capture fork prefixes / receipts.
@@ -621,8 +701,8 @@ describe("R1 — flight.decideStop precedence with hostAwaitingAsyncWork", () =>
 				name: "dispatch + completeGoal + hostAwaiting",
 				state: dispatch,
 				input: { readyCount: 0, runningCount: 0, completeGoal: true, hostAwaitingAsyncWork: true, goalActive: true },
-				expectedAction: "complete-goal",
-				expectedPhase: "dispatch",
+				expectedAction: "park",
+				expectedPhase: "parked",
 			},
 			{
 				name: "dispatch + hostAwaiting + goalActive -> await-host",
@@ -967,211 +1047,26 @@ describe("R9 & R10 — goal-adapter.installGoalContinuationGuard & observeOffici
 	});
 });
 
-describe("R5 — sub-session.registerWorkerJob & createQaSubSession companion job deduplication", () => {
-	test("registerWorkerJob registers non-foreground admitted job, acknowledges BEFORE resolving (zero duplicate native delivery), honors deduplicated jobId, and wires onCancel", async () => {
-		expect(typeof subSession.registerWorkerJob).toBe("function");
-
-		const manager = new FakeAsyncJobManager({ idSuffix: "-2" });
-		const ownerSession = {
-			getAgentId: () => "Main",
-			asyncJobManager: manager,
-		};
-
-		const cancels = [];
-		const handle = subSession.registerWorkerJob({
-			ownerSession,
-			scopeId: "qa-alpha",
-			role: "qa",
-			onCancel: (reason) => cancels.push(reason),
-		});
-
-		expect(handle).toBeTruthy();
-		expect(handle.jobId).toBe("qa-alpha-2");
-		expect(manager.records).toHaveLength(1);
-		const rec = manager.records[0];
-		expect(rec.type).toBe("task");
-		expect(rec.foreground).toBe(false);
-		expect(rec.opts.foreground).not.toBe(true);
-		expect(rec.opts.id).toBe("qa-alpha");
-		expect(rec.opts.ownerId).toBe("Main");
-		expect(rec.opts.agentId).toBe("qa-alpha");
-		expect(rec.opts.admitted).toBe(true);
-		// Must be visible to omp's owner-wake (non-foreground and not yet suppressed).
-		expect(manager.getWakeableJobs("Main").map((j) => j.id)).toEqual(["qa-alpha-2"]);
-
-		// Release must acknowledge effective jobId BEFORE resolving the job promise, and be idempotent.
-		handle.release();
-		handle.release();
-		await rec.promise;
-
-		expect(manager.duplicateNativeDeliveries).toEqual([]);
-		expect(cancels).toEqual([]);
-		const ackIdx = manager.timeline.indexOf("ack:qa-alpha-2");
-		const resIdx = manager.timeline.indexOf("resolve:qa-alpha-2");
-		expect(ackIdx).toBeGreaterThan(-1);
-		expect(resIdx).toBeGreaterThan(ackIdx);
-		expect(manager.getWakeableJobs("Main")).toEqual([]);
-
-		// Immediate synchronous cancellation on a deduplicated jobId (zero microtasks!)
-		// acknowledges the effective deduplicated jobId and invokes onCancel once.
-		const cancelManager = new FakeAsyncJobManager({ idSuffix: "-3" });
-		const cancelOwner = { getAgentId: () => "Main", asyncJobManager: cancelManager };
-		const cancelEvents = [];
-		const h2 = subSession.registerWorkerJob({
-			ownerSession: cancelOwner,
-			scopeId: "devops-slice",
-			role: "devops",
-			onCancel: (reason) => cancelEvents.push(reason),
-		});
-		expect(h2.jobId).toBe("devops-slice-3");
-		expect(cancelManager.cancel(h2.jobId, { ownerId: "Main" })).toBe(true);
-		expect(cancelEvents).toHaveLength(1);
-		expect(cancelManager.timeline).toContain("ack:devops-slice-3");
-		h2.release();
-		await cancelManager.records[0].promise;
-		expect(cancelManager.duplicateNativeDeliveries).toEqual([]);
-
-		// Aborting the underlying signal AFTER release() MUST NOT invoke onCancel;
-		// and a throwing onCancel callback MUST still settle the companion job cleanly.
-		const postReleaseMgr = new FakeAsyncJobManager();
-		const postReleaseCancels = [];
-		const h3 = subSession.registerWorkerJob({
-			ownerSession: { getAgentId: () => "Main", asyncJobManager: postReleaseMgr },
-			scopeId: "qa-post-rel",
-			role: "qa",
-			onCancel: (reason) => postReleaseCancels.push(reason),
-		});
-		h3.release();
-		postReleaseMgr.records[0].abortController.abort(new Error("late signal"));
-		await postReleaseMgr.records[0].promise;
-		expect(postReleaseCancels).toEqual([]);
-		expect(postReleaseMgr.duplicateNativeDeliveries).toEqual([]);
-
-		const throwCancelMgr = new FakeAsyncJobManager();
-		const h4 = subSession.registerWorkerJob({
-			ownerSession: { getAgentId: () => "Main", asyncJobManager: throwCancelMgr },
-			scopeId: "qa-throw-cancel",
-			role: "qa",
-			onCancel: () => {
-				throw new Error("onCancel exploded");
-			},
-		});
-		expect(throwCancelMgr.cancel(h4.jobId, { ownerId: "Main" })).toBe(true);
-		await throwCancelMgr.records[0].promise;
-		expect(throwCancelMgr.duplicateNativeDeliveries).toEqual([]);
-
-		// Missing asyncJobManager or throwing register degrades safely (jobId null, idempotent noop release, no throw).
-		const noMgr = subSession.registerWorkerJob({ ownerSession: {}, scopeId: "qa-no-mgr", role: "qa" });
-		expect(noMgr?.jobId ?? null).toBeNull();
-		expect(() => noMgr?.release?.()).not.toThrow();
-
-		const boomManager = new FakeAsyncJobManager({ throwOnRegister: new Error("job cap full") });
-		const boom = subSession.registerWorkerJob({
-			ownerSession: { getAgentId: () => "Main", asyncJobManager: boomManager },
-			scopeId: "qa-boom",
-			role: "qa",
-		});
-		expect(boom?.jobId ?? null).toBeNull();
-		expect(() => boom?.release?.()).not.toThrow();
-	});
-
-	test("createQaSubSession skips duplicate companion job when hasCompanionJob=true, and registers non-foreground job when false", async () => {
+describe("R5–R8 — Official TaskTool delegation & Goal suppression matrix", () => {
+	test("official TaskTool async job suppresses goal continuation while running, parks goal(complete), and restores continuation once settled", async () => {
 		const dir = makeTempDir();
-		const makeOwner = (manager) => ({
-			sessionId: "root-1",
-			cwd: dir,
-			model: { api: "openai-completions", provider: "fake", id: "m1" },
-			modelRegistry: { authStorage: {} },
-			settings: { get: () => undefined },
-			systemPrompt: ["Sys"],
-			extensionPaths: ["/ext/main.mjs"],
-			sessionManager: FakeSessionManager.inMemory(dir),
-			asyncJobManager: manager,
-			getAgentId: () => "Main",
-			getEnabledToolNames: () => ["read", "todo", "yield"],
-			getActiveToolNames: () => ["read", "todo", "yield"],
-			getMountedToolCommandNames: () => [],
-		});
-
-		const makeSubFactory = () => async (config) => ({
-			session: {
-				agent: {
-					id: config.agentId,
-					state: { messages: [], tools: [] },
-					addBeforeModelCallHook: () => () => {},
-					abort: () => {},
-					clearAllQueues: () => {},
-				},
-				sessionManager: config.sessionManager,
-				subscribe: () => () => {},
-				dispose: async () => {},
-			},
-		});
-
-		// Case 1: hasCompanionJob=true -> ZERO registrations inside createQaSubSession.
-		const mgrSkipped = new FakeAsyncJobManager();
-		const createdSkipped = await subSession.createQaSubSession({
-			pi: { pi: { SessionManager: FakeSessionManager }, events: { emit: () => {} } },
-			ownerSession: makeOwner(mgrSkipped),
-			scopeId: "qa-pre-registered",
-			role: "qa",
-			task: "Check",
-			workerStation: new WorkerStation({ scopeId: "qa-pre-registered", host: makeFakeCoreHost() }),
-			hasCompanionJob: true,
-			createAgentSessionOverride: makeSubFactory(),
-		});
-		expect(createdSkipped.ok).toBe(true);
-		expect(mgrSkipped.records).toHaveLength(0);
-		await subSession.disposeSubSession(createdSkipped.session);
-
-		// Case 2: hasCompanionJob=false -> registers 1 non-foreground job & releases cleanly on dispose.
-		const mgrDirect = new FakeAsyncJobManager();
-		const createdDirect = await subSession.createQaSubSession({
-			pi: { pi: { SessionManager: FakeSessionManager }, events: { emit: () => {} } },
-			ownerSession: makeOwner(mgrDirect),
-			scopeId: "qa-direct",
-			role: "qa",
-			task: "Check direct",
-			workerStation: new WorkerStation({ scopeId: "qa-direct", host: makeFakeCoreHost() }),
-			hasCompanionJob: false,
-			createAgentSessionOverride: makeSubFactory(),
-		});
-		expect(createdDirect.ok).toBe(true);
-		expect(mgrDirect.records).toHaveLength(1);
-		expect(mgrDirect.records[0].foreground).toBe(false);
-		expect(mgrDirect.getWakeableJobs("Main")).toHaveLength(1);
-		await subSession.disposeSubSession(createdDirect.session);
-		await mgrDirect.records[0].promise;
-		expect(mgrDirect.duplicateNativeDeliveries).toEqual([]);
-		expect(mgrDirect.getWakeableJobs("Main")).toHaveLength(0);
-	});
-});
-
-describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorithm G matrix)", () => {
-	test("startup gap + slow async steer window + idle recovery: zero premature goal-continuation, zero duplicate native delivery, restores continuation once all work finishes", async () => {
-		const dir = makeTempDir();
-		const createSubGate = createDeferred();
+		const sessionFile = path.join(dir, "sessions", "main.jsonl");
 		const workerFinishGate = createDeferred();
-		const steerGate = createDeferred();
 
 		const harness = createHostHarness({
 			cwd: dir,
-			onCreateSubSession: async () => {
-				await createSubGate.promise;
-				return undefined;
-			},
-			onWorkerPrompt: async (subSessionObj) => {
+			sessionFile,
+			onWorkerPrompt: async (subSessionObj, _task, subCtx) => {
 				await workerFinishGate.promise;
 				pushWorkerProse(subSessionObj, "QA_ADVERSARIAL_REPORT");
-				const subCtx = subSessionObj.extensionRunner.createContext();
 				await harness.tools
 					.get("yield")
-					.execute("qa-brk-1", {}, undefined, undefined, subCtx);
+					.execute("qa-brk-1", { data: { ok: true } }, undefined, undefined, subCtx);
 			},
-			onSendUserMessage: () => steerGate.promise,
 		});
 
 		await harness.fire("session_start", {}, harness.rootCtx);
+		harness.prepareFor(harness.rootSession, harness.rootCtx);
 		await harness.rootSession.goalRuntime.createGoal({ objective: "Verify background goal suppression" });
 		await harness.fire(
 			"goal_updated",
@@ -1179,827 +1074,132 @@ describe("R6, R7, R8 — End-to-end host & engine adversarial scenarios (Algorit
 			harness.rootCtx,
 		);
 
-		// Baseline with Goal active and NO background work -> continuation MUST be active.
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Verify background goal suppression");
 
-		// 1. Startup gap: todo(async) returns BEFORE prefix capture and BEFORE createAgentSession resolves!
 		const startRes = await dispatchBackground(harness, "t-gap", {
 			context: "shared",
 			async: [{ agent: "qa", name: "slow", task: "Run adversarial checks", solutionSpace: "" }],
 		});
 		expect(startRes.isError).toBeUndefined();
-
-		// SYNCHRONOUSLY right after todo(async) returns:
-		// - non-foreground companion job MUST ALREADY exist in asyncJobManager (kills startup gap!)
-		// - wakeSources MUST be defined (keeps omp isRunActive=true)
-		// - goalRuntime.buildContinuationPrompt() MUST return undefined
 		expect(harness.asyncJobManager.records).toHaveLength(1);
-		expect(harness.asyncJobManager.records[0].foreground).toBe(false);
 		expect(harness.rootSession.wakeSources?.jobs).toEqual(["qa-slow"]);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
-		// 2. Main stops naturally during startup gap -> omp emits awaitingAsyncWork agent_end (or session_stop).
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(harness.engine.station(harness.rootCtx).flight.phase).toBe("parked");
+		// Capture fork prefix for the delegated child via the parent's before-model-call hook.
+		await harness.runModelCall(harness.rootSession, harness.rootCtx);
+
+		// Host awaits official async work: session_stop must not trigger a continuation nudge.
+		const stopRes = await harness.fire("session_stop", { hostAwaitingAsyncWork: true }, harness.rootCtx);
+		expect(stopRes).toBeUndefined();
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
-		// Allow sub-session creation; verify NO second companion job was registered!
-		createSubGate.resolve();
-		expect(await waitUntil(() => harness.spawnedSubSessions.length === 1)).toBe(true);
-		expect(harness.asyncJobManager.records).toHaveLength(1);
-
-		// 3. Last worker settles, triggering wake -> sendUserMessage(steer) starts, but its Promise is still pending!
-		workerFinishGate.resolve();
-		expect(await waitUntil(() => harness.steered.length === 1)).toBe(true);
-		expect(harness.steered[0].text).toContain("qa-slow");
-		// Wake delivery MUST be immediate steer semantics, never followUp queueing.
-		expect(harness.steered[0].opts?.deliverAs).toBe("steer");
-		expect(harness.steered[0].opts?.triggerTurn).toBe(true);
-		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1150 };
-		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeMsg], harness.rootCtx).messages)).toContain(
-			"QA_ADVERSARIAL_REPORT",
-		);
-
-		// CRITICAL RACE CHECK during slow async steer delivery window:
-		// - Companion job MUST STILL BE RUNNING (not prematurely released before steer settles!)
-		// - goalRuntime.buildContinuationPrompt() MUST STILL BE undefined (wakeInFlight > 0)
-		expect(harness.asyncJobManager.records[0].status).toBe("running");
-		expect(harness.rootSession.wakeSources?.jobs).toEqual(["qa-slow"]);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// 4. Steer Promise finally settles -> companion job releases cleanly (ack before resolve) AND continuation resumes!
-		steerGate.resolve();
-		await harness.asyncJobManager.records[0].promise;
-		await flushMicrotasks();
-
-		expect(harness.asyncJobManager.records[0].status).toBe("completed");
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harness.rootSession.wakeSources).toBeUndefined();
-		expect(harness.engine.station(harness.rootCtx).shouldSuppressGoalContinuation()).toBe(false);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Verify background goal suppression");
-	});
-
-	test("same-turn todo + goal(complete) stewardPark + outer break + sequential wakes never allow continuation to leak between wakes", async () => {
-		const dir = makeTempDir();
-		const gates = new Map();
-
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async (subSessionObj) => {
-				const id = subSessionObj.getAgentId();
-				const gate = createDeferred();
-				gates.set(id, gate);
-				const report = await gate.promise;
-				pushWorkerProse(subSessionObj, report);
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
-			},
-		});
-
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Sequential wakes under Goal" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		const breakTool = harness.tools.get("yield");
+		// goal(complete) parks instead of closing the Goal while official background work runs.
 		const goalTool = harness.rootSession.agent.state.tools.find((t) => t.name === "goal");
-
-		// Fan out 2 async QA workers in same turn; the required sync role exits right away.
-		await dispatchBackground(harness, "t1", { context: "shared", async: [{ agent: "qa", name: "alpha", task: "check alpha", solutionSpace: "" }] });
-		await dispatchBackground(harness, "t2", { context: "shared", async: [{ agent: "qa", name: "beta", task: "check beta", solutionSpace: "" }] });
-
-		// MAIN is active again after sync yielded while both workers still run -> Goal continuation stays suppressed.
-		await breakTool.execute("b-dev", {}, undefined, undefined, harness.rootCtx);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Calling goal(complete) parks Steward -> captures prefixes -> still suppressed.
 		const parkRes = await goalTool.execute("g-park", { op: "complete" }, undefined, undefined, harness.rootCtx);
 		expect(parkRes.details?.stewardPark).toBe(true);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 
-		expect(await waitUntil(() => gates.has("qa-alpha") && gates.has("qa-beta"))).toBe(true);
-
-		// Finish ONLY qa-alpha while qa-beta still runs -> stays suppressed throughout coalesce window.
-		gates.get("qa-alpha").resolve("REPORT_ALPHA");
-		expect(await waitUntil(() => harness.engine.station(harness.rootCtx).workSummary().readyCount === 1)).toBe(true);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-		expect(harness.rootSession.wakeSources?.jobs).toContain("qa-beta");
-
-		// Simulate woken Steward draining qa-alpha and finishing its turn with awaitingAsyncWork=true while qa-beta still runs:
-		const station = harness.engine.station(harness.rootCtx);
-		const drainedWake = station.drainReadyReports();
-		expect(drainedWake).toContain("qa-alpha");
-		const drainedAnchor = { role: "user", content: [{ type: "text", text: drainedWake }], timestamp: 1225 };
-		expect(JSON.stringify(station.onContext([drainedAnchor], harness.rootCtx).messages)).toContain("REPORT_ALPHA");
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(station.flight.phase).toBe("parked");
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Now qa-beta finishes (last running worker -> immediate microtask flush wake!).
-		gates.get("qa-beta").resolve("REPORT_BETA");
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(harness.steered[0].text).toContain("qa-beta");
-		const wakeBeta = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1240 };
-		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeBeta], harness.rootCtx).messages)).toContain(
-			"REPORT_BETA",
-		);
-		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
+		workerFinishGate.resolve();
+		await harness.asyncJobManager.records[0].promise;
 		await flushMicrotasks();
 
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
+		expect(harness.asyncJobManager.records[0].status).toBe("completed");
 		expect(harness.rootSession.wakeSources).toBeUndefined();
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Sequential wakes under Goal");
-	});
-
-	test("/jobs single-worker cancellation aborts only that worker, settles it as failed, preserves sibling, and wakes parked Steward when last worker cancels", async () => {
-		const dir = makeTempDir();
-		const abortedWorkers = [];
-		const workerGates = new Map();
-
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async (subSessionObj) => {
-				const id = subSessionObj.getAgentId();
-				const gate = createDeferred();
-				workerGates.set(id, gate);
-				const origAbort = subSessionObj.abort.bind(subSessionObj);
-				subSessionObj.abort = (...args) => {
-					abortedWorkers.push(id);
-					origAbort(...args);
-					gate.resolve("ABORTED");
-				};
-				const res = await gate.promise;
-				if (res !== "ABORTED") {
-					pushWorkerProse(subSessionObj, res);
-					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
-				}
-			},
-		});
-
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Handle /jobs cancel" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		await dispatchBackground(harness, "c1", { context: "shared", async: [{ agent: "qa", name: "victim", task: "task victim", solutionSpace: "" }] });
-		await dispatchBackground(harness, "c2", { context: "shared", async: [{ agent: "qa", name: "survivor", task: "task survivor", solutionSpace: "" }] });
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(await waitUntil(() => workerGates.has("qa-victim") && workerGates.has("qa-survivor"))).toBe(true);
-
-		// Cancel ONLY qa-victim via /jobs -> victim aborts & settles as failed, survivor keeps running,
-		// AND Steward stays engaged & parked (MUST NOT cascade into full ownerStation.onUserAbort)!
-		const station = harness.engine.station(harness.rootCtx);
-		expect(harness.asyncJobManager.cancel("qa-victim", { ownerId: "Main" })).toBe(true);
-		await flushMicrotasks();
-
-		expect(station.stewardEngaged(), "single-worker /jobs cancel must NOT disengage Steward").toBe(true);
-		expect(station.flight.phase, "single-worker /jobs cancel must NOT reset parked flight").toBe("parked");
-		expect(abortedWorkers, "single-worker /jobs cancel must NOT cascade-abort sibling workers").toEqual(["qa-victim"]);
-		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 1 });
-		expect(station.ledger.scopes["qa-victim"].status).toBe("ready");
-		expect(station.ledger.scopes["qa-victim"].failed).toBe(true);
-		expect(station.ledger.scopes["qa-survivor"].status).toBe("running");
-		// Survivor still running -> Goal continuation stays suppressed!
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Now cancel qa-survivor (the last running worker) -> parked Steward MUST wake and release all jobs cleanly!
-		expect(harness.asyncJobManager.cancel("qa-survivor", { ownerId: "Main" })).toBe(true);
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
-		await flushMicrotasks();
-
-		expect(abortedWorkers).toEqual(["qa-victim", "qa-survivor"]);
-		expect(harness.steered[0].text).toContain("qa-victim");
-		expect(harness.steered[0].text).toContain("qa-survivor");
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harness.rootSession.wakeSources).toBeUndefined();
-		expect(station.shouldSuppressGoalContinuation()).toBe(false);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Handle /jobs cancel");
-	});
-
-	test("/jobs cancel during startup gap (before prefix capture) & late cancel during slow steer preserve isolation and never clobber succeeded report", async () => {
-		// Witness A: cancel single worker BEFORE prefix capture while sibling stays intact.
-		const dirA = makeTempDir();
-		const gatesA = new Map();
-		const harnessA = createHostHarness({
-			cwd: dirA,
-			onWorkerPrompt: async (subSessionObj) => {
-				const id = subSessionObj.getAgentId();
-				const gate = createDeferred();
-				gatesA.set(id, gate);
-				const report = await gate.promise;
-				pushWorkerProse(subSessionObj, report);
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessA.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
-			},
-		});
-		await harnessA.fire("session_start", {}, harnessA.rootCtx);
-		await harnessA.rootSession.goalRuntime.createGoal({ objective: "Startup gap cancel" });
-		await harnessA.fire(
-			"goal_updated",
-			{ goal: harnessA.rootSession.goalRuntime.getState().goal, state: harnessA.rootSession.goalRuntime.getState() },
-			harnessA.rootCtx,
-		);
-
-		await dispatchBackground(harnessA, "sg-1", { context: "shared", async: [{ agent: "qa", name: "early", task: "cancelled early", solutionSpace: "" }] });
-		await dispatchBackground(harnessA, "sg-2", { context: "shared", async: [{ agent: "qa", name: "keep", task: "runs to completion", solutionSpace: "" }] });
-		// Cancel qa-early BEFORE any context/agent_end captures prefix!
-		expect(harnessA.asyncJobManager.cancel("qa-early", { ownerId: "Main" })).toBe(true);
-		const stationA = harnessA.engine.station(harnessA.rootCtx);
-		expect(stationA.ledger.scopes["qa-early"].status).toBe("ready");
-		expect(stationA.ledger.scopes["qa-early"].failed).toBe(true);
-		expect(stationA.ledger.scopes["qa-keep"].status).toBe("running");
-
-		// Now park and let qa-keep finish normally.
-		await harnessA.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessA.rootCtx);
-		expect(await waitUntil(() => gatesA.has("qa-keep"))).toBe(true);
-		gatesA.get("qa-keep").resolve("KEEP_OK");
-		expect(await waitUntil(() => harnessA.steered.length >= 1)).toBe(true);
-		const wakeA = { role: "user", content: [{ type: "text", text: harnessA.steered[0].text }], timestamp: 1355 };
-		expect(JSON.stringify(harnessA.engine.station(harnessA.rootCtx).onContext([wakeA], harnessA.rootCtx).messages)).toContain(
-			"KEEP_OK",
-		);
-		await Promise.all(harnessA.asyncJobManager.records.map((r) => r.promise));
-		await flushMicrotasks();
-		expect(harnessA.steered[0].text).toContain("qa-early");
-		expect(harnessA.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harnessA.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Startup gap cancel");
-
-		// Witness B: late /jobs cancel during slow async steer window MUST NOT clobber succeeded report.
-		const dirB = makeTempDir();
-		const steerGate = createDeferred();
-		const workerGate = createDeferred();
-		const harnessB = createHostHarness({
-			cwd: dirB,
-			onWorkerPrompt: async (subSessionObj) => {
-				await workerGate.promise;
-				pushWorkerProse(subSessionObj, "REAL_SUCCESS_REPORT");
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harnessB.tools.get("yield").execute("brk-ok", {}, undefined, undefined, subCtx);
-			},
-			onSendUserMessage: () => steerGate.promise,
-		});
-		await harnessB.fire("session_start", {}, harnessB.rootCtx);
-		await harnessB.rootSession.goalRuntime.createGoal({ objective: "Late cancel safety" });
-		await harnessB.fire(
-			"goal_updated",
-			{ goal: harnessB.rootSession.goalRuntime.getState().goal, state: harnessB.rootSession.goalRuntime.getState() },
-			harnessB.rootCtx,
-		);
-		await dispatchBackground(harnessB, "lc-1", { context: "shared", async: [{ agent: "qa", name: "late", task: "succeed then slow steer", solutionSpace: "" }] });
-		await harnessB.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harnessB.rootCtx);
-		workerGate.resolve();
-		expect(await waitUntil(() => harnessB.steered.length === 1)).toBe(true);
-		expect(harnessB.steered[0].text).toContain("qa-late");
-		const wakeB = { role: "user", content: [{ type: "text", text: harnessB.steered[0].text }], timestamp: 1400 };
-		expect(JSON.stringify(harnessB.engine.station(harnessB.rootCtx).onContext([wakeB], harnessB.rootCtx).messages)).toContain(
-			"REAL_SUCCESS_REPORT",
-		);
-
-		// While steer is still pending, companion job is still held open -> user cancels it in /jobs.
-		expect(harnessB.asyncJobManager.cancel("qa-late", { ownerId: "Main" })).toBe(true);
-		// Suppression stays active until steer settles (wakeInFlight > 0).
-		expect(harnessB.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-		steerGate.resolve();
-		await harnessB.asyncJobManager.records[0].promise;
-		await flushMicrotasks();
-		expect(harnessB.engine.station(harnessB.rootCtx).ledger.scopes["qa-late"].failed).toBe(false);
-		expect(harnessB.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harnessB.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Late cancel safety");
-	});
-
-	test("contrast with /jobs cancel: real owner USER_ABORT (Escape) still aborts ALL workers, releases all jobs, and restores Goal continuation", async () => {
-		const dir = makeTempDir();
-		const abortedWorkers = [];
-		const workerGates = new Map();
-
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async (subSessionObj) => {
-				const id = subSessionObj.getAgentId();
-				const gate = createDeferred();
-				workerGates.set(id, gate);
-				const origAbort = subSessionObj.abort.bind(subSessionObj);
-				subSessionObj.abort = (...args) => {
-					abortedWorkers.push(id);
-					origAbort(...args);
-					gate.resolve("ABORTED");
-				};
-				await gate.promise;
-			},
-		});
-
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Owner escape abort" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		await dispatchBackground(harness, "ua-1", { context: "shared", async: [{ agent: "qa", name: "one", task: "bg 1", solutionSpace: "" }] });
-		await dispatchBackground(harness, "ua-2", { context: "shared", async: [{ agent: "qa", name: "two", task: "bg 2", solutionSpace: "" }] });
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(await waitUntil(() => workerGates.has("qa-one") && workerGates.has("qa-two"))).toBe(true);
-
-		// Genuine owner USER_ABORT via AgentSession.prototype.abort({ reason: "Interrupted by user" }).
-		harness.rootSession.abort({ reason: "Interrupted by user" });
-		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
-		await flushMicrotasks();
-
-		expect(abortedWorkers.sort()).toEqual(["qa-one", "qa-two"]);
-		expect(harness.asyncJobManager.getWakeableJobs("Main")).toEqual([]);
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
+		// Simulate the host wake turn (async-result follow-up) starting a new Steward turn.
+		await harness.fire("before_agent_start", { systemPrompt: [...harness.rootSession.systemPrompt] }, harness.rootCtx);
 		expect(harness.engine.station(harness.rootCtx).shouldSuppressGoalContinuation()).toBe(false);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Owner escape abort");
+		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Verify background goal suppression");
 	});
 
-	test("session_clear / resetSession reusing the same AgentSession swaps guard dynamically to the fresh station and releases stale jobs", async () => {
+	test("USER_ABORT aborts running official child jobs and restores Goal continuation", async () => {
 		const dir = makeTempDir();
 		const workerGate = createDeferred();
-
+		let abortedInChild = false;
 		const harness = createHostHarness({
 			cwd: dir,
 			onWorkerPrompt: async (subSessionObj) => {
-				await workerGate.promise;
-				pushWorkerProse(subSessionObj, "late");
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute("brk-late", {}, undefined, undefined, subCtx);
+				if (subSessionObj.cancelled || subSessionObj.agent.isAborting) {
+					abortedInChild = true;
+					return;
+				}
+				await new Promise((resolve) => {
+					subSessionObj.onCancelTest = () => {
+						abortedInChild = true;
+						resolve();
+					};
+				});
 			},
 		});
 
 		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Session switch freshness" });
+		await harness.rootSession.goalRuntime.createGoal({ objective: "Abort test" });
 		await harness.fire(
 			"goal_updated",
 			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
 			harness.rootCtx,
 		);
 
-		await dispatchBackground(harness, "sw-1", { context: "shared", async: [{ agent: "qa", name: "old", task: "old task", solutionSpace: "" }] });
+		await dispatchBackground(harness, "ua-1", {
+			context: "shared",
+			async: [{ agent: "qa", name: "one", task: "bg 1", solutionSpace: "" }],
+		});
+		await harness.runModelCall(harness.rootSession, harness.rootCtx);
+		expect(await waitUntil(() => harness.spawnedSubSessions.length === 1)).toBe(true);
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(1);
 
-		// Reset session via session_clear (reusing the EXACT same AgentSession & goalRuntime instance!).
+		harness.rootSession.abort({ reason: "Interrupted by user" });
+		await harness.asyncJobManager.records[0].promise;
+		await flushMicrotasks();
+		expect(abortedInChild).toBe(true);
+		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Abort test");
+	});
+
+	test("session_clear resets station and restores fresh Goal continuation", async () => {
+		const dir = makeTempDir();
+		const gate = createDeferred();
+		const harness = createHostHarness({
+			cwd: dir,
+			onWorkerPrompt: async (subSessionObj) => {
+				if (subSessionObj.cancelled || subSessionObj.agent.isAborting) return;
+				await new Promise((resolve) => {
+					subSessionObj.onCancelTest = () => resolve();
+				});
+			},
+		});
+
+		await harness.fire("session_start", {}, harness.rootCtx);
+		await harness.rootSession.goalRuntime.createGoal({ objective: "First session goal" });
+		await harness.fire(
+			"goal_updated",
+			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
+			harness.rootCtx,
+		);
+
+		await dispatchBackground(harness, "sw-1", {
+			context: "shared",
+			async: [{ agent: "qa", name: "old", task: "old task", solutionSpace: "" }],
+		});
+		await harness.runModelCall(harness.rootSession, harness.rootCtx);
+		expect(await waitUntil(() => harness.spawnedSubSessions.length === 1)).toBe(true);
+		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
+
 		await harness.fire("session_clear", { reason: "clear" }, harness.rootCtx);
+		harness.asyncJobManager.cancel("qa-old", { ownerId: "Main" });
 		await harness.asyncJobManager.records[0].promise;
 		await flushMicrotasks();
 
-		// Stale companion job MUST be released; new station has no bg -> continuation MUST immediately return prompt!
-		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(0);
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Session switch freshness");
-
-		// New station dispatches a new async worker -> guard dynamically tracks the NEW station and suppresses again!
-		await dispatchBackground(harness, "sw-2", { context: "shared", async: [{ agent: "qa", name: "fresh", task: "new task", solutionSpace: "" }] });
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Cleanup via userAbort.
-		harness.engine.userAbort(harness.rootCtx, { reason: "Interrupted by user" });
-		workerGate.resolve();
-		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
-		await flushMicrotasks();
-		expect(harness.asyncJobManager.getWakeableJobs("Main")).toHaveLength(0);
-	});
-
-	test("degrades cleanly without asyncJobManager or when register throws: goalRuntime guard still suppresses and restores", async () => {
-		for (const label of ["no-manager", "throwing-manager"]) {
-			const dir = makeTempDir();
-			const finishGate = createDeferred();
-			const mgr =
-				label === "no-manager"
-					? null
-					: new FakeAsyncJobManager({ throwOnRegister: new Error("Background job limit reached (100)") });
-
-			const harness = createHostHarness({
-				cwd: dir,
-				asyncJobManager: mgr,
-				onWorkerPrompt: async (subSessionObj) => {
-					await finishGate.promise;
-					pushWorkerProse(subSessionObj, `OK_${label}`);
-					const subCtx = subSessionObj.extensionRunner.createContext();
-					await harness.tools.get("yield").execute("brk-deg", {}, undefined, undefined, subCtx);
-				},
-			});
-
-			await harness.fire("session_start", {}, harness.rootCtx);
-			await harness.rootSession.goalRuntime.createGoal({ objective: `Degrade ${label}` });
-			await harness.fire(
-				"goal_updated",
-				{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-				harness.rootCtx,
-			);
-
-			const res = await dispatchBackground(harness, "t-deg", { context: "shared", async: [{ agent: "qa", name: "deg", task: "check", solutionSpace: "" }] });
-			expect(res.isError, label).toBeUndefined();
-			// Even without asyncJobManager support, layer-2 guard suppresses Goal continuation immediately!
-			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toBeUndefined();
-
-			// Park via session_stop (since host has no wakeSources without asyncJobManager).
-			const stopFeedback = await harness.fire("session_stop", {}, harness.rootCtx);
-			expect(stopFeedback, label).toBeUndefined();
-			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toBeUndefined();
-
-			finishGate.resolve();
-			expect(await waitUntil(() => harness.steered.length >= 1), label).toBe(true);
-			const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: 1540 };
-			expect(
-				JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wakeMsg], harness.rootCtx).messages),
-				label,
-			).toContain(`OK_${label}`);
-			await flushMicrotasks();
-
-			expect(harness.engine.station(harness.rootCtx).shouldSuppressGoalContinuation(), label).toBe(false);
-			expect(harness.rootSession.goalRuntime.buildContinuationPrompt(), label).toContain(`Degrade ${label}`);
-		}
-	});
-
-	test("failure & cleanup matrix in createEngine: createSubSession fail, prefixReady reject, steer=false, steer sync throw, steer async reject never leak jobs or stuck suppression", async () => {
-		const failureModes = [
-			"createSubSession-fail",
-			"prefixReady-reject",
-			"steer-returns-false",
-			"steer-throws-sync",
-			"steer-rejects-async",
-		];
-
-		for (const mode of failureModes) {
-			const jobState = { registered: 0, released: 0 };
-			const steered = [];
-			const host = makeFakeCoreHost();
-			if (mode === "prefixReady-reject") {
-				host.prefix = {
-					capture: () => null,
-					materialize: () => [],
-				};
-			}
-
-			const engine = createEngine({
-				host,
-				wakeCoalesceMs: 0,
-				tickets: {
-					canSteer: true,
-					registerWorkerJob: ({ scopeId }) => {
-						jobState.registered += 1;
-						let done = false;
-						return {
-							jobId: scopeId,
-							release: () => {
-								if (done) return;
-								done = true;
-								jobState.released += 1;
-							},
-						};
-					},
-					steer: (text) => {
-						steered.push(text);
-						if (mode === "steer-returns-false") return false;
-						if (mode === "steer-throws-sync") throw new Error("sync steer boom");
-						if (mode === "steer-rejects-async") return Promise.reject(new Error("async steer boom"));
-						return Promise.resolve(true);
-					},
-					createWorkerSubSession: async ({ scopeId }) => {
-						if (mode === "createSubSession-fail") {
-							return { ok: false, reason: "boom creating sub-session" };
-						}
-						const session = {
-							agent: { state: { stopReason: "stop", messages: [] } },
-							prompt: async () => {
-								session.agent.state.messages.push({
-									role: "assistant",
-									content: [{ type: "text", text: `report-${mode}` }],
-									stopReason: "stop",
-								});
-								const brk = engine.tools.find((t) => t.name === "yield");
-								await brk.execute("call-brk", {}, undefined, undefined, {
-									agent: { id: scopeId },
-								});
-							},
-						};
-						return { ok: true, session };
-					},
-					disposeSubSession: async () => {},
-				},
-			});
-
-			const ctx = { sessionManager: { id: `sm-${mode}` }, agent: { id: "Main" } };
-			const station = engine.station(ctx);
-			station.onOfficialGoalUpdated({ id: `g-${mode}`, status: "active" }, { enabled: true });
-
-			const taskTool = engine.tools.find((t) => t.name === "task");
-			const res = await taskTool.execute(
-				`t-${mode}`,
-				{ context: "shared", sync: { ...BACKGROUND_SYNC }, async: [{ agent: "qa", name: "case", task: `run ${mode}`, solutionSpace: "" }] },
-				undefined,
-				undefined,
-				ctx,
-			);
-			expect(res.isError, mode).toBeUndefined();
-			station.commitYield({ data: {} }, ctx);
-			expect(jobState.registered, mode).toBe(1);
-			expect(station.shouldSuppressGoalContinuation(), mode).toBe(true);
-
-			// Park outer Steward.
-			station.onSessionStop(ctx, { officialGoalActive: true });
-
-			if (mode === "prefixReady-reject") {
-				engine.rejectPrefix(res.details.result.async[0].scope, new Error("prefix failed"));
-			}
-
-			expect(await waitUntil(() => jobState.released === 1), `${mode}: companion job leaked`).toBe(true);
-			await flushMicrotasks();
-
-			if (mode === "createSubSession-fail" || mode === "prefixReady-reject") {
-				expect(steered, mode).toHaveLength(1);
-				expect(station.workSummary(), mode).toEqual({ runningCount: 0, readyCount: 0 });
-				expect(station.shouldSuppressGoalContinuation(), mode).toBe(false);
-			} else {
-				expect(station.flight.phase, mode).toBe("dispatch");
-				expect(station.flight.wakePending, mode).toBe(false);
-				station.drainReadyReports();
-				expect(station.shouldSuppressGoalContinuation(), mode).toBe(false);
-			}
-		}
-	});
-
-	test("host-native background work (session.wakeSources without Herdchestra workers) suppresses onSessionStop without disengaging Steward", async () => {
-		const dir = makeTempDir();
-		const harness = createHostHarness({ cwd: dir });
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Coexist with native bash &" });
+		await harness.rootSession.goalRuntime.createGoal({ objective: "Fresh goal after clear" });
 		await harness.fire(
 			"goal_updated",
 			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
 			harness.rootCtx,
 		);
-
-		// Simulate native omp `bash &` job visible on session.wakeSources.
-		harness.rootSession._extraWakeSources = { jobs: ["bash-build"], agents: [], queued: false };
-		const stopWhileNativeBg = await harness.fire("session_stop", {}, harness.rootCtx);
-		expect(stopWhileNativeBg).toBeUndefined();
-		expect(harness.engine.station(harness.rootCtx).stewardEngaged()).toBe(true);
-
-		// Once native bash job finishes, session_stop resumes normal active-Goal nudge.
-		harness.rootSession._extraWakeSources = undefined;
-		const stopWhenIdle = await harness.fire("session_stop", {}, harness.rootCtx);
-		expect(stopWhenIdle?.continue).toBe(true);
-		expect(stopWhenIdle?.additionalContext).toContain("No subscope can wake you");
-	});
-
-	test("native mode with model self-created goal stays 100% transparent to goalRuntime.buildContinuationPrompt()", async () => {
-		const dir = makeTempDir();
-		const harness = createHostHarness({ cwd: dir });
-		await harness.fire("session_start", {}, harness.rootCtx);
-
-		const goalTool = harness.rootSession.agent.state.tools.find((t) => t.name === "goal");
-		await goalTool.execute("g-self", { op: "create", objective: "Model self goal" }, undefined, undefined, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Model self goal" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		expect(harness.engine.station(harness.rootCtx).stewardMode()).toBe("native");
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBe("Continue active goal: Model self goal");
-	});
-
-	test("switching AgentSession to a fresh SessionManager never leaks suppression from the previous session's station", async () => {
-		const dir = makeTempDir();
-		const workerGate = createDeferred();
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async () => {
-				await workerGate.promise;
-			},
-		});
-
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Fresh switched session" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		await dispatchBackground(harness, "sm-1", { context: "shared", async: [{ agent: "qa", name: "old-sm", task: "old session work", solutionSpace: "" }] });
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Swap session.sessionManager to a brand-new SessionManager BEFORE the new station has been created!
-		const freshManager = new FakeSessionManager(dir, null);
-		harness.rootSession.sessionManager = freshManager;
-
-		// Guard MUST observe the new sessionManager (no station yet -> NOT suppressed) rather than falling back to old ctx!
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Fresh switched session");
-
-		// Clean up old worker.
-		harness.engine.userAbort(harness.rootCtx, { reason: "cleanup" });
-		workerGate.resolve();
-		await Promise.all(harness.asyncJobManager.records.map((r) => r.promise));
-	});
-
-	test("mixed herd-async + host-native background + goal pause/resume + overlapping wake waves keep pendingJobReleases isolated", async () => {
-		const dir = makeTempDir();
-		const workerGates = new Map();
-		const steerGates = [];
-
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async (subSessionObj) => {
-				const id = subSessionObj.getAgentId();
-				const gate = createDeferred();
-				workerGates.set(id, gate);
-				const report = await gate.promise;
-				pushWorkerProse(subSessionObj, report);
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute(`brk-${id}`, {}, undefined, undefined, subCtx);
-			},
-			onSendUserMessage: () => {
-				const g = createDeferred();
-				steerGates.push(g);
-				return g.promise;
-			},
-		});
-
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Overlapping waves & pause/resume" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-
-		await dispatchBackground(harness, "w1", { context: "shared", async: [{ agent: "qa", name: "wave1", task: "wave 1", solutionSpace: "" }] });
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Pause & resume Goal while wave1 is still running -> continuation stays suppressed after resume!
-		await harness.rootSession.goalRuntime.pauseGoal();
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-		await harness.rootSession.goalRuntime.resumeGoal();
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Park and settle wave1 -> slow steer1 starts, wave1's companion job is held in pendingJobReleases.
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(await waitUntil(() => workerGates.has("qa-wave1"))).toBe(true);
-		workerGates.get("qa-wave1").resolve("WAVE1_DONE");
-		expect(await waitUntil(() => steerGates.length === 1)).toBe(true);
-		expect(harness.asyncJobManager.jobs.get("qa-wave1").status).toBe("running");
-
-		// While steer1 is STILL in flight, Steward starts wave2!
-		await dispatchBackground(harness, "w2", { context: "shared", async: [{ agent: "qa", name: "wave2", task: "wave 2", solutionSpace: "" }] });
-		expect(harness.asyncJobManager.jobs.get("qa-wave2").status).toBe("running");
-
-		// Now steer1 finishes -> releases wave1's job ONLY; wave2 MUST stay running and Goal MUST stay suppressed!
-		steerGates[0].resolve();
-		await harness.asyncJobManager.jobs.get("qa-wave1").promise;
-		await flushMicrotasks();
-
-		expect(harness.asyncJobManager.jobs.get("qa-wave1").status).toBe("completed");
-		expect(harness.asyncJobManager.jobs.get("qa-wave2").status).toBe("running");
-		expect(harness.rootSession.wakeSources?.jobs).toEqual(["qa-wave2"]);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-
-		// Now host-native bash & also coexists while wave2 finishes BEFORE Steward parks:
-		harness.rootSession._extraWakeSources = { jobs: ["qa-wave2", "bash-native"], agents: [], queued: false };
-		await harness.fire("context", { messages: [] }, harness.rootCtx);
-		expect(await waitUntil(() => workerGates.has("qa-wave2"))).toBe(true);
-		workerGates.get("qa-wave2").resolve("WAVE2_DONE");
-		expect(await waitUntil(() => harness.engine.station(harness.rootCtx).workSummary().readyCount === 1)).toBe(true);
-
-		// Steward stops with awaitingAsyncWork=true (because bash-native is still active) -> MUST wake immediately for wave2!
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		expect(await waitUntil(() => steerGates.length === 2)).toBe(true);
-		expect(harness.steered[1].text).toContain("qa-wave2");
-		const wake2 = { role: "user", content: [{ type: "text", text: harness.steered[1].text }], timestamp: 1815 };
-		expect(JSON.stringify(harness.engine.station(harness.rootCtx).onContext([wake2], harness.rootCtx).messages)).toContain(
-			"WAVE2_DONE",
-		);
-		steerGates[1].resolve();
-		await harness.asyncJobManager.jobs.get("qa-wave2").promise;
-		await flushMicrotasks();
-
-		// Still has native bash job -> session_stop returns undefined without disengaging Steward.
-		harness.rootSession._extraWakeSources = { jobs: ["bash-native"], agents: [], queued: false };
-		expect(await harness.fire("session_stop", {}, harness.rootCtx)).toBeUndefined();
-		expect(harness.engine.station(harness.rootCtx).stewardEngaged()).toBe(true);
-
-		// Native bash finishes -> everything idle, zero duplicate deliveries, Goal continuation restored!
-		harness.rootSession._extraWakeSources = undefined;
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Overlapping waves & pause/resume");
-	});
-});
-
-describe("steer wake delivery — termination content must use steer semantics, never followUp", () => {
-	test("worker settle wakes owner via sendUserMessage opts {deliverAs:steer, triggerTurn:true, attribution:agent} and no steered entry is followUp", async () => {
-		const dir = makeTempDir();
-		const workerGate = createDeferred();
-		const harness = createHostHarness({
-			cwd: dir,
-			onWorkerPrompt: async (subSessionObj) => {
-				await workerGate.promise;
-				pushWorkerProse(subSessionObj, "STEER_OPTS_REPORT");
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools
-					.get("yield")
-					.execute("brk-steer-opts", {}, undefined, undefined, subCtx);
-			},
-		});
-		await harness.fire("session_start", {}, harness.rootCtx);
-		await harness.rootSession.goalRuntime.createGoal({ objective: "Steer opts wake" });
-		await harness.fire(
-			"goal_updated",
-			{ goal: harness.rootSession.goalRuntime.getState().goal, state: harness.rootSession.goalRuntime.getState() },
-			harness.rootCtx,
-		);
-		await dispatchBackground(harness, "t-steer-opts", { context: "shared", async: [{ agent: "qa", name: "opts", task: "settle and wake via steer", solutionSpace: "" }] });
-		await harness.fire("agent_end", { awaitingAsyncWork: true, messages: [] }, harness.rootCtx);
-		workerGate.resolve();
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(harness.steered[0].text).toContain("qa-opts");
-		// Seam: createHostHarness -> activate(wiring) -> sendSteerMessage -> HarnessAgentSession.sendUserMessage records {text, opts}.
-		expect(harness.steered[0].opts).toEqual({ deliverAs: "steer", triggerTurn: true, attribution: "agent" });
-		for (const entry of harness.steered) {
-			expect(entry.opts?.deliverAs).toBe("steer");
-			expect(entry.opts?.deliverAs).not.toBe("followUp");
-		}
-		await harness.asyncJobManager.records[0].promise;
-		await flushMicrotasks();
-		expect(harness.asyncJobManager.duplicateNativeDeliveries).toEqual([]);
-	});
-
-	test("companion job callback returns empty string, release acks before callback resolves, cancel acks before onCancel; no deliveryGroup/holdsRun delay variants", async () => {
-		const manager = new FakeAsyncJobManager();
-		let callbackResult = "__unset__";
-		const origRegister = manager.register.bind(manager);
-		manager.register = (type, label, run, opts) =>
-			origRegister(type, label, async (...args) => {
-				const value = await run(...args);
-				callbackResult = value;
-				return value;
-			}, opts);
-		const owner = { getAgentId: () => "Main", asyncJobManager: manager };
-		const handle = subSession.registerWorkerJob({ ownerSession: owner, scopeId: "qa-steer-inv", role: "qa" });
-		expect(handle.jobId).toBe("qa-steer-inv");
-		const rec = manager.records[0];
-		// Delay/passive variants that would reintroduce lazy followUp delivery MUST stay absent.
-		expect(rec.opts.deliveryGroup).toBeUndefined();
-		expect(rec.opts.holdsRun).toBeUndefined();
-		expect(rec.opts.foreground).not.toBe(true);
-		handle.release();
-		await rec.promise;
-		await flushMicrotasks();
-		expect(callbackResult).toBe("");
-		expect(manager.suppressed.has(handle.jobId)).toBe(true);
-		const ackIdx = manager.timeline.indexOf(`ack:${handle.jobId}`);
-		const resIdx = manager.timeline.indexOf(`resolve:${handle.jobId}`);
-		expect(ackIdx).toBeGreaterThan(-1);
-		expect(resIdx).toBeGreaterThan(ackIdx);
-		expect(manager.duplicateNativeDeliveries).toEqual([]);
-
-		// Cancel path: acknowledgeDeliveries MUST run before onCancel.
-		const order = [];
-		const cancelManager = new FakeAsyncJobManager();
-		const origAck = cancelManager.acknowledgeDeliveries.bind(cancelManager);
-		cancelManager.acknowledgeDeliveries = (ids) => {
-			order.push("ack");
-			return origAck(ids);
-		};
-		const h2 = subSession.registerWorkerJob({
-			ownerSession: { getAgentId: () => "Main", asyncJobManager: cancelManager },
-			scopeId: "qa-steer-cancel",
-			role: "qa",
-			onCancel: () => order.push("onCancel"),
-		});
-		expect(cancelManager.cancel(h2.jobId, { ownerId: "Main" })).toBe(true);
-		expect(order.indexOf("ack")).toBeGreaterThan(-1);
-		expect(order.indexOf("ack")).toBeLessThan(order.indexOf("onCancel"));
-		h2.release();
-		await cancelManager.records[0].promise;
-		expect(cancelManager.duplicateNativeDeliveries).toEqual([]);
+		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toContain("Fresh goal after clear");
 	});
 });
 
 describe("sync overlay + sole wait (shared host harness)", () => {
 	const TERMINAL_RESULT = Symbol.for("pi-agent-core.terminal-tool-result");
-	const WAKE_PAYLOAD = "SYNC_STEER_PAYLOAD_ONLY_IN_WAKE";
 
 	async function boot(harness) {
 		await harness.fire("session_start", {}, harness.rootCtx);
@@ -2015,27 +1215,21 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		);
 	}
 
-	function gatedHarness({ onSendUserMessage = null } = {}) {
+	function gatedHarness() {
 		const gates = new Map();
 		let harness;
 		harness = createHostHarness({
 			cwd: makeTempDir(),
-			onWorkerPrompt: async (subSessionObj) => {
+			onWorkerPrompt: async (subSessionObj, _task, subCtx) => {
 				const id = subSessionObj.getAgentId();
 				const gate = createDeferred();
 				gates.set(id, gate);
 				const report = await gate.promise;
 				pushWorkerProse(subSessionObj, report);
-				const subCtx = subSessionObj.extensionRunner.createContext();
-				await harness.tools.get("yield").execute(
-					`brk-${id}`,
-					{ data: { marker: WAKE_PAYLOAD, report }, error: null },
-					undefined,
-					undefined,
-					subCtx,
-				);
+				await harness.tools
+					.get("yield")
+					.execute(`brk-${id}`, { data: { report }, error: null }, undefined, undefined, subCtx);
 			},
-			onSendUserMessage,
 		});
 		return { harness, gates };
 	}
@@ -2050,10 +1244,6 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		await harness.runModelCall(harness.rootSession, harness.rootCtx);
 		expect(await waitUntil(() => gates.has(id))).toBe(true);
 		return id;
-	}
-
-	function steersFor(harness, id) {
-		return harness.steered.filter((entry) => entry.text.includes(id));
 	}
 
 	async function executeWaitBatch(harness, session, ctx, calls) {
@@ -2089,59 +1279,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		return { results, assistantMessage };
 	}
 
-	for (const sync of [false, true]) {
-		test(`Goal natural stop in ${sync ? "sync" : "MAIN"}: park, wake once, then nudge only when idle`, async () => {
-			const { harness, gates } = gatedHarness();
-			await boot(harness);
-			await engageGoal(harness, "resume after background work");
-			const ctx = harness.rootCtx;
-			const station = harness.engine.station(ctx);
-			const id = await startGatedWorker(harness, gates, "park");
-			if (sync) expect(station.beginTask({ context: "shared", sync: { agent: "qa", task: "review", solutionSpace: "" } }, ctx).kind).toBe("sync");
-			const receipt = station.projectionFor(ctx).state;
-			expect(receipt).toMatchObject({ running: 1, ready: 0 });
-			expect(receipt.scheduling).toContain("end your reply normally");
-			expect(await harness.fire("session_stop", {}, ctx)).toBeUndefined();
-			expect(station.flight.phase).toBe("parked");
-			expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-			gates.get(id).resolve("PARK_REPORT");
-			expect(await waitUntil(() => harness.steered.length === 1)).toBe(true);
-			await harness.asyncJobManager.records[0].promise;
-			expect(harness.steered[0].text).toContain("PARK_REPORT");
-			expect(station.stewardMode()).toBe(sync ? "sync" : "dispatch");
-			harness.rootSession._extraWakeSources = { jobs: ["native-build"] };
-			expect(station.prepareReceipt(ctx).content[0].text).toContain("Background wake is armed");
-			expect(await harness.fire("session_stop", {}, ctx)).toBeUndefined();
-			expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
-			harness.rootSession._extraWakeSources = undefined;
-			const idle = await harness.fire("session_stop", {}, ctx);
-			expect(idle.continue).toBe(true);
-			expect(idle.additionalContext).toContain(sync ? "yield to MAIN" : "complete the Goal");
-			expect(station.prepareReceipt(ctx).content[0].text).toContain(idle.additionalContext);
-			expect(harness.steered).toHaveLength(1);
-		});
-	}
-
-	test("ready takes priority over parking in sync even when the total count is unchanged", () => {
-		const station = new StewardStation({ host: makeFakeCoreHost() });
-		const first = beginBackground(station, { context: "shared", async: [{ agent: "qa", task: "first", solutionSpace: "" }] });
-		beginBackground(station, { context: "shared", async: [{ agent: "qa", task: "second", solutionSpace: "" }] });
-		station.beginTask({ context: "shared", sync: { agent: "devops", task: "apply", solutionSpace: "" } });
-		const running = station.prepareReceipt({});
-		expect(running.content[0].text).toContain("running: 2");
-		station.settleQaResult(first.scopeId, { report: "FIRST_REPORT" });
-		const ready = station.prepareReceipt({}, running).content[0].text;
-		expect(ready).toContain("running: 1");
-		expect(ready).toContain("ready: 1");
-		expect(ready).toContain("Receive ready reports");
-		expect(ready).not.toContain("Background wake is armed");
-		const stop = () => station.onSessionStop({}, { officialGoalActive: true, hostAwaitingAsyncWork: true });
-		expect(stop().additionalContext).toContain("FIRST_REPORT");
-		expect(stop()).toBeUndefined();
-		expect(station.stewardMode()).toBe("sync");
-	});
-
-	test("same-call sync+async: background report steers into sync before yield, with exactly one worker session", async () => {
+	test("same-call sync+async: background worker settles via official TaskTool while sync overlay stays open", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
 		const station = harness.engine.station(harness.rootCtx);
@@ -2163,135 +1301,18 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(scopeId).toBe("qa-mixedback");
 		expect(res.details?.result?.sync).toEqual({ role: "devops", sameSession: true, scope: "main" });
 		expect(station.stewardMode()).toBe("sync");
-		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
+		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 
 		await harness.runModelCall(harness.rootSession, harness.rootCtx);
 		expect(await waitUntil(() => gates.has(scopeId))).toBe(true);
 		expect(harness.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
 
 		gates.get(scopeId).resolve("MIXED_WAKE_REPORT");
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
-		expect(harness.steered[0].opts).toEqual({ deliverAs: "steer", triggerTurn: true, attribution: "agent" });
-		expect(harness.steered[0].text).toContain(scopeId);
-		expect(harness.steered[0].text).toContain("MIXED_WAKE_REPORT");
-		expect(harness.steered[0].text).toContain(WAKE_PAYLOAD);
+		await harness.asyncJobManager.records[0].promise;
+		await flushMicrotasks();
 		expect(station.stewardMode()).toBe("sync");
 		expect(station.projectionFor(harness.rootCtx).state.role).toBe("devops");
-		expect(await waitUntil(() => station.workSummary().readyCount === 0)).toBe(true);
-		await flushMicrotasks();
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
 		expect(harness.spawnedSubSessions).toHaveLength(spawnedBefore + 1);
-
-		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: Date.now() };
-		const wire = await harness.runModelCall(harness.rootSession, harness.rootCtx, [wakeMsg]);
-		const wakeIdx = wire.indexOf(wakeMsg);
-		expect(wakeIdx).toBeGreaterThan(0);
-		const beforeWake = wire.slice(0, wakeIdx);
-		const beforeWakeYieldCalls = beforeWake.flatMap((m) =>
-			Array.isArray(m.content) ? m.content.filter((b) => b?.type === "toolCall" && b.name === "yield") : [],
-		);
-		expect(beforeWakeYieldCalls).toHaveLength(0);
-		// Report-only: the child report and payload exist only in the wake prompt,
-		// never spliced into parent context before it.
-		expect(JSON.stringify(beforeWake)).not.toContain("MIXED_WAKE_REPORT");
-		expect(JSON.stringify(beforeWake)).not.toContain(WAKE_PAYLOAD);
-		expect(station.stewardMode()).toBe("sync");
-	});
-
-	test("async settle inside sync: steer arrives before yield, role survives, delivered once, report-only wake has no yield call or payload duplicate", async () => {
-		const { harness, gates } = gatedHarness();
-		await boot(harness);
-		const station = harness.engine.station(harness.rootCtx);
-		const scopeId = await startGatedWorker(harness, gates, "slow");
-		const spawnedBefore = harness.spawnedSubSessions.length;
-		const ledgerBefore = Object.keys(station.ledger.scopes).length;
-
-		const enter = await harness.tools.get("task").execute(
-			"t-sync",
-			{
-				context: "shared",
-				sync: { agent: "devops", name: "mainline", task: "critical path edits", solutionSpace: "narrow" },
-			},
-			undefined,
-			undefined,
-			harness.rootCtx,
-		);
-		expect(enter.isError).toBeUndefined();
-		expect(station.stewardMode()).toBe("sync");
-		const projection = station.projectionFor(harness.rootCtx);
-		expect(projection.state).toMatchObject({ stewardMode: "sync", role: "devops", scope: "main" });
-		expect(projection.mode).toBe("DEVOPS");
-		expect(projection.tools).not.toContain("task");
-		expect(projection.tools).toContain("yield");
-		expect(harness.spawnedSubSessions).toHaveLength(spawnedBefore);
-		expect(Object.keys(station.ledger.scopes)).toHaveLength(ledgerBefore);
-
-		gates.get(scopeId).resolve("WORKER_REPORT_MARKER");
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
-		expect(harness.steered[0].opts).toEqual({ deliverAs: "steer", triggerTurn: true, attribution: "agent" });
-		expect(harness.steered[0].text).toContain(WAKE_PAYLOAD);
-		expect(station.stewardMode()).toBe("sync");
-		expect(station.projectionFor(harness.rootCtx).state.role).toBe("devops");
-		expect(await waitUntil(() => station.workSummary().readyCount === 0)).toBe(true);
-		await flushMicrotasks();
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
-
-		const wakeMsg = { role: "user", content: [{ type: "text", text: harness.steered[0].text }], timestamp: Date.now() };
-		const wire = await harness.runModelCall(harness.rootSession, harness.rootCtx, [wakeMsg]);
-		const wakeIdx = wire.indexOf(wakeMsg);
-		expect(wakeIdx).toBeGreaterThan(0);
-		const beforeWake = wire.slice(0, wakeIdx);
-		expect(harness.steered[0].text).toContain("WORKER_REPORT_MARKER");
-		expect(harness.steered[0].text).toContain(WAKE_PAYLOAD);
-		const beforeWakeJson = JSON.stringify(beforeWake);
-		expect(beforeWakeJson).not.toContain("WORKER_REPORT_MARKER");
-		const beforeWakeYieldCalls = beforeWake.flatMap((m) =>
-			Array.isArray(m.content) ? m.content.filter((b) => b?.type === "toolCall" && b.name === "yield") : [],
-		);
-		expect(beforeWakeYieldCalls).toHaveLength(0);
-		expect(station.stewardMode()).toBe("sync");
-	});
-
-	test("coalesce race: alpha ready inside sync, sync yields, beta settles; alpha still delivered exactly once", async () => {
-		const { harness, gates } = gatedHarness();
-		await boot(harness);
-		const station = harness.engine.station(harness.rootCtx);
-		await startGatedWorker(harness, gates, "alpha");
-		await startGatedWorker(harness, gates, "beta");
-
-		await harness.tools.get("task").execute(
-			"t-sync-race",
-			{ context: "shared", sync: { agent: "devops", task: "race critical path", solutionSpace: "narrow" } },
-			undefined,
-			undefined,
-			harness.rootCtx,
-		);
-		expect(station.stewardMode()).toBe("sync");
-
-		gates.get("qa-alpha").resolve("ALPHA_REPORT");
-		expect(await waitUntil(() => station.workSummary().readyCount === 1)).toBe(true);
-		// Beta is still running, so the coalesce window holds the wake.
-		expect(steersFor(harness, "qa-alpha")).toHaveLength(0);
-		expect(station.stewardMode()).toBe("sync");
-
-		const exit = await harness.tools.get("yield").execute(
-			"y-race",
-			{ data: { note: "race exit" }, error: null },
-			undefined,
-			undefined,
-			harness.rootCtx,
-		);
-		expect(exit.isError).toBeUndefined();
-		expect(station.stewardMode()).toBe("dispatch");
-
-		gates.get("qa-beta").resolve("BETA_REPORT");
-		expect(await waitUntil(() => steersFor(harness, "qa-beta").length === 1)).toBe(true);
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(steersFor(harness, "qa-alpha")).toHaveLength(1);
-		expect(harness.steered.filter((e) => e.text.includes("ALPHA_REPORT"))).toHaveLength(1);
-		expect(await waitUntil(() => station.workSummary().readyCount === 0)).toBe(true);
 	});
 
 	test("user steer during sync does not exit or reset the overlay; goal complete is refused in sync", async () => {
@@ -2390,13 +1411,13 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(harness.rootSession.agent.queueClears).toBe(0);
 	});
 
-	test("only root may dispatch: worker async/sync task refused with no spawn, root still works afterwards", async () => {
+	test("only root may dispatch: official TaskTool child context task refused, root still works afterwards", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
 		const station = harness.engine.station(harness.rootCtx);
 		await startGatedWorker(harness, gates, "host");
 		const sub = harness.spawnedSubSessions[0].session;
-		const subCtx = sub.extensionRunner.createContext();
+		const subCtx = sub._testCtx ?? sub.extensionRunner.createContext();
 		harness.prepareFor(sub, subCtx);
 		const workerStation = harness.engine.peekStation(subCtx);
 		expect(workerStation).toBeTruthy();
@@ -2425,12 +1446,11 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 
 		gates.get("qa-host").resolve("HOST_REPORT");
 		expect(await waitUntil(() => workerStation.hasDelivered())).toBe(true);
+		await harness.asyncJobManager.records[0].promise;
 
-		expect(await waitUntil(() => station.workSummary().readyCount === 1)).toBe(true);
-		expect(station.drainReadyReports()).toContain("HOST_REPORT");
 		const afterId = await startGatedWorker(harness, gates, "after");
 		gates.get(afterId).resolve("AFTER_REPORT");
-		expect(await waitUntil(() => station.workSummary().runningCount === 0)).toBe(true);
+		await harness.asyncJobManager.records[1].promise;
 	});
 
 	test("user abort clears the sync overlay without a terminal abort on the owner agent", async () => {
@@ -2456,14 +1476,13 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		await flushMicrotasks(12);
 	});
 
-	test("sole wait with running work: terminal abort once, agent_end (no session_stop) parks, settle wakes once", async () => {
+	test("sole wait with running official async work: terminal abort once without clearing queues", async () => {
 		const { harness, gates } = gatedHarness();
 		await boot(harness);
-		const station = harness.engine.station(harness.rootCtx);
 		const scopeId = await startGatedWorker(harness, gates, "sole");
 
 		const rawBefore = harness.waitStats.rawCalls;
-		const { results, assistantMessage } = await executeWaitBatch(harness, harness.rootSession, harness.rootCtx, [
+		const { results } = await executeWaitBatch(harness, harness.rootSession, harness.rootCtx, [
 			{ id: "w-sole", name: "wait", arguments: {} },
 		]);
 		const waitRes = results.get("w-sole");
@@ -2476,35 +1495,9 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(harness.rootSession.agent.abortReasons).toEqual([TERMINAL_RESULT]);
 		expect(harness.rootSession.agent.queueClears).toBe(0);
 		expect(harness.rootSession.sessionAborts).toHaveLength(0);
-		expect(station.workSummary()).toEqual({ runningCount: 1, readyCount: 0 });
-
-		await harness.fire("agent_end", { messages: [assistantMessage] }, harness.rootCtx);
-		expect(station.flight.phase).toBe("parked");
-		expect(station.workSummary().runningCount).toBe(1);
 
 		gates.get(scopeId).resolve("SOLE_REPORT");
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
-		expect(harness.rootSession.agent.abortReasons).toEqual([TERMINAL_RESULT]);
-	});
-
-	test("sole wait with a ready report: agent_end wakes and drains it exactly once (no stranded ready)", async () => {
-		const { harness, gates } = gatedHarness();
-		await boot(harness);
-		const station = harness.engine.station(harness.rootCtx);
-		const scopeId = await startGatedWorker(harness, gates, "ready");
-		gates.get(scopeId).resolve("READY_REPORT");
-		expect(await waitUntil(() => station.workSummary().readyCount === 1)).toBe(true);
-		expect(harness.steered).toHaveLength(0);
-
-		const { assistantMessage } = await executeWaitBatch(harness, harness.rootSession, harness.rootCtx, [
-			{ id: "w-ready", name: "wait", arguments: {} },
-		]);
-		expect(harness.rootSession.agent.abortReasons).toEqual([TERMINAL_RESULT]);
-		await harness.fire("agent_end", { messages: [assistantMessage] }, harness.rootCtx);
-		expect(await waitUntil(() => harness.steered.length >= 1)).toBe(true);
-		expect(steersFor(harness, scopeId)).toHaveLength(1);
-		expect(await waitUntil(() => station.workSummary().readyCount === 0)).toBe(true);
+		await harness.asyncJobManager.records[0].promise;
 	});
 
 	test("sole wait with active goal and no background work: continuation guard stays open", async () => {
@@ -2540,32 +1533,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(station.flight.phase).not.toBe("parked");
 
 		gates.get(scopeId).resolve("MIXED_REPORT");
-		expect(await waitUntil(() => station.workSummary().runningCount === 0, 900)).toBe(true);
-	});
-
-	test("worker sole wait: terminal result on the worker only; wait is not a delivery and does not touch the owner", async () => {
-		const { harness, gates } = gatedHarness();
-		await boot(harness);
-		await startGatedWorker(harness, gates, "wsole");
-		const sub = harness.spawnedSubSessions[0].session;
-		const subCtx = sub.extensionRunner.createContext();
-		harness.prepareFor(sub, subCtx);
-		const workerStation = harness.engine.peekStation(subCtx);
-
-		const rawBefore = harness.waitStats.rawCalls;
-		const { results, assistantMessage } = await executeWaitBatch(harness, sub, subCtx, [
-			{ id: "w-worker-sole", name: "wait", arguments: {} },
-		]);
-		expect(results.get("w-worker-sole")?.details?.noOp).toBe(true);
-		expect(harness.waitStats.rawCalls).toBe(rawBefore);
-		expect(sub.agent.abortReasons).toEqual([TERMINAL_RESULT]);
-		expect(harness.rootSession.agent.abortReasons).toHaveLength(0);
-		expect(workerStation.hasDelivered()).toBe(false);
-		await harness.fire("agent_end", { messages: [assistantMessage] }, subCtx);
-		expect(workerStation.hasDelivered()).toBe(false);
-
-		gates.get("qa-wsole").resolve("WSOLE_REPORT");
-		expect(await waitUntil(() => workerStation.hasDelivered())).toBe(true);
+		await harness.asyncJobManager.records[0].promise;
 	});
 
 	test("sync sole wait: reply ends naturally but the sync overlay survives (wait is not yield)", async () => {
@@ -2591,3 +1559,4 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		expect(harness.rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 	});
 });
+

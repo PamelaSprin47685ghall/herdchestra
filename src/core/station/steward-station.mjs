@@ -221,6 +221,15 @@ export class StewardStation extends ScopeStation {
 		});
 	}
 
+	onBeforeAgentStart(event, ctx) {
+		// A fresh turn means the host woke Steward: leave the parked phase so
+		// Goal continuation is governed by live wake sources and work counts.
+		if (!this.syncScope && this.flight.phase === "parked") {
+			this.flight = resumeDispatch().state;
+		}
+		return super.onBeforeAgentStart(event, ctx);
+	}
+
 	// -- Root yield command -------------------------------------------------
 
 	commitYield(args, ctx = null, options = {}) {
@@ -336,6 +345,7 @@ export class StewardStation extends ScopeStation {
 		const decision = decideStop(this.flight, {
 			...workCounts(this.ledger),
 			goalActive: !this.goalFinished && this.officialGoalActive,
+			hostAwaitingAsyncWork: this.host.session?.hasWakeSource?.(ctx) === true,
 			completeGoal: true,
 		});
 		this.flight = decision.state;
@@ -385,7 +395,7 @@ export class StewardStation extends ScopeStation {
 							)
 					: null;
 		if (captureFn && this.hasPendingPrefixCaptures()) {
-			this.capturePendingPrefixes(captureFn);
+			this.capturePendingPrefixes(captureFn, ctx);
 		}
 		return { messages: cleaned };
 	}

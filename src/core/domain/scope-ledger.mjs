@@ -6,7 +6,7 @@ import { normalizeRole } from "./roles.mjs";
 import { allocateScopeId } from "./scope-id.mjs";
 
 const INTERRUPTED_REASON = "interrupted by session reload";
-const VALID_STATUSES = new Set(["running", "ready", "delivered", "abandoned"]);
+const VALID_STATUSES = new Set(["running", "delegated", "ready", "delivered", "abandoned"]);
 
 function normalizeReport(value) {
 	return typeof value === "string" ? value : "";
@@ -80,7 +80,11 @@ export function pendingPrefixScopeIds(ledger) {
 	const pending = [];
 	for (const id of ledger.order) {
 		const record = ledger.scopes?.[id];
-		if (record && record.status === "running" && record.prefixState === "pending") {
+		if (
+			record &&
+			(record.status === "running" || record.status === "delegated") &&
+			record.prefixState === "pending"
+		) {
 			pending.push(id);
 		}
 	}
@@ -99,7 +103,11 @@ export function attachPrefixPointer(ledger, scopeIds, pointer) {
 		if (typeof id !== "string" || seen.has(id)) continue;
 		seen.add(id);
 		const record = nextScopes[id];
-		if (!record || record.status !== "running" || record.prefixState !== "pending") continue;
+		if (
+			!record ||
+			(record.status !== "running" && record.status !== "delegated") ||
+			record.prefixState !== "pending"
+		) continue;
 		nextScopes[id] = freezeRecord({
 			...record,
 			prefixState: "captured",
@@ -211,6 +219,22 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 		readyQueue: [],
 	});
 	return { ledger: nextLedger, reports };
+}
+
+export function markScopesDelegated(ledger, scopeIds) {
+	const base = ledger ?? createScopeLedger();
+	if (!Array.isArray(scopeIds) || scopeIds.length === 0) return base;
+	const nextScopes = { ...base.scopes };
+	let changed = false;
+	for (const id of scopeIds) {
+		const record = nextScopes[id];
+		if (!record || (record.status !== "running" && record.status !== "delegated")) continue;
+		if (record.status !== "delegated") {
+			nextScopes[id] = freezeRecord({ ...record, status: "delegated" });
+			changed = true;
+		}
+	}
+	return changed ? buildLedger({ seq: base.seq, readySeq: base.readySeq, order: [...base.order], scopes: nextScopes, readyQueue: [...base.readyQueue] }) : base;
 }
 
 export function abortAllRunning(ledger, reason = "aborted by user", { now = Date.now() } = {}) {
@@ -331,6 +355,7 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 			status: isInterrupted ? "ready" : entry.status,
 			prefixState: entry.prefixState === "captured" ? "captured" : "pending",
 			prefixPointer: null,
+			...(entry.status === "delegated" ? { status: "delivered" } : {}),
 			report: isInterrupted
 				? ""
 				: entry.status === "ready" && typeof entry.report === "string"

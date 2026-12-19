@@ -26,12 +26,9 @@ import { stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import {
-	createControlledEngine,
 	makeFakeHost as makeSharedFakeHost,
-	waitForCondition,
 } from "../helpers/engine-harness.mjs";
 import {
-	deriveSubSessionConfig,
 	formatModelCommandNotice,
 	resolveModelSelection,
 } from "../../src/host/sub-session.mjs";
@@ -395,43 +392,6 @@ describe("Asynchronous worker roles", () => {
 		expect(station.beginTask({ context: "", async: [{ agent: "qa", task: "x", solutionSpace: "" }] }, {}).kind).toBe("error");
 	});
 
-	test("resolveModelSelection + deriveSubSessionConfig isolate promptCacheKey for async workers across all roles", () => {
-		const opus = { provider: "anthropic", id: "claude-opus-4-6", api: "anthropic-messages" };
-		const mini = { provider: "openai", id: "gpt-5-mini", api: "openai-completions" };
-		const ownerSession = new FakeOwnerSession(opus, [mini]);
-		const childManager = { getSessionId: () => "child-1", getCwd: () => "/repo" };
-
-		for (const role of ROLES) {
-			const sel = resolveModelSelection({ ownerSession, modelSpec: "smol:low" });
-			expect(sel.model).toBe(mini);
-			expect(sel.thinkingLevel).toBe("low");
-			expect(sel.heterogeneous).toBe(true);
-			const cfg = deriveSubSessionConfig({
-				ownerSession,
-				childSessionManager: childManager,
-				scopeId: `${role}-fast`,
-				model: sel.model,
-				thinkingLevel: sel.thinkingLevel,
-			});
-			expect(cfg.ok).toBe(true);
-			expect(cfg.config.providerPromptCacheKey).toBe("root-cache-key:async:openai:gpt-5-mini");
-			expect(cfg.config.taskPromptCacheKey).toBeUndefined();
-		}
-
-		const inheritSel = resolveModelSelection({ ownerSession, modelSpec: "inherit" });
-		const inheritCfg = deriveSubSessionConfig({
-			ownerSession,
-			childSessionManager: childManager,
-			scopeId: "steward-same",
-			model: inheritSel.model,
-		});
-		expect(inheritCfg.config.providerPromptCacheKey).toBe("root-cache-key");
-
-		const missingSel = resolveModelSelection({ ownerSession, modelSpec: "anthropic/non-existent" });
-		expect(missingSel.model).toBe(opus);
-		expect(missingSel.fallback).toBe(true);
-	});
-
 	test("resolveModelSelection matches real omp Settings, resolveRoleModelWithThinking, @role/pi/role, auth filtering, and thinking override preservation", async () => {
 		const mainModel = { provider: "kw92", id: "lazy/deepseek", api: "openai-completions" };
 		const smolModel = { provider: "kw92", id: "muse-code/muse-ember-1.1", api: "openai-completions" };
@@ -624,7 +584,7 @@ describe("Asynchronous worker roles", () => {
 		const registeredTools = new Map();
 		const modelCalls = [];
 		const thinkingCalls = [];
-		const subConfigs = [];
+		const delegatedCalls = [];
 		const makeChildManager = (cwd) => ({
 			getSessionId: () => "child-sess",
 			getCwd: () => cwd,
@@ -652,28 +612,7 @@ describe("Asynchronous worker roles", () => {
 			},
 			getThinkingLevel: () => ownerSession._thinkingLevel,
 			pi: {
-				SessionManager: {
-					inMemory: (cwd) => makeChildManager(cwd),
-				},
-				createAgentSession: async (config) => {
-					subConfigs.push(config);
-					const childManager = config.sessionManager ?? makeChildManager(config.cwd ?? "/repo");
-					const child = {
-						agent: {
-							id: config.agentId,
-							state: { messages: [], tools: [] },
-							addBeforeModelCallHook: () => () => {},
-							abort: () => {},
-							clearAllQueues: () => {},
-						},
-						sessionManager: childManager,
-						getAgentId: () => config.agentId,
-						subscribe: () => () => {},
-						prompt: () => new Promise(() => {}),
-						dispose: async () => {},
-					};
-					return { session: child, setToolUIContext: () => {} };
-				},
+				SessionManager: { inMemory: (cwd) => makeChildManager(cwd) },
 			},
 		};
 
@@ -690,6 +629,10 @@ describe("Asynchronous worker roles", () => {
 			sessionManager: ownerSession.sessionManager,
 			agent: { id: "Main" },
 			ui: { notify: () => {} },
+			invokeTool: async (params) => {
+				delegatedCalls.push(params);
+				return { content: [{ type: "text", text: "Spawned via TaskTool" }], details: { async: { state: "running" } } };
+			},
 		};
 
 		// 1. Subscope routing is fixed to `@task`; main model/thinking stay untouched.
@@ -699,8 +642,8 @@ describe("Asynchronous worker roles", () => {
 		expect(modelCalls).toEqual([]);
 		expect(thinkingCalls).toEqual([]);
 
-		// 2. Dispatch every role asynchronously -> each sub-session derives the `task` model
-		//    (falling back to owner when no `task` role is configured), while main model/thinking stay untouched.
+		// 2. Dispatch every role asynchronously -> delegates to official TaskTool with agent:"task",
+		//    outputSchema:{}, wake:"all", while main model/thinking stay untouched.
 		for (const role of ROLES) {
 			const startRes = await taskTool.execute(
 				`enter-${role}`,
@@ -730,22 +673,18 @@ describe("Asynchronous worker roles", () => {
 			expect(exited.details.result.exitedScope).toBe(true);
 			expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		}
-		// Emulate the host context hook capturing the fork-point prefix for all pending scopes.
-		engine.station(ctx).capturePendingPrefixesFromHost(ctx);
-		// Let the async sub-session factory run.
-		await waitForCondition(() => subConfigs.length >= ROLES.length, {
-			timeoutMs: 1000,
-			label: "all role sub-session factories to derive their configs",
-		});
-		expect(subConfigs).toHaveLength(ROLES.length);
-		for (const config of subConfigs) {
-			expect(config.model).toBe(opus);
+		expect(delegatedCalls).toHaveLength(ROLES.length);
+		for (const call of delegatedCalls) {
+			expect(call.wake).toBe("all");
+			expect(call.tasks).toHaveLength(1);
+			expect(call.tasks[0].agent).toBe("task");
+			expect(call.tasks[0].outputSchema).toEqual({});
 		}
 		expect(ownerSession.model).toBe(opus);
+		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
-		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 
-		// 3. Outer yield has no sync scope to exit in dispatch: local no-op, no model change.
+		// 3. Outer yield in MAIN outside sync forwards to native yield without touching main model.
 		const brk = await breakTool.execute(
 			"n2",
 			{ data: { done: true }, error: null },
@@ -754,7 +693,6 @@ describe("Asynchronous worker roles", () => {
 			ctx,
 		);
 		expect(brk.isError).toBeUndefined();
-		expect(brk.details.result).toEqual({ exitedScope: false, scope: "main" });
 		expect(engine.station(ctx).stewardMode()).toBe("dispatch");
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
@@ -763,9 +701,6 @@ describe("Asynchronous worker roles", () => {
 
 		// 4. User abort cleans up workers and leaves main model untouched.
 		engine.userAbort(ctx, { reason: "cancelled" });
-		await waitForCondition(() => engine.station(ctx).workSummary().runningCount === 0, {
-			label: "userAbort clears running workers from the ledger",
-		});
 		expect(engine.station(ctx).workSummary().runningCount).toBe(0);
 		expect(ownerSession.model).toBe(opus);
 		expect(ownerSession.thinkingLevel).toBe("high");
@@ -822,7 +757,7 @@ describe("Asynchronous worker roles", () => {
 	});
 });
 
-describe("Slice 4 — Lossless full async reports & short-window wake coalescing", () => {
+describe("Slice 4 — Lossless scope-ledger serialization", () => {
 	test("4.1 scope-ledger preserves 30k-char worker reports losslessly across serialize/restore/drain", () => {
 		let ledger = createScopeLedger();
 		const reg = registerScope(ledger, { task: "Deep audit", name: "audit", role: "steward" });
@@ -838,179 +773,5 @@ describe("Slice 4 — Lossless full async reports & short-window wake coalescing
 		const drained = drainReadyReports(restored);
 		expect(drained.reports).toHaveLength(1);
 		expect(drained.reports[0].report).toBe(fullReport);
-	});
-
-	async function waitForGate(gates, scopeId) {
-		for (let i = 0; i < 40; i += 1) {
-			if (gates.has(scopeId)) return gates.get(scopeId);
-			await new Promise((r) => setTimeout(r, 5));
-		}
-		throw new Error(`gate not registered for ${scopeId}`);
-	}
-
-	test("4.2 coalesces concurrent async Steward + QA + DevOps completions into one wake with shared worker model", async () => {
-		const WAKE_WINDOW_MS = 5000;
-		const { engine, steered, gates, observedSpecs, waitForSteer } = createControlledEngine(WAKE_WINDOW_MS);
-		const ctx = { sessionManager: { id: "wake-1" }, agent: { id: "Main" } };
-		const station = engine.station(ctx);
-		expect(station.onHerdCommand("model openai/gpt-5-mini:medium").ok).toBe(true);
-
-		const taskTool = engine.tools.find((t) => t.name === "task");
-		const starts = await taskTool.execute(
-			"t-batch",
-			{
-				context: "",
-				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
-				async: [
-					{ agent: "scout", name: "recon", task: "conclusions only", solutionSpace: "" },
-					{ agent: "qa", name: "a", task: "task a", solutionSpace: "" },
-					{ agent: "devops", name: "b", task: "task b", solutionSpace: "" },
-				],
-			},
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(starts.isError).toBeUndefined();
-		const [s0, s1, s2] = starts.details.result.async.map((entry) => entry.scope);
-		expect([s0, s1, s2]).toEqual(["scout-recon", "qa-a", "devops-b"]);
-		station.commitYield({ data: { done: true } });
-		station.onSessionStop(ctx, { officialGoalActive: false });
-
-		const [finish0, finish1, finish2] = await Promise.all([
-			waitForGate(gates, s0),
-			waitForGate(gates, s1),
-			waitForGate(gates, s2),
-		]);
-		expect(observedSpecs.find((s) => s.scopeId === s0)).toEqual({
-			scopeId: s0,
-			role: "scout",
-			workerModel: "@task",
-			workerThinking: null,
-		});
-		expect(observedSpecs.find((s) => s.scopeId === s1)).toEqual({
-			scopeId: s1,
-			role: "qa",
-			workerModel: "@task",
-			workerThinking: null,
-		});
-		expect(observedSpecs.find((s) => s.scopeId === s2)).toEqual({
-			scopeId: s2,
-			role: "devops",
-			workerModel: "@task",
-			workerThinking: null,
-		});
-
-		finish0("CONCLUSION_STEWARD");
-		finish1("REPORT_QA_ALPHA");
-		await waitForCondition(() => station.workSummary().readyCount === 2, {
-			label: "both settled reports queued before the last worker finishes",
-		});
-		expect(
-			steered,
-			"no wake may be steered while a sibling worker is still running inside the coalescing window",
-		).toHaveLength(0);
-
-		const tFlushStart = Date.now();
-		finish2("REPORT_DEVOPS_BETA");
-		// The final worker completion flushes the claimed wake via microtask
-		// instead of awaiting the coalescing timer. Use an event wait with a
-		// generous ceiling so slow CI does not flake on an arbitrary budget.
-		await waitForSteer(1, 1500);
-		const flushElapsed = Date.now() - tFlushStart;
-		expect(
-			flushElapsed,
-			`final worker completion should flush the wake promptly instead of waiting for the ${WAKE_WINDOW_MS}ms coalescing window (took ${flushElapsed}ms)`,
-		).toBeLessThan(1500);
-		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("scout-recon");
-		expect(steered[0]).toContain("qa-a");
-		expect(steered[0]).toContain("devops-b");
-		// Report-only wake: all three reports are in the appended wake prompt; no
-		// child working record is spliced into outbound parent context.
-		expect(steered[0]).toContain("CONCLUSION_STEWARD");
-		expect(steered[0]).toContain("REPORT_QA_ALPHA");
-		expect(steered[0]).toContain("REPORT_DEVOPS_BETA");
-		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 901 };
-		const wired = station.onContext([wakeMsg], ctx).messages;
-		expect(wired).toHaveLength(1);
-		expect(wired[0]).toBe(wakeMsg);
-	});
-
-	test("4.2 wakes on coalescing timer if sibling worker stays slow, and cancels cleanly on user abort", async () => {
-		const { engine, steered, gates, waitForSteer } = createControlledEngine(35);
-		const ctx = { sessionManager: { id: "wake-2" }, agent: { id: "Main" } };
-		const ctxStation = engine.station(ctx);
-		const taskTool = engine.tools.find((t) => t.name === "task");
-
-		const starts = await taskTool.execute(
-			"t-batch",
-			{
-				context: "",
-				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
-				async: [
-					{ agent: "scout", name: "fast", task: "fast", solutionSpace: "" },
-					{ agent: "devops", name: "slow", task: "slow", solutionSpace: "" },
-				],
-			},
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(starts.isError).toBeUndefined();
-		const [fastScope, slowScope] = starts.details.result.async.map((entry) => entry.scope);
-		ctxStation.commitYield({ data: { done: true } });
-		engine.station(ctx).onSessionStop(ctx, { officialGoalActive: false });
-
-		const finishFast = await waitForGate(gates, fastScope);
-		await waitForGate(gates, slowScope);
-
-		finishFast("FAST_DONE");
-		await waitForSteer(1, 1000);
-		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("scout-fast");
-		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 902 };
-		expect(steered[0]).toContain("FAST_DONE");
-		expect(ctxStation.onContext([wakeMsg], ctx).messages).toEqual([wakeMsg]);
-
-		const ABORT_WAKE_WINDOW_MS = 200;
-		const abortHarness = createControlledEngine(ABORT_WAKE_WINDOW_MS);
-		const abortCtx = { sessionManager: { id: "wake-abort" }, agent: { id: "Main" } };
-		const abortTask = abortHarness.engine.tools.find((t) => t.name === "task");
-		const abortStarts = await abortTask.execute(
-			"a-batch",
-			{
-				context: "",
-				sync: { agent: "side", name: "foreground", task: "foreground work", solutionSpace: "" },
-				async: [
-					{ agent: "qa", name: "x", task: "x", solutionSpace: "" },
-					{ agent: "scout", name: "y", task: "y", solutionSpace: "" },
-				],
-			},
-			undefined,
-			undefined,
-			abortCtx,
-		);
-		expect(abortStarts.isError).toBeUndefined();
-		const [xScope, yScope] = abortStarts.details.result.async.map((entry) => entry.scope);
-		const abortStation = abortHarness.engine.station(abortCtx);
-		abortStation.commitYield({ data: { done: true } });
-		abortStation.onSessionStop(abortCtx, { officialGoalActive: false });
-
-		const finishX = await waitForGate(abortHarness.gates, xScope);
-		await waitForGate(abortHarness.gates, yScope);
-
-		finishX("SHOULD_NOT_WAKE");
-		await waitForCondition(() => abortStation.workSummary().readyCount === 1, {
-			label: "fast worker report ready before userAbort",
-		});
-		abortHarness.engine.userAbort(abortCtx, { reason: "user cancelled" });
-		// Quiet period extends past the original coalescing window: if userAbort
-		// failed to cancel the armed timer, the steer would arrive in that window.
-		await new Promise((resolve) => setTimeout(resolve, ABORT_WAKE_WINDOW_MS + 150));
-		expect(
-			abortHarness.steered,
-			"userAbort must cancel the armed coalescing wake timer so no wake is steered",
-		).toHaveLength(0);
 	});
 });

@@ -47,7 +47,7 @@ export function decideStop(
 	if (readyCount > 0) {
 		return { action: "drain", state: current };
 	}
-	if (runningCount > 0) {
+	if (runningCount > 0 || (completeGoal === true && hostAwaitingAsyncWork === true)) {
 		return {
 			action: "park",
 			forwardGoalCompletion: false,

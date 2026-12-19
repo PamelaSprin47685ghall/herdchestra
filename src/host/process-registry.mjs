@@ -15,6 +15,7 @@ function ensureRegistry() {
 			statusState: null,
 			blogState: null,
 			userAbortEngines: new Set(),
+			officialForkState: null,
 		};
 		Object.defineProperty(globalThis, REGISTRY_KEY, {
 			value: registry,
@@ -56,6 +57,15 @@ export function getProcessRegistry() {
 		},
 		userAbortEngines() {
 			return registry.userAbortEngines;
+		},
+		officialForkState() {
+			if (!registry.officialForkState) {
+				registry.officialForkState = {
+					pending: new Set(),
+					forks: new Map(),
+				};
+			}
+			return registry.officialForkState;
 		},
 	};
 }

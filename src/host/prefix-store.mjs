@@ -12,6 +12,7 @@ import {
 	createMemoryPointer,
 	isValidPrefixPointer,
 } from "../core/domain/prefix-pointer.mjs";
+import { injectSystemPrompt } from "../core/prompts.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
 import { record } from "./diagnostics.mjs";
 
@@ -282,6 +283,262 @@ function fallbackBuildContextFromJsonl(content, leafId = null) {
 }
 
 const DATE_CWD_REMINDER_CUSTOM_TYPE = "date-cwd-reminder";
+
+export const HERD_FORK_CUSTOM_TYPE = "herdchestra.fork";
+export const HERD_FORK_PENDING_CUSTOM_TYPE = "herdchestra.fork-pending";
+const COMMITTED_HEAD_CUSTOM_TYPE = "committed-head";
+
+export function wireModelKeyOf(model) {
+	if (!model || typeof model !== "object" || typeof model.provider !== "string" || typeof model.id !== "string") {
+		return null;
+	}
+	const compat = model.compat && typeof model.compat === "object" ? model.compat : null;
+	let pin = typeof model.upstreamPin === "string" && model.upstreamPin !== "" ? model.upstreamPin : undefined;
+	if (!pin && compat) {
+		const raw = compat.vercelGatewayRouting ?? compat.openRouterRouting;
+		if (typeof raw === "string" && raw !== "") {
+			pin = raw;
+		} else if (
+			raw &&
+			typeof raw === "object" &&
+			Array.isArray(raw.only) &&
+			raw.only.length === 1 &&
+			typeof raw.only[0] === "string"
+		) {
+			pin = raw.only[0];
+		}
+	}
+	return `${model.provider}\u0000${model.id}\u0000${pin ?? ""}`;
+}
+
+function nonEmptyString(value) {
+	return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+function matchForkEntry(forks, scopeKey) {
+	if (!Array.isArray(forks) || forks.length === 0) return null;
+	if (typeof scopeKey === "string" && scopeKey !== "") {
+		for (let i = forks.length - 1; i >= 0; i -= 1) {
+			if (forks[i]?.scopeKey === scopeKey) return forks[i];
+		}
+		// Official TaskTool disambiguates colliding names with `-N` suffixes.
+		for (let i = forks.length - 1; i >= 0; i -= 1) {
+			const key = forks[i]?.scopeKey;
+			if (typeof key === "string" && scopeKey.startsWith(`${key}-`)) return forks[i];
+		}
+	}
+	return forks[forks.length - 1];
+}
+
+function matchesPendingScope(pendingScopes, scopeKey) {
+	if (!Array.isArray(pendingScopes) || pendingScopes.length === 0) return false;
+	if (typeof scopeKey !== "string" || scopeKey === "") return true;
+	for (const entry of pendingScopes) {
+		const key = typeof entry === "string" ? entry : entry?.scopeKey;
+		if (key === scopeKey || (typeof key === "string" && scopeKey.startsWith(`${key}-`))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+export function markOfficialPendingForks(sessionManager, scopes, { inMemoryState = null } = {}) {
+	const list = Array.isArray(scopes) ? scopes.filter((s) => typeof s?.scopeKey === "string" && s.scopeKey !== "") : [];
+	if (list.length === 0) return false;
+	if (inMemoryState?.pending instanceof Set) {
+		for (const item of list) inMemoryState.pending.add(item.scopeKey);
+	}
+	if (typeof sessionManager?.appendCustomEntry === "function") {
+		try {
+			sessionManager.appendCustomEntry(HERD_FORK_PENDING_CUSTOM_TYPE, {
+				scopes: list.map((item) => ({ scopeKey: item.scopeKey, role: item.role ?? "qa" })),
+			});
+			sessionManager.flushSync?.();
+			return true;
+		} catch (error) {
+			record("prefix", error, { phase: "mark-official-pending" });
+		}
+	}
+	return Boolean(inMemoryState?.pending instanceof Set);
+}
+
+export function recordOfficialForks(sessionManager, forks, { inMemoryStore = null, inMemoryState = null } = {}) {
+	const list = Array.isArray(forks) ? forks : [];
+	if (list.length === 0) return false;
+	const forkMap = inMemoryState?.forks instanceof Map ? inMemoryState.forks : inMemoryStore;
+	const pendingSet = inMemoryState?.pending instanceof Set ? inMemoryState.pending : null;
+	let wrote = false;
+	for (const fork of list) {
+		if (!fork || typeof fork.scopeKey !== "string" || fork.scopeKey === "") continue;
+		const pointer = fork.pointer;
+		if (pendingSet) pendingSet.delete(fork.scopeKey);
+		if (forkMap instanceof Map) {
+			forkMap.set(fork.scopeKey, {
+				scopeKey: fork.scopeKey,
+				role: fork.role ?? "qa",
+				birthReceipt: fork.birthReceipt ?? "",
+				parentCapKeys: Array.isArray(fork.parentCapKeys) ? [...fork.parentCapKeys] : [],
+				pointer,
+			});
+			wrote = true;
+		}
+		if (pointer?.kind === "disk" && typeof sessionManager?.appendCustomEntry === "function") {
+			try {
+				sessionManager.appendCustomEntry(HERD_FORK_CUSTOM_TYPE, {
+					scopeKey: fork.scopeKey,
+					role: fork.role ?? "qa",
+					birthReceipt: fork.birthReceipt ?? "",
+					parentCapKeys: Array.isArray(fork.parentCapKeys) ? [...fork.parentCapKeys] : [],
+					byteOffset: pointer.byteOffset,
+					leafId: pointer.leafId ?? null,
+					excludeToolCallIds: Array.isArray(pointer.excludeToolCallIds) ? [...pointer.excludeToolCallIds] : [],
+					trailingMessages: Array.isArray(pointer.trailingMessages) ? [...pointer.trailingMessages] : [],
+				});
+				wrote = true;
+			} catch (error) {
+				record("prefix", error, { phase: "record-official-fork", scopeKey: fork.scopeKey });
+			}
+		}
+	}
+	if (wrote) {
+		try {
+			sessionManager?.flushSync?.();
+		} catch (error) {
+			record("prefix", error, { phase: "flush-official-fork" });
+		}
+	}
+	return wrote;
+}
+
+function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey) {
+	const forkMap = inMemoryState?.forks instanceof Map ? inMemoryState.forks : inMemoryStore;
+	if (forkMap instanceof Map && typeof scopeKey === "string") {
+		if (forkMap.has(scopeKey)) return forkMap.get(scopeKey);
+		for (const [key, value] of forkMap.entries()) {
+			if (scopeKey.startsWith(`${key}-`)) return value;
+		}
+	}
+	const pendingSet = inMemoryState?.pending instanceof Set ? inMemoryState.pending : null;
+	if (pendingSet && typeof scopeKey === "string") {
+		if (pendingSet.has(scopeKey)) return { pending: true };
+		for (const key of pendingSet) {
+			if (scopeKey.startsWith(`${key}-`)) return { pending: true };
+		}
+	}
+	return null;
+}
+
+export function readOfficialParentForkContext({
+	parentSessionFile = null,
+	scopeKey = null,
+	model = null,
+	inMemoryStore = null,
+	inMemoryState = null,
+} = {}) {
+	if (!nonEmptyString(parentSessionFile)) {
+		return lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey);
+	}
+	let raw;
+	try {
+		raw = fs.readFileSync(parentSessionFile, "utf8");
+	} catch {
+		return null;
+	}
+	const entries = parseJsonlFallback(raw);
+	const targetModelKey = wireModelKeyOf(model);
+
+	let header = null;
+	let matchedHead = null;
+	const forks = [];
+	const pendingScopes = [];
+
+	for (const entry of entries) {
+		if (entry.type === "session") {
+			header = entry;
+			continue;
+		}
+		if (entry.type === "reset_boundary") {
+			matchedHead = null;
+			continue;
+		}
+		if (entry.type !== "custom" || !entry.data || typeof entry.data !== "object") continue;
+		if (entry.customType === COMMITTED_HEAD_CUSTOM_TYPE) {
+			if (targetModelKey && entry.data.modelKey === targetModelKey && Array.isArray(entry.data.systemPrompt)) {
+				matchedHead = entry.data;
+			}
+		} else if (entry.customType === HERD_FORK_CUSTOM_TYPE) {
+			forks.push(entry.data);
+		} else if (entry.customType === HERD_FORK_PENDING_CUSTOM_TYPE && Array.isArray(entry.data.scopes)) {
+			pendingScopes.push(...entry.data.scopes);
+		}
+	}
+
+	const fork = matchForkEntry(forks, scopeKey);
+	if (!fork || !Number.isSafeInteger(fork.byteOffset) || fork.byteOffset < 0) {
+		// Only wait when scopeKey is declared in `herdchestra.fork-pending`;
+		// non-Herd native subagents exit immediately with zero polling.
+		return matchesPendingScope(pendingScopes, scopeKey) ? { pending: true } : null;
+	}
+
+	const pointer = createDiskPointer({
+		sessionFile: parentSessionFile,
+		byteOffset: fork.byteOffset,
+		leafId: typeof fork.leafId === "string" && fork.leafId !== "" ? fork.leafId : null,
+		excludeToolCallIds: Array.isArray(fork.excludeToolCallIds) ? fork.excludeToolCallIds : [],
+		trailingMessages: Array.isArray(fork.trailingMessages) ? fork.trailingMessages : [],
+	});
+	const dateCwdReminders = readDateCwdRemindersFromPointer(pointer);
+
+	const promptCacheKey = matchedHead
+		? nonEmptyString(header?.providerPromptCacheKey) ??
+			nonEmptyString(header?.taskPromptCacheKey) ??
+			nonEmptyString(header?.id)
+		: null;
+	const systemPrompt = matchedHead ? injectSystemPrompt(matchedHead.systemPrompt) : null;
+	const wire = matchedHead?.wire ?? null;
+
+	return {
+		scopeKey: fork.scopeKey,
+		role: fork.role ?? "qa",
+		birthReceipt: typeof fork.birthReceipt === "string" ? fork.birthReceipt : "",
+		parentCapKeys: Array.isArray(fork.parentCapKeys) ? fork.parentCapKeys : [],
+		pointer,
+		dateCwdReminders,
+		systemPrompt,
+		wire,
+		promptCacheKey,
+	};
+}
+
+export async function waitForOfficialParentForkContext({
+	parentSessionFile = null,
+	scopeKey = null,
+	model = null,
+	signal = null,
+	timeoutMs = 3_000,
+	pollMs = 10,
+	inMemoryStore = null,
+	inMemoryState = null,
+} = {}) {
+	const initial = readOfficialParentForkContext({ parentSessionFile, scopeKey, model, inMemoryStore, inMemoryState });
+	if (!initial) return null;
+	if (!initial.pending) return initial;
+	const hasMemoryPending = !nonEmptyString(parentSessionFile) && (inMemoryState?.pending instanceof Set);
+	if ((!nonEmptyString(parentSessionFile) && !hasMemoryPending) || timeoutMs <= 0) return null;
+	const deadline = Date.now() + Math.max(0, timeoutMs);
+	while (Date.now() < deadline) {
+		if (signal?.aborted) return null;
+		await new Promise((resolve) => {
+			const timer = setTimeout(resolve, pollMs);
+			timer.unref?.();
+		});
+		if (signal?.aborted) return null;
+		const found = readOfficialParentForkContext({ parentSessionFile, scopeKey, model, inMemoryStore, inMemoryState });
+		if (!found) return null;
+		if (!found.pending) return found;
+	}
+	return null;
+}
 
 /**
  * Extract only the lightweight `date-cwd-reminder` metadata custom entries from

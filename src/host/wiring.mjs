@@ -13,12 +13,13 @@ import {
 	isReadOnlySubagent,
 	managerOf,
 	messagesOf,
+	modelOf,
 	sessionKeyOf,
 	sessionOf,
 	settingsFor,
 	usageTokensOf,
 } from "./adapter.mjs";
-import { pinAppendOnlyHistory, pinUnexpectedStopDetection } from "./cache-policy.mjs";
+import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import {
 	attachBlogger,
 	blockRawBlogRead,
@@ -39,19 +40,22 @@ import {
 	shouldActivatePrintGoal,
 } from "./goal-adapter.mjs";
 import { mergePersistedStateRecords } from "../core/domain/state-delta.mjs";
+import { isSubagentContext } from "../core/domain/tool-policy.mjs";
 import { inspectWireTool } from "../core/domain/tool-window.mjs";
-import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
+import {
+	capturePrefixPointer,
+	createPrefixMaterializer,
+	markOfficialPendingForks,
+	recordOfficialForks,
+	waitForOfficialParentForkContext,
+} from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
 import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-cache-prefix.mjs";
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
-	abortSubSession,
-	createWorkerSubSession,
-	disposeSubSession,
 	formatModelCommandNotice,
 	registerOwnerUI,
-	registerWorkerJob,
 	stopAfterBreak,
 } from "./sub-session.mjs";
 import { createToolGateway, installToolGateway, prepareToolWrappers } from "./tool-gateway.mjs";
@@ -167,36 +171,11 @@ function detach(domain, start) {
 	}
 }
 
-function sendSteerMessage(pi, ctx, text) {
-	const session = dispatchSession(ctx);
-	const target = typeof session?.sendUserMessage === "function" ? session : pi;
-	if (typeof target?.sendUserMessage !== "function") return false;
-	try {
-		// steer+triggerTurn wakes a parked/idle owner immediately; a busy owner
-		// consumes it at the next loop boundary (never the followup queue).
-		const pending = target.sendUserMessage(text, {
-			deliverAs: "steer",
-			triggerTurn: true,
-			attribution: "agent",
-		});
-		if (pending && typeof pending.then === "function") {
-			return pending.then(
-				() => true,
-				(error) => {
-					record("tickets", error);
-					return false;
-				},
-			);
-		}
-		return true;
-	} catch (error) {
-		record("tickets", error);
-		return false;
-	}
-}
-
 export function wireExtension(pi, env = process.env) {
 	let engine = null;
+	const officialForkState = getProcessRegistry().officialForkState();
+	const seededReminders = new WeakSet();
+	const hydratedForks = new WeakMap();
 
 	const prefixMaterializer = createPrefixMaterializer({
 		parseSessionContent: pi?.pi?.parseSessionContent ?? null,
@@ -238,6 +217,8 @@ export function wireExtension(pi, env = process.env) {
 			messagesOf: readSessionMessages,
 			hasWakeSource: ctx => dispatchSession(ctx)?.wakeSources != null,
 			settingsOf: settingsFor,
+			isTaskBatchEnabled: ctx => settingsFor(ctx)?.get?.("task.batch") !== false,
+			pinTaskStructured: (ctx, enabled = true) => pinTaskStructured(settingsFor(ctx), enabled),
 			contextWindowOf,
 			usageTokensOf,
 			readPersistedState,
@@ -246,45 +227,21 @@ export function wireExtension(pi, env = process.env) {
 		prefix: {
 			capture: capturePointer,
 			materialize: prefixMaterializer.materialize,
+			markPendingForks: (ctx, scopes) =>
+				markOfficialPendingForks(managerOf(ctx), scopes, { inMemoryState: officialForkState }),
+			recordForks: (ctx, forks) =>
+				recordOfficialForks(managerOf(ctx), forks, { inMemoryState: officialForkState }),
 		},
 		tools: createToolGateway(() => engine),
 		report: { record },
 	};
 
-	const createSubSessionTicket = (spec) =>
-		createWorkerSubSession({
-			pi,
-			ownerSession: dispatchSession(spec.ownerCtx),
-			ownerCtx: spec.ownerCtx,
-			scopeId: spec.scopeId,
-			role: spec.role,
-			task: spec.task,
-			workerStation: spec.workerStation,
-			abortSignal: spec.abortSignal,
-			workerModel: spec.workerModel ?? spec.qaModel,
-			workerThinking: spec.workerThinking ?? spec.qaThinking,
-			hasCompanionJob: spec.hasCompanionJob === true,
-		});
-
 	const tickets = {
-		canSteer: true,
-		steer: (text, ctx) => sendSteerMessage(pi, ctx, text),
 		canPrompt: typeof pi?.sendUserMessage === "function",
 		prompt: (text) =>
 			typeof pi?.sendUserMessage === "function"
 				? detach("tickets", () => pi.sendUserMessage(text, { attribution: "user" }))
 				: undefined,
-		registerWorkerJob: ({ scopeId, role, ownerCtx, onCancel }) =>
-			registerWorkerJob({
-				ownerSession: dispatchSession(ownerCtx),
-				scopeId,
-				role,
-				onCancel,
-			}),
-		createWorkerSubSession: createSubSessionTicket,
-		createQaSubSession: createSubSessionTicket,
-		abortSubSession,
-		disposeSubSession,
 	};
 
 	engine = createEngine({ host, tickets, env });
@@ -316,6 +273,72 @@ export function wireExtension(pi, env = process.env) {
 		onUserAbort(ctx, evidence);
 	});
 
+	const hydrateOfficialWorker = async (ctx, { wait = false, signal = null } = {}) => {
+		if (!isSubagentContext(ctx)) return null;
+		const session = dispatchSession(ctx);
+		if (session && hydratedForks.has(session)) {
+			const existingStation = engine.peekStation(ctx);
+			if (existingStation) {
+				return { station: existingStation, fork: hydratedForks.get(session) ?? null };
+			}
+		} else if (!session) {
+			const existingStation = engine.peekStation(ctx);
+			if (existingStation) return { station: existingStation, fork: null };
+		}
+		const scopeId = agentIdOf(ctx);
+		if (!scopeId) return null;
+		const manager = managerOf(ctx);
+		let parentSessionFile = null;
+		try {
+			parentSessionFile = manager?.getHeader?.()?.parentSession ?? null;
+		} catch {
+			parentSessionFile = null;
+		}
+		const model = modelOf(ctx);
+		const fork = wait
+			? await waitForOfficialParentForkContext({ parentSessionFile, scopeKey: scopeId, model, signal, inMemoryState: officialForkState })
+			: await waitForOfficialParentForkContext({ parentSessionFile, scopeKey: scopeId, model, signal, timeoutMs: 0, inMemoryState: officialForkState });
+		if (!fork) return null;
+		const workerStation = engine.hydrateWorker(scopeId, {
+			workerRole: fork.role,
+			prefixPointer: fork.pointer,
+			birthReceipt: fork.birthReceipt ?? "",
+			parentCapKeys: fork.parentCapKeys ?? [],
+			replace: true,
+		});
+		if (!workerStation) return null;
+		if (session) {
+			hydratedForks.set(session, fork);
+			if (!seededReminders.has(session) && Array.isArray(fork.dateCwdReminders) && typeof manager?.appendCustomEntry === "function") {
+				seededReminders.add(session);
+				for (const reminder of fork.dateCwdReminders) {
+					try {
+						manager.appendCustomEntry("date-cwd-reminder", reminder);
+					} catch {
+						// Best-effort metadata seed.
+					}
+				}
+			}
+			if (fork.promptCacheKey && session.agent) {
+				session.agent.promptCacheKey = fork.promptCacheKey;
+			}
+			if (fork.wire) {
+				try {
+					if (typeof session.adoptWireTools === "function") {
+						session.adoptWireTools(fork.wire);
+					} else if (typeof session.agent?.setWireTools === "function") {
+						session.agent.setWireTools(fork.wire);
+					}
+				} catch {
+					// Ignore if agent rejects wire snapshot (e.g., partial test mock).
+				}
+			}
+			installReceiptCommit(session, { station: workerStation, ctx });
+			feedInheritedPrefixContext(session, workerStation);
+		}
+		return { station: workerStation, fork };
+	};
+
 	const installSessionGoalGuard = (session, ctx) => {
 		if (!session) return;
 		installGoalContinuationGuard(session, () => {
@@ -330,9 +353,21 @@ export function wireExtension(pi, env = process.env) {
 	const boundSessions = new WeakSet();
 	const bindSession = (ctx) => {
 		wrapContextAbort(ctx, onUserAbort);
+		const session = dispatchSession(ctx);
+		if (isSubagentContext(ctx)) {
+			const worker = engine.peekStation(ctx);
+			if (session) {
+				installReceiptCommit(session, {
+					station: worker,
+					ctx,
+					prepareChild: async (signal) => (await hydrateOfficialWorker(ctx, { wait: true, signal }))?.station ?? null,
+				});
+				boundSessions.add(session);
+			}
+			return worker;
+		}
 		const station = engine.station(ctx);
 		if (!station) return null;
-		const session = dispatchSession(ctx);
 		if (session) {
 			if (ctx?.ui) registerOwnerUI(session, ctx.ui);
 			stopAfterBreak(session.agent, session, station);
@@ -347,7 +382,7 @@ export function wireExtension(pi, env = process.env) {
 		wrapContextAbort(ctx, onUserAbort);
 		const session = dispatchSession(ctx);
 		if (session && !boundSessions.has(session)) return bindSession(ctx);
-		if (session) installSessionGoalGuard(session, ctx);
+		if (session && !isSubagentContext(ctx)) installSessionGoalGuard(session, ctx);
 		return engine.station(ctx);
 	};
 
@@ -444,6 +479,18 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("before_agent_start", (event, ctx) => {
+		if (isSubagentContext(ctx)) {
+			return (async () => {
+				const hydrated = await hydrateOfficialWorker(ctx, { wait: true });
+				if (!hydrated) return withBlog(event, ctx, undefined);
+				const stationResult = hydrated.station.onBeforeAgentStart(event, ctx);
+				const basePrompt = hydrated.fork?.systemPrompt ?? stationResult?.systemPrompt;
+				const nextResult = basePrompt
+					? { ...(stationResult ?? {}), systemPrompt: basePrompt }
+					: stationResult;
+				return withBlog(event, ctx, nextResult);
+			})();
+		}
 		const station = ensureBound(ctx);
 		if (!station) return withBlog(event, ctx, undefined);
 		const printGoal = shouldActivatePrintGoal(event, ctx, station);
@@ -528,6 +575,13 @@ export function wireExtension(pi, env = process.env) {
 			attachBlogger(session, ctx);
 		}
 		return engine.station(ctx)?.onSessionCompact?.(ctx);
+	});
+
+	on("session_shutdown", (_event, ctx) => {
+		if (isSubagentContext(ctx)) {
+			const scopeId = agentIdOf(ctx);
+			if (scopeId) engine.unregisterWorker(scopeId);
+		}
 	});
 
 	// Commands (`/herd` and `/herd-diag`).

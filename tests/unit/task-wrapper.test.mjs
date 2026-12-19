@@ -220,7 +220,7 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(ok.isError).toBeUndefined();
 		expect(nativeCalls).toHaveLength(1);
 		expect(nativeCalls[0].params).toEqual({ data: { summary: "done" } });
-		expect(ok.details.nativeYield).toEqual({ accepted: true });
+		expect(ok.details).toEqual({ accepted: true });
 
 		// Worker yield captures structured `{ data, error }`, and outer Steward reports it
 		// in the final wake prompt without copying the worker transcript.
@@ -448,12 +448,8 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 				},
 			},
 		);
-		// The worker already delivered: native failure is swallowed into
-		// details.nativeYieldError and must never flip the result to isError
-		// (stopAfterBreak only fires on !isError + stopLoop).
-		expect(result.isError).toBeUndefined();
-		expect(result.details.stopLoop).toBe(true);
-		expect(result.details.nativeYieldError).toContain("native yield transport failed");
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain("native yield transport failed");
 		expect(worker.hasDelivered()).toBe(true);
 		expect(received).toHaveLength(1);
 		expect(received[0]).toEqual({ data: { ok: true } });

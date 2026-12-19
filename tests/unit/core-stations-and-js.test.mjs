@@ -10,7 +10,6 @@ import {
 import { createEngine } from "../../src/core/engine.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
-import { spawnQaTicket } from "../../src/core/tickets/spawn-qa-ticket.mjs";
 
 function makeFakeHost(toolMap = {}, overrides = {}) {
 	return {
@@ -301,7 +300,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 	});
 });
 
-describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () => {
+describe("WorkerStation and Engine integration", () => {
 	test("WorkerStation lazily prepends parent prefix, rejects todo/goal, and limits break nudges to 2", () => {
 		const pointer = createMemoryPointer({
 			messages: [{ role: "user", content: [{ type: "text", text: "parent history" }] }],
@@ -470,99 +469,7 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(Object.hasOwn(handoffStation.serializeState(), "transplants")).toBe(false);
 	});
 
-	test("spawnQaTicket nudges up to 2 times when QA forgets break, then marks failed and disposes", async () => {
-		const prompts = [];
-		const delivered = [];
-		let disposed = false;
-		const pointer = createMemoryPointer({ messages: [] });
-		const workerStation = new WorkerStation({ scopeId: "qa-nudge", prefixPointer: pointer });
-
-		const outcome = await spawnQaTicket(
-			{
-				scopeId: "qa-nudge",
-				task: "Write tests",
-				birthReceipt: "You are QA",
-				prefixReady: Promise.resolve(pointer),
-			},
-			{
-				createSubSession: async () => ({
-					ok: true,
-					workerStation,
-					session: {
-						agent: { state: { stopReason: "stop" } },
-						prompt: async (text) => {
-							prompts.push(text);
-						},
-					},
-				}),
-				deliverReport: (id, res) => delivered.push({ id, res }),
-				disposeSubSession: async () => {
-					disposed = true;
-				},
-			},
-		);
-
-		expect(prompts).toHaveLength(3); // 1 birthReceipt + 2 break nudges
-		expect(outcome.failed).toBe(true);
-		expect(delivered).toHaveLength(1);
-		expect(delivered[0].res.failed).toBe(true);
-		expect(disposed).toBe(true);
-	});
-
-	test("spawnQaTicket fails immediately without nudging when last assistant message carries a provider error", async () => {
-		const prompts = [];
-		const delivered = [];
-		let disposed = false;
-		const pointer = createMemoryPointer({ messages: [] });
-		const workerStation = new WorkerStation({ scopeId: "qa-err", prefixPointer: pointer });
-
-		const outcome = await spawnQaTicket(
-			{
-				scopeId: "qa-err",
-				task: "Write tests",
-				birthReceipt: "You are QA",
-				prefixReady: Promise.resolve(pointer),
-			},
-			{
-				createSubSession: async () => ({
-					ok: true,
-					workerStation,
-					session: {
-						agent: {
-							state: {
-								messages: [
-									{ role: "user", content: [{ type: "text", text: "You are QA" }] },
-									{
-										role: "assistant",
-										stopReason: "error",
-										errorMessage: "Provider 429 rate limited",
-										content: [],
-									},
-								],
-							},
-						},
-						prompt: async (text) => {
-							prompts.push(text);
-						},
-					},
-				}),
-				deliverReport: (id, res) => delivered.push({ id, res }),
-				disposeSubSession: async () => {
-					disposed = true;
-				},
-			},
-		);
-
-		expect(prompts).toHaveLength(1); // zero wasted BREAK_NUDGE retries
-		expect(outcome.failed).toBe(true);
-		expect(outcome.reason).toContain("Provider 429 rate limited");
-		expect(delivered).toHaveLength(1);
-		expect(delivered[0].res.failed).toBe(true);
-		expect(delivered[0].res.reason).toContain("Provider 429 rate limited");
-		expect(disposed).toBe(true);
-	});
-
-	test("worker-report + spawnQaTicket include all worker-authored prose alongside break report while strictly excluding inherited parent prose", async () => {
+	test("worker-report extracts worker-authored prose while strictly excluding inherited parent prose", () => {
 		const parentPrefix = [
 			{ role: "user", content: [{ type: "text", text: "Parent prompt" }], timestamp: 1 },
 			{
@@ -649,123 +556,6 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			stopReason: "stop",
 		});
 		expect(ws.collectOwnProse()).toEqual(["Deduped turn 1", "Turn 2"]);
-
-		// Full spawnQaTicket delivery: session messages contain inherited parent prose + birth prompt + multi-turn child prose + yield({ data }).
-		const delivered = [];
-		const workerStation = new WorkerStation({
-			scopeId: "qa-prose",
-			prefixPointer: pointer,
-			birthReceipt,
-			materializePrefix: (p) => p.messages,
-		});
-		const outcome = await spawnQaTicket(
-			{
-				scopeId: "qa-prose",
-				task: "Audit parser",
-				birthReceipt,
-				prefixReady: Promise.resolve(pointer),
-			},
-			{
-				createSubSession: async () => {
-					const session = {
-						agent: {
-							state: {
-								stopReason: "stop",
-								messages: [...parentPrefix],
-							},
-						},
-						prompt: async (text) => {
-							session.agent.state.messages.push(
-								{ role: "user", content: [{ type: "text", text }], timestamp: 20 },
-								{
-									role: "assistant",
-									content: [
-										{ type: "thinking", thinking: "worker internal reasoning" },
-										{ type: "text", text: "Inspected src/parser.mjs: found EOF bug." },
-										{ type: "toolCall", id: "w1", name: "read", arguments: { path: "src/parser.mjs" } },
-									],
-									stopReason: "toolUse",
-									timestamp: 21,
-								},
-								{ role: "toolResult", toolCallId: "w1", content: [{ type: "text", text: "file body" }], timestamp: 22 },
-								{
-									role: "assistant",
-									content: [
-										{ type: "text", text: "Wrote adversarial RED test reproducing EOF panic." },
-										{ type: "toolCall", id: "w2", name: "yield", arguments: { data: { note: "done" }, error: null } },
-									],
-									stopReason: "toolUse",
-									timestamp: 23,
-								},
-							);
-							workerStation.commitBreak({ data: { note: "done" }, error: null });
-						},
-					};
-					return { ok: true, workerStation, session };
-				},
-				deliverReport: (id, res) => delivered.push({ id, res }),
-				disposeSubSession: async () => {},
-			},
-		);
-
-		expect(outcome.failed).toBe(false);
-		expect(outcome.prose).toEqual([
-			"Inspected src/parser.mjs: found EOF bug.",
-			"Wrote adversarial RED test reproducing EOF panic.",
-		]);
-		expect(delivered).toHaveLength(1);
-		const parentReceived = delivered[0].res.report;
-		expect(parentReceived).toBe(
-			"Prose:\nInspected src/parser.mjs: found EOF bug.\n\nWrote adversarial RED test reproducing EOF panic.",
-		);
-		expect(parentReceived).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
-		expect(parentReceived).not.toContain("worker internal reasoning");
-
-		// Worker that stops without calling yield still delivers its own prose to the parent!
-		const failedDelivered = [];
-		const failedWorker = new WorkerStation({
-			scopeId: "qa-partial",
-			prefixPointer: pointer,
-			birthReceipt: "You are now in the scope qa-partial,\nYou are QA...",
-			materializePrefix: (p) => p.messages,
-		});
-		const failedOutcome = await spawnQaTicket(
-			{
-				scopeId: "qa-partial",
-				task: "Partial",
-				birthReceipt: "You are now in the scope qa-partial,\nYou are QA...",
-				prefixReady: Promise.resolve(pointer),
-			},
-			{
-				createSubSession: async () => {
-					const session = {
-						agent: {
-							state: {
-								stopReason: "stop",
-								messages: [...parentPrefix],
-							},
-						},
-						prompt: async (text) => {
-							session.agent.state.messages.push({ role: "user", content: [{ type: "text", text }], timestamp: 30 });
-							if (text.startsWith("You are now in the scope")) {
-								session.agent.state.messages.push({
-									role: "assistant",
-									content: [{ type: "text", text: "Partial diagnosis before stalling." }],
-									stopReason: "stop",
-									timestamp: 31,
-								});
-							}
-						},
-					};
-					return { ok: true, workerStation: failedWorker, session };
-				},
-				deliverReport: (id, res) => failedDelivered.push({ id, res }),
-				disposeSubSession: async () => {},
-			},
-		);
-		expect(failedOutcome.failed).toBe(true);
-		expect(failedDelivered[0].res.report).toBe("Prose:\nPartial diagnosis before stalling.");
-		expect(failedDelivered[0].res.report).not.toContain("PARENT-PROSE-MUST-NEVER-LEAK");
 	});
 
 	test("mixed sync+async workers inherit only the parent batch pair, never the foreground sync instruction", () => {
@@ -860,49 +650,19 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 	});
 
-	test("createEngine coordinates parent fork capture -> QA sub-session -> yield -> parked Steward wake", async () => {
-		const steered = [];
-		const subPrompts = [];
-		let createdWorker = null;
+	test("createEngine coordinates parent fork capture -> official TaskTool delegation -> host await", async () => {
+		const delegated = [];
+		const host = makeFakeHost({}, { session: { hasWakeSource: () => true } });
+		const engine = createEngine({ host, tickets: {} });
 
-		const host = makeFakeHost({});
-		const engine = createEngine({
-			host,
-			tickets: {
-				canSteer: true,
-				steer: (text) => {
-					steered.push(text);
-					return true;
-				},
-				createQaSubSession: async ({ scopeId, workerStation }) => {
-					createdWorker = workerStation;
-					const session = {
-						agent: { state: { stopReason: "stop", messages: [] } },
-						prompt: async (text) => {
-							subPrompts.push(text);
-							// Worker states its report in prose and immediately calls yield.
-							session.agent.state.messages.push({
-								role: "assistant",
-								content: [{ type: "text", text: `Done ${scopeId}` }],
-								stopReason: "stop",
-							});
-							const brk = engine.tools.find((t) => t.name === "yield");
-							await brk.execute(
-								"call-brk",
-								{ data: { ok: true }, error: null },
-								undefined,
-								undefined,
-								{ agent: { id: scopeId } },
-							);
-						},
-					};
-					return { ok: true, session };
-				},
-				disposeSubSession: async () => {},
+		const ownerCtx = {
+			sessionManager: { id: "root-sm" },
+			agent: { id: "Main" },
+			invokeTool: async (params) => {
+				delegated.push(params);
+				return { content: [{ type: "text", text: "Spawned" }], details: { async: { state: "running" } } };
 			},
-		});
-
-		const ownerCtx = { sessionManager: { id: "root-sm" }, agent: { id: "Main" } };
+		};
 		const taskTool = engine.tools.find((t) => t.name === "task");
 		const started = await taskTool.execute(
 			"c1",
@@ -916,6 +676,9 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 			ownerCtx,
 		);
 		expect(started.content[0].text).toContain("edge");
+		expect(delegated).toHaveLength(1);
+		expect(delegated[0].tasks[0]).toMatchObject({ agent: "task", name: "qa-edge", outputSchema: {} });
+		expect(delegated[0].tasks[0].task).toContain("Role: QA");
 
 		const station = engine.station(ownerCtx);
 		expect(station.stewardMode()).toBe("sync");
@@ -923,32 +686,6 @@ describe("WorkerStation, spawnQaTicket, jsTicket, and Engine integration", () =>
 		const exited = await yieldTool.execute("sync-exit", { data: { done: true }, error: null }, undefined, undefined, ownerCtx);
 		expect(exited.isError).toBeUndefined();
 		expect(station.stewardMode()).toBe("dispatch");
-
-		// Park outer Steward (simulating normal stop while QA is running).
-		station.onSessionStop(ownerCtx, { officialGoalActive: false });
-		// Wait for async QA coroutine + microtask wake.
-		await new Promise((resolve) => setTimeout(resolve, 25));
-
-		expect(createdWorker).not.toBeNull();
-		expect(subPrompts).toHaveLength(1);
-		expect(steered).toHaveLength(1);
-		expect(steered[0]).toContain("qa-edge");
-		// Structured payload appears exactly once, in the final wake prompt.
-		expect(steered[0].split("Structured yield (qa-edge)").length).toBe(2);
-		expect(steered[0]).toContain('"ok": true');
-
-		// Report-only delivery appends the wake user prompt without splicing any
-		// child working transcript into the parent context.
-		const wakeMsg = { role: "user", content: [{ type: "text", text: steered[0] }], timestamp: 200 };
-		const outbound = station.onContext([wakeMsg], ownerCtx).messages;
-		expect(outbound).toHaveLength(1);
-		expect(outbound[0]).toBe(wakeMsg);
-		// The worker's prose and structured payload appear once, inside the wake prompt; no yield call/result leaks.
-		expect(steered[0]).toContain("Done qa-edge");
-		expect(steered[0]).toContain("Structured yield (qa-edge)");
-		const wakeJson = JSON.stringify(outbound);
-		expect(wakeJson).not.toContain("call-brk");
-		expect(wakeJson).not.toMatch(/"name"\s*:\s*"yield"/);
-		expect(wakeJson.split("Structured yield (qa-edge)").length).toBe(2);
+		expect(station.onSessionStop(ownerCtx, { officialGoalActive: false, hostAwaitingAsyncWork: true })).toBeUndefined();
 	});
 });

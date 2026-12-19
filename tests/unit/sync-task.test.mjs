@@ -478,10 +478,11 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 			ctx,
 			invokeNative: async (params) => {
 				nativeYieldCalls.push(params);
-				return { content: [{ type: "text", text: "ok" }], details: {} };
+				return { content: [{ type: "text", text: "ok" }], details: { status: "success", data: params.data } };
 			},
 		});
-		expect(terminal.details.stopLoop).toBe(true);
+		expect(terminal.details.status).toBe("success");
+		expect(terminal.details.data).toEqual(validYield().data);
 		expect(worker.hasDelivered()).toBe(true);
 		expect(nativeYieldCalls).toHaveLength(1);
 	});

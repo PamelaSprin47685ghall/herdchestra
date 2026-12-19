@@ -31,6 +31,28 @@ export function pinAppendOnlyHistory(settings) {
 	}
 }
 
+const taskStructuredSetting = {
+	id: "task.structured",
+	segments: ["task", "structured"],
+	definition: { id: "task.structured", type: "boolean", default: false, pathScoped: false },
+	type: "boolean",
+	default: false,
+	assertWritable() {},
+	get(settings) {
+		return settings.rawValue?.(this) ?? false;
+	},
+};
+
+export function pinTaskStructured(settings, enabled = true) {
+	if (typeof settings?.writeValue !== "function") return false;
+	try {
+		settings.writeValue(taskStructuredSetting, Boolean(enabled), "override");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 const UNEXPECTED_STOP_VALUES = new Set(["none", "mechanical", "smart"]);
 
 const unexpectedStopSetting = {
