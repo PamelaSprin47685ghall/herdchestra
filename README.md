@@ -37,6 +37,25 @@ All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untou
 - **对话面**：正文常显、思考与工具过程折叠；agent 提问在对话流尾内联等待卡；生成中发送提供「打断」「择机」「排队」三片动作；断线明确拒绝发送不假成功。
 - **改动面**：只列 changed 文件点看 diff，子代理运行中/完成摘要与报告入口。
 
+### Web Manager Process & Env Vars
+
+Web 管理器作为独立进程运行，通过 `BUN_BE_BUN=1 omp` 启动，无需额外安装 Bun；所有 `omp` 会话均为从客户端，通过 WebSocket 连接管理器：
+
+- **默认（零配置）**：首个 `omp` 会话自动探测 `http://127.0.0.1:37421`，未发现存活管理器时通过 `manager.lock` 拉起 `BUN_BE_BUN=1 omp src/ui/runtime/manager-main.mjs --ephemeral`。`--ephemeral` 模式下，20s 内无任何会话注册会自动退出；最后一个会话断开约 3s 后自动退出。
+- **常驻主（dedicated）**：手动运行不带 `--ephemeral` 的独立主进程，直到收到 `SIGINT`/`SIGTERM` 才退出：
+  ```bash
+  BUN_BE_BUN=1 omp src/ui/runtime/manager-main.mjs
+
+  # 非回环地址监听（必须显式提供 token；HTTPS/WSS 需前置反代终止 TLS 并转发 Host）
+  HERD_OMP_UI_URL=http://0.0.0.0:37421 HERD_OMP_UI_TOKEN=<secret> \
+    BUN_BE_BUN=1 omp src/ui/runtime/manager-main.mjs
+  ```
+- **环境变量**：
+  - `HERD_OMP_UI_URL`（默认 `http://127.0.0.1:37421`）：主端监听地址，或从端直连地址（显式设置后从端**不会**在本机自动拉起主）。
+  - `HERD_OMP_UI_TOKEN`：鉴权令牌。非回环监听或连接远端 URL 时必填；本机回环默认复用 `0600` 共享令牌文件。
+  - `HERD_OMP_UI_TRAY=off`：禁用系统托盘图标。
+  - 旧变量 `OMP_UI_PORT`、`OMP_UI_TOKEN` 仍作为回退兼容。
+
 ## Commands
 
 - `/herd [chinese [on|off] | model [value [text...]]]` — 查看或切换功能开关（如 `/herd chinese off`、`/herd model smol:low`）。
