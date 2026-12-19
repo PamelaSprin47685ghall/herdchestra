@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { BrainIcon, ChevronDownIcon, GitBranchIcon, ZapIcon } from "lucide-react";
 import { selectModeStatus, selectModelKey } from "../../protocol/store";
-import { formatThinkingLabel, modelNickname } from "../../lib/model-display";
+import {
+	formatThinkingLabel,
+	modelNickname,
+	resolveThinkingOptions,
+} from "../../lib/model-display";
 import type { ModelRef, WebState } from "../../protocol/types";
 
 type ModelControlsProps = {
@@ -45,12 +49,13 @@ export function ModelControlsBar({
 	const selectedModel = knownModel ?? (selectedKey ? synthesizeModel(selectedKey) : null);
 	const modelOptions =
 		selectedModel && !knownModel ? [...models, selectedModel] : models;
-	const levels = thinkingLevels.length
-		? thinkingLevels
-		: thinkingLevel
-			? [thinkingLevel]
-			: [];
-	const currentThinking = thinkingLevel ?? levels[0] ?? null;
+	const levels = resolveThinkingOptions(thinkingLevel, thinkingLevels);
+	const currentThinking =
+		levels.length === 0
+			? null
+			: thinkingLevel && levels.includes(thinkingLevel)
+				? thinkingLevel
+				: (levels[0] ?? null);
 	const plan = selectModeStatus(modes, "plan");
 	const vibe = selectModeStatus(modes, "vibe");
 

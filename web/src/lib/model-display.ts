@@ -75,3 +75,19 @@ export function formatThinkingLabel(level: string | null | undefined): string {
   if (!level) return "";
   return level.charAt(0).toUpperCase() + level.slice(1);
 }
+
+/** Selectable thinking levels for the current model; empty means no thinking control. */
+export function resolveThinkingOptions(
+  thinkingLevel: string | null | undefined,
+  thinkingLevels: string[] = [],
+): string[] {
+  if (!Array.isArray(thinkingLevels) || thinkingLevels.length === 0) return [];
+  if (
+    typeof thinkingLevel === "string" &&
+    thinkingLevel.trim().length > 0 &&
+    !thinkingLevels.includes(thinkingLevel)
+  ) {
+    return [thinkingLevel, ...thinkingLevels];
+  }
+  return thinkingLevels;
+}

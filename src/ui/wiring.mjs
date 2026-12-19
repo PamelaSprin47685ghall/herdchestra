@@ -183,6 +183,7 @@ export function wireUiExtension(pi, env = {}) {
 	wireHooks({
 		pi,
 		getStation: () => runtime?.station,
+		getAdapter: () => runtime?.adapter,
 		diagnostics: diagnostics(),
 		onSessionStart,
 		onSessionShutdown,
@@ -211,6 +212,8 @@ export function wireUiExtension(pi, env = {}) {
 		try {
 			const usage = current.adapter.contextUsage();
 			if (usage) current.station.onUsageUpdate?.(usage);
+			const info = current.adapter.sessionInfo?.();
+			if (info) current.station.onSessionInfoUpdate?.(info);
 		} catch (error) {
 			record("usage-refresh", error);
 		}

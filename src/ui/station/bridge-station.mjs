@@ -308,11 +308,34 @@ export function createUiBridgeStation(options) {
 		state.streaming = null;
 		state.toolExecutions = {};
 		state.queue = { steering: [], followUp: [] };
+		state.usage = {
+			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			cost: { total: 0 },
+			context: null,
+		};
+		state.todos = [];
 		dispatch({
 			type: "session.switched",
 			seq: state.seq ?? 0,
 			payload: { snapshot: snapshot() },
 		});
+		return { ok: true };
+	}
+
+	function commitSessionInfo(info) {
+		if (!info || typeof info !== "object") return { ok: false };
+		const next = { ...state.session };
+		if (typeof info.id === "string" || info.id === null) next.id = info.id;
+		if (typeof info.file === "string" || info.file === null) next.file = info.file;
+		if (typeof info.title === "string" || info.title === null) next.title = info.title;
+		if (typeof info.cwd === "string" || info.cwd === null) next.cwd = info.cwd;
+		state.session = next;
+		const patch = {};
+		if (next.title !== undefined) patch.title = next.title;
+		if (next.cwd !== undefined) patch.cwd = next.cwd;
+		if (Object.keys(patch).length === 0) return { ok: false };
+		state.meta = { ...state.meta, ...patch };
+		dispatch({ type: "meta.update", payload: patch });
 		return { ok: true };
 	}
 
@@ -588,6 +611,10 @@ export function createUiBridgeStation(options) {
 
 		onSessionSwitch(ctx) {
 			return switchSession(ctx);
+		},
+
+		onSessionInfoUpdate(info) {
+			return commitSessionInfo(info);
 		},
 
 		onSessionClear(ctx) {

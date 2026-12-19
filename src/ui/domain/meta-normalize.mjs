@@ -20,6 +20,9 @@ export function normalizeMetaPatch(patch) {
     } else if (raw && typeof raw === "object") {
       const id = typeof raw.id === "string" ? raw.id : typeof raw.modelId === "string" ? raw.modelId : null;
       if (id) next.model = { provider: raw.provider ?? "", id };
+      else delete next.model;
+    } else {
+      delete next.model;
     }
   }
   if (next.thinkingLevel === undefined && next.level !== undefined) next.thinkingLevel = next.level;

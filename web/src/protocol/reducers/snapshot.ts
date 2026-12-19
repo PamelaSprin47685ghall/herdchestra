@@ -167,15 +167,18 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 				]),
 			);
 	const usage = snap.usage !== undefined ? normalizeUsage(snap.usage) : state.usage;
+	const metaThinking = meta.thinkingLevel;
+	const snapThinking = snap.thinkingLevel;
+	const thinkingLevel =
+		metaThinking === null || typeof metaThinking === "string"
+			? metaThinking
+			: snapThinking === null || typeof snapThinking === "string"
+				? snapThinking
+				: state.thinkingLevel;
 	const nextMeta: MetaState = {
 		...meta,
 		model,
-		thinkingLevel:
-			typeof meta.thinkingLevel === "string"
-				? meta.thinkingLevel
-				: typeof snap.thinkingLevel === "string"
-					? snap.thinkingLevel
-					: state.thinkingLevel,
+		thinkingLevel,
 		modes: normalizeModes(meta.modes ?? snap.modes ?? state.modes),
 		busy: isBusy,
 	};
@@ -188,7 +191,9 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 		thinkingLevel: nextMeta.thinkingLevel ?? null,
 		thinkingLevels: Array.isArray(meta.thinkingLevels)
 			? meta.thinkingLevels
-			: state.thinkingLevels,
+			: Array.isArray(snap.thinkingLevels)
+				? snap.thinkingLevels.map(String)
+				: state.thinkingLevels,
 		modes: nextMeta.modes ?? {},
 		meta: nextMeta,
 		usage,

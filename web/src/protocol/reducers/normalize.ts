@@ -479,6 +479,7 @@ export function metaFromSnapshot(
   previous: MetaState,
 ): MetaState {
   const raw = isRecord(snap.meta) ? snap.meta : {};
+  const rawThinking = raw.thinkingLevel !== undefined ? raw.thinkingLevel : snap.thinkingLevel;
   return {
     ...previous,
     ...raw,
@@ -488,14 +489,16 @@ export function metaFromSnapshot(
       previous.model ??
       null,
     thinkingLevel:
-      typeof raw.thinkingLevel === "string"
-        ? raw.thinkingLevel
-        : typeof snap.thinkingLevel === "string"
-          ? snap.thinkingLevel
+      rawThinking === null
+        ? null
+        : typeof rawThinking === "string"
+          ? rawThinking
           : previous.thinkingLevel ?? null,
     thinkingLevels: Array.isArray(raw.thinkingLevels)
       ? raw.thinkingLevels.map(String)
-      : previous.thinkingLevels,
+      : Array.isArray(snap.thinkingLevels)
+        ? snap.thinkingLevels.map(String)
+        : previous.thinkingLevels,
     modes: isRecord(raw.modes)
       ? normalizeModes(raw.modes)
       : snap.modes !== undefined

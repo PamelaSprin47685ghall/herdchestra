@@ -104,6 +104,7 @@ export function stableText(
   previous: string | null | undefined,
 ): string | null {
   const fallback = previous ?? null;
+  if (next === null) return null;
   if (typeof next !== "string" || next.trim().length === 0) return fallback;
   return next === fallback ? fallback : next;
 }

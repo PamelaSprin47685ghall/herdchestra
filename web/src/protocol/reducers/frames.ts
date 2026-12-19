@@ -246,12 +246,18 @@ function reduceUsageUpdate(state: WebState, frame: ServerFrame): WebState {
 
 function reduceMetaUpdate(state: WebState, frame: ServerFrame): WebState {
 	const raw = isRecord(frame.meta) ? { ...frame.meta, ...frame } : frame;
+	const hasThinkingLevel =
+		raw.thinkingLevel === null || typeof raw.thinkingLevel === "string";
+	const thinkingLevel: string | null = hasThinkingLevel
+		? (raw.thinkingLevel as string | null)
+		: state.thinkingLevel;
 	const meta: MetaState = {
 		...state.meta,
 		...raw,
 		model: normalizeModel(raw.model) ?? state.meta.model ?? state.model,
-		thinkingLevel:
-			typeof raw.thinkingLevel === "string" ? raw.thinkingLevel : state.thinkingLevel,
+		thinkingLevel: hasThinkingLevel
+			? (raw.thinkingLevel as string | null)
+			: (state.meta.thinkingLevel ?? state.thinkingLevel),
 		modes: isRecord(raw.modes) ? normalizeModes(raw.modes) : state.modes,
 		busy: typeof raw.busy === "boolean" ? raw.busy : state.meta.busy,
 		fence: isRecord(raw.fence) ? raw.fence : state.meta.fence,
@@ -269,8 +275,7 @@ function reduceMetaUpdate(state: WebState, frame: ServerFrame): WebState {
 	return liveCommit(state, session ? { session } : {}, {
 		meta,
 		model,
-		thinkingLevel:
-			typeof raw.thinkingLevel === "string" ? raw.thinkingLevel : state.thinkingLevel,
+		thinkingLevel,
 		modes: meta.modes ?? {},
 		streaming: typeof raw.busy === "boolean" ? raw.busy : state.streaming,
 		queue: isRecord(raw.queue) ? normalizeQueue(raw.queue) : state.queue,

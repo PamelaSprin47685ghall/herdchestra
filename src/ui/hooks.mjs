@@ -20,8 +20,47 @@ function availableThinkingLevels(ctx) {
 	}
 }
 
-function modelPatch(event, ctx) {
-	const patch = { model: event?.model ?? event };
+function isValidModelValue(value) {
+	if (typeof value === "string") return value.trim() !== "";
+	if (!value || typeof value !== "object") return false;
+	return (
+		typeof value.id === "string" ||
+		typeof value.modelId === "string" ||
+		typeof value.model === "string"
+	);
+}
+
+function currentModelOf(event, ctx) {
+	if (isValidModelValue(event?.model)) return event.model;
+	if (isValidModelValue(ctx?.model)) return ctx.model;
+	const current = ctx?.models?.current?.();
+	if (isValidModelValue(current)) return current;
+	return null;
+}
+
+function modelPatch(event, ctx, pi) {
+	const model = currentModelOf(event, ctx);
+	const patch = model !== null ? { model } : {};
+	const level = currentThinkingLevelOf(event, pi);
+	if (level !== undefined) patch.thinkingLevel = level;
+	const levels = availableThinkingLevels(ctx);
+	if (levels !== undefined) patch.thinkingLevels = levels;
+	return patch;
+}
+
+function currentThinkingLevelOf(event, pi) {
+	return (
+		event?.level ??
+		event?.thinkingLevel ??
+		pi?.getThinkingLevel?.() ??
+		undefined
+	);
+}
+
+function thinkingPatch(event, ctx, pi) {
+	const level = currentThinkingLevelOf(event, pi);
+	const patch = {};
+	if (level !== undefined) patch.thinkingLevel = level;
 	const levels = availableThinkingLevels(ctx);
 	if (levels !== undefined) patch.thinkingLevels = levels;
 	return patch;
@@ -39,23 +78,13 @@ const EVENT_MAP = {
 	queue_update: (event, _ctx, station) => station.onQueueUpdate?.(event),
 	todo_reminder: (event, _ctx, station) => station.onTodoUpdate?.(event?.todos ?? event),
 	todo_auto_clear: (_event, _ctx, station) => station.onTodoUpdate?.([]),
-	model_change: (event, ctx, station) => station.onMetaUpdate?.(modelPatch(event, ctx)),
-	model_changed: (event, ctx, station) => station.onMetaUpdate?.(modelPatch(event, ctx)),
-	model_select: (event, ctx, station) => station.onMetaUpdate?.(modelPatch(event, ctx)),
-	thinking_level_change: (event, ctx, station) =>
-		station.onMetaUpdate?.({
-			thinkingLevel: event?.level ?? event?.thinkingLevel,
-			...(availableThinkingLevels(ctx) !== undefined
-				? { thinkingLevels: availableThinkingLevels(ctx) }
-				: {}),
-		}),
-	thinking_level_changed: (event, ctx, station) =>
-		station.onMetaUpdate?.({
-			thinkingLevel: event?.level ?? event?.thinkingLevel,
-			...(availableThinkingLevels(ctx) !== undefined
-				? { thinkingLevels: availableThinkingLevels(ctx) }
-				: {}),
-		}),
+	model_change: (event, ctx, station, pi) => station.onMetaUpdate?.(modelPatch(event, ctx, pi)),
+	model_changed: (event, ctx, station, pi) => station.onMetaUpdate?.(modelPatch(event, ctx, pi)),
+	model_select: (event, ctx, station, pi) => station.onMetaUpdate?.(modelPatch(event, ctx, pi)),
+	thinking_level_change: (event, ctx, station, pi) =>
+		station.onMetaUpdate?.(thinkingPatch(event, ctx, pi)),
+	thinking_level_changed: (event, ctx, station, pi) =>
+		station.onMetaUpdate?.(thinkingPatch(event, ctx, pi)),
 	mode_changed: (event, _ctx, station) => station.onMetaUpdate?.({ modes: event?.state ?? event }),
 	notice: (event, _ctx, station) =>
 		station.onNotify?.(event?.message ?? event, event?.level ?? "info"),
@@ -64,7 +93,17 @@ const EVENT_MAP = {
 	session_switch: (event, ctx, station) => station.onSessionSwitch?.(ctx, event),
 	session_clear: (event, ctx, station) => station.onSessionClear?.(ctx, event),
 	session_branch: (event, ctx, station) => station.onSessionBranch?.(ctx, event),
+	session_tree: (event, ctx, station) => station.onSessionBranch?.(ctx, event),
 };
+
+function refreshUsage(station, adapter) {
+	try {
+		const usage = adapter?.contextUsage?.();
+		if (usage) station.onUsageUpdate?.(usage);
+	} catch {
+		// Usage refresh is best-effort.
+	}
+}
 
 export function wireHooks({
 	pi,
@@ -73,6 +112,7 @@ export function wireHooks({
 	onSessionStart,
 	onSessionShutdown,
 	onSessionChange,
+	getAdapter,
 } = {}) {
 	const guard = (event, handler) => async (...args) => {
 		try {
@@ -128,9 +168,34 @@ export function wireHooks({
 			guard(event, (payload, ctx) => {
 				const station = getStation?.();
 				if (!station) return undefined;
-				const result = forward(payload, ctx, station);
-				if (event === "session_switch" || event === "session_branch") onSessionChange?.(ctx);
+				const result = forward(payload, ctx, station, pi);
+				if (event === "model_changed" || event === "thinking_level_changed") {
+					refreshUsage(station, getAdapter?.());
+				}
+				if (
+					event === "session_switch" ||
+					event === "session_branch" ||
+					event === "session_tree" ||
+					event === "session_clear"
+				) {
+					onSessionChange?.(ctx);
+				}
 				return result;
+			}),
+		);
+	}
+	for (const event of [
+		"session_compact",
+		"auto_compaction_end",
+		"manual_compaction_end",
+	]) {
+		pi.on(
+			event,
+			guard(event, () => {
+				const station = getStation?.();
+				if (!station) return undefined;
+				refreshUsage(station, getAdapter?.());
+				return { ok: true };
 			}),
 		);
 	}

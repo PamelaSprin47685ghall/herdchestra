@@ -39,6 +39,7 @@ import {
 	resolveComposerBlockedReason,
 	resolveComposerDeliveryChoice,
 } from "../lib/composer-action";
+import { resolveThinkingOptions } from "../lib/model-display";
 import { resolveComposerTone } from "../lib/botanical-tone";
 
 export type SubmitMode = "default" | "interrupt" | "steer" | "followUp";
@@ -383,10 +384,7 @@ function ComposerForm({
 		}
 	};
 
-	const levels =
-		thinkingLevel && !thinkingLevels.includes(thinkingLevel)
-			? [thinkingLevel, ...thinkingLevels]
-			: thinkingLevels;
+	const levels = resolveThinkingOptions(thinkingLevel, thinkingLevels);
 
 	return (
 		<div
