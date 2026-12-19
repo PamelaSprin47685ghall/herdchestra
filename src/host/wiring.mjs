@@ -39,6 +39,7 @@ import {
 	shouldActivatePrintGoal,
 } from "./goal-adapter.mjs";
 import { mergePersistedStateRecords } from "../core/domain/state-delta.mjs";
+import { inspectWireTool } from "../core/domain/tool-window.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
@@ -57,6 +58,22 @@ import { createToolGateway, installToolGateway, prepareToolWrappers } from "./to
 
 const STATE_CUSTOM_TYPE = "herdchestra.state";
 const CTX_ABORT_WRAPPED = Symbol.for("herdchestra.ctx-abort-wrapped.v1");
+const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise", "BlogAppend", "BlogDrop"]));
+
+function shouldFreezePrimaryTools(tools, mode) {
+	if (!Array.isArray(tools) || tools.length === 0) return true;
+	let hasTask = false;
+	let hasYield = false;
+	for (const tool of tools) {
+		const name = inspectWireTool(tool)?.name;
+		if (!name) continue;
+		if (ADVISOR_ONLY_TOOL_NAMES.has(name)) return false;
+		if (name === "task") hasTask = true;
+		else if (name === "yield") hasYield = true;
+	}
+	if (mode !== "native") return hasTask && hasYield;
+	return true;
+}
 
 function readPersistedState(ctx) {
 	try {
@@ -393,7 +410,7 @@ export function wireExtension(pi, env = process.env) {
 			return applyQaToolPrefix(session, effectivePayload, ctx?.model) ?? rewritten;
 		}
 
-		if (mode !== "native") {
+		if (mode !== "native" && shouldFreezePrimaryTools(effectivePayload.tools, mode)) {
 			const key = wireRouteKey(effectivePayload, ctx?.model);
 			if (key) {
 				const frozen = station.freezeProviderTools(key, effectivePayload.tools);
@@ -442,6 +459,7 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("context", (event, ctx) => {
+		touchBlogger(ctx);
 		const station = ensureBound(ctx);
 		const result = station?.onContext(event?.messages, ctx);
 		// Advisors review stored messages only: hand a worker's lazily composed
@@ -451,9 +469,15 @@ export function wireExtension(pi, env = process.env) {
 		return result;
 	});
 
-	on("assistant_message", (event, ctx) => ensureBound(ctx)?.onAssistantMessage(event?.message, ctx));
+	on("assistant_message", (event, ctx) => {
+		touchBlogger(ctx);
+		return ensureBound(ctx)?.onAssistantMessage(event?.message, ctx);
+	});
 
-	on("message_end", (event, ctx) => ensureBound(ctx)?.onMessageEnd(event, ctx));
+	on("message_end", (event, ctx) => {
+		touchBlogger(ctx);
+		return ensureBound(ctx)?.onMessageEnd(event, ctx);
+	});
 
 	on("agent_end", (event, ctx) => {
 		touchBlogger(ctx);

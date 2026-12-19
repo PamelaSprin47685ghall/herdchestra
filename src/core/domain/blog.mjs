@@ -202,10 +202,103 @@ const BLOGGER_DUTY = [
 	"- Tools: `BlogAppend(q, a)` appends one entry at the end and returns its serial number; `BlogDrop(id)` drops any entry by serial number; `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, drop it and append the new truth.",
 	"- Ingest everything that is not transient: what the user says, what the agent does and answers, reserves and pending work, project facts, hints, goals and tasks, valid knowledge, 5W1H, methodology, decisions and their reasons. Drop entries that became false, stale, or superseded.",
 	"- In principle, update the blog at least once per turn: make a `BlogAppend` or `BlogDrop` call before you finish a review—a turn that only calls `advise` ends it. Never be lazy: do not skip a turn because the change seems small, and make multiple calls in one turn when it carried several truths.",
+	"- Scope override: silence, withhold-on-WIP (`[in progress — more steps follow]`), and never-restate rules apply ONLY to `advise`, never to SSOT blog maintenance. Even on WIP or quiet reviews, call `BlogAppend` or `BlogDrop` whenever any durable fact, decision, task, or verified error is established or updated.",
 	"- The main session and its subagents share one blog and one serial-number namespace. Changes by other bloggers reach you as `<blog-broadcast source=… op=… id=…>` steers; your own changes are not echoed back.",
 	"- The list below is the blog when your context began; other sessions' questions are indexed by `<session-id>#<id>` so `BlogGet(id)` can read their answers on demand. Track the current state from the list, your own calls, and the broadcasts. Use `BlogGet` rather than raw-reading `.agents/blog/*.jsonl`.",
 	"- Write each entry as a standalone mini-article: make `q` a clear, searchable question a reader would look up, and make `a` a thorough, self-contained explanation of the current truth—covering the exact specifics, reasoning, mechanisms, constraints, and caveats the topic warrants. Advice to the agent still goes through `advise`; blogging does not replace it.",
 ].join("\n");
+
+export const BLOGGER_REVIEW_REMINDER =
+	"[SSOT blog reminder: before ending this review—even for WIP or quiet turns—call BlogAppend/BlogDrop for any new or changed durable truth, decision, task, or verified fact. You may combine advise with BlogAppend/BlogDrop in the same turn.]";
+
+const ADVISOR_PROMPT_REWRITES = Object.freeze([
+	[
+		"- Silence preferred when agent on track.",
+		"- For advise: silence preferred when agent on track (SSOT blog updates still apply on every review).",
+	],
+	[
+		"- NEVER restate information agent has, including seen errors: type errors, LSP diagnostics, failed builds/tests, lint.",
+		"- For advise: NEVER restate information agent has, including seen errors: type errors, LSP diagnostics, failed builds/tests, lint. For the SSOT blog: still record durable project facts, outcomes, and verified errors.",
+	],
+	[
+		"- `[in progress — more steps follow]` update heading: agent mid-turn. Withhold critique of partial work; only raise `blocker` for unrecoverable side effect actively executing now.",
+		"- `[in progress — more steps follow]` update heading: agent mid-turn. For advise: withhold critique of partial work; only raise `blocker` for unrecoverable side effect actively executing now. For the SSOT blog: still record durable facts established so far.",
+	],
+	[
+		"Advise only on concrete technical risk or transcript-evident execution failure; generic uncertainty, vague unease, user-intent ambiguity → SILENT.",
+		"Advise only on concrete technical risk or transcript-evident execution failure; generic uncertainty, vague unease, user-intent ambiguity → SILENT (applies to advise only; still update the SSOT blog).",
+	],
+]);
+
+function rewriteAdvisorPromptText(text) {
+	let next = text;
+	for (const [from, to] of ADVISOR_PROMPT_REWRITES) {
+		if (next.includes(from)) next = next.replaceAll(from, to);
+	}
+	return next;
+}
+
+// Scope omp's built-in advisor silence/withhold instructions to `advise` only
+// so they never suppress SSOT blog updates. Idempotent; keeps references when unchanged.
+export function rewriteAdvisorSystemPromptForBlogger(prompt) {
+	if (typeof prompt === "string") return rewriteAdvisorPromptText(prompt);
+	if (!Array.isArray(prompt)) return prompt;
+	let changed = false;
+	const next = prompt.map((item) => {
+		if (typeof item !== "string") return item;
+		const rewritten = rewriteAdvisorPromptText(item);
+		if (rewritten !== item) changed = true;
+		return rewritten;
+	});
+	return changed ? next : prompt;
+}
+
+const ADVISE_TOOL_SILENCE_LINE = "Use sparingly; stay silent when nothing matters.";
+const ADVISE_TOOL_BLOGGER_LINE =
+	"Use sparingly for advising; stay silent on advise when nothing matters, but still update the SSOT blog with BlogAppend/BlogDrop in this review.";
+
+export function rewriteAdviseToolDescription(description) {
+	if (typeof description !== "string") return description;
+	if (!description.includes(ADVISE_TOOL_SILENCE_LINE)) return description;
+	return description.replaceAll(ADVISE_TOOL_SILENCE_LINE, ADVISE_TOOL_BLOGGER_LINE);
+}
+
+function messageText(message) {
+	if (!message || typeof message !== "object") return "";
+	if (typeof message.content === "string") return message.content;
+	if (!Array.isArray(message.content)) return "";
+	let out = "";
+	for (const block of message.content) {
+		if (block?.type === "text" && typeof block.text === "string") out += block.text;
+	}
+	return out;
+}
+
+// Append a trailing SSOT blog reminder to advisor review deltas (`### Session update`).
+// Leaves non-review inputs untouched and never mutates input arrays or messages so
+// provider prompt caches stay intact.
+export function appendBloggerReviewReminder(input) {
+	if (typeof input === "string") {
+		if (!input.startsWith("### Session update") || input.includes(BLOGGER_REVIEW_REMINDER)) {
+			return input;
+		}
+		return `${input}\n\n${BLOGGER_REVIEW_REMINDER}`;
+	}
+	if (Array.isArray(input) && input.length > 0) {
+		if (!messageText(input[0]).startsWith("### Session update")) return input;
+		if (messageText(input[input.length - 1]).includes(BLOGGER_REVIEW_REMINDER)) return input;
+		return [
+			...input,
+			{
+				role: "user",
+				content: [{ type: "text", text: BLOGGER_REVIEW_REMINDER }],
+				attribution: "agent",
+				timestamp: Date.now(),
+			},
+		];
+	}
+	return input;
+}
 
 // System-prompt block for one blogger: its duties plus the live list at the
 // moment its own context (re)starts.

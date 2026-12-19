@@ -19,12 +19,15 @@ import {
 	BLOGGER_PROMPT_END,
 	BLOGGER_PROMPT_START,
 	activeEntries,
+	appendBloggerReviewReminder,
 	injectManagedBlock,
 	isBlogJsonlPath,
 	normalizeOtherEntries,
 	parseBlogEntryRef,
 	renderBloggerBlock,
 	renderSnapshotBlock,
+	rewriteAdviseToolDescription,
+	rewriteAdvisorSystemPromptForBlogger,
 } from "../core/domain/blog.mjs";
 import { renderInheritedPrefix } from "../core/domain/advisor-feed.mjs";
 import { BlogStation } from "../core/station/blog-station.mjs";
@@ -35,10 +38,24 @@ import { getProcessRegistry } from "./process-registry.mjs";
 
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
 export const BLOG_TOOL_NAMES = Object.freeze(new Set(["BlogAppend", "BlogDrop", "BlogGet"]));
+export const TERMINAL_TOOL_RESULT_ABORT_REASON = Symbol.for("pi-agent-core.terminal-tool-result");
 export const RAW_BLOG_READ_REASON =
 	"The SSOT blog is stored as JSONL with removed rows and raw JSON; read entries with the BlogGet tool instead—for example BlogGet with id #12 for this session, or <session-id>#12 for another session.";
 
 const BLOGGER_SLOT = Symbol.for("herdchestra.blogger-agent.v1");
+const ORIG_COMMIT_WIRE_TOOLS = Symbol.for("herdchestra.orig-commit-wire-tools.v1");
+const ADVISOR_ABORT_PATCH = Symbol.for("herdchestra.advisor-abort-patch.v1");
+const ADVISOR_STREAM_PATCH = Symbol.for("herdchestra.advisor-stream-patch.v1");
+const ADVISOR_LIFECYCLE_PATCH = Symbol.for("herdchestra.advisor-lifecycle-patch.v1");
+const AGENT_ADVISOR_PATCH = Symbol.for("herdchestra.agent-advisor-patch.v1");
+const SESSION_ADVISOR_PATCH = Symbol.for("herdchestra.session-advisor-patch.v1");
+
+const SESSION_ADVISOR_METHODS = Object.freeze([
+	"setAdvisorEnabled",
+	"toggleAdvisorEnabled",
+	"applyAdvisorConfigs",
+	"setAdvisorContextPrompt",
+]);
 
 function freshBlogState() {
 	return {
@@ -46,12 +63,85 @@ function freshBlogState() {
 		sessionBlogs: new WeakMap(),
 		snapshots: new WeakMap(),
 		labels: new WeakMap(),
+		knownSessions: new Map(),
+		sessionAdvisors: new WeakMap(),
+		ownerStack: [],
+		reenteringCommit: new WeakSet(),
 		lastMainBlogId: null,
 	};
 }
 
 function blogState() {
-	return getProcessRegistry().blogState(freshBlogState);
+	const state = getProcessRegistry().blogState(freshBlogState);
+	if (!(state.knownSessions instanceof Map)) state.knownSessions = new Map();
+	if (!(state.sessionAdvisors instanceof WeakMap)) state.sessionAdvisors = new WeakMap();
+	if (!Array.isArray(state.ownerStack)) state.ownerStack = [];
+	if (!(state.reenteringCommit instanceof WeakSet)) state.reenteringCommit = new WeakSet();
+	return state;
+}
+
+function registerKnownSession(session) {
+	if (!session || typeof session !== "object") return;
+	const id = sessionIdOf(session);
+	if (!id) return;
+	const state = blogState();
+	state.knownSessions.set(id, new WeakRef(session));
+}
+
+function trackedAdvisors(session) {
+	const state = blogState();
+	let set = state.sessionAdvisors.get(session);
+	if (!set) {
+		set = new Set();
+		state.sessionAdvisors.set(session, set);
+	}
+	return set;
+}
+
+function advisorSlugFromTelemetry(agent) {
+	const id = safeRead(safeRead(safeRead(agent, "telemetry"), "agent"), "id");
+	if (typeof id !== "string" || id === "") return { primaryId: null, slug: null };
+	const match = /^(.+?)-advisor(?:-(.+))?$/.exec(id);
+	if (!match) return { primaryId: null, slug: null };
+	return { primaryId: match[1], slug: match[2] ?? null };
+}
+
+function matchKnownSessionFromTelemetry(agent, knownSessions) {
+	const id = safeRead(safeRead(safeRead(agent, "telemetry"), "agent"), "id");
+	if (typeof id !== "string" || id === "") return null;
+	let bestKey = null;
+	let bestSession = null;
+	for (const [key, ref] of knownSessions) {
+		const candidate = ref?.deref?.();
+		if (!candidate) {
+			knownSessions.delete(key);
+			continue;
+		}
+		if (id === `${key}-advisor` || id.startsWith(`${key}-advisor-`)) {
+			if (agent === safeRead(candidate, "agent")) continue;
+			if (bestKey === null || key.length < bestKey.length) {
+				bestKey = key;
+				bestSession = candidate;
+			}
+		}
+	}
+	return bestSession;
+}
+
+function advisorLabelFor(agent, baseLabel) {
+	const { slug } = advisorSlugFromTelemetry(agent);
+	return slug ? `${baseLabel}#${slug}` : baseLabel;
+}
+
+function resolveOwnerForAdvisorAgent(agent) {
+	const tools = safeRead(safeRead(agent, "state"), "tools");
+	if (!Array.isArray(tools) || !tools.some((tool) => tool?.name === "advise")) return null;
+	const state = blogState();
+	for (let index = state.ownerStack.length - 1; index >= 0; index -= 1) {
+		const owner = state.ownerStack[index];
+		if (owner && agent !== safeRead(owner, "agent")) return owner;
+	}
+	return matchKnownSessionFromTelemetry(agent, state.knownSessions);
 }
 
 function callZero(target, name) {
@@ -89,6 +179,7 @@ function labelFor(session, ctx) {
 }
 
 export function blogIdFor(session, ctx = null) {
+	registerKnownSession(session);
 	const state = blogState();
 	const mapped = state.sessionBlogs.get(session);
 	if (mapped) return mapped;
@@ -193,6 +284,8 @@ export function freezeBlogSnapshot(session, ctx = null) {
 
 export function inheritBlog(child, owner, label = null) {
 	if (!child || !owner) return false;
+	registerKnownSession(owner);
+	registerKnownSession(child);
 	const state = blogState();
 	const blogId = blogIdFor(owner);
 	if (!blogId) return false;
@@ -338,13 +431,57 @@ function asMessages(input) {
 function refreshBloggerPrompt(agent, station, session) {
 	const prompt = safeRead(safeRead(agent, "state"), "systemPrompt");
 	const others = otherQuestionsFor(cwdOfSession(session), station.blogId);
+	const scoped = rewriteAdvisorSystemPromptForBlogger(prompt);
 	const next = injectManagedBlock(
-		prompt,
+		scoped,
 		BLOGGER_PROMPT_START,
 		BLOGGER_PROMPT_END,
 		renderBloggerBlock(station.activeEntries(), others),
 	);
 	if (next !== prompt) agent.setSystemPrompt?.(next);
+}
+
+function commitWireToolsRaw(agent) {
+	const commit = agent?.[ORIG_COMMIT_WIRE_TOOLS] ?? agent?.commitWireTools;
+	if (typeof commit !== "function") return;
+	const state = blogState();
+	state.reenteringCommit.add(agent);
+	try {
+		commit.call(agent);
+	} finally {
+		state.reenteringCommit.delete(agent);
+	}
+}
+
+function patchAdvisorAbort(agent) {
+	if (Object.hasOwn(agent, ADVISOR_ABORT_PATCH) || typeof agent.abort !== "function") return;
+	const origAbort = agent.abort;
+	Object.defineProperty(agent, ADVISOR_ABORT_PATCH, { value: true });
+	Object.defineProperty(agent, "abort", {
+		value: function abort(reason, ...rest) {
+			if (reason === TERMINAL_TOOL_RESULT_ABORT_REASON) return undefined;
+			return Reflect.apply(origAbort, this, [reason, ...rest]);
+		},
+		writable: true,
+		configurable: true,
+	});
+}
+
+function patchAdvisorStreamFn(agent) {
+	if (Object.hasOwn(agent, ADVISOR_STREAM_PATCH) || typeof agent.streamFn !== "function") return;
+	const origStreamFn = agent.streamFn;
+	Object.defineProperty(agent, ADVISOR_STREAM_PATCH, { value: true });
+	Object.defineProperty(agent, "streamFn", {
+		value: function streamFn(model, context, options, ...rest) {
+			if (options && typeof options === "object" && typeof options.onPayload === "function") {
+				const sanitized = { ...options, onPayload: undefined };
+				return Reflect.apply(origStreamFn, this, [model, context, sanitized, ...rest]);
+			}
+			return Reflect.apply(origStreamFn, this, [model, context, options, ...rest]);
+		},
+		writable: true,
+		configurable: true,
+	});
 }
 
 function startsWithCompactionSummary(messages) {
@@ -359,27 +496,31 @@ function enqueue(binding, agent, kind, text) {
 	else binding.pending.push({ kind, message });
 }
 
-function promoteAdvisor(agent, session, station, label) {
-	// pending: [{ kind: "broadcast" | "context", message }]
-	// fed: lazy-context sources already delivered to this blogger's context.
-	const binding = { session, station, pending: [], fed: new WeakSet() };
-	const tools = Array.isArray(agent.state?.tools) ? agent.state.tools : [];
-	agent.setTools([
-		...tools.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name)),
-		...createBlogTools(station, session, { cwd: cwdOfSession(session) }),
-	]);
-	refreshBloggerPrompt(agent, station, session);
-	agent.commitWireTools?.();
+function ensureAdvisorRegistered(agent, binding, session, station) {
+	trackedAdvisors(session).add(agent);
+	if (typeof binding.deliver === "function" && !station.bloggers?.has?.(agent)) {
+		station.registerBlogger(agent, { label: binding.label, deliver: binding.deliver });
+	}
+}
+
+function patchAdvisorLifecycle(agent) {
+	if (Object.hasOwn(agent, ADVISOR_LIFECYCLE_PATCH)) return;
+	Object.defineProperty(agent, ADVISOR_LIFECYCLE_PATCH, { value: true });
 
 	// Idle bloggers get pending items in front of their next update.
 	const originalPrompt = agent.prompt;
-	agent.prompt = function prompt(input, ...rest) {
-		if (binding.pending.length === 0 || (typeof input === "string" && Array.isArray(rest[0]))) {
-			return originalPrompt.call(this, input, ...rest);
-		}
-		const queued = binding.pending.splice(0).map((item) => item.message);
-		return originalPrompt.call(this, [...queued, ...asMessages(input)], ...rest);
-	};
+	if (typeof originalPrompt === "function") {
+		agent.prompt = function prompt(input, ...rest) {
+			const binding = this?.[BLOGGER_SLOT];
+			if (!binding) return originalPrompt.call(this, input, ...rest);
+			const prepared = appendBloggerReviewReminder(input);
+			if (binding.pending.length === 0 || (typeof prepared === "string" && Array.isArray(rest[0]))) {
+				return originalPrompt.call(this, prepared, ...rest);
+			}
+			const queued = binding.pending.splice(0).map((item) => item.message);
+			return originalPrompt.call(this, [...queued, ...asMessages(prepared)], ...rest);
+		};
+	}
 	// The blogger's own context restarts on reset and on its own compaction
 	// (omp advisor maintenance installs `[compactionSummary, ...kept]` through
 	// `replaceMessages`). Same rule as the primary, one beat late: the moment
@@ -387,38 +528,155 @@ function promoteAdvisor(agent, session, station, label) {
 	// undelivered broadcasts are dropped (the new seed already has them).
 	// Lazy context survives a compaction (still undelivered); a reset forgets
 	// everything and the next `context` hook feeds what is still in effect.
-	const reseed = (full) => {
+	const reseed = (target, full) => {
+		const binding = target?.[BLOGGER_SLOT];
+		if (!binding) return;
 		binding.pending = full ? [] : binding.pending.filter((item) => item.kind !== "broadcast");
 		if (full) binding.fed = new WeakSet();
-		refreshBloggerPrompt(agent, station, session);
-		agent.commitWireTools?.();
+		refreshBloggerPrompt(target, binding.station, binding.session);
+		commitWireToolsRaw(target);
 	};
 	const originalReset = agent.reset;
-	agent.reset = function reset(...args) {
-		const result = originalReset.apply(this, args);
-		reseed(true);
-		return result;
-	};
+	if (typeof originalReset === "function") {
+		agent.reset = function reset(...args) {
+			const result = originalReset.apply(this, args);
+			reseed(this, true);
+			return result;
+		};
+	}
 	const originalReplace = agent.replaceMessages;
 	if (typeof originalReplace === "function") {
 		agent.replaceMessages = function replaceMessages(messages, ...rest) {
 			const result = originalReplace.call(this, messages, ...rest);
-			if (startsWithCompactionSummary(messages)) reseed(false);
+			if (startsWithCompactionSummary(messages)) reseed(this, false);
 			return result;
 		};
 	}
+}
 
-	station.registerBlogger(session, {
-		label,
-		deliver: (text) => enqueue(binding, agent, "broadcast", text),
-	});
+function promoteAdvisor(agent, session, station, label) {
+	const existing = agent[BLOGGER_SLOT];
+	if (existing?.session === session && existing.station === station) {
+		ensureAdvisorRegistered(agent, existing, session, station);
+		return;
+	}
+	// pending: [{ kind: "broadcast" | "context", message }]
+	// fed: lazy-context sources already delivered to this blogger's context.
+	const binding = {
+		session,
+		station,
+		pending: [],
+		fed: new WeakSet(),
+		label: advisorLabelFor(agent, label),
+		deliver: null,
+	};
+	binding.deliver = (text) => enqueue(binding, agent, "broadcast", text);
+	const tools = Array.isArray(agent.state?.tools) ? agent.state.tools : [];
+	const rewrittenTools = tools
+		.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name))
+		.map((tool) =>
+			tool?.name === "advise"
+				? { ...tool, description: rewriteAdviseToolDescription(tool.description) }
+				: tool,
+		);
+	agent.setTools([
+		...rewrittenTools,
+		...createBlogTools(station, agent, { cwd: cwdOfSession(session) }),
+	]);
+	refreshBloggerPrompt(agent, station, session);
+	commitWireToolsRaw(agent);
+	patchAdvisorAbort(agent);
+	patchAdvisorStreamFn(agent);
+	patchAdvisorLifecycle(agent);
+
+	ensureAdvisorRegistered(agent, binding, session, station);
 	Object.defineProperty(agent, BLOGGER_SLOT, { value: binding, configurable: true });
 }
 
-function liveBinding(session) {
-	const agent = callZero(session, "getAdvisorAgent");
-	const binding = agent?.[BLOGGER_SLOT];
-	return binding?.session === session ? { agent, binding } : null;
+function installAgentProtoCapture(proto) {
+	if (!proto || proto === Object.prototype || typeof proto.commitWireTools !== "function") return false;
+	if (Object.hasOwn(proto, AGENT_ADVISOR_PATCH)) return true;
+	const origCommit = proto.commitWireTools;
+	Object.defineProperty(proto, AGENT_ADVISOR_PATCH, { value: true });
+	Object.defineProperty(proto, "commitWireTools", {
+		value: function commitWireTools(...args) {
+			const state = blogState();
+			if (state.reenteringCommit.has(this) || this?.[BLOGGER_SLOT]) {
+				return Reflect.apply(origCommit, this, args);
+			}
+			const owner = resolveOwnerForAdvisorAgent(this);
+			if (owner) {
+				const station = blogStationFor(owner);
+				if (station && typeof this.setTools === "function" && typeof this.prompt === "function") {
+					try {
+						Object.defineProperty(this, ORIG_COMMIT_WIRE_TOOLS, { value: origCommit, configurable: true });
+						promoteAdvisor(this, owner, station, labelFor(owner, null));
+						return undefined;
+					} catch (error) {
+						record("blog", error, { phase: "capture-advisor" });
+					}
+				}
+			}
+			return Reflect.apply(origCommit, this, args);
+		},
+		writable: true,
+		configurable: true,
+	});
+	return true;
+}
+
+function probeAgentProtoFromSession(session) {
+	const primaryAgent = safeRead(session, "agent");
+	const advisorAgent = callZero(session, "getAdvisorAgent");
+	for (const candidate of [primaryAgent, advisorAgent]) {
+		const proto = candidate && typeof candidate === "object" ? Object.getPrototypeOf(candidate) : null;
+		installAgentProtoCapture(proto);
+	}
+}
+
+export function installAdvisorCapture(AgentSession, AgentProto = null) {
+	if (AgentProto) installAgentProtoCapture(AgentProto);
+	const prototype = typeof AgentSession === "function" ? AgentSession.prototype : null;
+	if (!prototype || prototype === Object.prototype) return false;
+	if (Object.hasOwn(prototype, SESSION_ADVISOR_PATCH)) return true;
+	Object.defineProperty(prototype, SESSION_ADVISOR_PATCH, { value: true });
+	for (const name of SESSION_ADVISOR_METHODS) {
+		const original = prototype[name];
+		if (typeof original !== "function") continue;
+		Object.defineProperty(prototype, name, {
+			value: function wrappedAdvisorMethod(...args) {
+				registerKnownSession(this);
+				probeAgentProtoFromSession(this);
+				const state = blogState();
+				state.ownerStack.push(this);
+				try {
+					return Reflect.apply(original, this, args);
+				} finally {
+					state.ownerStack.pop();
+					attachBlogger(this);
+				}
+			},
+			writable: true,
+			configurable: true,
+		});
+	}
+	return true;
+}
+
+function liveBindings(session) {
+	const agents = new Set();
+	const primary = callZero(session, "getAdvisorAgent");
+	if (primary) agents.add(primary);
+	const tracked = blogState().sessionAdvisors.get(session);
+	if (tracked) {
+		for (const agent of tracked) agents.add(agent);
+	}
+	const result = [];
+	for (const agent of agents) {
+		const binding = agent?.[BLOGGER_SLOT];
+		if (binding?.session === session) result.push({ agent, binding });
+	}
+	return result;
 }
 
 function feedOnce(live, source, render) {
@@ -434,49 +692,77 @@ function feedOnce(live, source, render) {
 // hook to this session's blogger, attributed to the parent, once per pointer.
 export function feedInheritedPrefixContext(session, station) {
 	if (!session || !station) return 0;
-	const live = liveBinding(session);
-	if (!live) return 0;
+	const lives = liveBindings(session);
+	if (lives.length === 0) return 0;
+	let count = 0;
 	try {
 		const pointer = station.prefixPointer;
 		if (station.role?.() === "worker" && pointer && station.isPrefixRetired?.() !== true) {
-			const rendered = feedOnce(live, pointer, () =>
-				renderInheritedPrefix({
-					author: "the parent session (main)",
-					messages: station.materializeParentPrefix?.() ?? [],
-				}),
-			);
-			return rendered ? 1 : 0;
+			let renderedText = null;
+			const render = () => {
+				if (renderedText === null) {
+					renderedText = renderInheritedPrefix({
+						author: "the parent session (main)",
+						messages: station.materializeParentPrefix?.() ?? [],
+					});
+				}
+				return renderedText;
+			};
+			for (const live of lives) {
+				if (feedOnce(live, pointer, render)) count += 1;
+			}
 		}
 	} catch (error) {
 		record("blog", error, { phase: "inherited-prefix-feed" });
 	}
-	return 0;
+	return count;
 }
 
 // Idempotent: call on every lifecycle hook. Re-promotes after an advisor rebuild.
 export function attachBlogger(session, ctx = null) {
 	if (!session) return false;
+	registerKnownSession(session);
+	probeAgentProtoFromSession(session);
 	const station = blogStationFor(session, ctx);
 	if (!station) return false;
-	const agent = callZero(session, "getAdvisorAgent");
-	if (!agent || typeof agent.setTools !== "function" || typeof agent.prompt !== "function") {
+	const candidates = new Set();
+	const primary = callZero(session, "getAdvisorAgent");
+	if (primary) candidates.add(primary);
+	const tracked = blogState().sessionAdvisors.get(session);
+	if (tracked) {
+		for (const agent of tracked) candidates.add(agent);
+	}
+	let promoted = 0;
+	for (const agent of candidates) {
+		if (!agent || typeof agent.setTools !== "function" || typeof agent.prompt !== "function") continue;
+		const binding = agent[BLOGGER_SLOT];
+		if (binding?.session === session && binding.station === station) {
+			ensureAdvisorRegistered(agent, binding, session, station);
+			promoted += 1;
+			continue;
+		}
+		try {
+			promoteAdvisor(agent, session, station, labelFor(session, ctx));
+			promoted += 1;
+		} catch (error) {
+			record("blog", error, { phase: "promote-advisor" });
+		}
+	}
+	if (promoted === 0) {
 		station.unregisterBlogger(session);
 		return false;
 	}
-	const binding = agent[BLOGGER_SLOT];
-	if (binding?.session === session && binding.station === station) return true;
-	try {
-		promoteAdvisor(agent, session, station, labelFor(session, ctx));
-		return true;
-	} catch (error) {
-		record("blog", error, { phase: "promote-advisor" });
-		return false;
-	}
+	return true;
 }
 
 export function detachBlogger(session) {
-	const blogId = blogState().sessionBlogs.get(session);
-	const station = blogId ? blogState().stations.get(blogId) : null;
+	const state = blogState();
+	const blogId = state.sessionBlogs.get(session);
+	const station = blogId ? state.stations.get(blogId) : null;
+	const tracked = state.sessionAdvisors.get(session);
+	if (tracked) {
+		for (const agent of tracked) station?.unregisterBlogger(agent);
+	}
 	station?.unregisterBlogger(session);
 }
 
