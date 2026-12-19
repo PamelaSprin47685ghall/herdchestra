@@ -125,7 +125,7 @@ export function InteractionInline({
 
 	if (!items.length) return null;
 	return (
-		<div className="mx-auto w-full max-w-[var(--chat-max-w)] space-y-2 px-4 pb-2">
+		<div className="w-full space-y-2 px-3 pb-2">
 			{items.map((item) => {
 				const error = errors[item.id];
 				const baseline = pendingErrorsRef.current.get(item.id);

@@ -75,14 +75,14 @@ export function CompletionMenu({
 				<span>命令补全</span>
 				<span className="font-mono">{completion.prefix}</span>
 			</div>
-			<div ref={listRef} className="clearlooks-well relative max-h-[13rem] overflow-y-auto py-1">
+			<div ref={listRef} className="clearlooks-well relative max-h-[45vh] overflow-y-auto py-1 md:max-h-[13rem]">
 				{completion.items.map((item, index) => (
 					<button
 						key={`${item.value}-${index}`}
 						type="button"
 						disabled={item.disabled}
 						data-completion-selected={index === completion.selectedIndex ? "true" : undefined}
-						className={`flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-xs disabled:opacity-40 ${
+						className={`flex w-full items-baseline gap-2 px-3 py-2.5 text-left text-xs disabled:opacity-40 md:py-1.5 ${
 							index === completion.selectedIndex
 								? "bg-accent text-accent-foreground"
 								: "text-foreground hover:bg-accent/50"

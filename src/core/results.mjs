@@ -18,3 +18,8 @@ export function continueFeedback(text) {
 	if (!text) return undefined;
 	return { continue: true, additionalContext: text };
 }
+
+export function blockFeedback(reason) {
+	if (!reason) return undefined;
+	return { decision: "block", reason };
+}

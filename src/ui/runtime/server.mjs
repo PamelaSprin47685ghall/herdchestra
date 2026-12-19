@@ -11,6 +11,7 @@ import {
 	openSessionTicket,
 	newSessionTicket,
 	closeInstanceTicket,
+	quitManagerTicket,
 } from "../tickets/manager-tickets.mjs";
 import { readSubagentTranscript } from "./subagent-reader.mjs";
 import { formatHostForUrl, isLoopbackHost } from "../domain/manager-config.mjs";
@@ -79,6 +80,7 @@ export async function createManagerServer({
 	let nextClient = 0;
 	let idleTimer = null;
 	let closed = false;
+	let quitPromise = null;
 
 	const disarmIdle = () => {
 		if (idleTimer === null) return;
@@ -107,6 +109,24 @@ export async function createManagerServer({
 			report("manager-on-close", error);
 		}
 		await server.stop(true);
+	}
+
+	function requestQuit(requestId, client = null) {
+		if (quitPromise) {
+			if (client && requestId) station.result(client, requestId, true);
+			return quitPromise;
+		}
+		quitPromise = quitManagerTicket({
+			station,
+			client,
+			command: { requestId },
+			shutdownManager: close,
+		}).catch((error) => {
+			report("manager-quit", error);
+			if (client && requestId) station.result(client, requestId, false, "failed");
+			throw error;
+		});
+		return quitPromise;
 	}
 
 	function handleAgentFrame(ws, frame) {
@@ -183,6 +203,10 @@ export async function createManagerServer({
 				report("manager-close-instance", error);
 				station.result(client, requestId, false, "failed");
 			});
+			return;
+		}
+		if (command.type === "manager.quit") {
+			void requestQuit(requestId, client).catch(() => {});
 			return;
 		}
 
@@ -399,5 +423,12 @@ export async function createManagerServer({
 	}
 
 	const displayHost = formatHostForUrl(hostname);
-	return { port: server.port, hostname, url: `http://${displayHost}:${server.port}`, token, close };
+	return {
+		port: server.port,
+		hostname,
+		url: `http://${displayHost}:${server.port}`,
+		token,
+		close,
+		quit: (requestId) => requestQuit(requestId),
+	};
 }

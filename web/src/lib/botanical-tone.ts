@@ -89,15 +89,12 @@ export function resolveStepsTone({
 export function resolveToolTone({
 	status,
 	isError = false,
-	kind,
 }: {
 	status: string;
 	isError?: boolean;
 	kind?: string;
 }): BotanicalTone {
 	if (isError || status === "failed" || status === "error") return "red";
-	if (kind === "ask" && status === "running") return "orange";
-	if (status === "running") return "green";
-	if (kind === "edit" || kind === "write") return "green";
-	return "yellow";
+	if (status === "running") return "orange";
+	return "green";
 }

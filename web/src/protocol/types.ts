@@ -148,24 +148,6 @@ export type SessionSummary = {
 	subagentCount?: number;
 };
 
-export type ArtifactItem = {
-	id: string;
-	name?: string;
-	path?: string;
-	kind?: string;
-	language?: string;
-	content?: string;
-	previous?: string;
-	diff?: DiffStat | string | null;
-	isError?: boolean;
-};
-
-export type DiffStat = {
-	added?: number;
-	removed?: number;
-	hunks?: unknown[];
-};
-
 export type ModelRef = {
 	provider: string;
 	id: string;
@@ -309,6 +291,7 @@ export type CommandEntry = {
 export type LiveHistory = {
 	hasMore: boolean;
 	oldestId: string | null;
+	earlierTurns?: number;
 };
 
 export type LiveSessionState = {
@@ -402,7 +385,6 @@ export type WebState = {
 	notifications: Notification[];
 	fenceStatus: string | null;
 	sessions: SessionSummary[];
-	artifacts: ArtifactItem[];
 	subagents: SubagentRun[];
 	toolExecutions: Record<string, ToolExecution>;
 	widgets: Record<string, string[] | null>;

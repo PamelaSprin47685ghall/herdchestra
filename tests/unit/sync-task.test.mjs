@@ -6,11 +6,14 @@
 
 import { describe, expect, test } from "bun:test";
 import { classifyTaskCall } from "../../src/core/domain/task-dispatch.mjs";
+import { createFlightState, decideStop } from "../../src/core/domain/flight.mjs";
 import { projectCapabilities } from "../../src/core/domain/capabilities.mjs";
+import { blockFeedback } from "../../src/core/results.mjs";
 import { stewardToolPolicy } from "../../src/core/domain/tool-policy.mjs";
 import { executeControlTicket, stewardControlSpecs } from "../../src/core/tickets/control-ticket.mjs";
 import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
+import { wireExtension } from "../../src/host/wiring.mjs";
 import { makeFakeHost, makeEngine } from "../helpers/engine-harness.mjs";
 
 
@@ -605,5 +608,149 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		expect(gate.park).not.toBe(true);
 		// Still in sync afterwards; the goal was not completed by the gate.
 		expect(station.stewardMode()).toBe("sync");
+	});
+});
+
+describe("sync scope stop guard (blocking session_stop + sole-wait continuation)", () => {
+	test("decideStop blocks idle sync regardless of goal mode, preserves wake/drain/outside-sync rules", () => {
+		const disp = createFlightState();
+		const rows = [
+			{ input: { sync: true, goalActive: false }, action: "block" },
+			{ input: { sync: true, goalActive: true }, action: "block" },
+			{ input: { sync: true, goalActive: false, runningCount: 1 }, action: "park" },
+			{ input: { sync: true, goalActive: true, hostAwaitingAsyncWork: true }, action: "await-host" },
+			{ input: { sync: true, goalActive: false, readyCount: 1 }, action: "drain" },
+			{ input: { sync: false, goalActive: false }, action: "stop" },
+			{ input: { sync: false, goalActive: true }, action: "nudge" },
+		];
+		for (const row of rows) {
+			const res = decideStop(disp, row.input);
+			expect(res.action, JSON.stringify(row.input)).toBe(row.action);
+			if (row.action === "block") {
+				expect(res.reason).toContain("yield");
+			}
+		}
+		expect(blockFeedback("")).toBeUndefined();
+		expect(blockFeedback("stay in sync")).toEqual({ decision: "block", reason: "stay in sync" });
+	});
+
+	test("onSessionStop blocks repeatedly inside sync (goal on/off), respects abort/error/wake, and allows stopping outside sync", async () => {
+		const { engine, taskTool, yieldTool, makeCtx } = makeEngine();
+		const ctx = makeCtx();
+		const station = engine.station(ctx);
+
+		// Outside sync without Goal -> allowed to stop.
+		expect(station.onSessionStop(ctx, { officialGoalActive: false })).toBeUndefined();
+
+		await taskTool.execute("sync-stop-1", syncTaskArgs("devops"), undefined, undefined, ctx);
+		expect(station.stewardMode()).toBe("sync");
+
+		// Inside sync without Goal -> explicit blocking refusal every time (beyond advisory cap of 8).
+		for (let i = 0; i < 10; i += 1) {
+			const res = station.onSessionStop(ctx, { officialGoalActive: false, reason: "stop" });
+			expect(res?.decision, `attempt ${i}`).toBe("block");
+			expect(typeof res?.reason, `attempt ${i}`).toBe("string");
+			expect(res?.continue, `attempt ${i}`).toBeUndefined();
+		}
+
+		// Inside sync WITH Goal -> still blocks with sync refusal.
+		const withGoal = station.onSessionStop(ctx, { officialGoalActive: true, reason: "stop" });
+		expect(withGoal?.decision).toBe("block");
+		expect(withGoal?.reason).toContain("yield");
+
+		// Host wake source armed -> allowed to park so host wake resumes sync.
+		expect(station.onSessionStop(ctx, { officialGoalActive: false, hostAwaitingAsyncWork: true })).toBeUndefined();
+
+		// Operator abort / error -> always allowed to stop.
+		expect(station.onSessionStop(ctx, { signal: { aborted: true } })).toBeUndefined();
+		expect(station.onSessionStop(ctx, { reason: "aborted" })).toBeUndefined();
+		expect(station.onSessionStop(ctx, { reason: "error" })).toBeUndefined();
+
+		// After exiting sync via yield: no Goal -> allowed to stop.
+		station.syncOfficialGoalState(null, false);
+		station.goalFinished = true;
+		await yieldTool.execute("sync-stop-exit", { data: { ok: true } }, undefined, undefined, ctx);
+		expect(station.stewardMode()).not.toBe("sync");
+		expect(station.onSessionStop(ctx, { officialGoalActive: false })).toBeUndefined();
+
+		// Outside sync WITH Goal -> preserves advisory Goal nudge.
+		station.syncOfficialGoalState("active", true);
+		const goalNudge = station.onSessionStop(ctx, { officialGoalActive: true });
+		expect(goalNudge?.continue).toBe(true);
+		expect(goalNudge?.decision).toBeUndefined();
+	});
+
+	test("sole wait inside sync steers hidden continuation via wireExtension regardless of Goal mode", async () => {
+		const hooks = new Map();
+		const tools = new Map();
+		const sentMessages = [];
+		const sentUsers = [];
+		const manager = {
+			getSessionId: () => "sync-wire-sess",
+			getCwd: () => "/tmp/herd-sync-stop",
+			getBranch: () => [],
+			getHeader: () => ({ id: "sync-wire-sess" }),
+			appendCustomEntry: () => {},
+		};
+		const session = {
+			sessionManager: manager,
+			cwd: "/tmp/herd-sync-stop",
+			wakeSources: undefined,
+			getAgentId: () => "Main",
+			getEnabledToolNames: () => [],
+			agent: { id: "Main", kind: "main", depth: 0, state: { messages: [], tools: [] }, abort() {} },
+		};
+		const ctx = { session, sessionManager: manager, agent: session.agent };
+		const pi = {
+			on: (name, fn) => hooks.set(name, fn),
+			registerTool: (tool) => tools.set(tool.name, tool),
+			registerCommand: () => {},
+			sendMessage: (message, options) => {
+				sentMessages.push({ message, options });
+				return Promise.resolve();
+			},
+			sendUserMessage: (text, options) => {
+				sentUsers.push({ text, options });
+				return Promise.resolve();
+			},
+		};
+
+		const engine = wireExtension(pi);
+		const station = engine.station(ctx);
+		await tools.get("task").execute("t-sync-wire", syncTaskArgs("qa"), undefined, undefined, ctx);
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.isGoalActiveForParking()).toBe(false);
+
+		// Simulate sole wait bypassing session_stop and landing on agent_end without Goal mode.
+		station.noteSoleWait();
+		await hooks.get("agent_end")({ messages: [] }, ctx);
+		expect(sentMessages).toHaveLength(1);
+		expect(sentMessages[0].message).toMatchObject({
+			customType: "herdchestra-sync-continuation",
+			display: false,
+		});
+		expect(sentMessages[0].message.content).toContain("yield");
+		expect(sentMessages[0].options).toEqual({ deliverAs: "nextTurn", triggerTurn: true });
+		expect(sentUsers).toHaveLength(0);
+
+		// With wake source present, sole wait parks without steering.
+		session.wakeSources = { jobs: ["bash-1"], agents: [], queued: false };
+		station.noteSoleWait();
+		await hooks.get("agent_end")({ messages: [] }, ctx);
+		expect(sentMessages).toHaveLength(1);
+		session.wakeSources = undefined;
+
+		// session_stop hook returns blocking refusal while sync is open (no Goal).
+		const stopRes = await hooks.get("session_stop")({ last_assistant_message: { stopReason: "stop" } }, ctx);
+		expect(stopRes?.decision).toBe("block");
+		expect(stopRes?.reason).toContain("yield");
+
+		// After yield exits sync, session_stop allows stopping cleanly.
+		await tools.get("yield").execute("y-wire", { data: { done: true } }, undefined, undefined, ctx);
+		const afterStop = await hooks.get("session_stop")({ last_assistant_message: { stopReason: "stop" } }, ctx);
+		expect(afterStop).toBeUndefined();
+		station.noteSoleWait();
+		await hooks.get("agent_end")({ messages: [] }, ctx);
+		expect(sentMessages).toHaveLength(1);
 	});
 });

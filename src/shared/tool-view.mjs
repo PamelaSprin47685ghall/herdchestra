@@ -1,7 +1,6 @@
 /**
- * Pure isomorphic tool-card primitives shared by the Node UI bridge
- * (`src/ui/domain/tool-artistry.mjs`) and the browser SPA
- * (`web/src/protocol/tool-view.ts`).
+ * Pure isomorphic tool-card primitives shared by the Node UI bridge and the
+ * browser SPA (`web/src/protocol/tool-view.ts`).
  *
  * Zero Node built-ins, zero DOM APIs, zero legacy 13.x symbols.
  */

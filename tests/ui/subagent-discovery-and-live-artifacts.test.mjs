@@ -373,55 +373,7 @@ describe("ui/domain/subagents pure hydrateSubagents & telemetry normalization", 
 	});
 });
 
-describe("ui/station live artifact.update frame & hydrated subagent authorization", () => {
-	test("SERVER_FRAMES includes artifact.update and BridgeStation emits it immediately on file tool end", () => {
-		expect(SERVER_FRAMES.has("artifact.update")).toBe(true);
-
-		const frames = [];
-		const station = createUiBridgeStation({
-			capabilities: { dispatch: (frame) => frames.push(frame) },
-		});
-		station.onSessionHydrate(
-			{ id: "s-live", file: "/tmp/s-live.jsonl", cwd: "/proj" },
-			[],
-		);
-		frames.length = 0;
-
-		// Non-artifact tool should NOT emit artifact.update
-		station.onAgentEvent({
-			type: "tool_execution_start",
-			toolCallId: "tc-bash",
-			toolName: "bash",
-			args: { command: "echo hi" },
-		});
-		station.onAgentEvent({
-			type: "tool_execution_end",
-			toolCallId: "tc-bash",
-			toolName: "bash",
-			result: { content: [{ type: "text", text: "hi" }] },
-			isError: false,
-		});
-		expect(frames.filter((f) => f.type === "artifact.update")).toHaveLength(0);
-
-		// Write tool MUST emit artifact.update immediately without waiting for message_end
-		station.onAgentEvent({
-			type: "tool_execution_start",
-			toolCallId: "tc-write",
-			toolName: "write",
-			args: { path: "src/live.ts", content: "export const ok = true;\n" },
-		});
-		station.onAgentEvent({
-			type: "tool_execution_end",
-			toolCallId: "tc-write",
-			toolName: "write",
-			result: { content: [{ type: "text", text: "wrote src/live.ts" }] },
-			isError: false,
-		});
-		const artifactFrames = frames.filter((f) => f.type === "artifact.update");
-		expect(artifactFrames).toHaveLength(1);
-		expect(artifactFrames[0].payload.artifacts.some((a) => a.path === "src/live.ts")).toBe(true);
-	});
-
+describe("ui/station hydrated subagent authorization", () => {
 	test("onSubagentsHydrate broadcasts snapshot and registers historical subagent files in ManagerStation", async () => {
 		const dir = join(rootTmp, "mgr-auth");
 		const subDir = join(dir, "s-auth");

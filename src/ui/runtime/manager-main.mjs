@@ -20,7 +20,6 @@ import { executeTmuxLaunch } from "./tmux-launch.mjs";
 import { record } from "./diagnostics.mjs";
 
 const EPHEMERAL_STARTUP_IDLE_MS = 20_000;
-const EPHEMERAL_IDLE_MS = 3_000;
 
 function launchContextDirectory() {
 	return join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".omp", "run"), "herd-omp-ui", "launch");
@@ -100,8 +99,9 @@ async function probeExistingManager(url) {
 export async function runManagerMain(argv = process.argv.slice(2), env = process.env) {
 	const ephemeral = argv.includes("--ephemeral");
 	const contextPath = env?.OMP_UI_LAUNCH_CONTEXT;
-	if (env === process.env && contextPath) {
-		delete process.env.OMP_UI_LAUNCH_CONTEXT;
+	if (env === process.env) {
+		delete process.env.BUN_BE_BUN;
+		if (contextPath) delete process.env.OMP_UI_LAUNCH_CONTEXT;
 	}
 	const launchContext = contextPath ? await consumeLaunchContext(contextPath) : null;
 	const config = resolveManagerConfig({ env, launchContext, forManager: true });
@@ -143,7 +143,16 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 
 	const tray =
 		!remoteOnly && env?.HERD_OMP_UI_TRAY !== "off"
-			? createManagerTray({ url: config.managerUrl, token, adapter: systemTray, diagnostics })
+			? createManagerTray({
+					url: config.managerUrl,
+					token,
+					adapter: systemTray,
+					diagnostics,
+					onQuit: () => {
+						if (!server) return;
+						void server.quit().catch((error) => record("manager-tray-quit", error));
+					},
+				})
 			: null;
 
 	let server;
@@ -154,7 +163,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			token,
 			staticDir,
 			remoteOnly,
-			idleTimeoutMs: ephemeral ? EPHEMERAL_IDLE_MS : null,
+			idleTimeoutMs: null,
 			startupIdleTimeoutMs: ephemeral ? EPHEMERAL_STARTUP_IDLE_MS : null,
 			onListSessions: listSessions,
 			ensureSession: sessionService?.ensureSession,

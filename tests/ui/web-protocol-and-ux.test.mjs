@@ -17,24 +17,11 @@ describe("web/src/protocol store & reducers", () => {
 			session: { id: "sess-A", title: "Session A" },
 			models: [{ provider: "anthropic", id: "claude-sonnet-4.5" }],
 			sessions: [{ id: "sess-A" }, { id: "sess-B" }],
-			artifacts: [
-				{
-					id: "src/server.mjs",
-					path: "src/server.mjs",
-					kind: "edit",
-					previous: "old line",
-					content: "new line",
-				},
-			],
 			subagents: [
 				{ id: "qa-A", agent: "qa", status: "running", currentTool: "bash", toolCount: 2, tokens: 500, durationMs: 900 },
 			],
 			messages: [{ id: "m1", role: "user", blocks: [{ type: "text", text: "from A" }] }],
 		});
-
-		// Artifact `previous` must survive snapshot normalization for Workbench Diff.
-		expect(state.artifacts[0].previous).toBe("old line");
-		expect(state.artifacts[0].content).toBe("new line");
 
 		// Foreign session frames must be dropped completely.
 		const beforeForeign = state;
@@ -61,10 +48,9 @@ describe("web/src/protocol store & reducers", () => {
 		expect(state.subagents[0].currentTool).toBeUndefined();
 		expect(state.subagents[0].toolCount).toBe(4);
 
-		// Switching sessions clears artifacts/subagents/interactions while preserving models & sessions catalog.
+		// Switching sessions clears subagents/interactions while preserving models & sessions catalog.
 		state = reduceWebState(state, { type: "session.select", sessionId: "sess-B", title: "Session B" });
 		expect(state.session?.id).toBe("sess-B");
-		expect(state.artifacts).toEqual([]);
 		expect(state.subagents).toEqual([]);
 		expect(state.models).toHaveLength(1);
 		expect(state.sessions).toHaveLength(2);
@@ -311,5 +297,36 @@ describe("web/src/lib UX helpers (step-summary, safe-links, capabilities)", () =
 			canSlashCommands: true,
 		});
 		expect(capabilitiesForSession(inst ? [inst] : [], "missing")).toBeNull();
+	});
+
+	test("manager.instance_gone clears live session state while preserving session catalog and notifications", () => {
+		let state = createInitialWebState();
+		state = reduceWebState(state, {
+			type: "manager.sessions",
+			sessions: [{ id: "s-old", title: "Old session", cwd: "/repo", modified: "2026-12-19T00:00:00Z" }],
+		});
+		state = reduceWebState(state, {
+			type: "snapshot",
+			session: { id: "s-live", title: "Live session", cwd: "/repo" },
+			messages: [{ id: "m1", role: "user", text: "hello" }],
+			busy: true,
+		});
+		state = reduceWebState(state, {
+			type: "toast",
+			level: "info",
+			message: "notice",
+		});
+		state = reduceWebState(state, {
+			type: "manager.instance_gone",
+			instanceId: "inst-1",
+		});
+		expect(state.liveSession.session).toBeNull();
+		expect(state.session).toBeNull();
+		expect(state.messages).toHaveLength(0);
+		expect(state.streaming).toBe(false);
+		expect(state.openInteractions).toEqual([]);
+		expect(state.subagents).toEqual([]);
+		expect(state.sessions.map((s) => s.id)).toEqual(["s-old"]);
+		expect(state.notifications.map((n) => n.message)).toEqual(["notice"]);
 	});
 });

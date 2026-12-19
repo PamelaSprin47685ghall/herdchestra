@@ -1,31 +1,18 @@
-// QA RED contract for clean-break changes panel + session reachability.
-// Implements: web/src/lib/changes.ts (filterChangedArtifacts, createInitialChangesState,
-// openChangesPanel, closeChangesPanel, summarizeSubagents) and reuse of
+// Contract for subagents summary + session reachability.
+// Implements: web/src/lib/subagents.ts (createInitialSubagentsPanelState,
+// openSubagentsPanel, closeSubagentsPanel, summarizeSubagents) and reuse of
 // instanceSessionState / normalizeManagerInstance from lib/instance-capabilities.
-// DevOps shortcut traps falsified here: running-only latest subagent, read files
-// leaking into changed list, ?? vs || fallback on empty path, in-place sort/mutation.
 import { describe, expect, test } from "bun:test";
 import {
-	closeChangesPanel,
-	createInitialChangesState,
-	filterChangedArtifacts,
-	openChangesPanel,
+	closeSubagentsPanel,
+	createInitialSubagentsPanelState,
+	openSubagentsPanel,
 	summarizeSubagents,
-} from "../../web/src/lib/changes";
+} from "../../web/src/lib/subagents";
 import {
 	instanceSessionState,
 	normalizeManagerInstance,
 } from "../../web/src/lib/instance-capabilities";
-
-const art = (patch) => ({
-	id: patch.path ?? "a.mjs",
-	name: "a.mjs",
-	path: "a.mjs",
-	kind: "read",
-	diff: null,
-	previous: null,
-	...patch,
-});
 
 const run = (patch) => ({
 	id: "r1",
@@ -41,82 +28,25 @@ const run = (patch) => ({
 	...patch,
 });
 
-describe("filterChangedArtifacts: changed predicate is a strict OR, read excluded", () => {
-	// Axis A (changed evidence): kind=edit|write | diff!=null | previous is string.
-	// Frozen inputs: any in-place sort/mutation by implementation throws.
-	const rows = [
-		["kind=edit 无 diff/previous", art({ kind: "edit" }), true],
-		["kind=write 无 diff/previous", art({ kind: "write" }), true],
-		["kind=read 且 diff=null previous=null", art({ kind: "read" }), false],
-		["无 kind 但 diff 为对象", art({ kind: undefined, diff: { added: 2, removed: 1 } }), true],
-		["kind=read 但 diff 为字符串(覆盖)", art({ kind: "read", diff: "@@ -1 +1 @@\n-x\n+y" }), true],
-		["kind=read 但 previous 为字符串(覆盖)", art({ kind: "read", previous: "old line" }), true],
-		["previous 为空字符串仍算 string", art({ kind: "read", previous: "" }), true],
-		["previous 为非字符串数字不算", art({ kind: "read", previous: 42 }), false],
-		["diff 与 previous 皆 undefined", art({ kind: "read", diff: undefined, previous: undefined }), false],
-		["kind=create 不在 edit|write 内", art({ kind: "create" }), false],
-		["kind 缺失且无任何变更证据", art({ kind: undefined }), false],
-	];
-	for (const [name, artifact, changed] of rows) {
-		test(name, () => {
-			const frozen = Object.freeze([Object.freeze({ ...artifact })]);
-			const got = filterChangedArtifacts(frozen);
-			expect(got.length).toBe(changed ? 1 : 0);
-			if (changed) expect(got[0].path ?? got[0].id).toBe(artifact.path ?? artifact.id);
-		});
-	}
-
-	test("合并行：changed/read 混列保序过滤、新数组、输入不变", () => {
-		const input = Object.freeze([
-			Object.freeze(art({ id: "read1", path: "read1.mjs", kind: "read" })),
-			Object.freeze(art({ id: "edit1", path: "edit1.mjs", kind: "edit" })),
-			Object.freeze(art({ id: "read2", path: "read2.mjs", kind: "read", diff: { added: 1 } })),
-			Object.freeze(art({ id: "write1", path: "write1.mjs", kind: "write" })),
-			Object.freeze(art({ id: "prev1", path: "prev1.mjs", kind: "read", previous: "old" })),
-		]);
-		const got = filterChangedArtifacts(input);
-		expect(got.map((a) => a.id)).toEqual(["edit1", "read2", "write1", "prev1"]);
-		expect(got).not.toBe(input);
-		expect(input.map((a) => a.id)).toEqual(["read1", "edit1", "read2", "write1", "prev1"]);
-	});
-
-	test("空列表返回空列表", () => {
-		expect(filterChangedArtifacts([])).toEqual([]);
-	});
-});
-
-describe("changes panel state: ?? 语义、纯函数、不吞已选路径", () => {
+describe("subagents panel state: 纯函数、不吞已选子代理", () => {
 	test("初始态精确形状", () => {
-		expect(createInitialChangesState()).toEqual({ open: false, selectedPath: null });
+		expect(createInitialSubagentsPanelState()).toEqual({ open: false, selectedSubagentId: null });
 	});
 
-	// [起点, 传入 path, 期望] —— path 省略必须保留原选择（?? 而非 || 或重置 null）
-	const rows = [
-		["首开带路径", { open: false, selectedPath: null }, "src/a.mjs", { open: true, selectedPath: "src/a.mjs" }],
-		["无路径重开保留已选", { open: true, selectedPath: "src/a.mjs" }, undefined, { open: true, selectedPath: "src/a.mjs" }],
-		["空字符串路径按 ?? 保留(证伪 || 写法)", { open: false, selectedPath: "src/a.mjs" }, "", { open: true, selectedPath: "" }],
-		["显式 null 按 ?? 回退已选", { open: false, selectedPath: "src/b.mjs" }, null, { open: true, selectedPath: "src/b.mjs" }],
-	];
-	for (const [name, from, path, want] of rows) {
-		test(name, () => {
-			const frozen = Object.freeze({ ...from });
-			const got = path === undefined ? openChangesPanel(frozen) : openChangesPanel(frozen, path);
-			expect(got).toEqual(want);
-			expect(got).not.toBe(frozen);
-			expect(frozen).toEqual(from);
-		});
-	}
+	test("打开并选中子代理，无参数重开保留已选", () => {
+		const start = Object.freeze(createInitialSubagentsPanelState());
+		const opened = openSubagentsPanel(start, "qa-1");
+		expect(opened).toEqual({ open: true, selectedSubagentId: "qa-1" });
+		expect(openSubagentsPanel(opened)).toEqual({ open: true, selectedSubagentId: "qa-1" });
+		expect(openSubagentsPanel(opened, null)).toEqual({ open: true, selectedSubagentId: null });
+	});
 
-	test("close 只关面板不丢已选路径，且对已关态幂等", () => {
-		const opened = Object.freeze({ open: true, selectedPath: "src/a.mjs" });
-		expect(closeChangesPanel(opened)).toEqual({ open: false, selectedPath: "src/a.mjs" });
-		expect(closeChangesPanel(Object.freeze(closeChangesPanel(opened)))).toEqual({
+	test("close 只关面板不丢已选子代理，且对已关态幂等", () => {
+		const opened = Object.freeze({ open: true, selectedSubagentId: "qa-1" });
+		expect(closeSubagentsPanel(opened)).toEqual({ open: false, selectedSubagentId: "qa-1" });
+		expect(closeSubagentsPanel(Object.freeze(closeSubagentsPanel(opened)))).toEqual({
 			open: false,
-			selectedPath: "src/a.mjs",
-		});
-		expect(closeChangesPanel(createInitialChangesState())).toEqual({
-			open: false,
-			selectedPath: null,
+			selectedSubagentId: "qa-1",
 		});
 	});
 });
@@ -207,16 +137,11 @@ describe("会话维度: starting ≠ live, 缺 session 不得伪造 live", () =>
 		expect(normalizeManagerInstance(null)).toBeNull();
 	});
 
-	test("合并行：改动过滤、子代理摘要、会话状态三维度同表独立", () => {
-		const artifacts = [
-			art({ id: "r", kind: "read" }),
-			art({ id: "e", kind: "edit" }),
-		];
+	test("合并行：子代理摘要、会话状态两维度独立", () => {
 		const subagents = [
 			run({ id: "c1", status: "completed", updatedAt: 10 }),
 			run({ id: "f1", status: "failed", updatedAt: 20 }),
 		];
-		expect(filterChangedArtifacts(artifacts).map((a) => a.id)).toEqual(["e"]);
 		expect(summarizeSubagents(subagents)).toEqual({
 			runningCount: 0,
 			completedCount: 1,

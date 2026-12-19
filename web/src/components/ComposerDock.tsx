@@ -41,18 +41,13 @@ import {
 } from "../lib/composer-action";
 import { resolveThinkingOptions } from "../lib/model-display";
 import { resolveComposerTone } from "../lib/botanical-tone";
+import { formatBytes } from "../lib/format-bytes";
 
 export type SubmitMode = "default" | "interrupt" | "steer" | "followUp";
 
 const MAX_ATTACHMENTS = 10;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
-
-function formatBytes(bytes: number): string {
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function fileExtension(name: string): string {
 	const dot = name.lastIndexOf(".");
@@ -124,6 +119,9 @@ type ComposerProps = {
 	queue: { steering: string[]; followUp: string[] };
 	completion: CompletionState;
 	history?: string[];
+	busy?: boolean;
+	cwd?: string | null;
+	candidateCwds?: string[];
 	onKeys: (data: string) => void;
 	onDraft: (text: string) => void;
 	onSubmit: (
@@ -135,6 +133,7 @@ type ComposerProps = {
 	onModel: (provider: string, modelId: string) => void;
 	onThinking: (level: string) => void;
 	onMode: (mode: "plan" | "vibe", action: "enter" | "exit") => void;
+	onMoveDirectory?: (targetCwd: string) => Promise<void>;
 };
 
 function ComposerForm({
@@ -153,6 +152,8 @@ function ComposerForm({
 	blocked,
 	completion,
 	history,
+	cwd,
+	candidateCwds,
 	onKeys,
 	onDraft,
 	onSubmit,
@@ -160,6 +161,7 @@ function ComposerForm({
 	onModel,
 	onThinking,
 	onMode,
+	onMoveDirectory,
 }: Omit<ComposerProps, "disabled"> & { blocked: boolean }) {
 	const controller = usePromptInputController();
 	const [composing, setComposing] = useState(false);
@@ -388,7 +390,7 @@ function ComposerForm({
 
 	return (
 		<div
-			className="mx-auto w-full max-w-[var(--chat-max-w)] px-4 pb-3"
+			className="w-full px-3 pb-3"
 			onDragEnter={(event) => {
 				if (noAttachments || blocked || !event.dataTransfer?.types?.includes("Files")) return;
 				dragDepthRef.current += 1;
@@ -525,9 +527,14 @@ function ComposerForm({
 							thinkingLevels={levels}
 							modes={modes}
 							disabled={blocked}
+							connection={connection}
+							busy={busy}
+							cwd={cwd}
+							candidateCwds={candidateCwds}
 							onModel={onModel}
 							onThinking={onThinking}
 							onMode={onMode}
+							onMoveDirectory={onMoveDirectory}
 						/>
 					</PromptInputTools>
 					<PromptInputTools className="ml-auto flex-none items-center gap-1.5 [order:4]">
@@ -677,13 +684,16 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
 		a.completion === b.completion &&
+		a.cwd === b.cwd &&
+		a.candidateCwds === b.candidateCwds &&
 		a.onKeys === b.onKeys &&
 		a.onDraft === b.onDraft &&
 		a.onSubmit === b.onSubmit &&
 		a.onAbort === b.onAbort &&
 		a.onModel === b.onModel &&
 		a.onThinking === b.onThinking &&
-		a.onMode === b.onMode
+		a.onMode === b.onMode &&
+		a.onMoveDirectory === b.onMoveDirectory
 	);
 }
 

@@ -8,7 +8,7 @@
 //   root-session Goal coordination, compaction-window tool freeze, `/herd`
 //   commands, and incremental checkpoint+delta persistence.
 
-import { continueFeedback, textResult } from "../results.mjs";
+import { blockFeedback, continueFeedback, textResult } from "../results.mjs";
 import {
 	createProjectionState,
 	projectCapabilities,
@@ -207,7 +207,7 @@ export class StewardStation extends ScopeStation {
 			if (decision.action === "park" || decision.action === "await-host") {
 				scheduling = "Background wake is armed. If nothing else is actionable, end your reply normally, even with an active Goal. The host resumes this role.";
 			}
-			if (decision.action === "nudge") scheduling = decision.reason;
+			if (decision.action === "nudge" || decision.action === "block") scheduling = decision.reason;
 		}
 		return projectCapabilities({
 			stewardMode: mode,
@@ -424,7 +424,7 @@ export class StewardStation extends ScopeStation {
 		}
 		if (!soleWait || event?.awaitingAsyncWork) return;
 		if (this.host.session?.hasWakeSource?.(ctx)) return;
-		if (this.syncScope && this.isGoalActiveForParking()) {
+		if (this.syncScope) {
 			return this.tickets.steer?.(this.stopDecision({ runningCount, readyCount }, false).reason, ctx);
 		}
 		if (!this.syncScope && !this.isGoalActiveForParking()) this.optedIn = false;
@@ -444,6 +444,7 @@ export class StewardStation extends ScopeStation {
 		const decision = this.stopDecision(workCounts(this.ledger), evidence?.hostAwaitingAsyncWork);
 		this.flight = decision.state;
 		if (decision.action === "drain") return continueFeedback(this.drainReadyReports());
+		if (decision.action === "block") return blockFeedback(decision.reason);
 		if (decision.action === "nudge") return continueFeedback(decision.reason);
 		if (decision.action === "await-host") return undefined;
 		if (decision.action === "stop") this.optedIn = false;

@@ -153,7 +153,6 @@ describe("Herdchestra Web UI architectural & vendor compliance ratchet", () => {
 	test("every SERVER_FRAMES entry in src/ui/domain/protocol.mjs is handled in web/src/protocol/{store,reducers/frames}.ts", async () => {
 		const { SERVER_FRAMES } = await import(path.join(UI_ROOT, "domain/protocol.mjs"));
 		expect(SERVER_FRAMES.has("subagent.update")).toBe(true);
-		expect(SERVER_FRAMES.has("artifact.update")).toBe(true);
 		expect(SERVER_FRAMES.has("telemetry.update")).toBe(true);
 		expect(SERVER_FRAMES.size).toBeGreaterThan(0);
 

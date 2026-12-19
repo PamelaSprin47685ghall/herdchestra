@@ -12,6 +12,7 @@ const TRAY_ICON_ICO = fileURLToPath(new URL("../../../resources/tray/tray-icon.i
 const STARTUP_TIMEOUT_MS = 3_000;
 const DESTROY_TIMEOUT_MS = 1_500;
 const OPEN_MENU_ID = "open";
+const QUIT_MENU_ID = "quit";
 
 function defaultIconPaths() {
 	return {
@@ -20,8 +21,12 @@ function defaultIconPaths() {
 	};
 }
 
-function buildMenuItems(tooltip) {
-	return [{ id: OPEN_MENU_ID, title: tooltip || "打开 Herdchestra Web" }];
+function buildMenuItems(tooltip, includeQuit = false) {
+	const items = [{ id: OPEN_MENU_ID, title: tooltip || "打开 Herdchestra Web" }];
+	if (includeQuit) {
+		items.push({ id: QUIT_MENU_ID, title: "退出 Herdchestra" });
+	}
+	return items;
 }
 
 async function defaultLoadTray() {
@@ -39,9 +44,9 @@ export function createSystemTrayAdapter({
 	destroyTimeoutMs = DESTROY_TIMEOUT_MS,
 } = {}) {
 	return {
-		async create({ tooltip = "Herdchestra Web", onClick } = {}) {
+		async create({ tooltip = "Herdchestra Web", onClick, onQuit } = {}) {
 			const Tray = await loadTray();
-			const menuItems = buildMenuItems(tooltip);
+			const menuItems = buildMenuItems(tooltip, typeof onQuit === "function");
 			let tray;
 			return await new Promise((resolve, reject) => {
 				let settled = false;
@@ -69,6 +74,7 @@ export function createSystemTrayAdapter({
 						tooltip,
 						onClicked: (id) => {
 							if (id === OPEN_MENU_ID) onClick?.();
+							else if (id === QUIT_MENU_ID) onQuit?.();
 						},
 					});
 					tray.once("ready", () => {

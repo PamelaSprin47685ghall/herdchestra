@@ -130,7 +130,7 @@ function contextExport(contextPath) {
 }
 
 function launchCommand({ ompPath, launchId, contextPath, args = "" }) {
-	return `export OMP_UI_LAUNCH_ID=${shellQuote(launchId)}; ${contextExport(contextPath)}exec ${shellQuote(ompPath)}${args}`;
+	return `unset BUN_BE_BUN; export OMP_UI_LAUNCH_ID=${shellQuote(launchId)}; ${contextExport(contextPath)}exec ${shellQuote(ompPath)}${args}`;
 }
 
 /** A fresh argv per call: both launch kinds share one tmux invocation shape. */

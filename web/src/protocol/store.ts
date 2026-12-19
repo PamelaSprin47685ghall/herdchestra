@@ -62,7 +62,6 @@ export function createInitialWebState(): WebState {
 		notifications: [],
 		fenceStatus: null,
 		sessions: [],
-		artifacts: [],
 		subagents: [],
 		toolExecutions: {},
 		widgets: {},
@@ -98,6 +97,15 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 			return Array.isArray(frame.sessions)
 				? { ...state, sessions: normalizeSessions(frame.sessions) }
 				: state;
+
+		case "manager.instance_gone": {
+			const fresh = createInitialWebState();
+			return {
+				...fresh,
+				sessions: state.sessions,
+				notifications: state.notifications,
+			};
+		}
 
 		case "session.select": {
 			const id = asString(frame.sessionId);
@@ -175,7 +183,6 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 			}
 			const session = normalizeSession(frame.session);
 			return liveCommit(state, session ? { session } : {}, {
-				artifacts: [],
 				subagents: [],
 				openInteractions: [],
 				telemetry: createInitialTelemetryState(),

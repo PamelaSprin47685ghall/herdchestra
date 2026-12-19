@@ -448,11 +448,25 @@ function searchMatches(output: string): string[] {
 		.slice(0, 30);
 }
 
+/**
+ * Single-line inline parameter helper: allow inlining a value in a step footer
+ * only when it contains no newline (`\n`). Multi-line payloads stay inside the
+ * expanded card body instead of bloating the footer bar.
+ */
+export function inlineSingleLineArg(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	if (value.includes("\n")) return undefined;
+	const trimmed = value.trim();
+	return trimmed ? trimmed : undefined;
+}
+
 function titleOf(name: string, args: Record<string, unknown>, fallback: string): string {
-	const description = typeof args.description === "string" ? args.description : "";
-	const path = typeof args.path === "string" ? args.path : "";
-	const command = typeof args.command === "string" ? args.command.split("\n")[0] : "";
-	return description || path || command || fallback || name;
+	return (
+		inlineSingleLineArg(args.description) ||
+		inlineSingleLineArg(args.path) ||
+		fallback ||
+		name
+	);
 }
 
 function innerCallViews(
@@ -515,7 +529,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "read",
-			title: titleOf(name, args, "read"),
+			title: inlineSingleLineArg(args.description) || "read",
 			language: languageFor(path),
 			preview: output.text,
 			range: readRange(args),
@@ -527,7 +541,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "write",
-			title: titleOf(name, args, name),
+			title: inlineSingleLineArg(args.description) || name,
 			language: languageFor(path),
 			content: content || output.text,
 			lines: countLines(content || output.text),
@@ -541,7 +555,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "edit",
-			title: titleOf(name, args, "edit"),
+			title: inlineSingleLineArg(args.description) || "edit",
 			language: languageFor(path),
 			oldText,
 			newText,
@@ -554,7 +568,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "bash",
-			title: titleOf(name, args, "bash"),
+			title: inlineSingleLineArg(args.description) || name,
 			command: String(args.command ?? ""),
 			output: output.text,
 			rawOutput: raw.text,
@@ -568,7 +582,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "eval",
-			title: titleOf(name, args, "js"),
+			title: inlineSingleLineArg(args.description) || "js",
 			language: "javascript",
 			code: String(args.code ?? ""),
 			inputs: args.inputs,
@@ -584,7 +598,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "eval",
-			title: titleOf(name, args, "eval"),
+			title: inlineSingleLineArg(args.description) || "eval",
 			language: String(args.language ?? "javascript"),
 			code: String(args.code ?? args.source ?? ""),
 			output: output.text,
@@ -597,7 +611,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "search",
-			title: titleOf(name, args, name),
+			title: inlineSingleLineArg(args.description) || name,
 			pattern: String(args.pattern ?? args.query ?? ""),
 			path: String(args.path ?? ""),
 			matches,
@@ -609,7 +623,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "web",
-			title: titleOf(name, args, name),
+			title: inlineSingleLineArg(args.description) || name,
 			query: String(args.query ?? ""),
 			links: safeLinks(output.text, typeof args.url === "string" ? args.url : undefined),
 		};
@@ -669,7 +683,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 		return {
 			...base,
 			kind: "task",
-			title: titleOf(name, args, "Subtask"),
+			title: inlineSingleLineArg(args.description) || "Subtask",
 			agent: String(args.subagent_type ?? args.agent ?? "task"),
 			prompt: String(args.prompt ?? args.description ?? ""),
 			result: output.text,

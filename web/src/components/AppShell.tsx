@@ -20,7 +20,7 @@ import { ComposerDock, type SubmitMode } from "./ComposerDock";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
-import { ChangesPanel } from "./ChangesPanel";
+import { SubagentView } from "./SubagentView";
 import { TodoInline } from "./TodoInline";
 import { TopHeader } from "./TopHeader";
 import {
@@ -29,15 +29,6 @@ import {
 	instanceSessionState,
 	type ManagerInstance,
 } from "../lib/instance-capabilities";
-import {
-	createInitialChangesState,
-	filterChangedArtifacts,
-	openChangesPanel,
-	openChangesSubagent,
-	closeChangesPanel,
-	summarizeSubagents,
-	type ChangesState,
-} from "../lib/changes";
 import { collectCandidateCwds, describeClientError } from "../lib/shell-view";
 
 const THEME_KEY = "herd.omp-ui.theme";
@@ -70,7 +61,8 @@ export function AppShell() {
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
 	const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarOpen);
 	const [mobileSidebar, setMobileSidebar] = useState(false);
-	const [changes, setChanges] = useState<ChangesState>(createInitialChangesState);
+	const [pagerSlot, setPagerSlot] = useState<HTMLDivElement | null>(null);
+	const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
 	const [tokenDraft, setTokenDraft] = useState("");
 	const [tokenError, setTokenError] = useState<string | null>(null);
 	const [theme, setTheme] = useState<"dark" | "light">(readTheme);
@@ -157,6 +149,10 @@ export function AppShell() {
 						.map(normalizeManagerInstance)
 						.filter((item): item is ManagerInstance => item !== null),
 				);
+			}
+			if (type === "manager.instance_gone") {
+				setActiveSubagentId(null);
+				composerKeyRef.current = "live";
 			}
 			if (
 				type === "command.pending" &&
@@ -432,13 +428,13 @@ export function AppShell() {
 		[submit],
 	);
 
-	const handleInspectArtifact = useCallback((path: string) => {
-		setChanges((current) => openChangesPanel(current, path));
+	const handleInspectSubagent = useCallback((_scopeId: string) => {
+		setActiveSubagentId(_scopeId);
 	}, []);
 
-	const handleInspectSubagent = useCallback((_scopeId: string) => {
-		setChanges((current) => openChangesSubagent(current, _scopeId));
-	}, []);
+	const quitManager = useCallback(() => {
+		send("manager.quit", {});
+	}, [send]);
 
 	useEffect(() => {
 		const onClose = (event: Event) => {
@@ -554,8 +550,7 @@ export function AppShell() {
 	const availableCwds = instances
 		.map((item) => item.session?.cwd)
 		.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
-	const changedCount = filterChangedArtifacts(state.artifacts).length;
-	const subSummary = summarizeSubagents(state.subagents);
+	const activeSubagent = activeSubagentId ? state.subagents.find((run) => run.id === activeSubagentId) ?? null : null;
 	const connected = connection === "connected";
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
 	const candidateCwds = collectCandidateCwds(currentCwd, [
@@ -574,6 +569,7 @@ export function AppShell() {
 					onRefresh={() => void refreshSessions()}
 					onNew={newSession}
 					onCollapse={() => setSidebarOpen(false)}
+					onQuit={quitManager}
 					liveIds={liveIds}
 					startingInstances={startingInstances}
 					availableCwds={availableCwds}
@@ -597,20 +593,16 @@ export function AppShell() {
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
 					<TopHeader
 						state={state}
-						connection={connection}
 						theme={theme}
 						sidebarOpen={sidebarOpen}
-						changesOpen={changes.open}
-						changedCount={changedCount}
-						runningSubagents={subSummary.runningCount}
-						candidateCwds={candidateCwds}
+						subagents={state.subagents}
+						activeSubagentId={activeSubagent?.id ?? null}
+						showPagerSlot={!activeSubagent}
+						onPagerSlot={setPagerSlot}
+						onSelectSubagent={setActiveSubagentId}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
 						onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
 						onMenu={() => setMobileSidebar(true)}
-						onToggleChanges={() =>
-							setChanges((current) => (current.open ? closeChangesPanel(current) : openChangesPanel(current)))
-						}
-						onMoveDirectory={handleMoveDirectory}
 					/>
 					{connection === "offline" && (
 						<div
@@ -622,32 +614,41 @@ export function AppShell() {
 						</div>
 					)}
 
-					<ConversationView
-						key={`conversation:${composerKey}`}
-						hasMoreHistory={Boolean(state.liveSession.history?.hasMore)}
-						historyOldestId={state.liveSession.history?.oldestId ?? null}
-						messages={state.messages}
-						streamRev={state.streamRev ?? 0}
-						streamDirtyFrom={state.streamDirtyFrom ?? 0}
-						submitSeq={submitSeq}
-						toolExecutions={state.toolExecutions}
-						streaming={state.streaming}
-						changedCount={changedCount}
-						cwd={currentCwd}
-						canAttachments={capabilities?.canAttachments === true}
-						onLoadHistory={loadHistory}
-						onInspectArtifact={handleInspectArtifact}
-						onInspectSubagent={handleInspectSubagent}
-							onOpenWorkbench={() => setChanges((current) => openChangesPanel(current))}
-					/>
-					<TodoInline phases={state.todoPhases} />
-					<InteractionInline
-						items={state.openInteractions}
-						errors={state.interactionErrors}
-						onRespond={respond}
-						connected={connected}
-						connection={connection}
-					/>
+					{activeSubagent ? (
+						<SubagentView
+							run={activeSubagent}
+							onBackToMain={() => setActiveSubagentId(null)}
+							onFetchSubagentTranscript={fetchSubagentTranscript}
+						/>
+					) : (
+						<>
+							<ConversationView
+								key={`conversation:${composerKey}`}
+								hasMoreHistory={Boolean(state.liveSession.history?.hasMore)}
+								historyOldestId={state.liveSession.history?.oldestId ?? null}
+								earlierTurns={state.liveSession.history?.earlierTurns ?? 0}
+								pagerSlot={pagerSlot}
+								messages={state.messages}
+								streamRev={state.streamRev ?? 0}
+								streamDirtyFrom={state.streamDirtyFrom ?? 0}
+								submitSeq={submitSeq}
+								toolExecutions={state.toolExecutions}
+								streaming={state.streaming}
+								cwd={currentCwd}
+								canAttachments={capabilities?.canAttachments === true}
+								onLoadHistory={loadHistory}
+								onInspectSubagent={handleInspectSubagent}
+							/>
+							<TodoInline phases={state.todoPhases} />
+							<InteractionInline
+								items={state.openInteractions}
+								errors={state.interactionErrors}
+								onRespond={respond}
+								connected={connected}
+								connection={connection}
+							/>
+						</>
+					)}
 					<ComposerDock
 						key={`composer:${composerKey}`}
 						draft={state.draft}
@@ -667,6 +668,8 @@ export function AppShell() {
 						queue={state.queue}
 						completion={state.completion}
 						history={promptHistory}
+						cwd={currentCwd}
+						candidateCwds={candidateCwds}
 						onKeys={handleKeys}
 						onDraft={handleDraft}
 						onSubmit={submit}
@@ -674,23 +677,9 @@ export function AppShell() {
 						onModel={handleModel}
 						onThinking={handleThinking}
 						onMode={handleMode}
+						onMoveDirectory={handleMoveDirectory}
 					/>
 				</main>
-
-				<ChangesPanel
-					open={changes.open}
-					onClose={() => setChanges((current) => closeChangesPanel(current))}
-					state={changes}
-					selectedSubagentId={changes.selectedSubagentId ?? null}
-					artifacts={state.artifacts}
-					subagents={state.subagents}
-					toolExecutions={state.toolExecutions}
-					onSelectSubagent={(id) =>
-						setChanges((current) => openChangesSubagent(current, id))
-					}
-					onSelectPath={(path) => setChanges((current) => ({ ...current, selectedPath: path }))}
-					onFetchSubagentTranscript={fetchSubagentTranscript}
-				/>
 			</div>
 
 			<Toaster theme={theme} position="top-right" richColors />

@@ -15,7 +15,6 @@ import {
 	createSubagentRegistry,
 	listSubagents,
 } from "../../src/ui/domain/subagents.mjs";
-import { collectArtifacts, mergeLiveArtifact } from "../../src/ui/domain/artifacts.mjs";
 import { buildHistoryIndex } from "../../src/ui/domain/transcript.mjs";
 import { parseClientCommand, toServerFrame } from "../../src/ui/domain/protocol.mjs";
 import {
@@ -287,108 +286,6 @@ describe("ui/domain/subagents invariants", () => {
 	});
 });
 
-describe("ui/domain/artifacts multi-toolCall collection & live merge", () => {
-	test("collectArtifacts captures every toolCall within a single assistant message (regression for multi-toolCall bug)", () => {
-		const entries = [
-			{
-				type: "message",
-				id: "m-1",
-				message: {
-					role: "assistant",
-					content: [
-						{
-							type: "toolCall",
-							id: "tc-1",
-							name: "write",
-							arguments: { path: "src/a.mjs", content: "export const a = 1;\n" },
-						},
-						{
-							type: "toolCall",
-							id: "tc-2",
-							name: "edit",
-							arguments: {
-								path: "src/b.mjs",
-								old_string: "const b = 1;",
-								new_string: "const b = 2;",
-							},
-						},
-					],
-				},
-			},
-			{
-				type: "message",
-				id: "m-2",
-				message: {
-					role: "toolResult",
-					toolCallId: "tc-1",
-					toolName: "write",
-					content: [{ type: "text", text: "wrote src/a.mjs" }],
-				},
-			},
-			{
-				type: "message",
-				id: "m-3",
-				message: {
-					role: "toolResult",
-					toolCallId: "tc-2",
-					toolName: "edit",
-					content: [{ type: "text", text: "edited src/b.mjs" }],
-				},
-			},
-		];
-		const index = buildHistoryIndex(entries);
-		const artifacts = collectArtifacts({ entries, index });
-		const paths = artifacts.map((a) => a.path);
-		expect(paths).toContain("src/a.mjs");
-		expect(paths).toContain("src/b.mjs");
-		const editArtifact = artifacts.find((a) => a.path === "src/b.mjs");
-		expect(editArtifact?.kind).toBe("edit");
-		expect(editArtifact?.previous).toBe("const b = 1;");
-		expect(editArtifact?.content).toBe("const b = 2;");
-	});
-
-	test("mergeLiveArtifact upgrades read->edit, preserves write against later read, and enforces limit", () => {
-		let items = mergeLiveArtifact(
-			[],
-			{ name: "read", args: { path: "src/x.mjs" } },
-			{ content: [{ type: "text", text: "old content" }] },
-		);
-		expect(items).toHaveLength(1);
-		expect(items[0].kind).toBe("read");
-
-		// Newer edit replaces earlier read.
-		items = mergeLiveArtifact(
-			items,
-			{ name: "edit", args: { path: "src/x.mjs", old_string: "old", new_string: "new" } },
-			{ content: [{ type: "text", text: "ok" }] },
-		);
-		expect(items).toHaveLength(1);
-		expect(items[0].kind).toBe("edit");
-		expect(items[0].previous).toBe("old");
-		expect(items[0].content).toBe("new");
-
-		// Subsequent read MUST NOT clobber the existing edit artifact.
-		items = mergeLiveArtifact(
-			items,
-			{ name: "read", args: { path: "src/x.mjs" } },
-			{ content: [{ type: "text", text: "new" }] },
-		);
-		expect(items[0].kind).toBe("edit");
-
-		// Enforces limit keeping newest.
-		for (let i = 0; i < 5; i++) {
-			items = mergeLiveArtifact(
-				items,
-				{ name: "write", args: { path: `src/f-${i}.mjs`, content: `// ${i}` } },
-				{ content: [] },
-				3,
-			);
-		}
-		expect(items).toHaveLength(3);
-		expect(items.map((x) => x.path)).toEqual(["src/f-2.mjs", "src/f-3.mjs", "src/f-4.mjs"]);
-	});
-});
-
 describe("ui/domain/protocol & html-form security validation", () => {
 	test("parseClientCommand fails closed on invalid inputs and permits empty text with attachments", () => {
 		expect(parseClientCommand("{bad json")).toEqual({ ok: false, code: "invalid_json" });
@@ -487,31 +384,13 @@ describe("ui/station BridgeStation & ManagerStation state transitions", () => {
 		expect(station.snapshot().subagents).toHaveLength(1);
 		expect(station.snapshot().subagents[0].currentTool).toBe("bash");
 
-		// Live tool execution merges artifact immediately.
-		station.onAgentEvent({
-			type: "tool_execution_start",
-			toolCallId: "tc-edit",
-			toolName: "edit",
-			args: { path: "src/app.mjs", old_string: "a", new_string: "b" },
-		});
-		station.onAgentEvent({
-			type: "tool_execution_end",
-			toolCallId: "tc-edit",
-			toolName: "edit",
-			args: { path: "src/app.mjs", old_string: "a", new_string: "b" },
-			result: { content: [{ type: "text", text: "ok" }] },
-			isError: false,
-		});
-		expect(station.snapshot().artifacts.some((a) => a.path === "src/app.mjs")).toBe(true);
-
-		// Switching session clears stale subagents, artifacts, and open interactions.
+		// Switching session clears stale subagents and open interactions.
 		station.openInteraction({ id: "i-1", kind: "confirm", payload: { message: "stay?" } });
 		expect(station.snapshot().pendingInteractions).toHaveLength(1);
 
 		station.onSessionSwitch({ session: { id: "sess-2", cwd: "/workspace/herdchestra" }, entries: [] });
 		const afterSwitch = station.snapshot();
 		expect(afterSwitch.subagents).toEqual([]);
-		expect(afterSwitch.artifacts).toEqual([]);
 		expect(afterSwitch.pendingInteractions).toEqual([]);
 	});
 

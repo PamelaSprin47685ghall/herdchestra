@@ -66,7 +66,12 @@ export const TerminalRun = memo(function TerminalRun({
   // flat section row, the same ANSI terminal, so a run never looks like a
   // second, poorer cousin of a `bash` tool call.
   return (
-    <div className="tool-card" data-kind="bash" data-state={message.isError ? "error" : "ok"}>
+    <div
+      className="tool-card"
+      data-kind="bash"
+      data-open="true"
+      data-state={message.isError ? "error" : "ok"}
+    >
       <TerminalView
         output={output}
         command={command}
@@ -75,6 +80,7 @@ export const TerminalRun = memo(function TerminalRun({
         excludeFromContext={message.excludeFromContext}
         showHeader
         embedded
+        headerPosition="bottom"
       />
     </div>
   );

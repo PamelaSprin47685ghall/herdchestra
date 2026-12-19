@@ -1,9 +1,9 @@
+import { createPortal } from "react-dom";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent, WheelEvent } from "react";
 import {
-	BrainIcon,
+	Loader2Icon,
 	ChevronDownIcon,
-	FileDiffIcon,
 	FileIcon,
 	MessageSquareTextIcon,
 	SparklesIcon,
@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
-import { StreamingIndicator } from "@herd/deer-flow-ui/workspace/streaming-indicator";
 import { IncremarkMessage } from "./IncremarkMessage";
 import type { UiMessage, WebState } from "../protocol/types";
 import { renderIndexes } from "../protocol/store";
@@ -96,13 +95,12 @@ function ConversationViewInner({
 	submitSeq = 0,
 	cwd,
 	onLoadHistory,
-	onInspectArtifact,
 	onInspectSubagent,
-	onOpenWorkbench,
-	changedCount,
 	canAttachments = false,
 	hasMoreHistory = false,
 	historyOldestId = null,
+	earlierTurns = 0,
+	pagerSlot = null,
 }: {
 	messages: WebState["messages"];
 	toolExecutions: WebState["toolExecutions"];
@@ -112,16 +110,17 @@ function ConversationViewInner({
 	submitSeq?: number;
 	cwd?: string | null;
 	onLoadHistory?: (before: string) => Promise<boolean>;
-	onInspectArtifact?: (path: string) => void;
 	onInspectSubagent?: (scopeId: string) => void;
-	onOpenWorkbench?: () => void;
-	changedCount?: number;
 	canAttachments?: boolean;
 	hasMoreHistory?: boolean;
 	historyOldestId?: string | null;
+	earlierTurns?: number;
+	pagerSlot?: HTMLElement | null;
 }) {
 	const [pinnedPageId, setPinnedPageId] = useState<string | null>(null);
 	const [loadingEarlier, setLoadingEarlier] = useState(false);
+	const [pendingJumpTurn, setPendingJumpTurn] = useState<number | null>(null);
+	const jumpAttemptsRef = useRef(0);
 	/** Single source of truth for explicit manual pane toggles per page. */
 	const [overrideByPage, setOverrideByPage] = useState<Record<string, PageUserOverride>>({});
 	const hadOutputByPageRef = useRef<Record<string, boolean>>({});
@@ -147,21 +146,6 @@ function ConversationViewInner({
 		groupCache.current = { messages, streamRev, cache: next.cache };
 		return next.groups;
 	}, [messages, streamRev, streamDirtyFrom]);
-
-	const derivedChangedCount = useMemo(() => {
-		const paths = new Set<string>();
-		for (const tool of Object.values(toolExecutions)) {
-			if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "apply_patch") continue;
-			const args =
-				tool.args && typeof tool.args === "object" && !Array.isArray(tool.args)
-					? (tool.args as Record<string, unknown>)
-					: {};
-			const path = typeof args.path === "string" && args.path !== "" ? args.path : tool.id;
-			paths.add(path);
-		}
-		return paths.size;
-	}, [toolExecutions]);
-	const effectiveChangedCount = changedCount ?? derivedChangedCount;
 
 	const groupsRef = useRef(groups);
 	if (groups.length > 0) groupsRef.current = groups;
@@ -240,6 +224,32 @@ function ConversationViewInner({
 			setLoadingEarlier(false);
 		}
 	}, [onLoadHistory, loadingEarlier, historyOldestId, messages, activePage?.id, pinnedPageId]);
+
+	const handleSelectPlaceholder = useCallback((virtualIndex: number) => {
+		jumpAttemptsRef.current = 0;
+		setPendingJumpTurn(virtualIndex);
+	}, []);
+
+	useEffect(() => {
+		if (pendingJumpTurn === null) return;
+		if (pendingJumpTurn >= earlierTurns) {
+			const targetLocal = Math.max(0, Math.min(pages.length - 1, pendingJumpTurn - earlierTurns));
+			selectIndex(targetLocal);
+			setPendingJumpTurn(null);
+			return;
+		}
+		if (!hasMoreHistory || !onLoadHistory) {
+			setPendingJumpTurn(null);
+			return;
+		}
+		if (loadingEarlier) return;
+		if (jumpAttemptsRef.current >= 32) {
+			setPendingJumpTurn(null);
+			return;
+		}
+		jumpAttemptsRef.current += 1;
+		void handleLoadEarlier();
+	}, [pendingJumpTurn, earlierTurns, pages.length, hasMoreHistory, onLoadHistory, loadingEarlier, selectIndex, handleLoadEarlier]);
 
 	useEffect(() => {
 		if (pages.length <= 1) return;
@@ -400,16 +410,6 @@ function ConversationViewInner({
 							Enter 发送，Shift+Enter 换行{canAttachments ? "，支持粘贴截图" : ""}。
 						</p>
 					</div>
-					{onOpenWorkbench && effectiveChangedCount > 0 && (
-						<button
-							type="button"
-							onClick={onOpenWorkbench}
-							className="clearlooks-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
-						>
-							<FileDiffIcon className="text-brand size-3.5" />
-							<span>查看改动</span>
-						</button>
-					)}
 				</ConversationEmptyState>
 			</div>
 		);
@@ -441,6 +441,14 @@ function ConversationViewInner({
 	const stepRunning = turnStreaming || liveHasStreamingStep || liveRunningTools > 0;
 	const hasBody = Boolean(proc?.body);
 	const hasOutputPane = hasBody || activePage.extras.length > 0;
+	const lastAssistantMessage = proc
+		? [...proc.messages].reverse().find((message) => message.role === "assistant")
+		: undefined;
+	const hasOutputError = Boolean(
+		lastAssistantMessage?.isError ||
+		(!hasBody && activePage.extras.some((group) => group.message?.isError)),
+	);
+	const outputTone = hasOutputError ? "red" : undefined;
 	const waiting =
 		streaming &&
 		isLastPage &&
@@ -465,15 +473,35 @@ function ConversationViewInner({
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-			<TurnPager
-				pages={pages}
-				activeIndex={activeIndex}
-				runningPageIds={runningPageIds}
-				hasMoreHistory={hasMoreHistory}
-				loadingEarlier={loadingEarlier}
-				onSelectIndex={selectIndex}
-				onLoadEarlier={onLoadHistory ? () => void handleLoadEarlier() : undefined}
-			/>
+			{pagerSlot
+				? createPortal(
+						<TurnPager
+							embedded
+							pages={pages}
+							activeIndex={activeIndex}
+							earlierTurns={earlierTurns}
+							runningPageIds={runningPageIds}
+							hasMoreHistory={hasMoreHistory}
+							loadingEarlier={loadingEarlier}
+							onSelectIndex={selectIndex}
+							onSelectPlaceholder={onLoadHistory ? handleSelectPlaceholder : undefined}
+							onLoadEarlier={onLoadHistory ? () => void handleLoadEarlier() : undefined}
+						/>,
+						pagerSlot,
+					)
+				: (
+						<TurnPager
+							pages={pages}
+							activeIndex={activeIndex}
+							earlierTurns={earlierTurns}
+							runningPageIds={runningPageIds}
+							hasMoreHistory={hasMoreHistory}
+							loadingEarlier={loadingEarlier}
+							onSelectIndex={selectIndex}
+							onSelectPlaceholder={onLoadHistory ? handleSelectPlaceholder : undefined}
+							onLoadEarlier={onLoadHistory ? () => void handleLoadEarlier() : undefined}
+						/>
+					)}
 
 			<div
 				data-slot="turn-page-stage"
@@ -489,7 +517,7 @@ function ConversationViewInner({
 			>
 				<div
 					key={activePage.id}
-					className="mx-auto flex h-full w-full max-w-[var(--chat-max-w)] flex-col gap-2.5 overflow-hidden"
+					className="flex h-full w-full flex-col gap-2.5 overflow-hidden"
 				>
 					{/* Pane 1 — 用户提问：在 1/2/3 栏中保持完全一致的 Clearlooks 窗体、顶栏与自然高度 */}
 					{activePage.user && (
@@ -536,16 +564,15 @@ function ConversationViewInner({
 					{waiting && !hasSteps && (
 						<section
 							data-slot="processing-steps"
-							data-steps-tone="green"
+							data-steps-tone="yellow"
 							className="clearlooks-frame flex min-h-0 w-full flex-1 flex-col overflow-hidden"
 						>
 							<div
-								data-tone="green"
+								data-tone="yellow"
 								className="clearlooks-bar bot-surface flex w-full shrink-0 items-center gap-2 border-b px-3.5 py-2 text-sm"
 							>
-								<BrainIcon className="size-4 shrink-0 opacity-85" />
+								<Loader2Icon className="text-brand size-4 shrink-0 animate-spin" />
 								<span className="herd-shimmer truncate font-medium">正在工作…</span>
-								<StreamingIndicator size="sm" />
 							</div>
 							<div className="clearlooks-well text-muted-foreground flex min-h-0 flex-1 items-start gap-2.5 overflow-y-auto px-4 py-3.5 text-sm">
 								<SparklesIcon className="text-brand mt-0.5 size-4 shrink-0 animate-pulse" />
@@ -566,7 +593,6 @@ function ConversationViewInner({
 							open={pane.stepsExpanded}
 							openClassName="flex-1"
 							onOpenChange={handleStepsToggle}
-							onInspectArtifact={onInspectArtifact}
 							onInspectSubagent={onInspectSubagent}
 						/>
 					)}
@@ -587,9 +613,10 @@ function ConversationViewInner({
 								className="contents"
 							>
 								<div
-									className={`clearlooks-bar text-foreground flex w-full shrink-0 items-center gap-1 pr-2 ${
-										pane.bodyExpanded ? "border-b border-border/80" : ""
-									}`}
+									data-tone={outputTone}
+									className={`clearlooks-bar flex w-full shrink-0 items-center gap-1 pr-2 ${
+										hasOutputError ? "bot-surface" : "text-foreground"
+									} ${pane.bodyExpanded ? (hasOutputError ? "border-b" : "border-b border-border/80") : ""}`}
 								>
 									{pane.isThreePane ? (
 										<button
@@ -599,22 +626,17 @@ function ConversationViewInner({
 											className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-left text-sm"
 											data-body-open={pane.bodyExpanded ? "true" : "false"}
 										>
-											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
+											<MessageSquareTextIcon className={`size-4 shrink-0 opacity-85 ${hasOutputError ? "" : "text-brand"}`} />
 											<span className="shrink-0 font-medium">{hasBody ? "最终输出" : "其他记录"}</span>
 											{!pane.bodyExpanded && outputPreview && (
 												<span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
 													{outputPreview}
 												</span>
 											)}
-											<ChevronDownIcon
-												className={`ml-auto size-4 shrink-0 transition-transform ${
-													pane.bodyExpanded ? "rotate-180" : "rotate-0"
-												}`}
-											/>
 										</button>
 									) : (
 										<div className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-sm">
-											<MessageSquareTextIcon className="text-brand size-4 shrink-0 opacity-85" />
+											<MessageSquareTextIcon className={`size-4 shrink-0 opacity-85 ${hasOutputError ? "" : "text-brand"}`} />
 											<span className="shrink-0 font-medium">{hasBody ? "最终输出" : "其他记录"}</span>
 										</div>
 									)}
@@ -624,9 +646,24 @@ function ConversationViewInner({
 											className="text-muted-foreground hover:text-foreground size-6 shrink-0"
 										/>
 									)}
+									{pane.isThreePane && (
+										<button
+											type="button"
+											aria-label={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
+											aria-expanded={pane.bodyExpanded}
+											onClick={() => handleBodyToggle(!pane.bodyExpanded)}
+											className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center"
+										>
+											<ChevronDownIcon
+												className={`size-4 shrink-0 transition-transform ${
+													pane.bodyExpanded ? "rotate-180" : "rotate-0"
+												}`}
+											/>
+										</button>
+									)}
 								</div>
 								{pane.bodyExpanded && (
-									<div className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5">
+									<div className="clearlooks-well min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 [--steps-scroll-pad:0.875rem]">
 										{proc && hasBody && (
 											<div className="max-w-none">
 												<IncremarkMessage streaming={streaming && !proc.bodyFinished}>
@@ -657,10 +694,7 @@ export const ConversationView = memo(
 		previous.streaming === next.streaming &&
 		previous.cwd === next.cwd &&
 		previous.onLoadHistory === next.onLoadHistory &&
-		previous.onInspectArtifact === next.onInspectArtifact &&
 		previous.onInspectSubagent === next.onInspectSubagent &&
-		previous.onOpenWorkbench === next.onOpenWorkbench &&
-		previous.changedCount === next.changedCount &&
 		previous.canAttachments === next.canAttachments &&
 		previous.hasMoreHistory === next.hasMoreHistory &&
 		previous.historyOldestId === next.historyOldestId,

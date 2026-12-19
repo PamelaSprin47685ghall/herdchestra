@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { describeTool, mergeToolBlock } from "../../web/src/protocol/tool-view";
+import { describeTool, inlineSingleLineArg, mergeToolBlock } from "../../web/src/protocol/tool-view";
 import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
 import {
 	buildTurnGroupsResumable,
@@ -157,67 +157,7 @@ describe("web/protocol/tool-view allocatedScope priority fix", () => {
 	});
 });
 
-describe("web/protocol/store artifact.update, subagent recentTools/tokens, and session subagentCount", () => {
-	test("handles live artifact.update for active session, rejects foreign session, and clears on switch", () => {
-		let state = createInitialWebState();
-		state = reduceWebState(state, {
-			type: "snapshot",
-			sessionId: "s1",
-			payload: {
-				session: { id: "s1", title: "Session 1", cwd: "/proj" },
-				messages: [],
-				artifacts: [{ id: "a0", path: "README.md", kind: "read", language: "markdown", content: "# hi" }],
-				sessions: [
-					{ id: "s1", title: "Session 1", cwd: "/proj", subagentCount: 3, modified: "2026-12-08T10:00:00.000Z" },
-				],
-			},
-		});
-		expect(state.artifacts).toHaveLength(1);
-		expect(state.sessions[0]?.subagentCount).toBe(3);
-
-		// Live update for matching session
-		state = reduceWebState(state, {
-			type: "artifact.update",
-			sessionId: "s1",
-			payload: {
-				artifacts: [
-					{ id: "a0", path: "README.md", kind: "read", language: "markdown", content: "# hi" },
-					{
-						id: "a1",
-						path: "src/app.ts",
-						kind: "edit",
-						language: "typescript",
-						previous: "const x = 1;",
-						content: "const x = 2;",
-						diff: { added: 1, removed: 1 },
-					},
-				],
-			},
-		});
-		expect(state.artifacts).toHaveLength(2);
-		expect(state.artifacts[1]?.path).toBe("src/app.ts");
-		expect(state.artifacts[1]?.previous).toBe("const x = 1;");
-
-		// Foreign session update MUST be ignored
-		state = reduceWebState(state, {
-			type: "artifact.update",
-			sessionId: "s-other",
-			payload: {
-				artifacts: [{ id: "evil", path: "evil.ts", kind: "write", language: "typescript" }],
-			},
-		});
-		expect(state.artifacts.map((a) => a.path)).toEqual(["README.md", "src/app.ts"]);
-
-		// Switching session clears artifacts & subagents
-		state = reduceWebState(state, {
-			type: "session.switched",
-			sessionId: "s2",
-			payload: { session: { id: "s2", title: "Session 2" } },
-		});
-		expect(state.artifacts).toEqual([]);
-		expect(state.subagents).toEqual([]);
-	});
-
+describe("web/protocol/store subagent recentTools/tokens and session subagentCount", () => {
 	test("preserves subagent recentTools and tokens across subagent.update frames", () => {
 		let state = createInitialWebState();
 		state = reduceWebState(state, {
@@ -868,7 +808,7 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 			["../../web/src/components/ComposerDock.tsx", "clearlooks-chrome"],
 			["../../web/src/components/composer/model-controls.tsx", "clearlooks-btn"],
 			["../../web/src/components/InteractionInline.tsx", "clearlooks-frame"],
-			["../../web/src/components/ChangesPanel.tsx", "clearlooks-chrome"],
+			["../../web/src/components/SubagentView.tsx", "clearlooks-frame"],
 			["../../web/src/components/ToolStepCard.tsx", "clearlooks-well"],
 		]) {
 			const src = readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -953,7 +893,7 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 		const unifiedFiles = [
 			"../../web/src/components/ToolStepCard.tsx",
 			"../../web/src/components/IncremarkMessage.tsx",
-			"../../web/src/components/ChangesPanel.tsx",
+			"../../web/src/components/SubagentView.tsx",
 			"../../web/src/components/tool/TerminalView.tsx",
 			"../../web/src/components/tool/DiffView.tsx",
 			"../../web/src/components/InteractionInline.tsx",
@@ -986,7 +926,7 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 		expect(modelControls).not.toContain("<select");
 		expect(modelControls).toContain('aria-label="切换模型"');
 		expect(modelControls).toContain('aria-label="思考强度"');
-		expect(modelControls).toContain('aria-label="思考强度列表"');
+		expect(modelControls).toContain('ariaLabel="思考强度列表"');
 
 		// Global typography contract: Noto Serif CJK SC (proportional prose) with upright
 		// Noto Sans CJK SC as its italic face, Sarasa Term SC (monospace tools/code) + ligatures,
@@ -1111,6 +1051,108 @@ describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep"
 		expect(mode).toEqual({ mode: "follow" });
 		expect(resolveOpenToolKey(step8, mode)).toBe("t4");
 	});
+
+	test("tool calls flow at natural height (no inner vertical scroll) with sticky bottom title bars", () => {
+		const toolSrc = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
+		const codeSrc = readFileSync(new URL("../../web/src/components/tool/CodeFrame.tsx", import.meta.url), "utf8");
+		const termSrc = readFileSync(new URL("../../web/src/components/tool/TerminalView.tsx", import.meta.url), "utf8");
+		const diffSrc = readFileSync(new URL("../../web/src/components/tool/DiffView.tsx", import.meta.url), "utf8");
+		const stepsSrc = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
+		const blocksSrc = readFileSync(new URL("../../web/src/components/conversation/content-blocks.tsx", import.meta.url), "utf8");
+		const mdSrc = readFileSync(new URL("../../web/src/components/IncremarkMessage.tsx", import.meta.url), "utf8");
+		const changesSrc = readFileSync(new URL("../../web/src/components/SubagentView.tsx", import.meta.url), "utf8");
+		const convSrc = readFileSync(new URL("../../web/src/components/ConversationView.tsx", import.meta.url), "utf8");
+		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
+
+		// Title bar lives BELOW the body inside ToolStepCard, with upward-expand chevron and data-open state.
+		const bodyPos = toolSrc.indexOf('data-slot="tool-card-body"');
+		const footerPos = toolSrc.indexOf('data-slot="tool-card-footer"');
+		expect(bodyPos).toBeGreaterThan(-1);
+		expect(footerPos).toBeGreaterThan(bodyPos);
+		expect(toolSrc).toContain("ChevronRightIcon");
+		expect(toolSrc).toContain("data-open={currentOpen ? \"true\" : \"false\"}");
+		const bodyTag = toolSrc.match(/data-slot="tool-card-body"[^>]*>/)?.[0] ?? "";
+		expect(bodyTag).toContain("overflow-clip");
+		expect(bodyTag).not.toContain("overflow-hidden");
+
+		// No vertical height caps / inner vertical scrollbars on tool cards, code, terminal, diff, md code, or reports.
+		expect(toolSrc).not.toMatch(/max-h-/);
+		expect(toolSrc).not.toMatch(/overflow-auto|overflow-y-auto/);
+		expect(codeSrc).toContain('maxHeightClass = ""');
+		expect(codeSrc).toContain('"overflow-x-auto"');
+		expect(termSrc).not.toMatch(/max-h-/);
+		expect(termSrc).not.toMatch(/overflow-auto|overflow-y-auto/);
+		expect(diffSrc).not.toMatch(/max-h-/);
+		expect(diffSrc).toContain("overflow-x-auto");
+		expect(diffSrc).not.toContain("overflow-auto");
+		expect(mdSrc).not.toMatch(/max-h-/);
+		expect(stepsSrc).not.toMatch(/max-h-72/);
+		expect(changesSrc).not.toMatch(/max-h-64/);
+		expect(blocksSrc).toContain('headerPosition="bottom"');
+		expect(blocksSrc).toContain('data-open="true"');
+
+		// Sticky footer CSS + single-source --tool-bg + overflow: clip (never overflow: hidden).
+		expect(css).toMatch(/\.tool-card\s*\{[^}]*overflow:\s*clip/s);
+		expect(css).not.toMatch(/\.tool-card\s*\{[^}]*overflow:\s*hidden/s);
+		expect(css).toMatch(/\.tool-card-footer\s*\{[^}]*position:\s*sticky/s);
+		expect(css).toMatch(/\.tool-card-footer\s*\{[^}]*background-color:\s*var\(--tool-bg,\s*var\(--card\)\)/s);
+		expect(stepsSrc).toContain("--steps-scroll-pad");
+		expect(convSrc).toContain("--steps-scroll-pad");
+	});
+
+	test("ThinkingStepCard footer is sticky at bottom and all step footers share unified typography & single-line inline arg rule", () => {
+		const toolSrc = readFileSync(new URL("../../web/src/components/ToolStepCard.tsx", import.meta.url), "utf8");
+		const stepsSrc = readFileSync(new URL("../../web/src/components/conversation/steps.tsx", import.meta.url), "utf8");
+		const termSrc = readFileSync(new URL("../../web/src/components/tool/TerminalView.tsx", import.meta.url), "utf8");
+		const css = readFileSync(new URL("../../web/src/styles/app.css", import.meta.url), "utf8");
+
+		// ThinkingStepCard: single header rendering thinking markdown directly with top-aligned icon.
+		const thinkingBlock = stepsSrc.match(/function ThinkingStepCard[\s\S]*?\n\}/)?.[0] ?? "";
+		const thinkBodyPos = thinkingBlock.indexOf("IncremarkMessage");
+		const thinkFooterPos = thinkingBlock.indexOf('data-slot="thinking-step-footer"');
+		expect(thinkBodyPos).toBeGreaterThan(-1);
+		expect(thinkFooterPos).toBeGreaterThan(-1);
+		expect(thinkBodyPos).toBeGreaterThan(thinkFooterPos);
+		expect(thinkingBlock).toContain("overflow-clip");
+		expect(thinkingBlock).toContain("tool-card-footer");
+		expect(thinkingBlock).toContain("SparklesIcon");
+		expect(thinkingBlock).toContain("items-start");
+		expect(thinkingBlock).not.toContain("clearlooks-well");
+
+		// Unified step footer CSS & component reuse across ToolStepCard, TerminalView, ThinkingStepCard.
+		expect(toolSrc).toContain("export function StepFooterBar");
+		expect(toolSrc).toContain("step-footer-trigger");
+		expect(toolSrc).toContain("step-footer-param");
+		expect(termSrc).toContain("step-footer-bar");
+		expect(termSrc).toContain("step-footer-title");
+		expect(css).toMatch(/\.step-footer-bar,\s*\.step-footer-trigger\s*\{[^}]*font-family:\s*var\(--font-mono\)/s);
+		expect(css).toMatch(/\.step-footer-bar,\s*\.step-footer-trigger\s*\{[^}]*font-size:\s*0\.8125rem/s);
+		expect(css).toMatch(/\[data-slot="thinking-step"\]\s+\.tool-card-footer/);
+
+		// Single-line inline arg rule: rejects anything containing '\n' (including trailing '\n'),
+		// and bash uses its tool name as title rather than inlining the raw command as title.
+		expect(inlineSingleLineArg("bun test")).toBe("bun test");
+		expect(inlineSingleLineArg("  echo ok  ")).toBe("echo ok");
+		expect(inlineSingleLineArg("echo a\necho b")).toBeUndefined();
+		expect(inlineSingleLineArg("echo a\n")).toBeUndefined();
+		expect(inlineSingleLineArg("   ")).toBeUndefined();
+		expect(inlineSingleLineArg("")).toBeUndefined();
+
+		const bashSingle = describeTool({
+			id: "b1",
+			name: "bash",
+			status: "completed",
+			args: { command: "bun test" },
+		});
+		expect(bashSingle.title).toBe("bash");
+		const bashMulti = describeTool({
+			id: "b2",
+			name: "bash",
+			status: "completed",
+			args: { command: "echo one\necho two" },
+		});
+		expect(bashMulti.title).toBe("bash");
+	});
 });
 
 describe("Kami-botanical semantic tones (克制红橙黄绿植物色系)", () => {
@@ -1142,11 +1184,11 @@ describe("Kami-botanical semantic tones (克制红橙黄绿植物色系)", () =>
 		expect(resolveComposerTone({ connected: true, hasError: true })).toBe("red");
 	});
 
-	test("resolveToolTone: red=failed/error, green=running/write, orange=waiting ask, yellow=ordinary completed lookup", () => {
+	test("resolveToolTone: red=failed/error, orange=running, green=completed", () => {
 		expect(resolveToolTone({ status: "failed", isError: true, kind: "bash" })).toBe("red");
-		expect(resolveToolTone({ status: "running", kind: "bash" })).toBe("green");
+		expect(resolveToolTone({ status: "running", kind: "bash" })).toBe("orange");
 		expect(resolveToolTone({ status: "running", kind: "ask" })).toBe("orange");
-		expect(resolveToolTone({ status: "completed", kind: "read" })).toBe("yellow");
+		expect(resolveToolTone({ status: "completed", kind: "read" })).toBe("green");
 		expect(resolveToolTone({ status: "completed", kind: "edit" })).toBe("green");
 		expect(resolveToolTone({ status: "completed", kind: "write" })).toBe("green");
 	});
@@ -1307,7 +1349,7 @@ describe("Kami-botanical semantic tones (克制红橙黄绿植物色系)", () =>
 			"../../web/src/components/conversation/steps.tsx",
 			"../../web/src/components/conversation/TurnPager.tsx",
 			"../../web/src/components/InteractionInline.tsx",
-			"../../web/src/components/ChangesPanel.tsx",
+			"../../web/src/components/SubagentView.tsx",
 		];
 		const coolUtility = /(?:bg|text|border|ring|from|to|via)-(?:blue|sky|cyan|violet|purple|fuchsia|indigo)-\d+/;
 		for (const rel of componentFiles) {

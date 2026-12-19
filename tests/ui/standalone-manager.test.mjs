@@ -27,7 +27,7 @@ import {
 	createLaunchContext,
 } from "../../src/ui/runtime/launch-context.mjs";
 import { createManagerStation } from "../../src/ui/station/manager-station.mjs";
-import { closeInstanceTicket } from "../../src/ui/tickets/manager-tickets.mjs";
+import { closeInstanceTicket, openSessionTicket } from "../../src/ui/tickets/manager-tickets.mjs";
 
 const tempDirs = [];
 
@@ -635,6 +635,110 @@ describe("manager tickets: closing last follower", () => {
 			}
 		}
 	});
+
+	test("opening a session with zero agents is not superseded when the new agent registers before ensureSession resolves", async () => {
+		const sends = [];
+		const station = createManagerStation({
+			send: (ws, frame) => sends.push({ ws, frame }),
+			schedule: setTimeout,
+			clearTimer: clearTimeout,
+		});
+		const agentWs = { data: {}, close() {} };
+		const clientWs = { data: { id: "qa-zero-client" }, close() {} };
+		try {
+			const client = station.openBrowser(clientWs);
+			let finishEnsure;
+			const ensurePromise = new Promise((resolve) => {
+				finishEnsure = resolve;
+			});
+
+			const ticket = openSessionTicket({
+				station,
+				client,
+				command: {
+					type: "manager.open_session",
+					sessionId: "qa-old-session",
+					requestId: "qa-open-zero-1",
+				},
+				ensureSession: () => ensurePromise,
+			});
+
+			// Agent connects and registers before ensureSession resolves.
+			station.registerAgent(agentWs, {
+				instanceId: "qa-new-agent",
+				pid: process.pid,
+				session: { id: "qa-old-session", cwd: "/repo" },
+			});
+			finishEnsure({ ok: true, kind: "launched" });
+			await ticket;
+
+			const superseded = sends.find(
+				(entry) =>
+					entry.ws === clientWs &&
+					entry.frame?.type === "command.result" &&
+					entry.frame?.requestId === "qa-open-zero-1" &&
+					entry.frame?.code === "selection_superseded",
+			);
+			expect(superseded).toBeUndefined();
+			const snapshotReq = sends.find(
+				(entry) => entry.ws === agentWs && entry.frame?.type === "manager.snapshot_request",
+			);
+			expect(snapshotReq).toBeTruthy();
+			expect(client.barrier?.requestId).toBe("qa-open-zero-1");
+		} finally {
+			try {
+				station.closeAll();
+			} catch {
+				// Ignore cleanup errors.
+			}
+		}
+	});
+
+	test("opening a session resolves when the agent registers empty and supplies session.id in agentUpdate", async () => {
+		const sends = [];
+		const station = createManagerStation({
+			send: (ws, frame) => sends.push({ ws, frame }),
+			schedule: setTimeout,
+			clearTimer: clearTimeout,
+		});
+		const agentWs = { data: {}, close() {} };
+		const clientWs = { data: { id: "qa-update-client" }, close() {} };
+		try {
+			const client = station.openBrowser(clientWs);
+			const ticket = openSessionTicket({
+				station,
+				client,
+				command: {
+					type: "manager.open_session",
+					sessionId: "qa-delayed-session",
+					requestId: "qa-open-delayed-1",
+				},
+				ensureSession: async () => ({ ok: true, kind: "launched" }),
+			});
+
+			// Yield so waitForSession registers its pending waiter.
+			await Promise.resolve();
+			station.registerAgent(agentWs, {
+				instanceId: "qa-delayed-agent",
+				pid: process.pid,
+				session: {},
+			});
+			const agent = station.agentById("qa-delayed-agent");
+			station.agentUpdate(agent, {
+				session: { id: "qa-delayed-session", cwd: "/repo" },
+			});
+			await ticket;
+
+			expect(client.selected).toBe("qa-delayed-agent");
+			expect(client.barrier?.requestId).toBe("qa-open-delayed-1");
+		} finally {
+			try {
+				station.closeAll();
+			} catch {
+				// Ignore cleanup errors.
+			}
+		}
+	});
 });
 
 describe("manager-client probe, spawn, and lock behavior", () => {
@@ -830,9 +934,110 @@ describe("manager-client probe, spawn, and lock behavior", () => {
 	});
 });
 
+describe("manager.quit and server.quit", () => {
+	test("manager.quit sends manager.shutdown to all agents and closes the server", async () => {
+		const token = "qa-quit-token";
+		const server = await createManagerServer({
+			preferredPort: 0,
+			token,
+			idleTimeoutMs: null,
+			startupIdleTimeoutMs: null,
+		});
+		let agentA;
+		let agentB;
+		let browser;
+		try {
+			agentA = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			agentB = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			await Promise.all([agentA.opened, agentB.opened]);
+			agentA.ws.send(
+				JSON.stringify({
+					type: "agent.register",
+					instanceId: "qa-quit-a",
+					pid: process.pid,
+					session: { id: "qa-quit-s-a", cwd: "/repo" },
+				}),
+			);
+			agentB.ws.send(
+				JSON.stringify({
+					type: "agent.register",
+					instanceId: "qa-quit-b",
+					pid: process.pid,
+					session: { id: "qa-quit-s-b", cwd: "/repo" },
+				}),
+			);
+			await Promise.all([
+				agentA.waitForFrame((frame) => frame.type === "manager.registered"),
+				agentB.waitForFrame((frame) => frame.type === "manager.registered"),
+			]);
+
+			browser = connectWs(`${wsBaseUrl(server)}/ws?token=${token}`);
+			await browser.opened;
+			browser.ws.send(JSON.stringify({ type: "manager.quit", requestId: "qa-quit-1" }));
+
+			const [res, shutA, shutB] = await Promise.all([
+				browser.waitForFrame(
+					(frame) => frame.type === "command.result" && frame.requestId === "qa-quit-1",
+					3000,
+					"manager.quit command.result",
+				),
+				agentA.waitForFrame(
+					(frame) => frame.type === "manager.shutdown" && frame.requestId === "qa-quit-1",
+					3000,
+					"agentA shutdown",
+				),
+				agentB.waitForFrame(
+					(frame) => frame.type === "manager.shutdown" && frame.requestId === "qa-quit-1",
+					3000,
+					"agentB shutdown",
+				),
+			]);
+			expect(res.ok).toBe(true);
+			expect(shutA.type).toBe("manager.shutdown");
+			expect(shutB.type).toBe("manager.shutdown");
+
+			await waitForClosed(server.url, 2000);
+			expect(await isReachable(server.url)).toBe(false);
+		} finally {
+			await browser?.close();
+			await agentA?.close();
+			await agentB?.close();
+			await closeServerQuietly(server);
+		}
+	});
+
+	test("server.quit() is idempotent and closes cleanly with zero agents", async () => {
+		const token = "qa-quit-empty-token";
+		const server = await createManagerServer({
+			preferredPort: 0,
+			token,
+			idleTimeoutMs: null,
+			startupIdleTimeoutMs: null,
+		});
+		try {
+			await Promise.all([server.quit(), server.quit()]);
+			await waitForClosed(server.url, 1500);
+			expect(await isReachable(server.url)).toBe(false);
+		} finally {
+			await closeServerQuietly(server);
+		}
+	});
+});
+
 describe("manager-main import safety", () => {
 	test("importing manager-main.mjs has no startup side effects", async () => {
 		const module = await import("../../src/ui/runtime/manager-main.mjs");
 		expect(module).toBeTruthy();
+	});
+
+	test("resume and new launch commands unset BUN_BE_BUN before exec omp", async () => {
+		const { buildNewLaunch, buildResumeLaunch } = await import("../../src/ui/runtime/session-catalog.mjs");
+		const newSpec = buildNewLaunch({ cwd: "/repo", ompPath: "/usr/bin/omp" });
+		const resumeSpec = buildResumeLaunch({
+			session: { id: "s-bun", cwd: "/repo", path: "/tmp/s-bun.jsonl" },
+			ompPath: "/usr/bin/omp",
+		});
+		expect(newSpec.args.join(" ")).toContain("unset BUN_BE_BUN;");
+		expect(resumeSpec.args.join(" ")).toContain("unset BUN_BE_BUN;");
 	});
 });

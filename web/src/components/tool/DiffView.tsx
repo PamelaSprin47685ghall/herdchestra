@@ -43,7 +43,7 @@ export function DiffView({
 	const lineNoStyle = { width: `max(2.5rem, calc(${lineDigits}ch + 1rem))` };
 
 	const diffRows = (
-		<div className="max-h-96 overflow-auto font-mono text-xs leading-relaxed">
+		<div className="overflow-x-auto font-mono text-xs leading-relaxed">
 			{rows.map((line, i) =>
 				line.kind === "fold" ? (
 					<button
@@ -117,7 +117,7 @@ export function DiffView({
 
 	if (embedded) {
 		return (
-			<section className="overflow-hidden">
+			<section className="overflow-clip">
 				{diffRows}
 				{footer}
 			</section>
@@ -125,7 +125,7 @@ export function DiffView({
 	}
 
 	return (
-		<section className="clearlooks-subframe overflow-hidden">
+		<section className="clearlooks-subframe overflow-clip">
 			<div className="clearlooks-bar clearlooks-code-bar flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
 				<FileDiffIcon className="size-3.5 shrink-0 opacity-85" />
 				<span className="min-w-0 truncate font-mono font-medium">{view.path || "diff"}</span>

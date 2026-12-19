@@ -18,7 +18,6 @@ import { normalizeWidgets } from "./widgets";
 import {
 	mergeSessions,
 	metaFromSnapshot,
-	normalizeArtifacts,
 	normalizeDraft,
 	normalizeInteractions,
 	normalizeMessages,
@@ -108,13 +107,18 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	const previousHistory = (state.liveSession as LiveSessionWithHistory).history;
 	const sameSession = Boolean(session?.id && session.id === state.liveSession.session?.id);
 	const snapHistory = isRecord(snap.history) ? snap.history : null;
+	const snapEarlierTurns =
+		snapHistory && typeof snapHistory.earlierTurns === "number" && Number.isFinite(snapHistory.earlierTurns) && snapHistory.earlierTurns >= 0
+			? Math.trunc(snapHistory.earlierTurns)
+			: undefined;
 	const nextHistory: LiveHistory | undefined = snapHistory
 		? {
 				hasMore: snapHistory.hasMore === true,
 				oldestId: typeof snapHistory.oldestId === "string" ? snapHistory.oldestId : null,
+				...(snapEarlierTurns !== undefined ? { earlierTurns: snapEarlierTurns } : {}),
 			}
 		: undefined;
-	const history = nextHistory ?? (sameSession ? previousHistory : undefined);
+	let history = nextHistory ?? (sameSession ? previousHistory : undefined);
 	const hasMore = history?.hasMore === true;
 	let anchor = -1;
 	for (const candidate of tail) {
@@ -128,6 +132,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	let messages = MessageLog.from(tail);
 	if (sameSession && previous.length > 0) {
 		if (anchor >= 0) {
+			if (anchor > 0 && previousHistory) history = previousHistory;
 			const kept = previous
 				.slice(0, anchor)
 				.filter((message) => !tailIds.has(message.id));
@@ -201,12 +206,6 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 		openInteractions: interactions,
 		sessions:
 			snap.sessions !== undefined ? mergeSessions(state.sessions, snap.sessions) : state.sessions,
-		artifacts:
-			snap.artifacts !== undefined
-				? normalizeArtifacts(snap.artifacts)
-				: sameSession
-					? state.artifacts
-					: [],
 		subagents:
 			snap.subagents !== undefined
 				? normalizeSubagents(snap.subagents)

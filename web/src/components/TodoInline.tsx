@@ -12,7 +12,7 @@ export function TodoInline({ phases }: { phases: readonly TodoPhase[] }) {
 			className="clearlooks-chrome border-border/80 flex shrink-0 items-center justify-center border-t px-3 py-1 text-xs"
 			role="status"
 		>
-			<div className="flex w-full max-w-[var(--chat-max-w)] items-center gap-2">
+			<div className="flex w-full items-center gap-2">
 				<ListTodoIcon className="text-brand size-3.5 shrink-0" />
 				<span className="tool-chip shrink-0">
 					步骤 {done}/{tasks.length}

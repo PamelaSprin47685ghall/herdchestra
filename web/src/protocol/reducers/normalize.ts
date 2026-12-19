@@ -1,6 +1,4 @@
 import type {
-  ArtifactItem,
-  DiffStat,
   DraftState,
   InteractionError,
   InteractionRequest,
@@ -365,35 +363,6 @@ export function normalizeDraft(
     texts: Array.isArray(raw.texts) ? raw.texts : [],
     composer: isRecord(raw.composer) ? raw.composer : {},
   };
-}
-
-export function normalizeArtifacts(raw: unknown): ArtifactItem[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((entry, index): ArtifactItem | null => {
-      if (!isRecord(entry)) return null;
-      const path = asString(entry.path ?? entry.file ?? entry.name);
-      const id = asString(entry.id ?? path, `artifact-${index}`);
-      if (!id) return null;
-      const diff = entry.diff;
-      return {
-        id,
-        path: path || undefined,
-        name: asString(entry.name ?? basename(path), id),
-        kind: asString(entry.kind, "file"),
-        language: asString(entry.language, "text"),
-        content:
-          typeof entry.content === "string" ? entry.content : undefined,
-        previous:
-          typeof entry.previous === "string" ? entry.previous : undefined,
-        diff:
-          isRecord(diff) || typeof diff === "string"
-            ? (diff as DiffStat | string)
-            : null,
-        isError: Boolean(entry.isError),
-      };
-    })
-    .filter((artifact): artifact is ArtifactItem => artifact !== null);
 }
 
 export function normalizeNotifications(raw: unknown): Notification[] {

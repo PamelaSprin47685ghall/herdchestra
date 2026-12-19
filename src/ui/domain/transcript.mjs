@@ -249,8 +249,12 @@ export function extendHistoryIndex(index, entries) {
       index.resultIndex.set(entry.message.toolCallId, at);
     }
     if (hasMessage(entry)) {
+      const ordinal = index.entryOfMessage.length;
       if (entry.id != null && !index.idOrdinals.has(entry.id)) {
-        index.idOrdinals.set(entry.id, index.entryOfMessage.length);
+        index.idOrdinals.set(entry.id, ordinal);
+      }
+      if (entry.type === "message" && isRealUser(entry.message)) {
+        index.turnMessageOrdinals.push(ordinal);
       }
       index.entryOfMessage.push(at);
     }
@@ -278,6 +282,7 @@ export function buildHistoryIndex(entries) {
   // window, its cursor and its slice bounds are all message indices — so this
   // is the map that keeps an entry position from leaking into those bounds.
   const entryOfMessage = [];
+  const turnMessageOrdinals = [];
   for (let at = 0; at < list.length; at += 1) {
     const entry = list[at];
     if (!entry) continue;
@@ -286,9 +291,13 @@ export function buildHistoryIndex(entries) {
       resultIndex.set(entry.message.toolCallId, at);
     }
     if (hasMessage(entry)) {
+      const ordinal = entryOfMessage.length;
       // First entry that shows wins, which is what `findIndex` answers.
       if (entry.id != null && !idOrdinals.has(entry.id)) {
-        idOrdinals.set(entry.id, entryOfMessage.length);
+        idOrdinals.set(entry.id, ordinal);
+      }
+      if (entry.type === "message" && isRealUser(entry.message)) {
+        turnMessageOrdinals.push(ordinal);
       }
       entryOfMessage.push(at);
     }
@@ -300,6 +309,7 @@ export function buildHistoryIndex(entries) {
     idOrdinals,
     resultIndex,
     entryOfMessage,
+    turnMessageOrdinals,
     source: list,
     entryCount: list.length,
     // The last entry this index was built against. It is a hint, not a proof:
@@ -324,6 +334,20 @@ export function buildHistoryIndex(entries) {
  * the two, and it uses the first match for a position exactly as `idIndex` keeps
  * the first entry for an id.
  */
+export function countTurnsBefore(index, ordinal) {
+  if (!index || !Array.isArray(index.turnMessageOrdinals) || ordinal <= 0) return 0;
+  const list = index.turnMessageOrdinals;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] < ordinal) lo = mid + 1;
+    else hi = mid;
+  }
+  const leadingUserless = index.entryOfMessage.length > 0 && (list.length === 0 || list[0] > 0);
+  return lo + (leadingUserless ? 1 : 0);
+}
+
 export function messageOrdinalOfEntry(index, entryIndex) {
   const list = index?.entryOfMessage ?? [];
   let low = 0;

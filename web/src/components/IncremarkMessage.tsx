@@ -96,14 +96,15 @@ const darkTheme: DesignTokens = {
   },
 };
 
-const INCREMARK_OPTIONS = { gfm: true, math: true };
+// Treat single `\n` as `<br>` via the default marked engine's `breaks` option.
+// `@incremark/core` omits `breaks` from ParserOptions even though MarkedAstBuilder forwards it.
+const INCREMARK_OPTIONS = { gfm: true, math: true, breaks: true } as { gfm: boolean; math: boolean };
 
 function MarkdownCodeBlock({ node }: { node: { lang?: string; value?: string } }) {
   return (
     <CodeFrame
       code={node.value ?? ""}
       lang={node.lang || "text"}
-      maxHeightClass="max-h-[34rem]"
       className="my-2.5"
     />
   );

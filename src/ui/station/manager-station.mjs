@@ -212,7 +212,9 @@ export function createManagerStation({
 			for (const finish of launchPending.get(agent.launchId) ?? []) finish(agent);
 		}
 		for (const client of clients.values()) {
-			if (!client.selected) select(client, agent.instanceId);
+			if (!client.selected && !client.operation && !client.awaitingSelection) {
+				select(client, agent.instanceId);
+			}
 		}
 		return true;
 	}
@@ -310,6 +312,9 @@ export function createManagerStation({
 			rememberSubagentsFromFrame(frame.snapshot);
 		}
 		publish();
+		if (agent.session?.id) {
+			for (const finish of pending.get(agent.session.id) ?? []) finish(agent);
+		}
 		for (const client of clients.values()) {
 			const waiting = client.awaitingSelection;
 			if (
@@ -477,6 +482,13 @@ export function createManagerStation({
 		},
 		shutdown(agent, requestId) {
 			say(agent.ws, { type: "manager.shutdown", requestId });
+		},
+		shutdownAll(requestId) {
+			const count = agents.size;
+			for (const agent of agents.values()) {
+				say(agent.ws, { type: "manager.shutdown", requestId });
+			}
+			return count;
 		},
 		moveClients(fromId, toId) {
 			if (!toId) return;

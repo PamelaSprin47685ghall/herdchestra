@@ -62,7 +62,7 @@ export function decideStop(
 	}
 	if (sync) {
 		return {
-			action: "nudge",
+			action: "block",
 			reason: "No background work can wake you. Continue in sync or yield to MAIN when this role is finished.",
 			state: current,
 		};

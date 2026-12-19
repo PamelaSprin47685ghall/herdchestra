@@ -69,7 +69,7 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 				disabled={closing}
 				data-tone="red"
 				aria-label={closing ? "关闭中" : confirming ? "确认关闭此会话" : "关闭此会话"}
-				title={confirming ? "再次点击确认关闭（点别处取消）" : "关闭此会话（最后一个会话会保持运行，不会自动断开）"}
+				title={confirming ? "再次点击确认关闭（点别处取消）" : "关闭此会话（主进程会保持运行）"}
 				onClick={(event) => {
 					event.stopPropagation();
 					if (closing) return;
@@ -97,6 +97,97 @@ function CloseInstanceButton({ sessionId }: { sessionId: string }) {
 			</button>
 			<span aria-hidden="true" className="clearlooks-close-slash" />
 		</div>
+	);
+}
+
+function QuitManagerButton({ liveCount, onQuit }: { liveCount: number; onQuit: () => void }) {
+	const [confirmOpen, setConfirmOpen] = useState(false);
+	const [quitting, setQuitting] = useState(false);
+
+	useEffect(() => {
+		if (!confirmOpen || quitting) return;
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setConfirmOpen(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [confirmOpen, quitting]);
+
+	const confirmQuit = () => {
+		if (quitting) return;
+		setQuitting(true);
+		onQuit();
+		window.setTimeout(() => {
+			setQuitting(false);
+			setConfirmOpen(false);
+		}, 8000);
+	};
+
+	return (
+		<>
+			<button
+				type="button"
+				className="clearlooks-btn inline-flex size-7 items-center justify-center hover:text-[var(--bot-red-fg)]"
+				onClick={() => setConfirmOpen(true)}
+				disabled={quitting}
+				aria-label="全部关闭并退出主进程"
+				title="关闭全部会话并退出 Herdchestra"
+			>
+				{quitting ? <Loader2Icon className="size-3.5 animate-spin" /> : <XIcon className="size-3.5" />}
+			</button>
+			{confirmOpen && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+					<button
+						type="button"
+						aria-label="取消退出"
+						tabIndex={-1}
+						className="fixed inset-0 cursor-default"
+						onClick={() => {
+							if (!quitting) setConfirmOpen(false);
+						}}
+					/>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby="quit-manager-title"
+						aria-describedby="quit-manager-desc"
+						className="clearlooks-frame relative z-10 w-[min(24rem,92vw)] overflow-hidden"
+					>
+						<div className="clearlooks-bar flex items-center gap-2 border-b px-4 py-2.5">
+							<h2 id="quit-manager-title" className="text-sm font-semibold tracking-tight">
+								退出 Herdchestra
+							</h2>
+						</div>
+						<div className="clearlooks-well p-4">
+							<p id="quit-manager-desc" className="text-muted-foreground text-sm">
+								{liveCount > 0
+									? `将关闭全部 ${liveCount} 个运行中的 omp 会话并退出主进程。`
+									: "当前没有运行中的 omp 会话，将退出主进程。"}
+							</p>
+							<div className="mt-4 flex items-center justify-end gap-2">
+								<button
+									type="button"
+									className="clearlooks-btn h-8 px-3 text-xs font-medium"
+									disabled={quitting}
+									onClick={() => setConfirmOpen(false)}
+								>
+									取消
+								</button>
+								<button
+									type="button"
+									data-tone="red"
+									className="clearlooks-btn bot-surface h-8 px-3 text-xs font-medium disabled:opacity-60"
+									disabled={quitting}
+									onClick={confirmQuit}
+								>
+									{quitting ? "正在退出…" : "确认退出"}
+								</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			)}
+		</>
 	);
 }
 
@@ -156,6 +247,7 @@ type SidebarProps = {
 	onRefresh?: () => void;
 	onClose?: () => void;
 	onCollapse?: () => void;
+	onQuit?: () => void;
 	refreshing?: boolean;
 	catalogStale?: boolean;
 };
@@ -168,6 +260,7 @@ export function SessionSidebarContent({
 	onNew,
 	onClose,
 	onCollapse,
+	onQuit,
 	refreshing,
 	catalogStale,
 	liveIds = [],
@@ -312,6 +405,7 @@ export function SessionSidebarContent({
 						<PanelLeftCloseIcon className="size-3.5" />
 					</button>
 				)}
+				{onQuit && <QuitManagerButton liveCount={liveIds.length} onQuit={onQuit} />}
 				{onClose && (
 					<button
 						type="button"

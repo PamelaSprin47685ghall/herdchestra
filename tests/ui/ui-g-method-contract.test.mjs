@@ -14,7 +14,7 @@
 import { describe, expect, test, beforeAll } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as composerAction from "../../web/src/lib/composer-action.ts";
-import * as changesLib from "../../web/src/lib/changes.ts";
+import * as subagentsLib from "../../web/src/lib/subagents.ts";
 import { resolveComposerTone } from "../../web/src/lib/botanical-tone.ts";
 
 let shellView = {};
@@ -475,97 +475,18 @@ describe("R4 describeClientError", () => {
 	});
 });
 
-// ---------- R5 改动面板目标选择 ----------
+// ---------- R5 子代理面板目标选择 ----------
 
-describe("R5 resolveArtifactSelection", () => {
-	const fn = changesLib.resolveArtifactSelection;
-	const changed = [
-		{ path: "a.ts", kind: "edit" },
-		{ path: "b.ts", kind: "edit" },
-	];
-	const builders = [
-		(sel) => [changed, sel],
-		(sel) => [{ artifacts: changed, selectedPath: sel }],
-		(sel) => [{ changed, selectedPath: sel }],
-		(sel) => [changed, { selectedPath: sel }],
-	];
-	function unpack(res) {
-		if (res && typeof res === "object" && !Array.isArray(res)) {
-			const item = res.artifact ?? res.selected ?? res.item ?? res.value ?? null;
-			const missing = res.missingRequestedPath ?? res.missing ?? res.notFound ?? undefined;
-			return { item, missing };
-		}
-		return { item: res ?? null, missing: undefined };
-	}
-	const pick = pickForm(
-		fn,
-		["b.ts", "missing.ts", null],
-		builders,
-		(rs) => {
-			const hit = unpack(rs[0]);
-			const miss = unpack(rs[1]);
-			const none = unpack(rs[2]);
-			return (
-				hit.item?.path === "b.ts" &&
-				(miss.item == null || miss.missing === true) &&
-				miss.item?.path !== "a.ts" &&
-				none.item?.path === "a.ts"
-			);
-		},
-	);
-	const hit = unpack(pick[0]);
-	const miss = unpack(pick[1]);
-	const none = unpack(pick[2]);
-
-	test("导出存在", () => {
-		expect(typeof fn).toBe("function");
+describe("R5 openSubagentsPanel", () => {
+	test("打开面板并记录选中子代理", () => {
+		const start = { open: false, selectedSubagentId: null };
+		const out = subagentsLib.openSubagentsPanel(start, "qa-alpha");
+		expect(out).toEqual({ open: true, selectedSubagentId: "qa-alpha" });
 	});
-	test("点名命中返回该文件", () => {
-		expect(hit.item?.path).toBe("b.ts");
-	});
-	test("点名未命中报错位而非回退首项", () => {
-		expect(miss.item?.path).not.toBe("a.ts");
-		expect(miss.item == null || miss.missing === true).toBe(true);
-	});
-	test("未点名时返回首个改动", () => {
-		expect(none.item?.path).toBe("a.ts");
-	});
-});
-
-describe("R5 openChangesSubagent", () => {
-	const fn = changesLib.openChangesSubagent;
-	function call(state, id) {
-		if (typeof fn !== "function") return undefined;
-		for (const args of [[state, id], [state, { subagentId: id }], [{ ...state }, id]]) {
-			try {
-				const r = fn(...args);
-				if (r && typeof r === "object" && (r.selectedSubagentId === id || r.open === true)) return r;
-			} catch {
-				// 试下一种形态
-			}
-		}
-		try {
-			return fn(state, id);
-		} catch {
-			return undefined;
-		}
-	}
-
-	test("导出存在", () => {
-		expect(typeof fn).toBe("function");
-	});
-	test("打开面板并记录选中子代理，保留已选路径", () => {
-		const start = { open: false, selectedPath: "a.ts", selectedSubagentId: null };
-		const out = call(start, "qa-alpha");
-		expect(out?.open).toBe(true);
-		expect(out?.selectedSubagentId).toBe("qa-alpha");
-		expect(out?.selectedPath).toBe("a.ts");
-	});
-	test("已打开时再次点名子代理保持打开", () => {
-		const start = { open: true, selectedPath: "a.ts", selectedSubagentId: "qa-old" };
-		const out = call(start, "qa-beta");
-		expect(out?.open).toBe(true);
-		expect(out?.selectedSubagentId).toBe("qa-beta");
+	test("已打开时再次点名子代理保持打开并切换目标", () => {
+		const start = { open: true, selectedSubagentId: "qa-old" };
+		const out = subagentsLib.openSubagentsPanel(start, "qa-beta");
+		expect(out).toEqual({ open: true, selectedSubagentId: "qa-beta" });
 	});
 });
 

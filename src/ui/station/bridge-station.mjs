@@ -12,11 +12,10 @@ import {
 	closeInteraction,
 	listOpenInteractions,
 } from "../domain/interaction-race.mjs";
-import { applyAgentEvent, messageOrdinalOfId } from "../domain/transcript.mjs";
+import { applyAgentEvent, countTurnsBefore, messageOrdinalOfId } from "../domain/transcript.mjs";
 import { createHistoryWindow } from "../domain/history-window.mjs";
-import { stripAnsi } from "../domain/tool-artistry.mjs";
-import { collectArtifacts, mergeLiveArtifact } from "../domain/artifacts.mjs";
-import { capArtifact, capMessage, projectSnapshot } from "../domain/snapshot.mjs";
+import { stripAnsi } from "../../shared/tool-view.mjs";
+import { capMessage, projectSnapshot } from "../domain/snapshot.mjs";
 import {
 	MAX_HISTORY_LIMIT,
 	normalizeHistoryLimit,
@@ -184,7 +183,6 @@ export function createUiBridgeStation(options) {
 		session: { id: null, file: null, title: null, cwd: options?.cwd ?? null },
 		messages: [],
 		history: { entries: null, index: null, base: 0 },
-		artifacts: [],
 		subagents: createSubagentRegistry(),
 		todos: [],
 		usage: {
@@ -287,6 +285,7 @@ export function createUiBridgeStation(options) {
 			range: messagesInRange,
 			interactions: pendingInteractions(),
 			limit,
+			countEarlierTurns: (start) => countTurnsBefore(currentHistoryIndex(), start),
 		});
 	}
 
@@ -302,7 +301,6 @@ export function createUiBridgeStation(options) {
 			closeInteraction(ledger, openItem.id);
 		}
 		resetHistory(manager?.getBranch?.() ?? []);
-		state.artifacts = [];
 		state.subagents = createSubagentRegistry();
 		state.telemetry = createTelemetryState();
 		state.streaming = null;
@@ -434,7 +432,10 @@ export function createUiBridgeStation(options) {
 			return {
 				ok: true,
 				messages: plan.messages.map(capMessage),
-				history: plan.history,
+				history: {
+					...plan.history,
+					earlierTurns: countTurnsBefore(index, plan.start),
+				},
 			};
 		},
 
@@ -602,9 +603,6 @@ export function createUiBridgeStation(options) {
 		onSessionHydrate(session, entries) {
 			state.session = { ...state.session, ...session };
 			resetHistory(entries ?? []);
-			const list = entries ?? [];
-			const index = state.history.index;
-			state.artifacts = collectArtifacts({ entries: list, index });
 			dispatch({ type: "snapshot", seq: state.seq ?? 0, payload: snapshot() });
 			return { ok: true };
 		},
@@ -641,26 +639,6 @@ export function createUiBridgeStation(options) {
 			if (Object.keys(state.toolExecutions).length > 256) {
 				state.toolExecutions = Object.fromEntries(Object.entries(state.toolExecutions).slice(-256));
 			}
-			let artifactsChanged = false;
-			if (event?.type === "tool_execution_end") {
-				const exec = state.toolExecutions[event.toolCallId];
-				if (exec?.toolName) {
-					const previousArtifacts = state.artifacts;
-					const nextArtifacts = mergeLiveArtifact(
-						previousArtifacts,
-						{ name: exec.toolName, args: exec.args ?? event.args ?? {} },
-						{
-							content: event.result?.content ?? event.result,
-							details: event.result?.details,
-							isError: Boolean(event.isError),
-						},
-					);
-					if (nextArtifacts !== previousArtifacts) {
-						state.artifacts = nextArtifacts;
-						artifactsChanged = true;
-					}
-				}
-			}
 			trimHistoryWindow();
 			state.meta = { ...state.meta, busy: event?.type !== "agent_end" };
 			const delta = wireDelta(event, next, priorStreamingId);
@@ -668,14 +646,6 @@ export function createUiBridgeStation(options) {
 				state.seq = (state.seq ?? 0) + 1;
 				delta.seq = state.seq;
 				deltaMerger.push(delta);
-			}
-			if (artifactsChanged) {
-				dispatch({
-					type: "artifact.update",
-					payload: {
-						artifacts: state.artifacts.slice(-32).map(capArtifact),
-					},
-				});
 			}
 			if (event?.type === "message_end" || event?.type === "agent_end") {
 				deltaMerger.flush();

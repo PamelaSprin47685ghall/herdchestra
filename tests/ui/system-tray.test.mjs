@@ -60,6 +60,43 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		expect(instance.quitCalls).toBe(1);
 	});
 
+	test("adds quit menu item and triggers onQuit when provided", async () => {
+		let opened = 0;
+		let quitCalls = 0;
+		let instance = null;
+		const adapter = createSystemTrayAdapter({
+			loadTray: async () =>
+				class extends FakeTray {
+					constructor(options) {
+						super(options);
+						instance = this;
+					}
+				},
+			icon: { png: "/tmp/icon.png", ico: "/tmp/icon.ico" },
+		});
+
+		const tray = createManagerTray({
+			url: "http://127.0.0.1:37421",
+			token: "secret-tok",
+			adapter,
+			openUrl: async () => {
+				opened += 1;
+			},
+			onQuit: async () => {
+				quitCalls += 1;
+			},
+		});
+		await tray.start();
+		expect(instance.menus[0]).toEqual([
+			{ id: "open", title: "Herdchestra Web" },
+			{ id: "quit", title: "退出 Herdchestra" },
+		]);
+		instance.options.onClicked("quit");
+		expect(quitCalls).toBe(1);
+		expect(opened).toBe(0);
+		await tray.stop();
+	});
+
 	test("surfaces missing @trayjs/trayjs cleanly without crashing createManagerTray", async () => {
 		const recorded = [];
 		const adapter = createSystemTrayAdapter({

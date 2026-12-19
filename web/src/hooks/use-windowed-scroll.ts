@@ -28,6 +28,7 @@ export interface UseWindowedScrollOptions {
   resetOnRun?: boolean;
   showAll?: boolean;
   onNeedEarlier?: () => Promise<boolean> | boolean;
+  resumeOverscrollPx?: number;
 }
 
 export interface WindowedScrollState {
@@ -60,6 +61,7 @@ export function useWindowedScroll({
   resetOnRun = false,
   showAll = false,
   onNeedEarlier,
+  resumeOverscrollPx = 0,
 }: UseWindowedScrollOptions): WindowedScrollState {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -70,6 +72,7 @@ export function useWindowedScroll({
 
   const active = open !== false;
   const intent = useRef<ScrollIntent>("following");
+  const bottomOverscroll = useRef(0);
   const restoreIntent = useRef<ScrollIntent>("following");
   const programmatic = useRef(false);
   const pending = useRef<{ height: number; top: number } | null>(null);
@@ -188,12 +191,17 @@ export function useWindowedScroll({
     if (programmatic.current) return;
 
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    intent.current = intentFromPosition(
-      intent.current,
-      distance,
-      BOTTOM_PX,
-      NEAR_BOTTOM_PX,
-    );
+    if (distance > BOTTOM_PX) {
+      bottomOverscroll.current = 0;
+    }
+    if (resumeOverscrollPx <= 0 || distance > NEAR_BOTTOM_PX) {
+      intent.current = intentFromPosition(
+        intent.current,
+        distance,
+        BOTTOM_PX,
+        NEAR_BOTTOM_PX,
+      );
+    }
     const showButton =
       distance > NEAR_BOTTOM_PX && intent.current !== "following";
     setAtBottom((value) => (value === !showButton ? value : !showButton));
@@ -203,7 +211,7 @@ export function useWindowedScroll({
       return;
     }
     triggerTopLoad();
-  }, [active, triggerTopLoad]);
+  }, [active, resumeOverscrollPx, triggerTopLoad]);
 
   const scrollToTopAndLoad = useCallback(() => {
     const el = scrollRef.current;
@@ -225,15 +233,32 @@ export function useWindowedScroll({
     (event: React.WheelEvent) => {
       if (!active) return;
       if (event.deltaY < 0) {
+        bottomOverscroll.current = 0;
         intent.current = userScrollUp(intent.current);
         return;
       }
       const el = scrollRef.current;
-      if (el && el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_PX) {
+      if (!el || el.scrollHeight - el.scrollTop - el.clientHeight > BOTTOM_PX) {
+        bottomOverscroll.current = 0;
+        return;
+      }
+      if (resumeOverscrollPx <= 0) {
+        intent.current = reachBottom(intent.current);
+        return;
+      }
+      const deltaPx =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * el.clientHeight
+            : event.deltaY;
+      bottomOverscroll.current += Math.max(0, deltaPx);
+      if (bottomOverscroll.current >= resumeOverscrollPx) {
+        bottomOverscroll.current = 0;
         intent.current = reachBottom(intent.current);
       }
     },
-    [active],
+    [active, resumeOverscrollPx],
   );
 
   const onTouchMove = useCallback(() => {

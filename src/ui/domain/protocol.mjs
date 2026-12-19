@@ -81,7 +81,6 @@ export const SERVER_FRAMES = new Set([
 	"surface.frame",
 	"session.switched",
 	"subagent.update",
-	"artifact.update",
 	"telemetry.update",
 ]);
 

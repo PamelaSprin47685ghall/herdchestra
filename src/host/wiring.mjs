@@ -242,6 +242,21 @@ export function wireExtension(pi, env = process.env) {
 			typeof pi?.sendUserMessage === "function"
 				? detach("tickets", () => pi.sendUserMessage(text, { attribution: "user" }))
 				: undefined,
+		steer: (text) => {
+			if (!text) return undefined;
+			if (typeof pi?.sendMessage === "function") {
+				return detach("tickets", () =>
+					pi.sendMessage(
+						{ customType: "herdchestra-sync-continuation", content: text, display: false },
+						{ deliverAs: "nextTurn", triggerTurn: true },
+					),
+				);
+			}
+			if (typeof pi?.sendUserMessage === "function") {
+				return detach("tickets", () => pi.sendUserMessage(text, { deliverAs: "followUp" }));
+			}
+			return undefined;
+		},
 	};
 
 	engine = createEngine({ host, tickets, env });

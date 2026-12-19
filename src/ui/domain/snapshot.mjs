@@ -92,21 +92,6 @@ export function capTool(entry) {
 	return next;
 }
 
-export function capArtifact(artifact) {
-	if (!artifact || typeof artifact !== "object") return artifact;
-	const next = { ...artifact };
-	if (typeof next.content === "string") {
-		const capped = cappedText(next.content, MAX_ARTIFACT_CHARS);
-		next.content = capped.text;
-		if (capped.truncated) next.truncated = true;
-	}
-	if (typeof next.previous === "string") {
-		const capped = cappedText(next.previous, MAX_ARTIFACT_CHARS);
-		next.previous = capped.text;
-	}
-	return next;
-}
-
 function sizeOf(value) {
 	if (typeof value === "string") return value.length;
 	if (Array.isArray(value)) return value.reduce((total, item) => total + sizeOf(item), 0);
@@ -137,45 +122,35 @@ export function fitSnapshot(doc) {
 	const messageSizes = doc.messages.map(measureSize);
 	const toolKeys = Object.keys(doc.toolExecutions);
 	const toolSizes = toolKeys.map((key) => measureSize(doc.toolExecutions[key]));
-	const artifactSizes = doc.artifacts.map(measureSize);
 	let messageTotal = sum(messageSizes);
 	let toolTotal = sum(toolSizes);
-	let artifactTotal = sum(artifactSizes);
 	let messageLimit = messageSizes.length;
 	let toolLimit = toolKeys.length;
-	let artifactLimit = artifactSizes.length;
 	let restTotal = 0;
 	for (const [key, value] of Object.entries(doc)) {
-		if (key === "messages" || key === "toolExecutions" || key === "artifacts") continue;
+		if (key === "messages" || key === "toolExecutions") continue;
 		restTotal += sizeOf(value);
 	}
-	let total = restTotal + messageTotal + toolTotal + artifactTotal;
+	let total = restTotal + messageTotal + toolTotal;
 	let messageDropped = 0;
 	let toolDropped = 0;
-	let artifactDropped = 0;
 	while (
 		total > MAX_SNAPSHOT_CHARS &&
-		(messageLimit > 1 || toolLimit > 1 || artifactLimit > 1)
+		(messageLimit > 1 || toolLimit > 1)
 	) {
 		const nextMessageLimit = Math.max(1, Math.floor(messageLimit / 2));
 		const nextToolLimit = Math.max(1, Math.floor(toolLimit / 2));
-		const nextArtifactLimit = Math.max(1, Math.floor(artifactLimit / 2));
 		const messageKeepFrom = messageSizes.length - nextMessageLimit;
 		const toolKeepFrom = toolKeys.length - nextToolLimit;
-		const artifactKeepFrom = artifactSizes.length - nextArtifactLimit;
 		for (; messageDropped < messageKeepFrom; messageDropped += 1) {
 			messageTotal -= messageSizes[messageDropped];
 		}
 		for (; toolDropped < toolKeepFrom; toolDropped += 1) {
 			toolTotal -= toolSizes[toolDropped];
 		}
-		for (; artifactDropped < artifactKeepFrom; artifactDropped += 1) {
-			artifactTotal -= artifactSizes[artifactDropped];
-		}
 		messageLimit = nextMessageLimit;
 		toolLimit = nextToolLimit;
-		artifactLimit = nextArtifactLimit;
-		total = restTotal + messageTotal + toolTotal + artifactTotal;
+		total = restTotal + messageTotal + toolTotal;
 	}
 	if (messageLimit < messageSizes.length) doc.messages = doc.messages.slice(-messageLimit);
 	if (toolLimit < toolKeys.length) {
@@ -183,7 +158,6 @@ export function fitSnapshot(doc) {
 			toolKeys.slice(-toolLimit).map((key) => [key, doc.toolExecutions[key]]),
 		);
 	}
-	if (artifactLimit < artifactSizes.length) doc.artifacts = doc.artifacts.slice(-artifactLimit);
 	if (total > MAX_SNAPSHOT_CHARS) {
 		doc.surface = capValue(doc.surface, MAX_MESSAGE_CHARS);
 		doc.sessions = Array.isArray(doc.sessions) ? doc.sessions.slice(-50) : doc.sessions;
@@ -197,9 +171,16 @@ export function fitSnapshot(doc) {
 			: doc.widgets;
 	}
 	doc.displayGroups = groupTranscriptForDisplay(doc.messages);
+	const requestedEarlierTurns =
+		typeof doc.history?.earlierTurns === "number" && doc.history.earlierTurns >= 0
+			? doc.history.earlierTurns
+			: undefined;
 	doc.history = {
 		hasMore: requestedHasMore || doc.messages.length < initialMessageCount,
 		oldestId: doc.messages[0]?.id ?? null,
+		...(requestedEarlierTurns !== undefined && doc.messages.length === initialMessageCount
+			? { earlierTurns: requestedEarlierTurns }
+			: {}),
 	};
 	return doc;
 }
@@ -214,7 +195,7 @@ function copyIfArray(value) {
 	return Array.isArray(value) ? [...value] : value;
 }
 
-export function projectSnapshot({ state, total, range, interactions, limit = 80 }) {
+export function projectSnapshot({ state, total, range, interactions, limit = 80, countEarlierTurns }) {
 	const requested = Number.isInteger(limit) && limit > 0 ? limit : 80;
 	const size = Math.min(requested, total);
 	const rawStart = Math.max(0, total - size);
@@ -222,13 +203,18 @@ export function projectSnapshot({ state, total, range, interactions, limit = 80 
 	const window = range(floor, total);
 	const start = floor + alignToTurnStart(window, rawStart - floor);
 	const messages = window.slice(start - floor).map(capMessage);
+	const earlierTurns =
+		typeof countEarlierTurns === "function" ? countEarlierTurns(start) : undefined;
 	const tools = Object.values(state.toolExecutions).slice(-32).map(capTool);
 	const doc = {
 		seq: state.seq ?? 0,
 		session: { ...state.session },
 		messages,
-		history: { hasMore: start > 0, oldestId: messages[0]?.id ?? null },
-		artifacts: state.artifacts.slice(-32).map(capArtifact),
+		history: {
+			hasMore: start > 0,
+			oldestId: messages[0]?.id ?? null,
+			...(typeof earlierTurns === "number" && earlierTurns >= 0 ? { earlierTurns } : {}),
+		},
 		subagents: mapIfArray(state.subagents ?? []),
 		todos: mapIfArray(state.todos),
 		usage: state.usage

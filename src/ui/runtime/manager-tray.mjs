@@ -20,7 +20,7 @@ function scrubToken(text, token) {
 	return token ? String(text).split(token).join("[redacted]") : String(text);
 }
 
-export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUrl, diagnostics } = {}) {
+export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics } = {}) {
 	const base = String(url ?? "").replace(/\/+$/, "");
 	const target = `${base}/?token=${encodeURIComponent(token ?? "")}`;
 	let handle = null;
@@ -45,13 +45,26 @@ export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUr
 		}
 	}
 
+	function quit() {
+		if (!handle) return;
+		try {
+			Promise.resolve(onQuit?.()).catch((error) => record("tray-quit", error));
+		} catch (error) {
+			record("tray-quit", error);
+		}
+	}
+
 	async function start() {
 		if (handle) return;
 		if (starting) return starting;
 		const currentGeneration = generation;
 		starting = (async () => {
 			try {
-				const created = await adapter.create({ tooltip: "Herdchestra Web", onClick: open });
+				const created = await adapter.create({
+					tooltip: "Herdchestra Web",
+					onClick: open,
+					...(typeof onQuit === "function" ? { onQuit: quit } : {}),
+				});
 				if (generation !== currentGeneration) {
 					await adapter.destroy(created);
 				} else {

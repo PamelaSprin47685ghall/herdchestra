@@ -15,7 +15,6 @@ import type {
 import { asNumber, asString, isRecord } from "../guards";
 import {
 	mergeSessions,
-	normalizeArtifacts,
 	normalizeInteraction,
 	normalizeInteractionError,
 	normalizeMessages,
@@ -165,9 +164,14 @@ function reduceHistoryPage(state: WebState, frame: ServerFrame): WebState {
 		seen.add(message.id);
 		return true;
 	});
+	const earlierTurns =
+		typeof page.earlierTurns === "number" && Number.isFinite(page.earlierTurns) && page.earlierTurns >= 0
+			? Math.trunc(page.earlierTurns)
+			: undefined;
 	const nextHistory = {
 		hasMore: page.hasMore === true && incoming.length > 0,
 		oldestId: older[0]?.id ?? state.liveSession.messages[0]?.id ?? null,
+		...(earlierTurns !== undefined ? { earlierTurns } : {}),
 	};
 	if (older.length === 0) {
 		return liveCommit(state, { history: nextHistory });
@@ -319,11 +323,6 @@ function reduceClientError(state: WebState, frame: ServerFrame): WebState {
 			`命令未执行：${describeClientError(asString(frame.code), asString(frame.message))}`,
 		),
 	};
-}
-
-function reduceArtifactUpdate(state: WebState, frame: ServerFrame): WebState {
-	if (!Array.isArray(frame.artifacts)) return state;
-	return { ...state, artifacts: normalizeArtifacts(frame.artifacts) };
 }
 
 const EMPTY_LEDGER_TOTAL: ModelLedgerTotal = {
@@ -511,8 +510,6 @@ export function reduceFrame(state: WebState, frame: ServerFrame): WebState | und
 			return reduceClientError(state, frame);
 		case "subagent.update":
 			return reduceSubagentUpdate(state, frame);
-		case "artifact.update":
-			return reduceArtifactUpdate(state, frame);
 		case "telemetry.update":
 			// 前端已删遥测面：安全丢弃，不改 messages/session/model。
 			return state;

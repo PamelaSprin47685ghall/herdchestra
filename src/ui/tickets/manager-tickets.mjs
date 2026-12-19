@@ -121,3 +121,24 @@ export async function closeInstanceTicket({
 	station.publish();
 	station.result(client, requestId, true);
 }
+
+export async function quitManagerTicket({
+	station,
+	client,
+	command,
+	shutdownManager,
+	graceMs = 200,
+	wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+	const requestId = command?.requestId;
+	const count = station.shutdownAll(requestId);
+	if (client && requestId) {
+		station.result(client, requestId, true);
+	}
+	if (count > 0 && graceMs > 0) {
+		await wait(graceMs);
+	}
+	if (typeof shutdownManager === "function") {
+		await shutdownManager();
+	}
+}

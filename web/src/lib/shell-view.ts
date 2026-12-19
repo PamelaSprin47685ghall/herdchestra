@@ -134,6 +134,18 @@ const CLIENT_ERROR_COPY: Record<string, string> = {
 	failed: "操作未能完成，请重试。",
 	result_unknown: "操作结果尚未确认，请先核对当前状态。",
 	launch_failed: "打开会话失败，请确认该会话仍存在后重试。",
+	launch_timeout: "启动会话超时，请稍后重试。",
+	registration_timeout: "会话进程已启动，但等待连接管理器超时。",
+	registration_failed: "会话进程未能完成注册，请重试。",
+	snapshot_timeout: "等待会话快照超时，请重试。",
+	snapshot_overflow: "会话快照缓冲区已满，请重试。",
+	unknown_session: "未找到该会话记录，请刷新会话列表后重试。",
+	unavailable: "当前管理器不支持此操作。",
+	unsupported_remote: "远端管理器不支持此操作。",
+	catalog_failed: "读取会话目录失败，请重试。",
+	missing_cwd: "该会话缺少工作目录记录，无法重新启动。",
+	missing_path: "该会话缺少会话文件路径，无法重新启动。",
+	invalid_cwd: "工作目录无效，无法启动会话。",
 };
 
 /**
