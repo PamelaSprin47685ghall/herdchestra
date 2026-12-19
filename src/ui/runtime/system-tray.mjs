@@ -67,7 +67,6 @@ export function createSystemTrayAdapter({
 					tray = new Tray({
 						icon,
 						tooltip,
-						onMenuRequested: () => menuItems,
 						onClicked: (id) => {
 							if (id === OPEN_MENU_ID) onClick?.();
 						},
@@ -76,7 +75,7 @@ export function createSystemTrayAdapter({
 						try {
 							tray.setMenu?.(menuItems);
 						} catch {
-							// Menu will still be supplied lazily via onMenuRequested.
+							// Keep the tray alive even if the initial menu push fails.
 						}
 						settle(() => resolve(tray));
 					});

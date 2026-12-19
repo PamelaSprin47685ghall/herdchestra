@@ -45,7 +45,11 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		});
 		expect(handle).toBe(instance);
 		expect(instance.menus[0]).toEqual([{ id: "open", title: "Herdchestra Web" }]);
-		expect(instance.options.onMenuRequested()).toEqual([{ id: "open", title: "Herdchestra Web" }]);
+		// Do not register onMenuRequested: @trayjs/trayjs responds by calling
+		// setMenu on every menu open, rebuilding dbusmenu item IDs and breaking
+		// clicks on Linux panels that cached the previous layout.
+		expect(instance.options.onMenuRequested).toBeUndefined();
+		expect(instance.menus).toHaveLength(1);
 
 		instance.options.onClicked("other");
 		expect(opened).toBe(0);
