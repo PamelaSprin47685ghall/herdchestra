@@ -1,4 +1,4 @@
-// Role projection only: solver core/steward text and its cache keys stay intact.
+// Role projection only: solver core/steward text stays intact.
 export const ADVISOR_CONSTITUTION_START = "<!-- herdchestra:advisor-constitution v1 -->";
 export const ADVISOR_CONSTITUTION_END = "<!-- /herdchestra:advisor-constitution -->";
 
@@ -27,7 +27,7 @@ const paragraph = (text) => text.split(/\n\s*\n/, 1)[0];
 
 // Shared principles survive verbatim; this explicit selection excludes solver
 // authority, forced delivery, repository edits and workflow execution.
-export function renderAdvisorConstitution({ core, steward }) {
+export function renderAdvisorConstitution({ preamble, core, steward }) {
 	const coreSections = sections(core);
 	const stewardSections = sections(steward);
 	const pick = (source, heading, trim = (body) => body) => {
@@ -39,6 +39,7 @@ export function renderAdvisorConstitution({ core, steward }) {
 		.replace(" Hand QA the relevant axes, their values and constraints, and the feasible intersections that might expose a missed requirement.", "");
 	return [
 		ADVISOR_CONSTITUTION_START,
+		preamble,
 		"## Herdchestra constitution for criticizer",
 		"Use these principles to review the solver, not to take its role. The criticizer's advice and silence policy still governs when to raise a concern. Observe role and Goal state to assess the work; do not dispatch, edit, integrate, submit or take ownership of the Goal. Blog durable facts within the current session scope; do not copy private or unrelated external material into the blog.",
 		pick(coreSections, "The stance", (body) => from(body, "Use this constitution")),

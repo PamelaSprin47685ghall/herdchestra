@@ -11,7 +11,7 @@ import * as blogDomain from "../../src/core/domain/blog.mjs";
 import * as bloggerBridge from "../../src/host/blogger-bridge.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { ADVISOR_CONSTITUTION_START } from "../../src/core/domain/advisor-constitution.mjs";
-import { advisorConstitutionBlock, injectSystemPrompt, loadConstitution } from "../../src/core/prompts.mjs";
+import { advisorConstitutionBlock, injectSystemPrompt, loadConstitution, SYSTEM_PROMPT_START } from "../../src/core/prompts.mjs";
 
 const TERMINAL_ABORT = Symbol.for("pi-agent-core.terminal-tool-result");
 
@@ -898,5 +898,17 @@ test("Advisor and inherited sub-advisor get one system block through attachment,
 		expect(text).not.toContain("## You are also the SSOT blogger");
 		expect(text).toContain("silence preferred");
 		expect(promptText(session.agent)).not.toContain(ADVISOR_CONSTITUTION_START);
+	}
+});
+
+test("shared preamble opens solver and criticizer constitution blocks exactly once", () => {
+	const expected = "You are a member of Tsinghua University’s core research team. The following is the constitution you must follow.";
+	expect(loadConstitution().preamble).toBe(expected);
+	for (const [prompt, marker] of [
+		[injectSystemPrompt(injectSystemPrompt("native test prompt")), SYSTEM_PROMPT_START],
+		[advisorConstitutionBlock(), ADVISOR_CONSTITUTION_START],
+	]) {
+		expect(prompt.split(expected)).toHaveLength(2);
+		expect(prompt.slice(marker.length).trimStart()).toStartWith(expected);
 	}
 });

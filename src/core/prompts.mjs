@@ -1,7 +1,7 @@
 // Prompt resource loader and idempotent system-prompt injection.
 //
 // Reads resources/prompts/constitution.md once at startup so no station method
-// ever performs disk I/O. Both `## core` and `## steward` live ONCE inside the
+// ever performs disk I/O. The preamble, `## core` and `## steward` live ONCE inside the
 // byte-stable `systemPrompt` managed block (shared identically across main and
 // all forked subscopes for KV-cache stability and DRY per-turn receipts).
 // Per-turn receipts never copy these rules; they only emit dynamic state, the
@@ -71,8 +71,8 @@ export function loadConstitution() {
 	if (cachedConstitution !== null) return cachedConstitution;
 	const raw = readFileSync(CONSTITUTION_FILE, "utf8");
 	const doc = parseSections(raw, "constitution", CONSTITUTION_PATH);
-	if (typeof doc.core !== "string" || typeof doc.steward !== "string") {
-		throw new Error(`constitution.md (${CONSTITUTION_PATH}) must define both ## core and ## steward sections.`);
+	if (typeof doc.preamble !== "string" || typeof doc.core !== "string" || typeof doc.steward !== "string") {
+		throw new Error(`constitution.md (${CONSTITUTION_PATH}) must define ## preamble, ## core and ## steward sections.`);
 	}
 	cachedConstitution = doc;
 	return cachedConstitution;
@@ -97,6 +97,8 @@ function managedBlock() {
 	const constitution = loadConstitution();
 	cachedManagedBlock = [
 		SYSTEM_PROMPT_START,
+		constitution.preamble,
+		"",
 		STEWARD_INTRO,
 		"",
 		constitution.core,
