@@ -1092,6 +1092,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 				task: "Exercise the sync scope.",
 				solutionSpace: "single sync step",
 			},
+			async: [],
 		};
 		appendParent(toolCallMessage("sync-task", "task", syncArgs, 10));
 		const syncResult = await taskTool.execute("sync-task", syncArgs, undefined, undefined, host.rootCtx);

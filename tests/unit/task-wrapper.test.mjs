@@ -28,8 +28,8 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		expect(registered.has("break")).toBe(false);
 	});
 
-	test("task schema is clean-break `{ context, sync, async? }` with strictly {scout, qa, devops, side} and no model overrides", () => {
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync"]);
+	test("task schema is clean-break `{ context, sync, async }` with strictly {scout, qa, devops, side} and no model overrides", () => {
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync", "async"]);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
 		expect(Object.keys(stewardControlSpecs.task.parameters.properties).sort()).toEqual(["async", "context", "sync"]);
 		for (const itemProps of [stewardControlSpecs.task.parameters.properties.sync.properties, stewardControlSpecs.task.parameters.properties.async.items.properties]) {
@@ -734,7 +734,7 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 		const wait = { name: "wait", execute: async () => "native" };
 		const ctx = { sessionManager: {}, agent: { state: { tools: [wait] } } };
 		prepareToolWrappers(() => engine, ctx);
-		engine.station(ctx).beginTask({ context: "", sync: { agent: "qa", task: "check", solutionSpace: "" } }, ctx);
+		engine.station(ctx).beginTask({ context: "", sync: { agent: "qa", task: "check", solutionSpace: "" }, async: [] }, ctx);
 		expect((await wait.execute("w", {})).details).toEqual({ noOp: true, tool: "wait" });
 		expect(await wait.execute("w", {}, undefined, undefined, { sessionManager: {} })).toBe("native");
 	});

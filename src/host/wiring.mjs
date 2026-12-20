@@ -62,7 +62,7 @@ import { createToolGateway, installToolGateway, prepareToolWrappers } from "./to
 
 const STATE_CUSTOM_TYPE = "herdchestra.state";
 const CTX_ABORT_WRAPPED = Symbol.for("herdchestra.ctx-abort-wrapped.v1");
-const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise", "BlogAppend", "BlogDrop"]));
+const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise", "blog"]));
 
 function shouldFreezePrimaryTools(tools, mode) {
 	if (!Array.isArray(tools) || tools.length === 0) return true;

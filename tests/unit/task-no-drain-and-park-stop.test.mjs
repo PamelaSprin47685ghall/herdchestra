@@ -85,6 +85,7 @@ const TASK_SHAPES = [
 		args: () => ({
 			context: "",
 			sync: { agent: "devops", name: "fg", task: "fg work", solutionSpace: "" },
+			async: [],
 		}),
 	},
 	{

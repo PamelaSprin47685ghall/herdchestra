@@ -3,7 +3,7 @@
 // refuses raw reads of blog files.
 //
 // - The blogger is the session's first native advisor Agent
-//   (`session.getAdvisorAgent()`). It gains `BlogAppend` / `BlogDrop` /
+//   (`session.getAdvisorAgent()`). It gains `blog` /
 //   `BlogGet` and a blogger system-prompt block. `BlogGet` is also registered
 //   as a host tool so main and sub agents can read entries without broadcasting.
 // - One BlogStation per blog id is shared by the main session and every
@@ -37,7 +37,7 @@ import { record } from "./diagnostics.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
-export const BLOG_TOOL_NAMES = Object.freeze(new Set(["BlogAppend", "BlogDrop", "BlogGet"]));
+export const BLOG_TOOL_NAMES = Object.freeze(new Set(["blog", "BlogGet"]));
 export const TERMINAL_TOOL_RESULT_ABORT_REASON = Symbol.for("pi-agent-core.terminal-tool-result");
 export const RAW_BLOG_READ_REASON =
 	"The SSOT blog is stored as JSONL with removed rows and raw JSON; read entries with the BlogGet tool instead—for example BlogGet with id #12 for this session, or <session-id>#12 for another session.";
@@ -398,40 +398,39 @@ function blogGetToolSpec(resolveScope) {
 export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 	return [
 		{
-			name: "BlogAppend",
-			label: "BlogAppend",
-			description: "Append one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) to the end of the shared SSOT blog. Returns its serial number.",
+			name: "blog",
+			label: "blog",
+			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass drop as a required array of serial numbers to remove (use [] only after carefully checking that no existing entry is false, stale, or superseded).",
 			parameters: {
 				type: "object",
 				additionalProperties: false,
-				required: ["q", "a"],
+				required: ["append", "drop"],
 				properties: {
-					q: { type: "string", description: "Clear, searchable question this explainer answers." },
-					a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed." },
+					append: {
+						type: "object",
+						additionalProperties: false,
+						required: ["q", "a"],
+						description: "Required single question-led explainer entry to append to the shared SSOT blog. Returns its serial number.",
+						properties: {
+							q: { type: "string", description: "Clear, searchable question this explainer answers." },
+							a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed." },
+						},
+					},
+					drop: {
+						type: "array",
+						items: { type: "integer", minimum: 1, description: "Serial number to drop." },
+						description: "Required array of serial numbers to drop from the shared SSOT blog (any blogger's entry). Pass [] only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop.",
+					},
 				},
 			},
 			execute: async (_toolCallId, params) => {
-				const outcome = station.append(params?.q, params?.a, { source: sourceKey });
-				return outcome.ok
-					? textResult(`Appended blog entry #${outcome.id}.`, { id: outcome.id })
-					: textResult(`${outcome.code}: ${outcome.message}`, { code: outcome.code }, true);
-			},
-		},
-		{
-			name: "BlogDrop",
-			label: "BlogDrop",
-			description: "Drop the shared SSOT blog entry with this serial number (any blogger's entry).",
-			parameters: {
-				type: "object",
-				additionalProperties: false,
-				required: ["id"],
-				properties: { id: { type: "integer", minimum: 1, description: "Serial number to drop." } },
-			},
-			execute: async (_toolCallId, params) => {
-				const outcome = station.drop(params?.id, { source: sourceKey });
+				const outcome = station.update(params?.append, params?.drop, { source: sourceKey });
 				if (!outcome.ok) return textResult(`${outcome.code}: ${outcome.message}`, { code: outcome.code }, true);
-				const text = outcome.already ? `Blog entry #${outcome.id} was already dropped.` : `Dropped blog entry #${outcome.id}.`;
-				return textResult(text, { id: outcome.id, already: outcome.already });
+				const parts = [`Appended blog entry #${outcome.id}.`];
+				for (const item of outcome.dropped) {
+					parts.push(item.already ? `Blog entry #${item.id} was already dropped.` : `Dropped blog entry #${item.id}.`);
+				}
+				return textResult(parts.join(" "), { id: outcome.id, dropped: outcome.dropped });
 			},
 		},
 		blogGetToolSpec(() => ({ station, cwd })),

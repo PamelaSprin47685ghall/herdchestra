@@ -155,7 +155,7 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 
 		// Sync yield exits only the overlay in the same session (non-terminal).
 		const syncStation = new StewardStation({ host: makeFakeHost({ read: () => ({}), write: () => ({}) }) });
-		const entered = syncStation.beginTask({ context: "", sync: { agent: "qa", name: "inline", task: "check", solutionSpace: "" } }, {});
+		const entered = syncStation.beginTask({ context: "", sync: { agent: "qa", name: "inline", task: "check", solutionSpace: "" }, async: [] }, {});
 		expect(entered.kind).toBe("sync");
 		const exited = syncStation.commitYield({ data: { done: true }, error: null });
 		expect(exited.ok).toBe(true);

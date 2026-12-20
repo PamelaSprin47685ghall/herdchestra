@@ -74,7 +74,7 @@ export class BlogStation {
 		const question = normalizeBlogText(q);
 		const answer = normalizeBlogText(a);
 		if (question === null || answer === null) {
-			return failure("INVALID_BLOG_ENTRY", "BlogAppend needs a non-empty q and a non-empty a.");
+			return failure("INVALID_BLOG_ENTRY", "blog append needs a non-empty q and a non-empty a.");
 		}
 		const id = this.nextId;
 		const encoded = encodeBlogLine({ id, q: question, a: answer });
@@ -94,7 +94,7 @@ export class BlogStation {
 	}
 
 	drop(id, { source = null } = {}) {
-		if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "BlogDrop needs a positive integer id.");
+		if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "blog drop needs a positive integer id.");
 		const entry = this.entries.get(id);
 		if (!entry) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
 		if (entry.removed) return Object.freeze({ ok: true, id, already: true });
@@ -115,6 +115,30 @@ export class BlogStation {
 		this.entries.set(id, { ...entry, removed: true, offset: null });
 		this.broadcast(source, { op: "drop", id, q: entry.q });
 		return Object.freeze({ ok: true, id, already: false });
+	}
+
+	update(appendEntry, dropIds, { source = null } = {}) {
+		const question = normalizeBlogText(appendEntry?.q);
+		const answer = normalizeBlogText(appendEntry?.a);
+		if (question === null || answer === null) {
+			return failure("INVALID_BLOG_ENTRY", "blog append needs a non-empty q and a non-empty a.");
+		}
+		if (!Array.isArray(dropIds)) {
+			return failure("INVALID_BLOG_ID", "blog drop is required and must be an array of positive integer ids (use [] if none).");
+		}
+		for (const id of dropIds) {
+			if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "blog drop needs positive integer ids.");
+			if (!this.entries.has(id)) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
+		}
+		const dropped = [];
+		for (const id of dropIds) {
+			const res = this.drop(id, { source });
+			if (!res.ok) return res;
+			dropped.push({ id: res.id, already: res.already });
+		}
+		const appended = this.append(question, answer, { source });
+		if (!appended.ok) return appended;
+		return Object.freeze({ ok: true, id: appended.id, dropped });
 	}
 
 	// -- Tail dispatch --------------------------------------------------------

@@ -1,6 +1,6 @@
 // Adversarial contract for required `sync` on the Herdchestra `task` tool.
 // Every dispatch must carry one `sync` foreground item so MAIN stays on the
-// critical path; `async` background items remain optional.
+// critical path; `async` background items are required (pass `[]` only after careful thought).
 
 import { describe, expect, test } from "bun:test";
 import { createEngine } from "../../src/core/engine.mjs";
@@ -60,6 +60,7 @@ function syncOnlyArgs(role = "devops", extra = {}) {
 	return {
 		context: "shared background",
 		sync: { agent: role, name: "front", task: `do ${role} work`, solutionSpace: "narrow" },
+		async: [],
 		...extra,
 	};
 }
@@ -73,9 +74,9 @@ function mixedArgs(syncRole = "devops", asyncItems = [item("qa", { name: "bg" })
 }
 
 describe("required sync schema and classification", () => {
-	test("wire schema requires context and sync; async stays optional", () => {
+	test("wire schema requires context, sync, and async", () => {
 		const params = stewardControlSpecs.task.parameters;
-		expect([...params.required].sort()).toEqual(["context", "sync"]);
+		expect([...params.required].sort()).toEqual(["async", "context", "sync"]);
 		expect(params.properties.sync).toBeDefined();
 		expect(params.additionalProperties).toBe(false);
 	});
@@ -138,6 +139,7 @@ describe("required sync schema and classification", () => {
 		const blankContext = classifyTaskCall({
 			context: "   ",
 			sync: { agent: "qa", task: "t", solutionSpace: "" },
+			async: [],
 		});
 		expect(blankContext).toEqual({
 			kind: "herd",

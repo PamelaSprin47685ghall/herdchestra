@@ -285,13 +285,13 @@ describe("R1: multi-advisor capture, isolation, broadcast, prefix feed, and asyn
 		expect(nonAdvisorSideAgent.state.tools.map((t) => t.name)).toEqual(["read"]);
 
 		for (const adv of advisors) {
-			expect(adv.state.tools.map((t) => t.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
+			expect(adv.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
 			expect(promptText(adv)).toContain(blogDomain.BLOGGER_PROMPT_START);
 			expect(toolByName(adv, "advise").description).not.toBe(OMP_ADVISE_TOOL_LITERAL);
 		}
 
 		// advisor[0] appends -> advisor[1] receives broadcast, advisor[0] does not echo to itself.
-		const app = await toolByName(advisors[0], "BlogAppend").execute("c1", { q: "roster?", a: "two advisors" });
+		const app = await toolByName(advisors[0], "blog").execute("c1", { append: { q: "roster?", a: "two advisors" }, drop: [] });
 		expect(app.details.id).toBe(1);
 		await advisors[0].prompt("delta0");
 		await advisors[1].prompt("delta1");
@@ -351,11 +351,11 @@ describe("R1: multi-advisor capture, isolation, broadcast, prefix feed, and asyn
 			return { advA: a, advB: b };
 		});
 
-		expect(advA.state.tools.map((t) => t.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
-		expect(advB.state.tools.map((t) => t.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
+		expect(advA.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
+		expect(advB.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
 
-		const resA = await toolByName(advA, "BlogAppend").execute("a1", { q: "ownerA", a: "onlyA" });
-		const resB = await toolByName(advB, "BlogAppend").execute("b1", { q: "ownerB", a: "onlyB" });
+		const resA = await toolByName(advA, "blog").execute("a1", { append: { q: "ownerA", a: "onlyA" }, drop: [] });
+		const resB = await toolByName(advB, "blog").execute("b1", { append: { q: "ownerB", a: "onlyB" }, drop: [] });
 		expect(resA.details.id).toBe(1);
 		expect(resB.details.id).toBe(1);
 		expect(bloggerBridge.blogStationFor(sessA).get(1)?.q).toBe("ownerA");
@@ -448,7 +448,7 @@ describe("R3: before_provider_request isolation (streamFn + wiring toolWindow gu
 		const advisorPayload = {
 			model: h.model.id,
 			messages: [],
-			tools: makeWireTools(api, ["advise", "BlogAppend", "BlogDrop", "read"]),
+			tools: makeWireTools(api, ["advise", "blog", "read"]),
 		};
 		const sideNoTask = {
 			model: h.model.id,
@@ -496,7 +496,7 @@ describe("R3: before_provider_request isolation (streamFn + wiring toolWindow gu
 		const receipt = station.prepareReceipt(h.ctx);
 		expect(receipt.content[0].text).toContain("<tool-availability-update>");
 		expect(receipt.content[0].text).toContain("mcp_a");
-		expect(receipt.content[0].text).not.toContain("BlogAppend");
+		expect(receipt.content[0].text).not.toContain("blog");
 		expect(receipt.content[0].text).not.toContain("advise");
 	});
 });
@@ -536,7 +536,7 @@ describe("R4: system prompt & advise tool description rewrite + wire tool re-com
 		const d2 = blogDomain.rewriteAdviseToolDescription(d1);
 		expect(d2).toBe(d1);
 		expect(d1).not.toContain(OMP_ADVISE_TOOL_LITERAL);
-		expect(d1).toMatch(/BlogAppend|BlogDrop|SSOT blog/i);
+		expect(d1).toMatch(/\bblog\b|SSOT blog/i);
 
 		const sharedAdviseTool = { name: "advise", description: OMP_ADVISE_TOOL_LITERAL };
 		const FakeAgent = makeAdvisorClass();
@@ -641,7 +641,7 @@ describe("R6: wiring immediately re-promotes rebuilt advisors on mid-turn lifecy
 					: { message: { role: "assistant", content: [] } };
 		await h.fire(hook, payload);
 
-		expect(adv2.state.tools.map((t) => t.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
+		expect(adv2.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
 		expect(promptText(adv2)).toContain(blogDomain.BLOGGER_PROMPT_START);
 	});
 });
@@ -683,8 +683,8 @@ describe("R7 (adversarial edge cases): detach/re-attach, -advisor- slug collisio
 			return a;
 		});
 
-		expect(adv.state.tools.map((t) => t.name)).toEqual(["advise", "BlogAppend", "BlogDrop", "BlogGet"]);
-		await toolByName(adv, "BlogAppend").execute("x1", { q: "belongs-to-owner?", a: "yes" });
+		expect(adv.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
+		await toolByName(adv, "blog").execute("x1", { append: { q: "belongs-to-owner?", a: "yes" }, drop: [] });
 		// If greedy regex picked decoy `${sessionId}-advisor-my`, owner's station stays empty!
 		expect(bloggerBridge.blogStationFor(owner).get(1)?.q).toBe("belongs-to-owner?");
 		expect(bloggerBridge.blogStationFor(decoys).get(1)).toBeNull();
@@ -723,7 +723,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 		expect(wrapped).toBeInstanceOf(OmpAdviseTool);
 		expect(wrapped.label).toBe("Advise");
 		expect(wrapped.description).not.toBe(OMP_ADVISE_TOOL_LITERAL);
-		expect(wrapped.description).toContain("BlogAppend/BlogDrop");
+		expect(wrapped.description).toContain("with blog in this review");
 		expect(rawAdvise.description).toBe(OMP_ADVISE_TOOL_LITERAL);
 		expect(typeof wrapped.execute).toBe("function");
 		expect(wrapped.execute).toBe(wrapped.execute);
@@ -816,7 +816,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			if (start1?.systemPrompt !== undefined) h.session.agent.setSystemPrompt(start1.systemPrompt);
 
 			// Blogger appends entry #1 mid-turn, then compaction fires mid-tool-loop (no before_agent_start).
-			await toolByName(adv, "BlogAppend").execute("b1", { q: "mid-loop?", a: "swap immediately" });
+			await toolByName(adv, "blog").execute("b1", { append: { q: "mid-loop?", a: "swap immediately" }, drop: [] });
 			const callsBefore = h.session.agent.events.filter((e) => e === "setSystemPrompt").length;
 			await h.fire("session_compact", {});
 
@@ -824,7 +824,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			expect(promptText(h.session.agent)).toContain("#### #1 mid-loop?\nswap immediately");
 
 			// Second mid-loop compaction replaces snapshot in place (no duplicate managed block).
-			await toolByName(adv, "BlogAppend").execute("b2", { q: "second?", a: "replaced in place" });
+			await toolByName(adv, "blog").execute("b2", { append: { q: "second?", a: "replaced in place" }, drop: [] });
 			await h.fire("session_compact", {});
 			const afterSecond = promptText(h.session.agent);
 			expect(afterSecond).toContain("#### #1 mid-loop?\nswap immediately");
@@ -844,8 +844,8 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			}
 
 			// Dropping all entries and compacting removes the stale snapshot block immediately.
-			await toolByName(adv, "BlogDrop").execute("d1", { id: 1 });
-			await toolByName(adv, "BlogDrop").execute("d2", { id: 2 });
+			bloggerBridge.blogStationFor(h.session).drop(1);
+			bloggerBridge.blogStationFor(h.session).drop(2);
 			await h.fire("session_compact", {});
 			expect(promptText(h.session.agent)).not.toContain(blogDomain.BLOG_SNAPSHOT_START);
 		},

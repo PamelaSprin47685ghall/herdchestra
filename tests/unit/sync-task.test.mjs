@@ -1,4 +1,4 @@
-// Behavior contract for the clean-break `task({ context, sync, async? })`
+// Behavior contract for the clean-break `task({ context, sync, async })`
 // protocol: `sync` is one required foreground item in the current session; each
 // `async[]` item runs in its own session. Both may be combined in one atomic
 // call. Only MAIN may dispatch—workers and an open sync role refuse every
@@ -32,6 +32,7 @@ function syncTaskArgs(role, extra = {}) {
 	return {
 		context: "shared background",
 		sync: { agent: role, name: "inline", task: `do ${role} work inline`, solutionSpace: "narrow" },
+		async: [],
 		...extra,
 	};
 }
@@ -52,10 +53,10 @@ function validYield(extra = {}) {
 // host-loop behavior (no abort on afterToolCall) is covered through the
 // shared host harness in goal-background-suppression.test.mjs.
 
-describe("task classification ({ context, sync, async? })", () => {
-	test("schema has only context plus required sync and optional async, with no mode/tasks fields", () => {
+describe("task classification ({ context, sync, async })", () => {
+	test("schema has only context plus required sync and required async, with no mode/tasks fields", () => {
 		const params = stewardControlSpecs.task.parameters;
-		expect(params.required).toEqual(["context", "sync"]);
+		expect(params.required).toEqual(["context", "sync", "async"]);
 		expect(params.additionalProperties).toBe(false);
 		expect(Object.keys(params.properties).sort()).toEqual(["async", "context", "sync"]);
 		expect(params.properties.sync.required).toEqual(["agent", "task", "solutionSpace"]);
@@ -97,10 +98,15 @@ describe("task classification ({ context, sync, async? })", () => {
 		expect(mixed.async.map((entry) => entry.role)).toEqual(["qa", "side"]);
 
 		// Blank shared context is allowed and adds no separator.
-		const blank = classifyTaskCall({ context: "  ", sync: item("qa") });
+		const blank = classifyTaskCall({ context: "  ", sync: item("qa"), async: [] });
 		expect(blank.sync.task).toBe("do qa work");
 		// Blank solutionSpace is allowed; only its presence/string type is required.
-		expect(classifyTaskCall({ context: "", sync: { agent: "qa", task: "t", solutionSpace: "" } }).kind).toBe("herd");
+		expect(classifyTaskCall({ context: "", sync: { agent: "qa", task: "t", solutionSpace: "" }, async: [] }).kind).toBe("herd");
+		// Missing async is rejected.
+		expect(classifyTaskCall({ context: "", sync: { agent: "qa", task: "t", solutionSpace: "" } })).toMatchObject({
+			kind: "invalid",
+			code: "INVALID_TASK",
+		});
 		// Pure-async dispatch without the required foreground sync item is rejected.
 		expect(classifyTaskCall(asyncTaskArgs([item("scout"), item("qa")]))).toMatchObject({
 			kind: "invalid",

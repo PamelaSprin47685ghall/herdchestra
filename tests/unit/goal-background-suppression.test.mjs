@@ -1322,7 +1322,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-user",
-			{ context: "shared", sync: { agent: "qa", task: "verify inline", solutionSpace: "narrow" } },
+			{ context: "shared", sync: { agent: "qa", task: "verify inline", solutionSpace: "narrow" }, async: [] },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -1350,7 +1350,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-yield",
-			{ context: "shared", sync: { agent: "devops", task: "yield contract", solutionSpace: "narrow" } },
+			{ context: "shared", sync: { agent: "devops", task: "yield contract", solutionSpace: "narrow" }, async: [] },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -1460,7 +1460,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		await startGatedWorker(harness, gates, "victim");
 		await harness.tools.get("task").execute(
 			"t-sync-abort",
-			{ context: "shared", sync: { agent: "devops", task: "abort me", solutionSpace: "narrow" } },
+			{ context: "shared", sync: { agent: "devops", task: "abort me", solutionSpace: "narrow" }, async: [] },
 			undefined,
 			undefined,
 			harness.rootCtx,
@@ -1543,7 +1543,7 @@ describe("sync overlay + sole wait (shared host harness)", () => {
 		const station = harness.engine.station(harness.rootCtx);
 		await harness.tools.get("task").execute(
 			"t-sync-wait",
-			{ context: "shared", sync: { agent: "devops", task: "wait inside sync", solutionSpace: "narrow" } },
+			{ context: "shared", sync: { agent: "devops", task: "wait inside sync", solutionSpace: "narrow" }, async: [] },
 			undefined,
 			undefined,
 			harness.rootCtx,

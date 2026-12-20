@@ -112,7 +112,7 @@ describe("User-only /herd model routing & LLM poka-yoke", () => {
 		expect(Object.hasOwn(props, "model")).toBe(false);
 		expect(Object.hasOwn(props, "thinking")).toBe(false);
 		expect(stewardControlSpecs.task.parameters.additionalProperties).toBe(false);
-		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync"]);
+		expect(stewardControlSpecs.task.parameters.required).toEqual(["context", "sync", "async"]);
 		expect(Object.keys(props).sort()).toEqual(["async", "context", "sync"]);
 		for (const itemProps of [props.sync.properties, props.async.items.properties]) {
 			expect(itemProps.agent.enum).toEqual(["scout", "qa", "devops", "side"]);

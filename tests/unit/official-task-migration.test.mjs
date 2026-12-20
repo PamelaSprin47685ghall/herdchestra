@@ -52,6 +52,7 @@ describe("CCT — Official TaskTool delegation & yield wrapper parity", () => {
 			args: {
 				context: "Harden parser",
 				sync: { agent: "scout", name: "Inspect", task: "Read parser", solutionSpace: "narrow" },
+				async: [],
 			},
 			reqs: ["R1"],
 			expected: { invokeCount: 0, stewardMode: "sync", isError: false },
@@ -174,6 +175,7 @@ describe("CCT — Official TaskTool delegation & yield wrapper parity", () => {
 		await executeControlTicket(station, "task", {
 			context: "Work",
 			sync: { agent: "scout", task: "Check", solutionSpace: "narrow" },
+			async: [],
 		});
 		const syncNative = [];
 		const syncYield = await executeControlTicket(

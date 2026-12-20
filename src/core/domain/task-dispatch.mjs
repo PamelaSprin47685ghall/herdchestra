@@ -16,7 +16,7 @@ const itemSchema = {
 export const taskParameters = {
 	type: "object",
 	additionalProperties: false,
-	required: ["context", "sync"],
+	required: ["context", "sync", "async"],
 	properties: {
 		context: { type: "string", description: "Shared background for all roles." },
 		sync: {
@@ -26,7 +26,7 @@ export const taskParameters = {
 		async: {
 			type: "array",
 			items: itemSchema,
-			description: "Optional independent background roles, one session each.",
+			description: "Required array of independent background roles (one session each). Pass [] only after thinking carefully about whether there truly are no independent or parallelizable slices worth dispatching alongside sync.",
 		},
 	},
 };
@@ -66,7 +66,7 @@ function findModelOverride(value, where, ancestors = new Set(), depth = 0) {
 function checkFields(value, schema, where) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return invalid(`${where} must be an object.`);
 	for (const key of Object.keys(value)) {
-		if (!Object.hasOwn(schema.properties, key)) return invalid(`Unknown field ${where}.${key}. Use task({ context, sync, async? }).`);
+		if (!Object.hasOwn(schema.properties, key)) return invalid(`Unknown field ${where}.${key}. Use task({ context, sync, async }).`);
 	}
 	for (const [key, field] of Object.entries(schema.properties)) {
 		if (!Object.hasOwn(value, key)) {
@@ -98,9 +98,8 @@ export function classifyTaskCall(args) {
 	const context = args.context.trim();
 	const sync = normalizeItem(args.sync, context, "sync");
 	if (sync.kind === "invalid") return sync;
-	const items = Object.hasOwn(args, "async") ? args.async : [];
 	const background = [];
-	for (const [index, item] of items.entries()) {
+	for (const [index, item] of args.async.entries()) {
 		const normalized = normalizeItem(item, context, `async[${index}]`);
 		if (normalized.kind === "invalid") return normalized;
 		background.push(normalized);
