@@ -86,3 +86,7 @@ export function setSessionToolDescriptors(session, settings, engaged) {
 	}
 	keepAgentToolDescriptors(session.agent, session);
 }
+
+export function hasSessionToolDescriptorPolicy(session) {
+	return sessions.has(session);
+}

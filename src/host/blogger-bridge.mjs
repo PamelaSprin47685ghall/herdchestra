@@ -35,6 +35,7 @@ import { BlogStation } from "../core/station/blog-station.mjs";
 import { cwdOf, safeRead, sessionOf } from "./adapter.mjs";
 import { blogFilePath, createBlogPorts, listOtherBlogQuestions, loadBlogFile, readBlogEntry } from "./blog-store.mjs";
 import { record } from "./diagnostics.mjs";
+import { steerNativeAdvice } from "./advisor-steer.mjs";
 import { keepAgentToolDescriptors } from "./tool-descriptors.mjs";
 import { queueSolverBlogBroadcast } from "./solver-blog-broadcast.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
@@ -634,12 +635,14 @@ function shouldBindToolMethod(target, prop, value) {
 	return isPlainMethod(value);
 }
 
-function wrapAdviseTool(tool) {
+function wrapAdviseTool(tool, session, source) {
 	if (!tool || typeof tool !== "object" || WRAPPED_ADVISE_TOOLS.has(tool)) return tool;
 	const boundMethods = new Map();
+	const execute = steerNativeAdvice(tool, session, source);
 	const descriptionOf = (target) => rewriteAdviseToolDescription(Reflect.get(target, "description", target));
 	const wrapped = new Proxy(tool, {
 		get(target, prop) {
+			if (prop === "execute" && execute) return execute;
 			if (prop === "description") {
 				const desc = Reflect.getOwnPropertyDescriptor(target, prop);
 				if (desc && !desc.configurable && !desc.writable) return desc.value;
@@ -692,7 +695,11 @@ function promoteAdvisor(agent, session, station, label) {
 		.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name))
 		.map((tool) =>
 			tool?.name === "advise"
-				? wrapAdviseTool(tool)
+				? wrapAdviseTool(tool, session, () => {
+					const { slug } = advisorSlugFromTelemetry(agent);
+					const name = agent?.telemetry?.agent?.name;
+					return slug ? (typeof name === "string" && name.includes(": ") ? name.split(": ").slice(1).join(": ") : slug) : undefined;
+				})
 				: tool,
 		);
 	agent.setTools([
