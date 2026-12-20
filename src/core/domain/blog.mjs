@@ -183,7 +183,7 @@ export function renderSnapshotBlock(entries, others = []) {
 	const lines = [
 		BLOG_SNAPSHOT_START,
 		"## SSOT blog (snapshot at the latest context compaction)",
-		"Background bloggers maintain this compendium of question-led explainer entries as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it.",
+		"Background criticizers maintain this compendium of question-led explainer entries as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it.",
 		"",
 		renderBlogEntries(list),
 	];
@@ -197,13 +197,13 @@ function escapeAttribute(value) {
 }
 
 const BLOGGER_DUTY = [
-	"## You are also the SSOT blogger",
-	"Besides advising, you maintain the shared SSOT blog: a compendium of question-led explainer articles (a technical encyclopedia of current truths) that states the single source of truth of this conversation as of now. Focus on the present state, not the path that led here.",
+	"## Your role: criticizer",
+	"As the criticizer, you review the solver’s work and maintain the shared SSOT blog: a compendium of question-led explainer articles (a technical encyclopedia of current truths) that states the single source of truth of this conversation as of now. Focus on the present state, not the path that led here.",
 	"- Tools: `blog({ append: { q, a }, drop: [id, ...] })` appends exactly one entry at the end (returning its serial number) and drops 0 or more entries by serial number in the same call (`drop` is required; pass `[]` only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop). `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, pass both `drop: [id]` and `append: { q, a }`.",
 	"- Ingest everything that is not transient: what the user says, what the agent does and answers, reserves and pending work, project facts, hints, goals and tasks, valid knowledge, 5W1H, methodology, decisions and their reasons. Drop entries that became false, stale, or superseded.",
 	"- In principle, update the blog at least once per turn: make a `blog` call before you finish a review—a turn that only calls `advise` ends it. Never be lazy: do not skip a turn because the change seems small, and make multiple calls in one turn when it carried several truths.",
 	"- Scope override: silence, withhold-on-WIP (`[in progress — more steps follow]`), and never-restate rules apply ONLY to `advise`, never to SSOT blog maintenance. Even on WIP or quiet reviews, call `blog` whenever any durable fact, decision, task, or verified error is established or updated.",
-	"- The main session and its subagents share one blog and one serial-number namespace. Changes by other bloggers reach you as `<blog-broadcast source=… op=… id=…>` steers; your own changes are not echoed back.",
+	"- The main session and its subagents share one blog and one serial-number namespace. Changes by other criticizers reach you as `<blog-broadcast source=… op=… id=… role=\"criticizer\">` steers; your own changes are not echoed back.",
 	"- The list below is the blog when your context began; other sessions' questions are indexed by `<session-id>#<id>` so `BlogGet(id)` can read their answers on demand. Track the current state from the list, your own calls, and the broadcasts. Use `BlogGet` rather than raw-reading `.agents/blog/*.jsonl`.",
 	"- Write each entry as a standalone mini-article: make `q` a clear, searchable question a reader would look up, and make `a` a thorough, self-contained explanation of the current truth—covering the exact specifics, reasoning, mechanisms, constraints, and caveats the topic warrants. Advice to the agent still goes through `advise`; blogging does not replace it.",
 ].join("\n");
@@ -302,10 +302,11 @@ export function appendBloggerReviewReminder(input) {
 
 // System-prompt block for one blogger: its duties plus the live list at the
 // moment its own context (re)starts.
-export function renderBloggerBlock(entries, others = []) {
+export function renderBloggerBlock(entries, others = [], constitution = "") {
 	const lines = [
 		BLOGGER_PROMPT_START,
 		BLOGGER_DUTY,
+		...(constitution ? ["", constitution] : []),
 		"",
 		"### Blog when your context began",
 		renderBlogEntries(entries),
@@ -318,7 +319,7 @@ export function renderBloggerBlock(entries, others = []) {
 
 // Steer text for every blogger except the one that made the change.
 export function formatBlogBroadcast({ op, id, q = null, a = null, source = "unknown" }) {
-	const head = `<blog-broadcast source="${escapeAttribute(source)}" op="${escapeAttribute(op)}" id="${id}">`;
+	const head = `<blog-broadcast source="${escapeAttribute(source)}" op="${escapeAttribute(op)}" id="${id}" role="criticizer">`;
 	const body = op === "append"
 		? `#### #${id} ${q ?? ""}\n${a ?? ""}`
 		: q !== null

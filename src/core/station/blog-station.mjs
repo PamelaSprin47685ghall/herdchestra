@@ -144,7 +144,13 @@ export class BlogStation {
 	// -- Tail dispatch --------------------------------------------------------
 
 	broadcast(sourceKey, change) {
-		const text = formatBlogBroadcast({ ...change, source: this.labelOf(sourceKey) });
+		const payload = { ...change, source: this.labelOf(sourceKey) };
+		const text = formatBlogBroadcast(payload);
+		try {
+			this.ports.broadcastToSolvers?.(payload);
+		} catch (error) {
+			this.ports.report?.("blog", error, { phase: "solver-broadcast" });
+		}
 		for (const [key, blogger] of this.bloggers) {
 			if (key === sourceKey) continue;
 			try {

@@ -1,6 +1,6 @@
 # Herdchestra
 
-Native `omp` wrappers for `task`, `yield`, `goal`, and `wait`—adding lazy-prefix subagent inheritance, report-only async returns, an Advisor+Blogger SSOT blog with read-only `BlogGet`, and a DeerFlow-powered local Web Workbench.
+Native `omp` wrappers for `task`, `yield`, `goal`, and `wait`—adding lazy-prefix subagent inheritance, report-only async returns, a criticizer-maintained SSOT blog with read-only `BlogGet`, and a DeerFlow-powered local Web Workbench.
 
 ## Mental Model
 
@@ -18,6 +18,21 @@ Herdchestra acts as a thin context and role-lifecycle lens over five native `omp
 All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched. Steering, including settled async reports, can arrive during a sync role and does not exit it. In MAIN and sync, `running` counts unfinished subagents and `ready` counts pending reports. Process ready reports first. If only background work remains, end the reply normally—even with an active Goal. The host wakes the same role; parking neither exits sync nor completes the Goal.
 
 While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
+
+## Herd+ live blog notices
+
+`criticizer` is the model-facing role name for the native Advisor plus its SSOT blog duties. OMP settings, tool IDs and telemetry still use their native names.
+
+Herd+ sends each committed criticizer blog append or drop to the main solver and
+live child solvers in the same root session. It includes a short excerpt and
+the entry ID on the recipient's next natural model request, without waking an
+idle solver or starting an extra turn. Use `BlogGet` for the full entry.
+Advisor-to-Advisor broadcasts and the compaction snapshot are unchanged.
+
+Advisor and sub-advisor sessions also receive the review-relevant parts of the
+Herdchestra constitution, separately from the solver's full role instructions.
+The native Advisor advice policy still applies; this grants no new tools or
+authority to direct work, edit files, or finish a Goal.
 
 ## Architecture Highlights
 

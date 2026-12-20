@@ -30,7 +30,9 @@ import {
 	freezeBlogSnapshot,
 	resetBlogSession,
 } from "./blogger-bridge.mjs";
+import { withCriticizerCards } from "./criticizer-presentation.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
+import { attachSolverBlog, clearSolverBlogBroadcast, detachSolverBlog, withSolverBlogBroadcast } from "./solver-blog-broadcast.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
 	activatePrintGoalFromPrompt,
@@ -424,6 +426,7 @@ export function wireExtension(pi, env = process.env) {
 		const session = dispatchSession(ctx);
 		if (!session) return result;
 		keepDescriptors(ctx, session);
+		attachSolverBlog(session, isSubagentContext(ctx));
 		attachBlogger(session, ctx);
 		const base = result?.systemPrompt ?? event?.systemPrompt;
 		const prompt = composeBlogSystemPrompt(session, base);
@@ -434,6 +437,7 @@ export function wireExtension(pi, env = process.env) {
 		const session = dispatchSession(ctx);
 		if (session) {
 			keepDescriptors(ctx, session);
+			attachSolverBlog(session, isSubagentContext(ctx));
 			attachBlogger(session, ctx);
 		}
 	};
@@ -542,7 +546,8 @@ export function wireExtension(pi, env = process.env) {
 		// inherited prefix to its blogger, attributed to the parent.
 		const session = station ? dispatchSession(ctx) : null;
 		if (session) feedInheritedPrefixContext(session, station);
-		return result;
+		const presented = session ? withCriticizerCards(result, event?.messages) : result;
+		return withSolverBlogBroadcast(session, presented, event?.messages);
 	});
 
 	on("assistant_message", (event, ctx) => {
@@ -557,7 +562,10 @@ export function wireExtension(pi, env = process.env) {
 
 	on("agent_end", (event, ctx) => {
 		touchBlogger(ctx);
-		return ensureBound(ctx)?.onAgentEnd?.(ctx, event);
+		const station = ensureBound(ctx);
+		const result = station?.onAgentEnd?.(ctx, event);
+		if (isSubagentContext(ctx) && station?.yieldPayload?.()) detachSolverBlog(dispatchSession(ctx));
+		return result;
 	});
 
 	on("session_stop", (event, ctx) => {
@@ -587,6 +595,7 @@ export function wireExtension(pi, env = process.env) {
 		const reason = event?.reason ?? event?.handoffReason;
 		const isHandoff = !alwaysReset && (reason === "handoff" || event?.handoff === true);
 		if (!isHandoff) engine.resetSession(ctx);
+		detachSolverBlog(session);
 		resetBlogSession(session);
 		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
 		if (session) boundSessions.delete(session);
@@ -601,7 +610,7 @@ export function wireExtension(pi, env = process.env) {
 	on("session_compact", (_event, ctx) => {
 		const session = dispatchSession(ctx);
 		if (session) {
-			freezeBlogSnapshot(session, ctx);
+			if (freezeBlogSnapshot(session, ctx) !== null) clearSolverBlogBroadcast(session);
 			attachBlogger(session, ctx);
 		}
 		return engine.station(ctx)?.onSessionCompact?.(ctx);
@@ -609,6 +618,7 @@ export function wireExtension(pi, env = process.env) {
 
 	on("session_shutdown", (_event, ctx) => {
 		releaseSessionToolDescriptors(dispatchSession(ctx));
+		detachSolverBlog(dispatchSession(ctx));
 		if (isSubagentContext(ctx)) {
 			const scopeId = agentIdOf(ctx);
 			if (scopeId) engine.unregisterWorker(scopeId);

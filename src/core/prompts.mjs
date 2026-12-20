@@ -10,6 +10,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { renderAdvisorConstitution } from "./domain/advisor-constitution.mjs";
 
 const PROMPTS_ROOT = new URL("../../resources/prompts/", import.meta.url);
 const CONSTITUTION_FILE = new URL("constitution.md", PROMPTS_ROOT);
@@ -31,6 +32,7 @@ const STEWARD_INTRO = [
 
 let cachedConstitution = null;
 let cachedManagedBlock = null;
+let cachedAdvisorBlock = null;
 
 function parseSections(raw, name, filePath = null) {
 	const sections = {};
@@ -79,6 +81,11 @@ export function loadConstitution() {
 export function preloadPrompts() {
 	loadConstitution();
 	return 1;
+}
+
+export function advisorConstitutionBlock() {
+	if (cachedAdvisorBlock === null) cachedAdvisorBlock = renderAdvisorConstitution(loadConstitution());
+	return cachedAdvisorBlock;
 }
 
 export function stewardConstitutionBlock() {

@@ -30,11 +30,13 @@ import {
 	rewriteAdvisorSystemPromptForBlogger,
 } from "../core/domain/blog.mjs";
 import { renderInheritedPrefix } from "../core/domain/advisor-feed.mjs";
+import { advisorConstitutionBlock } from "../core/prompts.mjs";
 import { BlogStation } from "../core/station/blog-station.mjs";
 import { cwdOf, safeRead, sessionOf } from "./adapter.mjs";
 import { blogFilePath, createBlogPorts, listOtherBlogQuestions, loadBlogFile, readBlogEntry } from "./blog-store.mjs";
 import { record } from "./diagnostics.mjs";
 import { keepAgentToolDescriptors } from "./tool-descriptors.mjs";
+import { queueSolverBlogBroadcast } from "./solver-blog-broadcast.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
@@ -201,7 +203,14 @@ export function blogStationFor(session, ctx = null) {
 	if (station) return station;
 	try {
 		const file = blogFilePath(cwdOfSession(session), blogId);
-		station = new BlogStation({ blogId, restored: loadBlogFile(file), ports: createBlogPorts(file, record) });
+		station = new BlogStation({
+			blogId,
+			restored: loadBlogFile(file),
+			ports: {
+				...createBlogPorts(file, record),
+				broadcastToSolvers: (change) => queueSolverBlogBroadcast(blogId, change),
+			},
+		});
 	} catch (error) {
 		record("blog", error, { phase: "load", blogId });
 		return null;
@@ -420,7 +429,7 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 					drop: {
 						type: "array",
 						items: { type: "integer", minimum: 1, description: "Serial number to drop." },
-						description: "Required array of serial numbers to drop from the shared SSOT blog (any blogger's entry). Pass [] only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop.",
+						description: "Required array of serial numbers to drop from the shared SSOT blog (any criticizer's entry). Pass [] only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop.",
 					},
 				},
 			},
@@ -467,7 +476,7 @@ function refreshBloggerPrompt(agent, station, session) {
 		scoped,
 		BLOGGER_PROMPT_START,
 		BLOGGER_PROMPT_END,
-		renderBloggerBlock(station.activeEntries(), others),
+		renderBloggerBlock(station.activeEntries(), others, advisorConstitutionBlock()),
 	);
 	if (next !== prompt) agent.setSystemPrompt?.(next);
 }

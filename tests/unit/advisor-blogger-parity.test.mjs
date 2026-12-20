@@ -10,6 +10,8 @@ import path from "node:path";
 import * as blogDomain from "../../src/core/domain/blog.mjs";
 import * as bloggerBridge from "../../src/host/blogger-bridge.mjs";
 import { wireExtension } from "../../src/host/wiring.mjs";
+import { ADVISOR_CONSTITUTION_START } from "../../src/core/domain/advisor-constitution.mjs";
+import { advisorConstitutionBlock, injectSystemPrompt, loadConstitution } from "../../src/core/prompts.mjs";
 
 const TERMINAL_ABORT = Symbol.for("pi-agent-core.terminal-tool-result");
 
@@ -850,4 +852,51 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			expect(promptText(h.session.agent)).not.toContain(blogDomain.BLOG_SNAPSHOT_START);
 		},
 	);
+});
+
+test("Advisor projection has shared review principles, not solver roles; does not change exact solver prompts", () => {
+	const block = advisorConstitutionBlock();
+	for (const retained of ["### Anti-Goodhart", "Candor is not recklessness", "### Algorithm G:", "### Verification economy", "### Red, Green"]) {
+		expect(block).toContain(retained);
+	}
+	for (const removed of ["#### Mode: MAIN", "#### Mode: SCOUT", "**Reconnoiter", "Continue until every requested item is finished", "Let nothing worth saying go unsaid", "Record a new `task` dispatch"]) {
+		expect(block).not.toContain(removed);
+	}
+	const verifier = loadConstitution().core
+		.match(/^### Verifier rigor: ferocious and audacious\n[\s\S]*?(?=^### )/m)?.[0]
+		.trim();
+	expect(verifier).toBeTruthy();
+	expect(block).toContain(verifier);
+	expect(block).toContain("Derive adversarial minimal inputs from the specification and test the real artifact against them");
+	expect(block).toContain("Treat every claim as unverified until your hardest counterexample fails to break it.");
+	const solver = injectSystemPrompt("unchanged prompt");
+	for (const original of Object.values(loadConstitution())) expect(solver).toContain(original);
+	expect(solver).not.toContain(ADVISOR_CONSTITUTION_START);
+});
+
+test("Advisor and inherited sub-advisor get one system block through attachment, reset and compaction", () => {
+	const FakeAgent = makeAdvisorClass();
+	const FakeSession = makeSessionClass(FakeAgent);
+	const cwd = tmpDir();
+	const advisor = new FakeAgent();
+	const root = new FakeSession({ id: uniqueId("constitution-root"), cwd, advisor });
+	const subAdvisor = new FakeAgent();
+	const sub = new FakeSession({ id: uniqueId("constitution-sub"), cwd, advisor: subAdvisor });
+	bloggerBridge.attachBlogger(root, { agent: { id: "MAIN" } });
+	bloggerBridge.inheritBlog(sub, root, "SUB");
+	bloggerBridge.attachBlogger(sub, { agent: { id: "SUB", kind: "subagent" } });
+	for (const [session, watcher] of [[root, advisor], [sub, subAdvisor]]) {
+		bloggerBridge.attachBlogger(session);
+		watcher.reset();
+		watcher.replaceMessages([{ role: "compactionSummary", summary: "synthetic" }]);
+		const text = promptText(watcher);
+		expect(text.split(ADVISOR_CONSTITUTION_START).length - 1).toBe(1);
+		expect(text).toContain(advisorConstitutionBlock());
+		expect(text).toContain(blogDomain.BLOGGER_PROMPT_START);
+		expect(text).toContain("## Your role: criticizer");
+		expect(text).toContain("## Herdchestra constitution for criticizer");
+		expect(text).not.toContain("## You are also the SSOT blogger");
+		expect(text).toContain("silence preferred");
+		expect(promptText(session.agent)).not.toContain(ADVISOR_CONSTITUTION_START);
+	}
 });
