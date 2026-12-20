@@ -232,11 +232,33 @@ function readPersistedSnapshot(session) {
 	return null;
 }
 
+function persistSnapshot(session, blogId, entries, others) {
+	try {
+		safeRead(session, "sessionManager")?.appendCustomEntry?.(BLOG_SNAPSHOT_CUSTOM_TYPE, {
+			blogId,
+			entries: entries.map((entry) => ({ ...entry })),
+			others: others.map((entry) => ({ ...entry })),
+		});
+	} catch (error) {
+		record("blog", error, { phase: "persist-snapshot" });
+	}
+}
+
 export function snapshotOf(session) {
 	const state = blogState();
 	let snapshot = state.snapshots.get(session);
 	if (snapshot) return snapshot;
-	snapshot = readPersistedSnapshot(session) ?? EMPTY_SNAPSHOT;
+	snapshot = readPersistedSnapshot(session);
+	if (!snapshot) {
+		const blogId = blogIdFor(session);
+		const others = blogId ? otherQuestionsFor(cwdOfSession(session), blogId) : Object.freeze([]);
+		if (others.length > 0) {
+			snapshot = Object.freeze({ entries: EMPTY_SNAPSHOT.entries, others });
+			persistSnapshot(session, blogId, snapshot.entries, snapshot.others);
+		} else {
+			snapshot = EMPTY_SNAPSHOT;
+		}
+	}
 	state.snapshots.set(session, snapshot);
 	return snapshot;
 }
@@ -284,15 +306,7 @@ export function freezeBlogSnapshot(session, ctx = null) {
 	const entries = station.activeEntries();
 	const others = otherQuestionsFor(cwdOfSession(session), station.blogId);
 	blogState().snapshots.set(session, Object.freeze({ entries, others }));
-	try {
-		safeRead(session, "sessionManager")?.appendCustomEntry?.(BLOG_SNAPSHOT_CUSTOM_TYPE, {
-			blogId: station.blogId,
-			entries: entries.map((entry) => ({ ...entry })),
-			others: others.map((entry) => ({ ...entry })),
-		});
-	} catch (error) {
-		record("blog", error, { phase: "persist-snapshot" });
-	}
+	persistSnapshot(session, station.blogId, entries, others);
 	syncSessionSystemPrompt(session, ctx);
 	return entries;
 }

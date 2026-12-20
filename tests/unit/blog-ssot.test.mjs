@@ -364,9 +364,26 @@ describe("blogger bridge", () => {
 		expect(promptText(agent)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
 		expect(promptText(agent)).not.toContain("Rayleigh scattering");
 
+		// Even before the first compaction, the main session immediately sees other sessions' Q index,
+		// keeps the prefix stable against later writes from other sessions, and restores identically on resume.
+		const initial = composeBlogSystemPrompt(session, ["sys"]);
+		expect(initial.at(-1)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
+		expect(initial.at(-1)).not.toContain("Rayleigh scattering");
+		expect(initial.at(-1)).not.toContain("What is this session about?");
+		other.append("Added after main started?", "Must stay out until next compaction.");
+		expect(composeBlogSystemPrompt(session, initial)).toBe(initial);
+		const resumedInitial = fakeSession({
+			id: `${mainId}-resumed-initial`,
+			cwd,
+			advisor: null,
+			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
+		});
+		expect(composeBlogSystemPrompt(resumedInitial, ["sys"])).toEqual(initial);
+
 		freezeBlogSnapshot(session);
 		const frozen = composeBlogSystemPrompt(session, ["sys"]);
 		expect(frozen.at(-1)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
+		expect(frozen.at(-1)).toContain(`\`${otherId}#2\` Added after main started?`);
 		expect(frozen.at(-1)).not.toContain("Rayleigh scattering");
 		const resumed = fakeSession({
 			id: `${mainId}-resumed`,
