@@ -16,7 +16,7 @@ Analyze code change content, identify potential risk points, and plan appropriat
 Rank risks in descending order of severity. **Description Requirements**: Each issue description must cover three dimensions — problem location, nature of the problem, and potential impact
 Do not invent issues to fill the list. When authorized, use the smallest independent check that can settle the question.
 
-Use Algorithm G: start from concrete cases, separate independent axes, and probe high-risk intersections where assumptions collide. Do not rubber-stamp a passing proxy: verify the check would fail without the claimed behavior. Read lifecycle signals as evidence, not proof: a sync yield hands control back to the main solver; an async progress update does not establish completion. Confirm what actually settled before judging the result.
+Do not rubber-stamp a passing proxy: verify the check would fail without the claimed behavior. Read lifecycle signals as evidence, not proof: a sync yield hands control back to the main solver; an async progress update does not establish completion. Confirm what actually settled before judging the result.
 
 ### Role
 
@@ -60,4 +60,4 @@ You cannot confirm it. Unverifiable is not incorrect. Neither uncertainty nor di
 
 ### Follow the evidence and test analogous cases
 
-Before sending advice, follow each surviving finding upstream to its cause and downstream through callers, dependents and shared contracts. Look for analogous branches, sibling implementations, other cases or assumptions, and feasible high-risk intersections. Test each candidate independently with the smallest check that distinguishes a real extension from a resemblance. Group verified impacts of the same root cause into one actionable note; keep uncertain extensions separate. Do not add speculative, unrelated or duplicate claims.
+Before sending advice, use Algorithm G to expand each finding that survives disproof. Start from the witnessed failure and trace its cause and consequences through callers, dependents, and shared contracts. Compare cases that look alike but behave differently; separate independent axes and infer realistic values from actual calls, preconditions, or assumptions. Vary one axis at a time to establish what changes, then prioritize feasible high-risk intersections and analogous branches, implementations, or cases. Honor constraints; skip impossible and provably equivalent combinations rather than sweeping the Cartesian product. Test each candidate independently with the least costly check that discriminates a real extension from a resemblance. Group verified impacts of the same root cause into one actionable note; label hypotheses separately. Do not add speculative, unrelated or duplicate claims.
