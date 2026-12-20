@@ -742,6 +742,63 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 		expect(spread.description).toBe(wrapped.description);
 	});
 
+	test("promoteAdvisor does not bind callable parameter validators or non-method function properties", async () => {
+		const SCHEMA_TAG = Symbol("schema-tag");
+		const makeCallableValidator = () => {
+			const fn = (input) => ({ valid: typeof input?.text === "string", input });
+			fn.type = "object";
+			fn.properties = { text: { type: "string" } };
+			fn.toJsonSchema = () => ({ type: "object", properties: fn.properties });
+			fn[SCHEMA_TAG] = "ark-like";
+			Object.setPrototypeOf(fn, null);
+			return fn;
+		};
+
+		const ownParameters = makeCallableValidator();
+		const getterValidator = makeCallableValidator();
+		const plainOwnCallback = (x) => x;
+
+		class OmpAdviseToolWithCallableSchema {
+			#tag = "ok";
+			constructor() {
+				this.name = "advise";
+				this.description = OMP_ADVISE_TOOL_LITERAL;
+				this.parameters = ownParameters;
+				this.validate = plainOwnCallback;
+			}
+			get schemaValidator() {
+				return getterValidator;
+			}
+			async execute(_id, params) {
+				return { content: [{ type: "text", text: `${this.#tag}:${params.text}` }] };
+			}
+		}
+
+		const FakeAgent = makeAdvisorClass();
+		const FakeSession = makeSessionClass(FakeAgent);
+		const rawAdvise = new OmpAdviseToolWithCallableSchema();
+		const adv = new FakeAgent({ tools: [rawAdvise] });
+		const session = new FakeSession({ id: uniqueId("adv-callable-schema"), cwd: tmpDir(), advisor: adv });
+
+		expect(bloggerBridge.attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
+		const wrapped = toolByName(adv, "advise");
+
+		// Callable schema/validator objects and own function fields must be returned verbatim (never .bind()'d).
+		expect(typeof ownParameters).toBe("function");
+		expect(ownParameters.bind).toBeUndefined();
+		expect(wrapped.parameters).toBe(ownParameters);
+		expect(wrapped.parameters.type).toBe("object");
+		expect(wrapped.parameters[SCHEMA_TAG]).toBe("ark-like");
+		expect(wrapped.parameters.toJsonSchema()).toEqual({ type: "object", properties: { text: { type: "string" } } });
+		expect(wrapped.parameters({ text: "hi" })).toEqual({ valid: true, input: { text: "hi" } });
+		expect(wrapped.schemaValidator).toBe(getterValidator);
+		expect(wrapped.validate).toBe(plainOwnCallback);
+
+		// Prototype execute still works with ES private fields.
+		const out = await wrapped.execute("c1", { text: "works" });
+		expect(out.content[0].text).toBe("ok:works");
+	});
+
 	test.each([
 		{ kind: "array", initial: () => ["Base system prompt."] },
 		{ kind: "string", initial: () => "Base system prompt." },

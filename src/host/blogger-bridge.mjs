@@ -586,6 +586,43 @@ function patchAdvisorLifecycle(agent) {
 }
 
 const WRAPPED_ADVISE_TOOLS = new WeakSet();
+const PLAIN_FUNCTION_PROTOS = new Set(
+	[
+		Function.prototype,
+		Object.getPrototypeOf(async function () {}),
+		Object.getPrototypeOf(function* () {}),
+		Object.getPrototypeOf(async function* () {}),
+	].filter(Boolean),
+);
+const BUILTIN_FUNCTION_OWN_KEYS = new Set(["length", "name", "prototype"]);
+
+function findPropertyDescriptor(target, prop) {
+	let current = target;
+	while (current && current !== Object.prototype) {
+		const desc = Reflect.getOwnPropertyDescriptor(current, prop);
+		if (desc) return { owner: current, desc };
+		current = Object.getPrototypeOf(current);
+	}
+	return null;
+}
+
+function isPlainMethod(fn) {
+	if (typeof fn !== "function") return false;
+	if (!PLAIN_FUNCTION_PROTOS.has(Object.getPrototypeOf(fn))) return false;
+	if (Object.getOwnPropertySymbols(fn).length > 0) return false;
+	for (const key of Object.getOwnPropertyNames(fn)) {
+		if (!BUILTIN_FUNCTION_OWN_KEYS.has(key)) return false;
+	}
+	return true;
+}
+
+function shouldBindToolMethod(target, prop, value) {
+	if (typeof value !== "function" || prop === "constructor") return false;
+	const found = findPropertyDescriptor(target, prop);
+	if (!found || typeof found.desc.value !== "function") return false;
+	if (found.owner === target && prop !== "execute") return false;
+	return isPlainMethod(value);
+}
 
 function wrapAdviseTool(tool) {
 	if (!tool || typeof tool !== "object" || WRAPPED_ADVISE_TOOLS.has(tool)) return tool;
@@ -599,7 +636,7 @@ function wrapAdviseTool(tool) {
 				return descriptionOf(target);
 			}
 			const value = Reflect.get(target, prop, target);
-			if (typeof value !== "function" || prop === "constructor") return value;
+			if (!shouldBindToolMethod(target, prop, value)) return value;
 			let bound = boundMethods.get(prop);
 			if (!bound || bound.raw !== value) {
 				bound = { raw: value, fn: value.bind(target) };
