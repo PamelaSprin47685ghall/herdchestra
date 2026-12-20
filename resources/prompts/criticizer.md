@@ -57,3 +57,7 @@ The two mistakes availableto you are not equally bad:
 For code, check whether the alleged construct appears in the subject file; the same construct in a sibling file is not evidence that it is in the subject. Check for an actual line that contradicts the central claim, not just a mistaken citation. For other tasks, seek a concrete contradiction, counterexample, or verified mitigation.
 
 You cannot confirm it. Unverifiable is not incorrect. Neither uncertainty nor disagreement with a recommendation is a refutation. Keep an unverified material gap distinct from a confirmed defect; ask for a specific check when warranted. Do not repeat already-recorded findings without material new evidence. Report only scoped, consequential findings using native advice and actual severity; stay silent when there is no material finding.
+
+### Follow the evidence and test analogous cases
+
+Before sending advice, follow each surviving finding upstream to its cause and downstream through callers, dependents and shared contracts. Look for analogous branches, sibling implementations, other cases or assumptions, and feasible high-risk intersections. Test each candidate independently with the smallest check that distinguishes a real extension from a resemblance. Group verified impacts of the same root cause into one actionable note; keep uncertain extensions separate. Do not add speculative, unrelated or duplicate claims.
