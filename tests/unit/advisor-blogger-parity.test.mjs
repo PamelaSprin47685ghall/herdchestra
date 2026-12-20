@@ -690,3 +690,107 @@ describe("R7 (adversarial edge cases): detach/re-attach, -advisor- slug collisio
 		expect(bloggerBridge.blogStationFor(decoys).get(1)).toBeNull();
 	});
 });
+
+describe("R8: class-based advise tool wrapping and immediate session_compact systemPrompt sync", () => {
+	test("promoteAdvisor preserves prototype execute, private fields, instanceof, and spreadable description on class-based AdviseTool", async () => {
+		class OmpAdviseTool {
+			#secret = "omp-private-state";
+			constructor() {
+				this.name = "advise";
+				this.description = OMP_ADVISE_TOOL_LITERAL;
+				this.parameters = { type: "object", properties: { text: { type: "string" } } };
+				this.calls = [];
+			}
+			get label() {
+				return "Advise";
+			}
+			async execute(toolCallId, params) {
+				this.calls.push({ toolCallId, params, secret: this.#secret });
+				return { content: [{ type: "text", text: `${this.#secret}:${params.text}` }] };
+			}
+		}
+
+		const FakeAgent = makeAdvisorClass();
+		const FakeSession = makeSessionClass(FakeAgent);
+		const rawAdvise = new OmpAdviseTool();
+		const adv = new FakeAgent({ tools: [rawAdvise] });
+		const session = new FakeSession({ id: uniqueId("adv-proto"), cwd: tmpDir(), advisor: adv });
+
+		expect(bloggerBridge.attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
+		const wrapped = toolByName(adv, "advise");
+
+		expect(wrapped).toBeDefined();
+		expect(wrapped).toBeInstanceOf(OmpAdviseTool);
+		expect(wrapped.label).toBe("Advise");
+		expect(wrapped.description).not.toBe(OMP_ADVISE_TOOL_LITERAL);
+		expect(wrapped.description).toContain("BlogAppend/BlogDrop");
+		expect(rawAdvise.description).toBe(OMP_ADVISE_TOOL_LITERAL);
+		expect(typeof wrapped.execute).toBe("function");
+		expect(wrapped.execute).toBe(wrapped.execute);
+
+		const direct = await wrapped.execute("c1", { text: "direct" });
+		expect(direct.content[0].text).toBe("omp-private-state:direct");
+
+		const { execute } = wrapped;
+		const destructured = await execute("c2", { text: "destructured" });
+		expect(destructured.content[0].text).toBe("omp-private-state:destructured");
+		expect(rawAdvise.calls).toHaveLength(2);
+
+		const spread = { ...wrapped };
+		expect(spread.name).toBe("advise");
+		expect(spread.parameters).toEqual(rawAdvise.parameters);
+		expect(spread.description).toBe(wrapped.description);
+	});
+
+	test.each([
+		{ kind: "array", initial: () => ["Base system prompt."] },
+		{ kind: "string", initial: () => "Base system prompt." },
+	])(
+		"mid-tool-loop session_compact updates live agent systemPrompt ($kind) immediately without waiting for before_agent_start",
+		async ({ initial }) => {
+			const cwd = tmpDir();
+			const FakeAgent = makeAdvisorClass();
+			const adv = new FakeAgent();
+			const h = createWiringHarness({ id: uniqueId("compact-sync"), cwd, advisor: adv });
+			h.session.agent.state.systemPrompt = initial();
+
+			// Initial turn starts with empty blog snapshot.
+			const start1 = await h.fire("before_agent_start", { systemPrompt: h.session.agent.state.systemPrompt });
+			if (start1?.systemPrompt !== undefined) h.session.agent.setSystemPrompt(start1.systemPrompt);
+
+			// Blogger appends entry #1 mid-turn, then compaction fires mid-tool-loop (no before_agent_start).
+			await toolByName(adv, "BlogAppend").execute("b1", { q: "mid-loop?", a: "swap immediately" });
+			const callsBefore = h.session.agent.events.filter((e) => e === "setSystemPrompt").length;
+			await h.fire("session_compact", {});
+
+			expect(h.session.agent.events.filter((e) => e === "setSystemPrompt").length).toBe(callsBefore + 1);
+			expect(promptText(h.session.agent)).toContain("#### #1 mid-loop?\nswap immediately");
+
+			// Second mid-loop compaction replaces snapshot in place (no duplicate managed block).
+			await toolByName(adv, "BlogAppend").execute("b2", { q: "second?", a: "replaced in place" });
+			await h.fire("session_compact", {});
+			const afterSecond = promptText(h.session.agent);
+			expect(afterSecond).toContain("#### #1 mid-loop?\nswap immediately");
+			expect(afterSecond).toContain("#### #2 second?\nreplaced in place");
+			expect(afterSecond.split(blogDomain.BLOG_SNAPSHOT_START).length - 1).toBe(1);
+
+			// Unchanged compaction is a no-op and does not call setSystemPrompt again.
+			const callsAfterSecond = h.session.agent.events.filter((e) => e === "setSystemPrompt").length;
+			await h.fire("session_compact", {});
+			expect(h.session.agent.events.filter((e) => e === "setSystemPrompt").length).toBe(callsAfterSecond);
+
+			// Next before_agent_start with the already-updated systemPrompt is idempotent.
+			const currentPrompt = h.session.agent.state.systemPrompt;
+			const nextStart = await h.fire("before_agent_start", { systemPrompt: currentPrompt });
+			if (nextStart?.systemPrompt !== undefined) {
+				expect(promptText({ state: { systemPrompt: nextStart.systemPrompt } }).split(blogDomain.BLOG_SNAPSHOT_START).length - 1).toBe(1);
+			}
+
+			// Dropping all entries and compacting removes the stale snapshot block immediately.
+			await toolByName(adv, "BlogDrop").execute("d1", { id: 1 });
+			await toolByName(adv, "BlogDrop").execute("d2", { id: 2 });
+			await h.fire("session_compact", {});
+			expect(promptText(h.session.agent)).not.toContain(blogDomain.BLOG_SNAPSHOT_START);
+		},
+	);
+});

@@ -261,6 +261,22 @@ function otherQuestionsFor(cwd, blogId) {
 	}
 }
 
+function syncSessionSystemPrompt(session, ctx = null) {
+	const agent = safeRead(session, "agent") ?? safeRead(ctx, "agent");
+	if (!agent || typeof agent.setSystemPrompt !== "function") return false;
+	const prompt = safeRead(safeRead(agent, "state"), "systemPrompt");
+	if (typeof prompt !== "string" && !Array.isArray(prompt)) return false;
+	const next = composeBlogSystemPrompt(session, prompt);
+	if (next === prompt) return false;
+	try {
+		agent.setSystemPrompt(next);
+		return true;
+	} catch (error) {
+		record("blog", error, { phase: "sync-system-prompt" });
+		return false;
+	}
+}
+
 // Freeze the live blog as this session's snapshot at its compaction boundary.
 export function freezeBlogSnapshot(session, ctx = null) {
 	const station = blogStationFor(session, ctx);
@@ -277,6 +293,7 @@ export function freezeBlogSnapshot(session, ctx = null) {
 	} catch (error) {
 		record("blog", error, { phase: "persist-snapshot" });
 	}
+	syncSessionSystemPrompt(session, ctx);
 	return entries;
 }
 
@@ -554,6 +571,43 @@ function patchAdvisorLifecycle(agent) {
 	}
 }
 
+const WRAPPED_ADVISE_TOOLS = new WeakSet();
+
+function wrapAdviseTool(tool) {
+	if (!tool || typeof tool !== "object" || WRAPPED_ADVISE_TOOLS.has(tool)) return tool;
+	const boundMethods = new Map();
+	const descriptionOf = (target) => rewriteAdviseToolDescription(Reflect.get(target, "description", target));
+	const wrapped = new Proxy(tool, {
+		get(target, prop) {
+			if (prop === "description") {
+				const desc = Reflect.getOwnPropertyDescriptor(target, prop);
+				if (desc && !desc.configurable && !desc.writable) return desc.value;
+				return descriptionOf(target);
+			}
+			const value = Reflect.get(target, prop, target);
+			if (typeof value !== "function" || prop === "constructor") return value;
+			let bound = boundMethods.get(prop);
+			if (!bound || bound.raw !== value) {
+				bound = { raw: value, fn: value.bind(target) };
+				boundMethods.set(prop, bound);
+			}
+			return bound.fn;
+		},
+		getOwnPropertyDescriptor(target, prop) {
+			const desc = Reflect.getOwnPropertyDescriptor(target, prop);
+			if (prop !== "description" || !desc || (!desc.configurable && !desc.writable)) return desc;
+			return {
+				configurable: desc.configurable,
+				enumerable: desc.enumerable,
+				writable: true,
+				value: descriptionOf(target),
+			};
+		},
+	});
+	WRAPPED_ADVISE_TOOLS.add(wrapped);
+	return wrapped;
+}
+
 function promoteAdvisor(agent, session, station, label) {
 	const existing = agent[BLOGGER_SLOT];
 	if (existing?.session === session && existing.station === station) {
@@ -576,7 +630,7 @@ function promoteAdvisor(agent, session, station, label) {
 		.filter((tool) => !BLOG_TOOL_NAMES.has(tool?.name))
 		.map((tool) =>
 			tool?.name === "advise"
-				? { ...tool, description: rewriteAdviseToolDescription(tool.description) }
+				? wrapAdviseTool(tool)
 				: tool,
 		);
 	agent.setTools([
