@@ -30,7 +30,7 @@ idle solver or starting an extra turn. Use `BlogGet` for the full entry.
 Advisor-to-Advisor broadcasts and the compaction snapshot are unchanged.
 
 Advisor and sub-advisor sessions share the original constitution preamble but
-use an independently authored Criticizer body in
+use an standalone Criticizer body adapted from OpenCodeReview in
 [resources/prompts/criticizer.md](resources/prompts/criticizer.md).
 The native Advisor advice policy still applies; this grants no new tools or
 authority to direct work, edit files, or finish a Goal.

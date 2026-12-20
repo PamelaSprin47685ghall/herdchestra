@@ -40,3 +40,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+OpenCodeReview (Alibaba) — Apache License 2.0
+Modified excerpts in resources/prompts/criticizer.md. Upstream v1.14.15,
+commit 814bc27283301154d6cc056709fe1df8de157870:
+https://github.com/alibaba/open-code-review/tree/814bc27283301154d6cc056709fe1df8de157870/internal/config/template/prompts
+Sources: plan_task_system.md, main_task_system.md, review_filter_task_system.md,
+and review_filter_task_user.md. Adapted for Herd's existing Criticizer role,
+available permissions, and non-code review. No upstream tools or pipeline included.
+License: resources/licenses/OpenCodeReview-APACHE-2.0.txt
