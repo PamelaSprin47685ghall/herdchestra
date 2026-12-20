@@ -856,7 +856,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 
 test("Independent Criticizer constitution retains rigorous verification and excludes solver roles", () => {
 	const block = advisorConstitutionBlock();
-	for (const retained of ["### Review what can fail", "observable consequence", "do not dispatch", "native advice and silence policy"]) {
+	for (const retained of ["### Review what can fail", "observable consequence", "do not dispatch", "native advice and silence policy", "Use Algorithm G:", "separate independent axes", "high-risk intersections", "would fail without the claimed behavior", "a sync yield hands control back", "an async progress update does not establish completion"]) {
 		expect(block.toLowerCase()).toContain(retained.toLowerCase());
 	}
 	for (const removed of ["#### Mode: MAIN", "#### Mode: SCOUT", "**Reconnoiter", "### Algorithm G:", "### Verification economy"]) {
