@@ -17,6 +17,8 @@ Herdchestra acts as a thin context and role-lifecycle lens over five native `omp
 
 All other native tools (`todo`, `eval`, `read`, `edit`, `bash`, etc.) stay untouched. Steering, including settled async reports, can arrive during a sync role and does not exit it. In MAIN and sync, `running` counts unfinished subagents and `ready` counts pending reports. Process ready reports first. If only background work remains, end the reply normally—even with an active Goal. The host wakes the same role; parking neither exits sync nor completes the Goal.
 
+While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
+
 ## Architecture Highlights
 
 - **Golden Workflow & Constitution (`resources/prompts/constitution.md`)**: Both `## core` and `## steward` live once in a byte-stable `systemPrompt` managed block shared across parent and subagents for KV-cache parity. Implementation follows the Golden Workflow floor: read-only `scout` recon → parallel adversarial `qa` RED + disjoint `devops` GREEN → `devops` integration.

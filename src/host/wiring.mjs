@@ -19,6 +19,7 @@ import {
 	settingsFor,
 	usageTokensOf,
 } from "./adapter.mjs";
+import { releaseSessionToolDescriptors, setSessionToolDescriptors } from "./tool-descriptors.mjs";
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import {
 	attachBlogger,
@@ -323,6 +324,7 @@ export function wireExtension(pi, env = process.env) {
 		});
 		if (!workerStation) return null;
 		if (session) {
+			keepDescriptors(ctx, session, workerStation);
 			hydratedForks.set(session, fork);
 			if (!seededReminders.has(session) && Array.isArray(fork.dateCwdReminders) && typeof manager?.appendCustomEntry === "function") {
 				seededReminders.add(session);
@@ -337,7 +339,7 @@ export function wireExtension(pi, env = process.env) {
 			if (fork.promptCacheKey && session.agent) {
 				session.agent.promptCacheKey = fork.promptCacheKey;
 			}
-			if (fork.wire) {
+			if (fork.wire && fork.wire.pruned !== true) {
 				try {
 					if (typeof session.adoptWireTools === "function") {
 						session.adoptWireTools(fork.wire);
@@ -366,9 +368,15 @@ export function wireExtension(pi, env = process.env) {
 	};
 
 	const boundSessions = new WeakSet();
+	const keepDescriptors = (ctx, session = dispatchSession(ctx), station = engine.peekStation(ctx)) => {
+		const nativeGoal = goalStatusOf(session?.getGoalModeState?.() ?? session?.goalRuntime?.getState?.());
+		const engaged = nativeGoal === "active" || station?.stewardEngaged?.() === true;
+		setSessionToolDescriptors(session, settingsFor(ctx) ?? session?.settings, engaged);
+	};
 	const bindSession = (ctx) => {
 		wrapContextAbort(ctx, onUserAbort);
 		const session = dispatchSession(ctx);
+		keepDescriptors(ctx, session);
 		if (isSubagentContext(ctx)) {
 			const worker = engine.peekStation(ctx);
 			if (session) {
@@ -396,6 +404,7 @@ export function wireExtension(pi, env = process.env) {
 	const ensureBound = (ctx) => {
 		wrapContextAbort(ctx, onUserAbort);
 		const session = dispatchSession(ctx);
+		keepDescriptors(ctx, session);
 		if (session && !boundSessions.has(session)) return bindSession(ctx);
 		if (session && !isSubagentContext(ctx)) installSessionGoalGuard(session, ctx);
 		return engine.station(ctx);
@@ -414,6 +423,7 @@ export function wireExtension(pi, env = process.env) {
 	const withBlog = (event, ctx, result) => {
 		const session = dispatchSession(ctx);
 		if (!session) return result;
+		keepDescriptors(ctx, session);
 		attachBlogger(session, ctx);
 		const base = result?.systemPrompt ?? event?.systemPrompt;
 		const prompt = composeBlogSystemPrompt(session, base);
@@ -422,7 +432,10 @@ export function wireExtension(pi, env = process.env) {
 	};
 	const touchBlogger = (ctx) => {
 		const session = dispatchSession(ctx);
-		if (session) attachBlogger(session, ctx);
+		if (session) {
+			keepDescriptors(ctx, session);
+			attachBlogger(session, ctx);
+		}
 	};
 
 	on("tool_call", (event) => blockRawBlogRead(event));
@@ -494,6 +507,7 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("before_agent_start", (event, ctx) => {
+		keepDescriptors(ctx);
 		if (isSubagentContext(ctx)) {
 			return (async () => {
 				const hydrated = await hydrateOfficialWorker(ctx, { wait: true });
@@ -560,6 +574,7 @@ export function wireExtension(pi, env = process.env) {
 	on("goal_updated", (event, ctx) => {
 		const station = engine.peekStation(ctx);
 		station?.onOfficialGoalUpdated?.(event?.goal ?? null, event?.state ?? null);
+		keepDescriptors(ctx, dispatchSession(ctx), station);
 	});
 
 	on("mode_changed", (event, ctx) => {
@@ -593,6 +608,7 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("session_shutdown", (_event, ctx) => {
+		releaseSessionToolDescriptors(dispatchSession(ctx));
 		if (isSubagentContext(ctx)) {
 			const scopeId = agentIdOf(ctx);
 			if (scopeId) engine.unregisterWorker(scopeId);

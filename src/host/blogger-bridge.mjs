@@ -34,6 +34,7 @@ import { BlogStation } from "../core/station/blog-station.mjs";
 import { cwdOf, safeRead, sessionOf } from "./adapter.mjs";
 import { blogFilePath, createBlogPorts, listOtherBlogQuestions, loadBlogFile, readBlogEntry } from "./blog-store.mjs";
 import { record } from "./diagnostics.mjs";
+import { keepAgentToolDescriptors } from "./tool-descriptors.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 
 export const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
@@ -472,6 +473,7 @@ function refreshBloggerPrompt(agent, station, session) {
 }
 
 function commitWireToolsRaw(agent) {
+	keepAgentToolDescriptors(agent, agent?.[BLOGGER_SLOT]?.session);
 	const commit = agent?.[ORIG_COMMIT_WIRE_TOOLS] ?? agent?.commitWireTools;
 	if (typeof commit !== "function") return;
 	const state = blogState();
@@ -659,6 +661,7 @@ function wrapAdviseTool(tool) {
 }
 
 function promoteAdvisor(agent, session, station, label) {
+	keepAgentToolDescriptors(agent, session);
 	const existing = agent[BLOGGER_SLOT];
 	if (existing?.session === session && existing.station === station) {
 		ensureAdvisorRegistered(agent, existing, session, station);
