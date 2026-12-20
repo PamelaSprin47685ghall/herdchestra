@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { renderAdvisorConstitution } from "./domain/advisor-constitution.mjs";
 
 const PROMPTS_ROOT = new URL("../../resources/prompts/", import.meta.url);
+const ADVISOR_CONSTITUTION_FILE = new URL("criticizer.md", PROMPTS_ROOT);
 const CONSTITUTION_FILE = new URL("constitution.md", PROMPTS_ROOT);
 const CONSTITUTION_PATH = fileURLToPath(CONSTITUTION_FILE);
 const SECTION_HEADER = /^## ([a-z][a-z0-9._-]*)\s*$/;
@@ -84,7 +85,7 @@ export function preloadPrompts() {
 }
 
 export function advisorConstitutionBlock() {
-	if (cachedAdvisorBlock === null) cachedAdvisorBlock = renderAdvisorConstitution(loadConstitution());
+	if (cachedAdvisorBlock === null) cachedAdvisorBlock = renderAdvisorConstitution(loadConstitution().preamble, readFileSync(ADVISOR_CONSTITUTION_FILE, "utf8"));
 	return cachedAdvisorBlock;
 }
 

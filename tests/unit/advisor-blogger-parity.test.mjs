@@ -854,12 +854,12 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 	);
 });
 
-test("Advisor projection has shared review principles, not solver roles; does not change exact solver prompts", () => {
+test("Independent Criticizer constitution retains rigorous verification and excludes solver roles", () => {
 	const block = advisorConstitutionBlock();
-	for (const retained of ["### Anti-Goodhart", "Candor is not recklessness", "### Algorithm G:", "### Verification economy", "### Red, Green"]) {
-		expect(block).toContain(retained);
+	for (const retained of ["### Review what can fail", "observable consequence", "do not dispatch", "native advice and silence policy"]) {
+		expect(block.toLowerCase()).toContain(retained.toLowerCase());
 	}
-	for (const removed of ["#### Mode: MAIN", "#### Mode: SCOUT", "**Reconnoiter", "Continue until every requested item is finished", "Let nothing worth saying go unsaid", "Record a new `task` dispatch"]) {
+	for (const removed of ["#### Mode: MAIN", "#### Mode: SCOUT", "**Reconnoiter", "### Algorithm G:", "### Verification economy"]) {
 		expect(block).not.toContain(removed);
 	}
 	const verifier = loadConstitution().core
@@ -901,14 +901,13 @@ test("Advisor and inherited sub-advisor get one system block through attachment,
 	}
 });
 
-test("shared preamble opens solver and criticizer constitution blocks exactly once", () => {
+test("shared preamble opens solver and standalone Criticizer constitutions exactly once", () => {
 	const expected = "You are a member of Tsinghua University’s core research team. The following is the constitution you must follow.";
 	expect(loadConstitution().preamble).toBe(expected);
-	for (const [prompt, marker] of [
-		[injectSystemPrompt(injectSystemPrompt("native test prompt")), SYSTEM_PROMPT_START],
-		[advisorConstitutionBlock(), ADVISOR_CONSTITUTION_START],
-	]) {
-		expect(prompt.split(expected)).toHaveLength(2);
-		expect(prompt.slice(marker.length).trimStart()).toStartWith(expected);
-	}
+	const solver = injectSystemPrompt(injectSystemPrompt("native test prompt"));
+	expect(solver.split(expected)).toHaveLength(2);
+	expect(solver.slice(SYSTEM_PROMPT_START.length).trimStart()).toStartWith(expected);
+	const criticizer = advisorConstitutionBlock();
+	expect(criticizer.split(expected)).toHaveLength(2);
+	expect(criticizer.slice(ADVISOR_CONSTITUTION_START.length).trimStart()).toStartWith(expected);
 });
