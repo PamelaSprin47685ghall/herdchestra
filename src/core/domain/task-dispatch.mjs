@@ -18,7 +18,7 @@ export const taskParameters = {
 	additionalProperties: false,
 	required: ["context", "sync", "async"],
 	properties: {
-		context: { type: "string", description: "Shared background for all roles." },
+		context: { type: "string", description: "Shared incremental constraints for this batch. Do not paste conversation history." },
 		sync: {
 			...itemSchema,
 			description: "Required foreground role in this session; keeps the main session on the critical path.",
