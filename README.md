@@ -23,8 +23,10 @@ While Herdchestra is engaged, it keeps full tool descriptions and parameter desc
 
 `criticizer` is the model-facing role name for the native Advisor plus its SSOT blog duties. OMP settings, tool IDs and telemetry still use their native names.
 
-Herd+ sends each committed criticizer blog append or drop to the main solver and
-live child solvers in the same root session. It includes a short excerpt and
+Herd+ sends each committed criticizer blog append or drop to **other** live
+solvers in the same root session—excluding the authoring criticizer's own
+teammate (the session it advises). Broadcasts are for others; `advise` is for
+your teammate. Each notice includes a short excerpt and
 the entry ID on the recipient's next natural model request, without waking an
 idle solver or starting an extra turn. Use `BlogGet` for the full entry.
 Advisor-to-Advisor broadcasts and the compaction snapshot are unchanged.

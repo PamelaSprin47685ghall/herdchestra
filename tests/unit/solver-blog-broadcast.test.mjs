@@ -96,3 +96,44 @@ test("notice never initiates a turn; fail, compaction, and detachment leave no e
 	assert.equal(initiated, 0);
 	detachSolverBlog(main);
 });
+
+test("author's own teammate (advise target) is excluded from blog broadcasts while others receive them", () => {
+	const main = session("main-route");
+	const child = session("child-route", { parentSession: "main-route.jsonl" });
+	attachSolverBlog(main, false);
+	attachSolverBlog(child, true);
+	const sessionByKey = new Map([["main-critic", main], ["child-critic", child]]);
+	const station = new BlogStation({
+		blogId: "main-route",
+		ports: {
+			broadcastToSolvers: (change, sourceKey) =>
+				queueSolverBlogBroadcast("main-route", change, sessionByKey.get(sourceKey) ?? null),
+		},
+	});
+	const mainCriticInbox = [];
+	const childCriticInbox = [];
+	station.registerBlogger("main-critic", { label: "main-critic", deliver: (x) => mainCriticInbox.push(x) });
+	station.registerBlogger("child-critic", { label: "child-critic", deliver: (x) => childCriticInbox.push(x) });
+
+	// Main criticizer updates blog -> child solver & child criticizer get it; main solver (its teammate) & self do not.
+	assert.equal(station.append("Main note?", "For others", { source: "main-critic" }).id, 1);
+	assert.equal(drain(main), undefined);
+	assert.match(drain(child), /For others/);
+	assert.equal(mainCriticInbox.length, 0);
+	assert.equal(childCriticInbox.length, 1);
+
+	// Child criticizer updates blog -> main solver & main criticizer get it; child solver (its teammate) & self do not.
+	assert.equal(station.append("Child note?", "For main", { source: "child-critic" }).id, 2);
+	assert.equal(drain(child), undefined);
+	assert.match(drain(main), /For main/);
+	assert.equal(childCriticInbox.length, 1);
+	assert.equal(mainCriticInbox.length, 1);
+
+	// Drop also excludes the author's own teammate.
+	assert.equal(station.drop(1, { source: "main-critic" }).ok, true);
+	assert.equal(drain(main), undefined);
+	assert.match(drain(child), /"op":"drop"/);
+
+	detachSolverBlog(main);
+	detachSolverBlog(child);
+});

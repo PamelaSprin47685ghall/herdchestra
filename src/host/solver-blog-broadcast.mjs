@@ -54,9 +54,10 @@ function preview(value, limit) {
 	return typeof value === "string" && value.length > limit ? value.slice(0, limit) + "…" : value;
 }
 
-export function queueSolverBlogBroadcast(root, change) {
+export function queueSolverBlogBroadcast(root, change, excludeSession = null) {
 	const members = byRoot.get(root);
 	if (!members?.size) return;
+	const excluded = excludeSession ? recipients.get(excludeSession) : null;
 	const notice = Object.freeze({
 		op: change.op,
 		id: change.id,
@@ -64,7 +65,10 @@ export function queueSolverBlogBroadcast(root, change) {
 		q: preview(change.q, 220),
 		...(change.op === "append" ? { excerpt: preview(change.a, 640), readWith: `BlogGet(${change.id})` } : {}),
 	});
-	for (const entry of members) entry.pending.push(notice);
+	for (const entry of members) {
+		if (entry === excluded) continue;
+		entry.pending.push(notice);
+	}
 }
 
 export function clearSolverBlogBroadcast(session) {

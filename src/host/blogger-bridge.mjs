@@ -209,7 +209,8 @@ export function blogStationFor(session, ctx = null) {
 			restored: loadBlogFile(file),
 			ports: {
 				...createBlogPorts(file, record),
-				broadcastToSolvers: (change) => queueSolverBlogBroadcast(blogId, change),
+				broadcastToSolvers: (change, sourceKey) =>
+					queueSolverBlogBroadcast(blogId, change, sourceKey?.[BLOGGER_SLOT]?.session ?? null),
 			},
 		});
 	} catch (error) {
@@ -411,7 +412,7 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 		{
 			name: "blog",
 			label: "blog",
-			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass keep as a required array of existing active serial numbers to retain (every active entry omitted from keep is dropped in the same call; pass [] to drop all existing entries).",
+			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass keep as a required array of existing active serial numbers to retain (every active entry omitted from keep is dropped in the same call; pass [] to drop all existing entries). Blog changes broadcast only to OTHER criticizers and OTHER solvers—NOT to your own teammate (the session you advise). Use `advise` to speak to your teammate.",
 			parameters: {
 				type: "object",
 				additionalProperties: false,

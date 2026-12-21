@@ -152,7 +152,7 @@ export class BlogStation {
 		const payload = { ...change, source: this.labelOf(sourceKey) };
 		const text = formatBlogBroadcast(payload);
 		try {
-			this.ports.broadcastToSolvers?.(payload);
+			this.ports.broadcastToSolvers?.(payload, sourceKey);
 		} catch (error) {
 			this.ports.report?.("blog", error, { phase: "solver-broadcast" });
 		}
