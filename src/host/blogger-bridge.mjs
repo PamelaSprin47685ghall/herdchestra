@@ -325,6 +325,33 @@ export function freezeBlogSnapshot(session, ctx = null) {
 
 // -- Subagent inheritance ----------------------------------------------------
 
+export function exportBlogSnapshot(session, ctx = null) {
+	if (!session) return null;
+	const blogId = blogIdFor(session, ctx);
+	const snapshot = snapshotOf(session);
+	return Object.freeze({
+		blogId: blogId ?? null,
+		entries: Object.freeze(snapshot.entries.map((entry) => Object.freeze({ ...entry }))),
+		others: Object.freeze(snapshot.others.map((entry) => Object.freeze({ ...entry }))),
+	});
+}
+
+export function applyInheritedBlogSnapshot(session, inherited, { label = null, persist = true } = {}) {
+	if (!session || !inherited || typeof inherited !== "object") return false;
+	registerKnownSession(session);
+	const state = blogState();
+	const blogId = typeof inherited.blogId === "string" && inherited.blogId.trim() !== "" ? inherited.blogId.trim() : null;
+	if (blogId) state.sessionBlogs.set(session, blogId);
+	if (typeof label === "string" && label !== "") state.labels.set(session, label);
+	const entries = activeEntries(inherited.entries);
+	const others = normalizeOtherEntries(inherited.others);
+	state.snapshots.set(session, Object.freeze({ entries, others }));
+	if (persist && readPersistedSnapshot(session) === null) {
+		persistSnapshot(session, blogId ?? sessionIdOf(session) ?? "inherited", entries, others);
+	}
+	return true;
+}
+
 export function inheritBlog(child, owner, label = null) {
 	if (!child || !owner) return false;
 	registerKnownSession(owner);

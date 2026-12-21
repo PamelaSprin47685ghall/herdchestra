@@ -94,6 +94,7 @@ export function projectCapabilities({
 	stewardMode = "native",
 	runningCount = 0,
 	readyCount = 0,
+	hostWakeCountUnknown = false,
 	scheduling = null,
 	workerRole = "qa",
 	readOnly = false,
@@ -149,7 +150,9 @@ export function projectCapabilities({
 	const idle = Math.max(0, SUGGESTED_ASYNC_SLOTS - running);
 	const summary =
 		mode === "MAIN" && idle > 0
-			? `${idle} of ${SUGGESTED_ASYNC_SLOTS} suggested slots idle (see §Herdchestra Workflow).`
+			? hostWakeCountUnknown
+				? `Background wake armed (host async count unavailable); do not read running: 0 as idle or split filler work.`
+				: `${idle} of ${SUGGESTED_ASYNC_SLOTS} suggested slots idle (do not split filler work).`
 			: null;
 
 	const resolvedScope = typeof scopeId === "string" && scopeId !== "" ? scopeId : "main";

@@ -366,6 +366,15 @@ export class ScopeStation {
 				typeof rawSolutionSpace === "string" && rawSolutionSpace.trim() !== ""
 					? rawSolutionSpace.trim()
 					: "standard";
+			const rawTask =
+				typeof args?.async?.[index]?.task === "string" && args.async[index].task.trim() !== ""
+					? args.async[index].task.trim()
+					: item.task;
+			const birthReceipt = workerBirthReceipt(registered.scopeId, item.task, item.role);
+			const batchBirthReceipt =
+				rawTask === item.task
+					? birthReceipt
+					: workerBirthReceipt(registered.scopeId, rawTask, item.role);
 			launchSpecs.push(
 				Object.freeze({
 					scopeId: registered.scopeId,
@@ -373,7 +382,8 @@ export class ScopeStation {
 					task: item.task,
 					solutionSpace,
 					label: registered.record.label,
-					birthReceipt: workerBirthReceipt(registered.scopeId, item.task, item.role),
+					birthReceipt,
+					batchBirthReceipt,
 					parentCapKeys,
 					workerModel: "@task",
 					workerThinking: null,

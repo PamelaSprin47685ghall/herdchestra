@@ -184,7 +184,7 @@ export function renderSnapshotBlock(entries, others = []) {
 	const lines = [
 		BLOG_SNAPSHOT_START,
 		"## SSOT blog (snapshot at the latest context compaction)",
-		"Background criticizers maintain this compendium of question-led explainer entries as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it.",
+		"Background criticizers maintain this compendium of question-led explainer entries as the single source of truth of the conversation. It was frozen at the latest compaction and may lag behind later turns; trust newer evidence in the conversation over it. Use `BlogGet(id)` for full/other-session lookups (read-only, never broadcasts); do not raw-read `.agents/blog/*.jsonl`.",
 		"",
 		renderBlogEntries(list),
 	];

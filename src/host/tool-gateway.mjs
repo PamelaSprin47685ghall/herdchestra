@@ -38,7 +38,7 @@ function errorToolResult(code, text, extra = {}) {
 }
 
 export const WAIT_NOOP_TEXT =
-	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle (check scheduling, not running:0). Do not poll.";
 
 // Engaged `wait` must never block on native wait. It deliberately does NOT
 // use `stopLoop`, which only herd's own yield/park results may carry; the
@@ -120,7 +120,7 @@ function intercept(name, station, ctx) {
 	if (!station || mode === "native") return null;
 	if (name === WAIT_TOOL_NAME) return waitNoopResult();
 	if (name !== "yield" && station.isTurnTerminated?.()) {
-		return errorToolResult("TURN_TERMINATED", `Turn already terminated by yield: "${name}" is no longer available (mode: ${mode}).`, { tool: name });
+		return errorToolResult("TURN_TERMINATED", `Worker turn already terminated by yield: "${name}" is no longer available (mode: ${mode}).`, { tool: name });
 	}
 	return null;
 }

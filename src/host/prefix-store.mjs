@@ -12,7 +12,14 @@ import {
 	createMemoryPointer,
 	isValidPrefixPointer,
 } from "../core/domain/prefix-pointer.mjs";
-import { injectSystemPrompt } from "../core/prompts.mjs";
+import {
+	BLOG_SNAPSHOT_END,
+	BLOG_SNAPSHOT_START,
+	activeEntries,
+	injectManagedBlock,
+	normalizeOtherEntries,
+} from "../core/domain/blog.mjs";
+import { extractRepoRulesBlock, injectSystemPrompt } from "../core/prompts.mjs";
 import { withoutParkedGoal } from "../core/domain/transcript.mjs";
 import { record } from "./diagnostics.mjs";
 
@@ -283,10 +290,72 @@ function fallbackBuildContextFromJsonl(content, leafId = null) {
 }
 
 const DATE_CWD_REMINDER_CUSTOM_TYPE = "date-cwd-reminder";
+const BLOG_SNAPSHOT_CUSTOM_TYPE = "herdchestra.blog-snapshot";
 
 export const HERD_FORK_CUSTOM_TYPE = "herdchestra.fork";
 export const HERD_FORK_PENDING_CUSTOM_TYPE = "herdchestra.fork-pending";
 const COMMITTED_HEAD_CUSTOM_TYPE = "committed-head";
+
+export function normalizeBlogSnapshot(raw) {
+	if (!raw || typeof raw !== "object" || (!Array.isArray(raw.entries) && !Array.isArray(raw.others))) {
+		return null;
+	}
+	return Object.freeze({
+		blogId: typeof raw.blogId === "string" && raw.blogId.trim() !== "" ? raw.blogId.trim() : null,
+		entries: activeEntries(raw.entries),
+		others: normalizeOtherEntries(raw.others),
+	});
+}
+
+export function isUnprunedToolFrame(frame) {
+	if (!frame || !Array.isArray(frame.tools) || frame.tools.length === 0) return false;
+	return frame.tools.every((tool) => {
+		const description = tool?.description ?? tool?.function?.description;
+		return typeof description === "string" && description.trim() !== "";
+	});
+}
+
+function sameBlogSnapshot(left, right) {
+	if (!left || !right) return false;
+	try {
+		return JSON.stringify(left) === JSON.stringify(right);
+	} catch {
+		return false;
+	}
+}
+
+function isEmptyBlogSnapshot(snapshot) {
+	return Boolean(snapshot && snapshot.entries.length === 0 && snapshot.others.length === 0);
+}
+
+function stripBlogSnapshotBlock(prompt) {
+	if (typeof prompt === "string") {
+		return injectManagedBlock(prompt, BLOG_SNAPSHOT_START, BLOG_SNAPSHOT_END, "");
+	}
+	if (Array.isArray(prompt)) {
+		const stripped = injectManagedBlock(prompt, BLOG_SNAPSHOT_START, BLOG_SNAPSHOT_END, "");
+		return Array.isArray(stripped) ? stripped.slice() : stripped;
+	}
+	return null;
+}
+
+function cloneIfDefined(value) {
+	if (value === null || value === undefined) return null;
+	try {
+		return structuredClone(value);
+	} catch {
+		return value;
+	}
+}
+
+function matchInMemoryEntry(forkMap, scopeKey) {
+	if (!(forkMap instanceof Map) || typeof scopeKey !== "string") return null;
+	if (forkMap.has(scopeKey)) return forkMap.get(scopeKey);
+	for (const [key, value] of forkMap.entries()) {
+		if (scopeKey.startsWith(`${key}-`)) return value;
+	}
+	return null;
+}
 
 export function wireModelKeyOf(model) {
 	if (!model || typeof model !== "object" || typeof model.provider !== "string" || typeof model.id !== "string") {
@@ -326,6 +395,7 @@ function matchForkEntry(forks, scopeKey) {
 			const key = forks[i]?.scopeKey;
 			if (typeof key === "string" && scopeKey.startsWith(`${key}-`)) return forks[i];
 		}
+		return null;
 	}
 	return forks[forks.length - 1];
 }
@@ -362,15 +432,50 @@ export function markOfficialPendingForks(sessionManager, scopes, { inMemoryState
 	return Boolean(inMemoryState?.pending instanceof Set);
 }
 
-export function recordOfficialForks(sessionManager, forks, { inMemoryStore = null, inMemoryState = null } = {}) {
+export function recordOfficialForks(
+	sessionManager,
+	forks,
+	{ inMemoryStore = null, inMemoryState = null, parentMeta = null } = {},
+) {
 	const list = Array.isArray(forks) ? forks : [];
 	if (list.length === 0) return false;
 	const forkMap = inMemoryState?.forks instanceof Map ? inMemoryState.forks : inMemoryStore;
 	const pendingSet = inMemoryState?.pending instanceof Set ? inMemoryState.pending : null;
+	const sharedWire = cloneIfDefined(parentMeta?.wire ?? null);
+	const sharedToolFrame = isUnprunedToolFrame(parentMeta?.stewardToolFrame)
+		? cloneIfDefined(parentMeta.stewardToolFrame)
+				: null;
+	const sharedPersistedSnapshot = normalizeBlogSnapshot(parentMeta?.persistedBlogSnapshot ?? null);
 	let wrote = false;
 	for (const fork of list) {
 		if (!fork || typeof fork.scopeKey !== "string" || fork.scopeKey === "") continue;
 		const pointer = fork.pointer;
+		const meta = fork.parentMeta ?? parentMeta ?? null;
+		const blogSnapshot = normalizeBlogSnapshot(fork.blogSnapshot ?? meta?.blogSnapshot ?? null);
+		const persistedBlogSnapshot =
+			meta === parentMeta
+				? sharedPersistedSnapshot
+				: normalizeBlogSnapshot(meta?.persistedBlogSnapshot ?? null);
+		const modelKey = nonEmptyString(fork.modelKey ?? meta?.modelKey);
+		const rawSystemPrompt = fork.systemPrompt ?? meta?.systemPrompt ?? null;
+		const systemPrompt = stripBlogSnapshotBlock(rawSystemPrompt);
+		const hasForkWire = fork.wire !== undefined || (meta !== parentMeta && meta?.wire !== undefined);
+		const wire = hasForkWire ? cloneIfDefined(fork.wire ?? meta?.wire ?? null) : sharedWire;
+		const promptCacheKey = nonEmptyString(fork.promptCacheKey ?? meta?.promptCacheKey);
+		const dateCwdReminders = Array.isArray(fork.dateCwdReminders ?? meta?.dateCwdReminders)
+			? (fork.dateCwdReminders ?? meta.dateCwdReminders).map((item) => cloneIfDefined(item))
+			: null;
+		const hasForkToolFrame =
+			fork.stewardToolFrame !== undefined || (meta !== parentMeta && meta?.stewardToolFrame !== undefined);
+		const rawToolFrame = hasForkToolFrame
+			? (fork.stewardToolFrame ?? meta?.stewardToolFrame ?? null)
+			: sharedToolFrame;
+		const stewardToolFrame = isUnprunedToolFrame(rawToolFrame)
+			? (hasForkToolFrame ? cloneIfDefined(rawToolFrame) : rawToolFrame)
+			: null;
+		const repoRules =
+			nonEmptyString(fork.repoRules ?? meta?.repoRules) ??
+			extractRepoRulesBlock(systemPrompt);
 		if (pendingSet) pendingSet.delete(fork.scopeKey);
 		if (forkMap instanceof Map) {
 			forkMap.set(fork.scopeKey, {
@@ -379,11 +484,30 @@ export function recordOfficialForks(sessionManager, forks, { inMemoryStore = nul
 				birthReceipt: fork.birthReceipt ?? "",
 				parentCapKeys: Array.isArray(fork.parentCapKeys) ? [...fork.parentCapKeys] : [],
 				pointer,
+				blogSnapshot,
+				modelKey,
+				systemPrompt,
+				wire,
+				promptCacheKey,
+				dateCwdReminders,
+				stewardToolFrame,
+				repoRules,
 			});
 			wrote = true;
 		}
 		if (pointer?.kind === "disk" && typeof sessionManager?.appendCustomEntry === "function") {
 			try {
+				let diskBlogFields = {};
+				if (blogSnapshot && !sameBlogSnapshot(blogSnapshot, persistedBlogSnapshot)) {
+					if (isEmptyBlogSnapshot(blogSnapshot) && !persistedBlogSnapshot) {
+						diskBlogFields = {
+							blogEmpty: true,
+							...(blogSnapshot.blogId ? { blogId: blogSnapshot.blogId } : {}),
+						};
+					} else {
+						diskBlogFields = { blogSnapshot };
+					}
+				}
 				sessionManager.appendCustomEntry(HERD_FORK_CUSTOM_TYPE, {
 					scopeKey: fork.scopeKey,
 					role: fork.role ?? "qa",
@@ -393,6 +517,7 @@ export function recordOfficialForks(sessionManager, forks, { inMemoryStore = nul
 					leafId: pointer.leafId ?? null,
 					excludeToolCallIds: Array.isArray(pointer.excludeToolCallIds) ? [...pointer.excludeToolCallIds] : [],
 					trailingMessages: Array.isArray(pointer.trailingMessages) ? [...pointer.trailingMessages] : [],
+					...diskBlogFields,
 				});
 				wrote = true;
 			} catch (error) {
@@ -410,13 +535,28 @@ export function recordOfficialForks(sessionManager, forks, { inMemoryStore = nul
 	return wrote;
 }
 
-function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey) {
+export function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey, model = null) {
 	const forkMap = inMemoryState?.forks instanceof Map ? inMemoryState.forks : inMemoryStore;
-	if (forkMap instanceof Map && typeof scopeKey === "string") {
-		if (forkMap.has(scopeKey)) return forkMap.get(scopeKey);
-		for (const [key, value] of forkMap.entries()) {
-			if (scopeKey.startsWith(`${key}-`)) return value;
-		}
+	const entry = matchInMemoryEntry(forkMap, scopeKey);
+	if (entry) {
+		const targetModelKey = wireModelKeyOf(model);
+		const sameModel = Boolean(targetModelKey && entry.modelKey && targetModelKey === entry.modelKey);
+		const cleanedPrompt = stripBlogSnapshotBlock(entry.systemPrompt);
+		const hasSystemPrompt = Array.isArray(cleanedPrompt) || typeof cleanedPrompt === "string";
+		return {
+			scopeKey: entry.scopeKey,
+			role: entry.role ?? "qa",
+			birthReceipt: entry.birthReceipt ?? "",
+			parentCapKeys: Array.isArray(entry.parentCapKeys) ? entry.parentCapKeys : [],
+			pointer: entry.pointer,
+			dateCwdReminders: Array.isArray(entry.dateCwdReminders) ? entry.dateCwdReminders : [],
+			blogSnapshot: normalizeBlogSnapshot(entry.blogSnapshot),
+			repoRules: nonEmptyString(entry.repoRules) ?? extractRepoRulesBlock(cleanedPrompt),
+			systemPrompt: sameModel && hasSystemPrompt ? injectSystemPrompt(cleanedPrompt) : null,
+			wire: sameModel ? (entry.wire ?? null) : null,
+			promptCacheKey: sameModel ? (entry.promptCacheKey ?? null) : null,
+			stewardToolFrame: sameModel && isUnprunedToolFrame(entry.stewardToolFrame) ? entry.stewardToolFrame : null,
+		};
 	}
 	const pendingSet = inMemoryState?.pending instanceof Set ? inMemoryState.pending : null;
 	if (pendingSet && typeof scopeKey === "string") {
@@ -436,7 +576,7 @@ export function readOfficialParentForkContext({
 	inMemoryState = null,
 } = {}) {
 	if (!nonEmptyString(parentSessionFile)) {
-		return lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey);
+		return lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey, model);
 	}
 	let raw;
 	try {
@@ -449,6 +589,7 @@ export function readOfficialParentForkContext({
 
 	let header = null;
 	let matchedHead = null;
+	let latestHead = null;
 	const forks = [];
 	const pendingScopes = [];
 
@@ -459,12 +600,16 @@ export function readOfficialParentForkContext({
 		}
 		if (entry.type === "reset_boundary") {
 			matchedHead = null;
+			latestHead = null;
 			continue;
 		}
 		if (entry.type !== "custom" || !entry.data || typeof entry.data !== "object") continue;
 		if (entry.customType === COMMITTED_HEAD_CUSTOM_TYPE) {
-			if (targetModelKey && entry.data.modelKey === targetModelKey && Array.isArray(entry.data.systemPrompt)) {
-				matchedHead = entry.data;
+			if (Array.isArray(entry.data.systemPrompt)) {
+				latestHead = entry.data;
+				if (targetModelKey && entry.data.modelKey === targetModelKey) {
+					matchedHead = entry.data;
+				}
 			}
 		} else if (entry.customType === HERD_FORK_CUSTOM_TYPE) {
 			forks.push(entry.data);
@@ -487,7 +632,24 @@ export function readOfficialParentForkContext({
 		excludeToolCallIds: Array.isArray(fork.excludeToolCallIds) ? fork.excludeToolCallIds : [],
 		trailingMessages: Array.isArray(fork.trailingMessages) ? fork.trailingMessages : [],
 	});
-	const dateCwdReminders = readDateCwdRemindersFromPointer(pointer);
+	const sliceMeta = readPrefixSliceMetadata(pointer);
+	const blogSnapshot =
+		normalizeBlogSnapshot(fork.blogSnapshot) ??
+		(fork.blogEmpty === true
+			? Object.freeze({
+					blogId: nonEmptyString(fork.blogId) ?? sliceMeta.blogSnapshot?.blogId ?? null,
+					entries: Object.freeze([]),
+					others: Object.freeze([]),
+				})
+			: null) ??
+		sliceMeta.blogSnapshot;
+	const repoRules = extractRepoRulesBlock(matchedHead?.systemPrompt ?? latestHead?.systemPrompt);
+	const memForkMap = inMemoryState?.forks instanceof Map ? inMemoryState.forks : inMemoryStore;
+	const memEntry = matchInMemoryEntry(memForkMap, fork.scopeKey ?? scopeKey);
+	const stewardToolFrame =
+		memEntry && targetModelKey && memEntry.modelKey === targetModelKey && isUnprunedToolFrame(memEntry.stewardToolFrame)
+			? memEntry.stewardToolFrame
+			: null;
 
 	const promptCacheKey = matchedHead
 		? nonEmptyString(header?.providerPromptCacheKey) ??
@@ -503,10 +665,13 @@ export function readOfficialParentForkContext({
 		birthReceipt: typeof fork.birthReceipt === "string" ? fork.birthReceipt : "",
 		parentCapKeys: Array.isArray(fork.parentCapKeys) ? fork.parentCapKeys : [],
 		pointer,
-		dateCwdReminders,
+		dateCwdReminders: sliceMeta.dateCwdReminders,
 		systemPrompt,
 		wire,
 		promptCacheKey,
+		blogSnapshot,
+		repoRules,
+		stewardToolFrame,
 	};
 }
 
@@ -540,6 +705,35 @@ export async function waitForOfficialParentForkContext({
 	return null;
 }
 
+function readPrefixSliceMetadata(pointer) {
+	if (!isValidPrefixPointer(pointer) || pointer.kind !== "disk") {
+		return { dateCwdReminders: [], blogSnapshot: null };
+	}
+	try {
+		const rawSlice = readPrefixSliceFromDisk(pointer.sessionFile, pointer.byteOffset);
+		if (!rawSlice) return { dateCwdReminders: [], blogSnapshot: null };
+		const entries = parseJsonlFallback(rawSlice);
+		const dateCwdReminders = [];
+		let blogSnapshot = null;
+		for (const entry of entries) {
+			if (entry?.type === "reset_boundary") {
+				blogSnapshot = null;
+				continue;
+			}
+			if (entry?.type !== "custom" || !entry.data) continue;
+			if (entry.customType === DATE_CWD_REMINDER_CUSTOM_TYPE) {
+				dateCwdReminders.push(entry.data);
+			} else if (entry.customType === BLOG_SNAPSHOT_CUSTOM_TYPE) {
+				blogSnapshot = normalizeBlogSnapshot(entry.data);
+			}
+		}
+		return { dateCwdReminders, blogSnapshot };
+	} catch (error) {
+		record("prefix", error, { phase: "read-reminders" });
+		return { dateCwdReminders: [], blogSnapshot: null };
+	}
+}
+
 /**
  * Extract only the lightweight `date-cwd-reminder` metadata custom entries from
  * the parent's [0, byteOffset) JSONL slice (zero conversation messages). Seeding
@@ -547,22 +741,7 @@ export async function waitForOfficialParentForkContext({
  * `<system-reminder>` bytes even across midnight rollover or cwd changes.
  */
 export function readDateCwdRemindersFromPointer(pointer) {
-	if (!isValidPrefixPointer(pointer) || pointer.kind !== "disk") return [];
-	try {
-		const rawSlice = readPrefixSliceFromDisk(pointer.sessionFile, pointer.byteOffset);
-		if (!rawSlice) return [];
-		const entries = parseJsonlFallback(rawSlice);
-		const reminders = [];
-		for (const entry of entries) {
-			if (entry?.type === "custom" && entry.customType === DATE_CWD_REMINDER_CUSTOM_TYPE && entry.data) {
-				reminders.push(entry.data);
-			}
-		}
-		return reminders;
-	} catch (error) {
-		record("prefix", error, { phase: "read-reminders" });
-		return [];
-	}
+	return readPrefixSliceMetadata(pointer).dateCwdReminders;
 }
 
 /**

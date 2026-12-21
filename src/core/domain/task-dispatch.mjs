@@ -7,9 +7,17 @@ const itemSchema = {
 	required: ["agent", "task", "solutionSpace"],
 	properties: {
 		agent: { type: "string", enum: ROLES },
-		name: { type: "string", description: "Optional short CamelCase label." },
-		task: { type: "string", minLength: 1, description: "Self-contained instructions for this role." },
-		solutionSpace: { type: "string", description: "How open-ended the problem is." },
+		name: { type: "string", description: "Optional short CamelCase label for this role." },
+		task: {
+			type: "string",
+			minLength: 1,
+			description:
+				"Incremental instructions only (do not re-paste conversation history). Async starts from MAIN's pre-dispatch prefix; sync continues MAIN's live session. State goal, boundaries, owned files, and expected handover/verification.",
+		},
+		solutionSpace: {
+			type: "string",
+			description: "How open-ended or constrained the problem is (guides exploration breadth; empty defaults to 'standard').",
+		},
 	},
 };
 
@@ -18,15 +26,21 @@ export const taskParameters = {
 	additionalProperties: false,
 	required: ["context", "sync", "async"],
 	properties: {
-		context: { type: "string", description: "Shared background for all roles." },
+		context: {
+			type: "string",
+			description:
+				"Incremental shared contract for this batch (e.g. specs, invariants, disjoint file ownership). Passed to sync via prepend and sent once to each async item (via native TaskTool `context` when task.batch is on, else prepended verbatim). Include critical repo invariants or nested `<dir-context>` rules for hetero-model or fallback subagents (omp strips `AGENTS.md` from `task` subagents, and nested-dir file bodies do not survive compaction). Do not re-paste conversation history.",
+		},
 		sync: {
 			...itemSchema,
-			description: "Required foreground role in this session; keeps the main session on the critical path.",
+			description:
+				"Required foreground role in MAIN's live session and model (no fork). Full execution process stays in MAIN's context—use for recon followed by immediate edits, tightly coupled critical-path work, or integration. Cannot dispatch task or complete Goal.",
 		},
 		async: {
 			type: "array",
 			items: itemSchema,
-			description: "Required array of independent background roles (one session each). Pass [] only after thinking carefully about whether there truly are no independent or parallelizable slices worth dispatching alongside sync.",
+			description:
+				"Required array of independent background roles (one isolated session each, sharing only MAIN's pre-dispatch prefix—blind to siblings and sync). Returns `<task-result>` with serialized yield payload only (no tool trace or intermediate prose)—use for Q&A, noisy recon, or disjoint parallel work. Pass [] only when no independent slice helps.",
 		},
 	},
 };

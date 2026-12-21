@@ -197,12 +197,17 @@ export class StewardStation extends ScopeStation {
 	projectionFor(ctx) {
 		const readOnly = this.isReadOnlySubagent(ctx);
 		const counts = workCounts(this.ledger);
+		const hasWake = this.host.session?.hasWakeSource?.(ctx) === true;
+		const rawHostRunning = this.host.session?.activeAsyncCount?.(ctx);
+		const hostRunning = Number.isInteger(rawHostRunning) && rawHostRunning >= 0 ? rawHostRunning : null;
+		const displayRunning = counts.runningCount + (hostRunning ?? 0);
+		const hostWakeCountUnknown = hostRunning === null && hasWake;
 		const mode = this.stewardMode();
 		let scheduling = null;
 		if (!readOnly && mode !== "native") {
-			const decision = this.stopDecision(counts, this.host.session?.hasWakeSource?.(ctx));
+			const decision = this.stopDecision(counts, hasWake);
 			if (decision.action === "drain") {
-				scheduling = "Receive ready reports before parking; host wake delivers settled subscope reports.";
+				scheduling = "Accept ready subscope reports before parking; host wake delivers settled subscope reports.";
 			}
 			if (decision.action === "park" || decision.action === "await-host") {
 				scheduling = "Background wake is armed. If nothing else is actionable, end your reply normally, even with an active Goal. The host resumes this role.";
@@ -212,7 +217,9 @@ export class StewardStation extends ScopeStation {
 		return projectCapabilities({
 			stewardMode: mode,
 			workerRole: this.syncScopeRole() ?? "qa",
-			...counts,
+			runningCount: displayRunning,
+			readyCount: counts.readyCount,
+			hostWakeCountUnknown,
 			scheduling,
 			readOnly,
 			scopeId: this.scopeId(),
@@ -249,7 +256,7 @@ export class StewardStation extends ScopeStation {
 			return {
 				ok: true,
 				exitedScope: true,
-				result: textResult(`Exited sync ${role} in this same session.`, {
+				result: textResult(`Exited sync ${role} in this same session. Live context from sync remains here; yield args are not stored as a separate report.`, {
 					status: "success",
 					type: ["herd-sync"],
 					result: {
@@ -357,7 +364,7 @@ export class StewardStation extends ScopeStation {
 			return { allowed: false, reason: decision.reason };
 		}
 		if (decision.action === "drain") {
-			return { allowed: false, reason: "Accept the ready subscope records before closing Goal." };
+			return { allowed: false, reason: "Accept the ready subscope reports before closing Goal." };
 		}
 		return { allowed: true };
 	}

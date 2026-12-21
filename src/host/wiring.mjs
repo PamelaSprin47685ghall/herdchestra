@@ -22,14 +22,18 @@ import {
 import { releaseSessionToolDescriptors, setSessionToolDescriptors } from "./tool-descriptors.mjs";
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import {
+	applyInheritedBlogSnapshot,
 	attachBlogger,
 	blockRawBlogRead,
 	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
+	exportBlogSnapshot,
 	feedInheritedPrefixContext,
 	freezeBlogSnapshot,
 	resetBlogSession,
 } from "./blogger-bridge.mjs";
+import { BLOG_SNAPSHOT_END, BLOG_SNAPSHOT_START, injectManagedBlock } from "../core/domain/blog.mjs";
+import { extractRepoRulesBlock, injectRepoRulesBlock } from "../core/prompts.mjs";
 import { withCriticizerCards } from "./criticizer-presentation.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
 import { attachSolverBlog, clearSolverBlogBroadcast, detachSolverBlog, withSolverBlogBroadcast } from "./solver-blog-broadcast.mjs";
@@ -48,13 +52,22 @@ import { inspectWireTool } from "../core/domain/tool-window.mjs";
 import {
 	capturePrefixPointer,
 	createPrefixMaterializer,
+	isUnprunedToolFrame,
 	markOfficialPendingForks,
+	normalizeBlogSnapshot,
 	recordOfficialForks,
 	waitForOfficialParentForkContext,
+	wireModelKeyOf,
 } from "./prefix-store.mjs";
 import { getProcessRegistry } from "./process-registry.mjs";
 import { providerDiagnostics, wireProviderObservation } from "./provider-observer.mjs";
-import { applyQaToolPrefix, observeStewardToolPrefix, wireRouteKey } from "./qa-cache-prefix.mjs";
+import {
+	applyQaToolPrefix,
+	observeStewardToolPrefix,
+	pinQaToolPrefix,
+	stewardToolPrefix,
+	wireRouteKey,
+} from "./qa-cache-prefix.mjs";
 import { installReceiptCommit } from "./receipt-commit.mjs";
 import {
 	formatModelCommandNotice,
@@ -66,6 +79,82 @@ import { createToolGateway, installToolGateway, prepareToolWrappers } from "./to
 const STATE_CUSTOM_TYPE = "herdchestra.state";
 const CTX_ABORT_WRAPPED = Symbol.for("herdchestra.ctx-abort-wrapped.v1");
 const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise", "blog"]));
+
+function captureParentForkMeta(ctx) {
+	const session = dispatchSession(ctx);
+	const manager = managerOf(ctx);
+	const model = modelOf(ctx);
+	let header = null;
+	try {
+		header = manager?.getHeader?.() ?? null;
+	} catch {
+		header = null;
+	}
+	let rawSystem = null;
+	if (Array.isArray(session?.baseSystemPrompt) || typeof session?.baseSystemPrompt === "string") {
+		rawSystem = session.baseSystemPrompt;
+	} else if (Array.isArray(session?.agent?.state?.systemPrompt) || typeof session?.agent?.state?.systemPrompt === "string") {
+		rawSystem = session.agent.state.systemPrompt;
+	}
+	const cleanedSystem = rawSystem ? injectManagedBlock(rawSystem, BLOG_SNAPSHOT_START, BLOG_SNAPSHOT_END, "") : null;
+	const systemPrompt = Array.isArray(cleanedSystem)
+		? cleanedSystem.slice()
+		: typeof cleanedSystem === "string"
+			? cleanedSystem
+			: null;
+	let wire = null;
+	const rawWire = session?.agent?.wireTools;
+	if (rawWire && typeof rawWire === "object" && typeof rawWire.modelKey === "string" && Array.isArray(rawWire.tools)) {
+		try {
+			wire = structuredClone(rawWire);
+		} catch {
+			wire = null;
+		}
+	}
+	const rawKey =
+		header?.providerPromptCacheKey ??
+		header?.taskPromptCacheKey ??
+		header?.id ??
+		session?.agent?.promptCacheKey ??
+		session?.sessionId;
+	const promptCacheKey = typeof rawKey === "string" && rawKey.trim() !== "" ? rawKey.trim() : null;
+	const dateCwdReminders = [];
+	let persistedBlogSnapshot = null;
+	try {
+		const branch = manager?.getBranch?.();
+		if (Array.isArray(branch)) {
+			for (const entry of branch) {
+				if (entry?.type === "reset_boundary") {
+					persistedBlogSnapshot = null;
+					continue;
+				}
+				if (entry?.type !== "custom" || !entry.data) continue;
+				if (entry.customType === "date-cwd-reminder") {
+					dateCwdReminders.push(entry.data);
+				} else if (entry.customType === "herdchestra.blog-snapshot") {
+					persistedBlogSnapshot = normalizeBlogSnapshot(entry.data);
+				}
+			}
+		}
+	} catch {
+		// Best-effort metadata read.
+	}
+	const frame = session ? stewardToolPrefix(session) : null;
+	const stewardToolFrame = isUnprunedToolFrame(frame) ? frame : null;
+	const blogSnapshot = session ? exportBlogSnapshot(session, ctx) : null;
+	const repoRules = extractRepoRulesBlock(rawSystem ?? session?.agent?.state?.systemPrompt);
+	return {
+		modelKey: wireModelKeyOf(model),
+		systemPrompt,
+		wire,
+		promptCacheKey,
+		blogSnapshot,
+		persistedBlogSnapshot,
+		dateCwdReminders,
+		stewardToolFrame,
+		repoRules,
+	};
+}
 
 function shouldFreezePrimaryTools(tools, mode) {
 	if (!Array.isArray(tools) || tools.length === 0) return true;
@@ -219,6 +308,10 @@ export function wireExtension(pi, env = process.env) {
 			isReadOnlySubagent,
 			messagesOf: readSessionMessages,
 			hasWakeSource: ctx => dispatchSession(ctx)?.wakeSources != null,
+			activeAsyncCount: ctx => {
+				const snap = dispatchSession(ctx)?.getAsyncJobSnapshot?.();
+				return Array.isArray(snap?.running) ? snap.running.length : null;
+			},
 			settingsOf: settingsFor,
 			isTaskBatchEnabled: ctx => settingsFor(ctx)?.get?.("task.batch") !== false,
 			pinTaskStructured: (ctx, enabled = true) => pinTaskStructured(settingsFor(ctx), enabled),
@@ -233,7 +326,10 @@ export function wireExtension(pi, env = process.env) {
 			markPendingForks: (ctx, scopes) =>
 				markOfficialPendingForks(managerOf(ctx), scopes, { inMemoryState: officialForkState }),
 			recordForks: (ctx, forks) =>
-				recordOfficialForks(managerOf(ctx), forks, { inMemoryState: officialForkState }),
+				recordOfficialForks(managerOf(ctx), forks, {
+					inMemoryState: officialForkState,
+					parentMeta: captureParentForkMeta(ctx),
+				}),
 		},
 		tools: createToolGateway(() => engine),
 		report: { record },
@@ -341,6 +437,9 @@ export function wireExtension(pi, env = process.env) {
 			if (fork.promptCacheKey && session.agent) {
 				session.agent.promptCacheKey = fork.promptCacheKey;
 			}
+			if (fork.blogSnapshot) {
+				applyInheritedBlogSnapshot(session, fork.blogSnapshot, { label: fork.scopeKey, persist: false });
+			}
 			if (fork.wire && fork.wire.pruned !== true) {
 				try {
 					if (typeof session.adoptWireTools === "function") {
@@ -351,6 +450,9 @@ export function wireExtension(pi, env = process.env) {
 				} catch {
 					// Ignore if agent rejects wire snapshot (e.g., partial test mock).
 				}
+			}
+			if (fork.stewardToolFrame) {
+				pinQaToolPrefix(session, fork.stewardToolFrame);
 			}
 			installReceiptCommit(session, { station: workerStation, ctx });
 			feedInheritedPrefixContext(session, workerStation);
@@ -517,7 +619,12 @@ export function wireExtension(pi, env = process.env) {
 				const hydrated = await hydrateOfficialWorker(ctx, { wait: true });
 				if (!hydrated) return withBlog(event, ctx, undefined);
 				const stationResult = hydrated.station.onBeforeAgentStart(event, ctx);
-				const basePrompt = hydrated.fork?.systemPrompt ?? stationResult?.systemPrompt;
+				const fallbackPrompt = stationResult?.systemPrompt ?? event?.systemPrompt;
+				const basePrompt =
+					hydrated.fork?.systemPrompt ??
+					(hydrated.fork?.repoRules
+						? injectRepoRulesBlock(fallbackPrompt, hydrated.fork.repoRules)
+						: stationResult?.systemPrompt);
 				const nextResult = basePrompt
 					? { ...(stationResult ?? {}), systemPrompt: basePrompt }
 					: stationResult;
