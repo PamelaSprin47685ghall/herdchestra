@@ -1,7 +1,7 @@
 // Disk adapter for `.agents/blog/<id>.jsonl`.
 //
 // Appends whole lines and drops entries by overwriting exactly one byte
-// ('0' -> '1') at a known offset. The file is never rewritten.
+// ('0' -> '1', or '1' -> '0' on revive) at a known offset. The file is never rewritten.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -75,17 +75,19 @@ export function createBlogPorts(file, report = null) {
 			fs.mkdirSync(path.dirname(file), { recursive: true });
 			fs.appendFileSync(file, text, "utf8");
 		},
-		patchRemoved(offset) {
+		patchRemoved(offset, removed = true) {
 			const fd = fs.openSync(file, "r+");
 			try {
 				const current = Buffer.alloc(1);
 				fs.readSync(fd, current, 0, 1, offset);
 				const digit = current.toString("latin1");
-				if (digit === "1") return;
-				if (digit !== "0") {
+				const target = removed ? "1" : "0";
+				const expected = removed ? "0" : "1";
+				if (digit === target) return;
+				if (digit !== expected) {
 					throw new Error(`Blog file ${file} has no removed digit at byte ${offset} (found ${JSON.stringify(digit)}).`);
 				}
-				fs.writeSync(fd, Buffer.from("1", "latin1"), 0, 1, offset);
+				fs.writeSync(fd, Buffer.from(target, "latin1"), 0, 1, offset);
 			} finally {
 				fs.closeSync(fd);
 			}

@@ -91,6 +91,7 @@ function canonicalRemovedOffset(rawLine, start) {
 
 // Parse a whole blog file. Later lines with the same id override earlier ones;
 // a `removed:1` line for an id removes it. Unparseable lines are skipped.
+// A later `removed:0` line revives an earlier `removed:1` entry.
 export function parseBlogJsonl(text) {
 	const source = typeof text === "string" ? text : "";
 	const byId = new Map();
@@ -119,8 +120,8 @@ export function parseBlogJsonl(text) {
 			id: parsed.id,
 			q,
 			a,
-			removed: removed || previous?.removed === true,
-			offset: removed ? null : canonicalRemovedOffset(rawLine, start),
+			removed,
+			offset: canonicalRemovedOffset(rawLine, start),
 		});
 	}
 	const entries = [...byId.values()].sort((left, right) => left.id - right.id).map((entry) => Object.freeze(entry));
@@ -199,7 +200,7 @@ function escapeAttribute(value) {
 const BLOGGER_DUTY = [
 	"## Your role: criticizer",
 	"As the criticizer, you review the solver’s work and maintain the shared SSOT blog: a compendium of question-led explainer articles (a technical encyclopedia of current truths) that states the single source of truth of this conversation as of now. Focus on the present state, not the path that led here.",
-	"- Tools: `blog({ append: { q, a }, keep: [id, ...] })` appends exactly one entry at the end (returning its serial number) and keeps only the listed existing serial numbers—every other currently active entry is dropped in the same call (`keep` is required; list every existing active entry that is still true, current, and worth keeping, or pass `[]` to drop all existing entries). `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, omit its old id from `keep` and pass `append: { q, a }`.",
+	"- Tools: `blog({ append: { q, a }, keep: [id, ...] })` appends exactly one entry at the end (returning its serial number) and keeps only the listed existing serial numbers—every other currently active entry is dropped in the same call (`keep` is required; list every existing active entry that is still true, current, and worth keeping, or pass `[]` to drop all existing entries). `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, omit its old id from `keep` and pass `append: { q, a }`. Including a previously dropped id in `keep` revives it as a last-resort recovery for accidental drops—do NOT rely on this to drop carelessly or defer fixes, because after compaction dropped entries disappear from memory and you must know what you lost to recover it.",
 	"- Ingest everything that is not transient: what the user says, what the agent does and answers, reserves and pending work, project facts, hints, goals and tasks, valid knowledge, 5W1H, methodology, decisions and their reasons. Drop entries that became false, stale, or superseded.",
 	"- In principle, update the blog at least once per turn: make a `blog` call before you finish a review—a turn that only calls `advise` ends it. Never be lazy: do not skip a turn because the change seems small, and make multiple calls in one turn when it carried several truths.",
 	"- Scope override: silence, withhold-on-WIP (`[in progress — more steps follow]`), and never-restate rules apply ONLY to `advise`, never to SSOT blog maintenance. Even on WIP or quiet reviews, call `blog` whenever any durable fact, decision, task, or verified error is established or updated.",
@@ -209,7 +210,7 @@ const BLOGGER_DUTY = [
 ].join("\n");
 
 export const BLOGGER_REVIEW_REMINDER =
-	"[SSOT blog reminder: before ending this review—even for WIP or quiet turns—call blog({ append, keep }) for any new or changed durable truth, decision, task, or verified fact. List only active entries still worth keeping in keep (omitted active entries are dropped). Your blog updates broadcast to others, NOT to your teammate—use advise to speak to your teammate. You may combine advise with blog in the same turn.]";
+	"[SSOT blog reminder: before ending this review—even for WIP or quiet turns—call blog({ append, keep }) for any new or changed durable truth, decision, task, or verified fact. List only active entries still worth keeping in keep (omitted active entries are dropped; reviving a dropped id is strictly a last-resort recovery for accidents, not a fallback after compaction). Your blog updates broadcast to others, NOT to your teammate—use advise to speak to your teammate. You may combine advise with blog in the same turn.]";
 
 const ADVISOR_PROMPT_REWRITES = Object.freeze([
 	[

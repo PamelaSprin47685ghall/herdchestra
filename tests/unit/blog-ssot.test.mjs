@@ -196,6 +196,15 @@ describe("BlogStation + disk store", () => {
 		]);
 		expect(station.drop(2)).toMatchObject({ ok: true, already: true });
 		expect(fs.readFileSync(file).equals(after)).toBe(true);
+		expect(station.revive(2)).toMatchObject({ ok: true, id: 2, already: false });
+		const revived = fs.readFileSync(file);
+		expect(revived.equals(before)).toBe(true);
+		expect(station.get(2)).toMatchObject({ id: 2, q: "问题", a: "回答 ✅" });
+		expect(station.revive(2)).toMatchObject({ ok: true, id: 2, already: true });
+		expect(loadBlogFile(file).entries.map((entry) => [entry.id, entry.removed])).toEqual([
+			[1, false],
+			[2, false],
+		]);
 	});
 
 	test("restart continues the serial namespace and can still drop restored entries byte-exactly", () => {
@@ -326,6 +335,11 @@ describe("blogger bridge", () => {
 		expect(childUpdate.content[0].text).toContain("Dropped blog entry #1.");
 		expect(mainAgent.steered.some((msg) => msg.content[0].text.includes('op="drop" id="1"'))).toBe(true);
 		expect(mainAgent.steered.some((msg) => msg.content[0].text.includes('op="append" id="3"'))).toBe(true);
+		const childRevive = await toolByName(child.advisor, "blog").execute("c3", { append: { q: "keep-all", a: "revived" }, keep: [1, 2, 3] });
+		expect(childRevive.details).toMatchObject({ id: 4, dropped: [], revived: [{ id: 1, already: false }] });
+		expect(childRevive.content[0].text).toContain("Revived blog entry #1.");
+		expect(blogStationFor(main).get(1)).toMatchObject({ id: 1, q: "plan", a: "blogger" });
+		expect(loadBlogFile(blogFilePath(cwd, main.sessionManager.getSessionId())).entries.find((e) => e.id === 1)?.removed).toBe(false);
 		resetBlogSession(child);
 	});
 

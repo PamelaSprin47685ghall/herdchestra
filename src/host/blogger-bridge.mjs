@@ -412,7 +412,7 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 		{
 			name: "blog",
 			label: "blog",
-			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass keep as a required array of existing active serial numbers to retain (every active entry omitted from keep is dropped in the same call; pass [] to drop all existing entries). Blog changes broadcast only to OTHER criticizers and OTHER solvers—NOT to your own teammate (the session you advise). Use `advise` to speak to your teammate.",
+			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass keep as a required array of existing serial numbers to retain (every active entry omitted from keep is dropped in the same call; pass [] to drop all existing entries). Including a previously dropped id in keep revives it as a last-resort recovery for accidental drops—do not rely on this to be careless, since compaction erases dropped entries from memory. Blog changes broadcast only to OTHER criticizers and OTHER solvers—NOT to your own teammate (the session you advise). Use `advise` to speak to your teammate.",
 			parameters: {
 				type: "object",
 				additionalProperties: false,
@@ -431,7 +431,7 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 					keep: {
 						type: "array",
 						items: { type: "integer", minimum: 1, description: "Existing serial number to keep." },
-						description: "Required array of existing serial numbers to keep in the shared SSOT blog (any criticizer's entry). Every currently active entry NOT listed here is dropped in the same call. Pass [] to drop all existing entries.",
+						description: "Required array of existing serial numbers to keep in the shared SSOT blog (any criticizer's entry). Every currently active entry NOT listed here is dropped in the same call. Pass [] to drop all existing entries. Listing a previously dropped id revives it (last-resort recovery for accidental drops only—after compaction you will have forgotten dropped entries).",
 					},
 				},
 			},
@@ -442,7 +442,10 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 				for (const item of outcome.dropped) {
 					parts.push(item.already ? `Blog entry #${item.id} was already dropped.` : `Dropped blog entry #${item.id}.`);
 				}
-				return textResult(parts.join(" "), { id: outcome.id, dropped: outcome.dropped });
+				for (const item of outcome.revived ?? []) {
+					parts.push(item.already ? `Blog entry #${item.id} was already active.` : `Revived blog entry #${item.id}.`);
+				}
+				return textResult(parts.join(" "), { id: outcome.id, dropped: outcome.dropped, revived: outcome.revived ?? [] });
 			},
 		},
 		blogGetToolSpec(() => ({ station, cwd })),

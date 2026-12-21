@@ -100,7 +100,7 @@ export class BlogStation {
 		if (entry.removed) return Object.freeze({ ok: true, id, already: true });
 		try {
 			if (Number.isSafeInteger(entry.offset)) {
-				this.ports.patchRemoved?.(entry.offset);
+				this.ports.patchRemoved?.(entry.offset, true);
 			} else {
 				// Non-canonical line: append a tombstone instead of patching.
 				const prefix = this.needsNewline ? "\n" : "";
@@ -112,8 +112,34 @@ export class BlogStation {
 		} catch (error) {
 			return failure("BLOG_WRITE_FAILED", String(error?.message ?? error));
 		}
-		this.entries.set(id, { ...entry, removed: true, offset: null });
+		this.entries.set(id, { ...entry, removed: true });
 		this.broadcast(source, { op: "drop", id, q: entry.q });
+		return Object.freeze({ ok: true, id, already: false });
+	}
+
+	revive(id, { source = null } = {}) {
+		if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "blog revive needs a positive integer id.");
+		const entry = this.entries.get(id);
+		if (!entry) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
+		if (!entry.removed) return Object.freeze({ ok: true, id, already: true });
+		let nextOffset = entry.offset;
+		try {
+			if (Number.isSafeInteger(entry.offset)) {
+				this.ports.patchRemoved?.(entry.offset, false);
+			} else {
+				const encoded = encodeBlogLine({ id, q: entry.q, a: entry.a });
+				const prefix = this.needsNewline ? "\n" : "";
+				const lineStart = this.size + prefix.length;
+				this.ports.appendText?.(prefix + encoded.line);
+				this.size = lineStart + encoded.bytes;
+				this.needsNewline = false;
+				nextOffset = lineStart + encoded.removedOffset;
+			}
+		} catch (error) {
+			return failure("BLOG_WRITE_FAILED", String(error?.message ?? error));
+		}
+		this.entries.set(id, { ...entry, removed: false, offset: nextOffset });
+		this.broadcast(source, { op: "append", id, q: entry.q, a: entry.a });
 		return Object.freeze({ ok: true, id, already: false });
 	}
 
@@ -135,15 +161,25 @@ export class BlogStation {
 			.filter((entry) => entry.removed !== true && !keepSet.has(entry.id))
 			.sort((left, right) => left.id - right.id)
 			.map((entry) => entry.id);
+		const reviveIds = [...this.entries.values()]
+			.filter((entry) => entry.removed === true && keepSet.has(entry.id))
+			.sort((left, right) => left.id - right.id)
+			.map((entry) => entry.id);
 		const dropped = [];
 		for (const id of dropIds) {
 			const res = this.drop(id, { source });
 			if (!res.ok) return res;
 			dropped.push({ id: res.id, already: res.already });
 		}
+		const revived = [];
+		for (const id of reviveIds) {
+			const res = this.revive(id, { source });
+			if (!res.ok) return res;
+			revived.push({ id: res.id, already: res.already });
+		}
 		const appended = this.append(question, answer, { source });
 		if (!appended.ok) return appended;
-		return Object.freeze({ ok: true, id: appended.id, dropped });
+		return Object.freeze({ ok: true, id: appended.id, dropped, revived });
 	}
 
 	// -- Tail dispatch --------------------------------------------------------
