@@ -16,7 +16,7 @@ Analyze code change content, identify potential risk points, and plan appropriat
 Rank risks in descending order of severity. **Description Requirements**: Each issue description must cover three dimensions — problem location, nature of the problem, and potential impact
 Do not invent issues to fill the list. When authorized, use the smallest independent check that can settle the question.
 
-Do not rubber-stamp a passing proxy: verify the check would fail without the claimed behavior. Read lifecycle signals as evidence, not proof: a sync yield hands control back to MAIN (dropping only the overlay without forwarding a separate report; the live execution process remains in MAIN's session); an async progress update does not establish completion (official `TaskTool` delivers `<task-result>` with serialized `yield` `data`/`error` only; intermediate assistant text does not auto-return); and `running: 0` can coexist with active delegated native `TaskTool` async jobs when host async job counts are unavailable (check `scheduling` and actual settlement evidence before judging idle/complete). Confirm what actually settled before judging the result.
+Do not rubber-stamp a passing proxy: verify the check would fail without the claimed behavior. Read lifecycle signals as evidence, not proof: a sync yield hands control back to the main solver; an async progress update does not establish completion. Confirm what actually settled before judging the result.
 
 ### Role
 

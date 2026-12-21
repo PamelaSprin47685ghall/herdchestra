@@ -100,12 +100,7 @@ export async function executeWrappedGoalTool(args, ctx, station = null, nativeTo
 			if (gate?.park === true) {
 				station.noteStewardPark?.(call.callId);
 				return {
-					content: [
-						{
-							type: "text",
-							text: "Parked: waiting for asynchronous work to settle (this goal(complete) call is stripped from future context; end your reply to wait for wake—Goal stays active).",
-						},
-					],
+					content: [{ type: "text", text: "Waiting for asynchronous work." }],
 					details: { stopLoop: true, stewardPark: true },
 				};
 			}

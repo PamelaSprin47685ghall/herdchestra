@@ -36,7 +36,7 @@ export function roleRestrictionWarning(name, mode = null, detail = "") {
 		typeof mode === "string" && mode !== "" ? `mode ${mode}` : "this role";
 	const suffix =
 		typeof detail === "string" && detail.trim() !== "" ? ` ${detail.trim()}` : "";
-	return `Role reminder (${scope}): "${name}" is restricted in this role; this call has run once as a soft reminder, do not use or call it again next time.${suffix}`;
+	return `Role reminder (${scope}): "${name}" is restricted in this role; this call has run once, but do not use or call it again next time.${suffix}`;
 }
 
 function restricted(name, mode, detail = "") {
@@ -67,7 +67,7 @@ export function stewardToolPolicy(name, args, phase, mode = null) {
 			name,
 			effectiveMode,
 			phase === "dispatch"
-				? "Use task to dispatch qa, devops, or side for file changes (no runtime file lock; assign disjoint files)."
+				? "Use task to dispatch qa, devops, or side for file changes."
 				: isSyncPhase
 					? "Read-only sync scout reports the needed change instead of editing files."
 					: "Read-only scout subagents report the needed change to their parent instead of editing files.",

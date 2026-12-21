@@ -9,18 +9,18 @@ import { taskParameters } from "../domain/task-dispatch.mjs";
 export const stewardControlSpecs = Object.freeze({
 	task: Object.freeze({
 		description: [
-			"Only MAIN can dispatch. The entire batch is validated atomically (and rolled back on launch error) before entering sync. `context` carries shared deltas only (never pasted history): prepended to sync, sent once via native TaskTool `context` to async when task.batch is on (else prepended).",
-			"`sync` stays in MAIN's live session and model (no fork; full execution process retained) and accepts inline steering and settled async reports without exiting. `async` runs each item in an isolated session on the background (`@task`/configured) model with MAIN's pre-dispatch prefix only (blind to siblings and sync) and returns `<task-result>` with serialized yield payload only (no tool trace or intermediate prose). Neither role can dispatch task or complete Goal.",
-			"Roles: scout (read-only recon), qa (adversarial tests), devops (disjoint impl/integration), side (orthogonal work). Never pass model, thinking, or effort. Pass async: [] only when no independent slice helps.",
+			"Only MAIN can dispatch. Provide context, a required sync item (one foreground role on the critical path; keeps MAIN from idling), and a required async array of background items (pass [] only after thinking carefully about whether there truly are no independent slices to run in parallel). Use both to start them together. The whole batch is validated first.",
+			"Use scout for read-only discovery, qa for adversarial tests, devops for implementation or integration, side for independent work. Never pass model, thinking, or effort.",
+			"Background roles run on the task model. The foreground stays in this session and model, accepts steering and background reports, and returns to MAIN via yield. Neither role can dispatch more work.",
 		].join("\n"),
 		parameters: taskParameters,
 	}),
 	yield: Object.freeze({
 		description: [
-			'Submit your result: pass either {"data": <output>} (success) or {"error": "message"} (failure)—not both.',
-			"- **Inside an async subagent**: ends the subagent and delivers `<task-result>` to MAIN containing serialized `data` (or `error`) only—tool calls, tool results, thinking, and intermediate assistant text do not auto-return. When `data` is non-null, native forwarding drops `error`. Outputs >5KB show a `<preview>` pointing to `agent://<id>` (transcript at `history://<id>`). Unwritten findings are lost to MAIN.",
-			"- **Inside sync**: drops only the role overlay back to MAIN in the same session; does not store or forward `data`/`error` as a separate report because your reads and tool outputs are already live in context. Keep the exit call minimal.",
-			"- **In MAIN**: forwards to native `yield` when active (otherwise a no-op).",
+			'Submit your result: success as {"data": <output>} or failure as {"error": "message"}.',
+			"- **Inside an async subagent**: ends it; only its report and structured `{ data, error }` payload return in the wake prompt, while its working transcript stays in the sub-session.",
+			"- **Inside sync**: exits only the role overlay back to MAIN in the same session; it does not end the session or loop.",
+			"- **In MAIN**: forwards to native `yield` when it is active.",
 		].join("\n"),
 		parameters: Object.freeze({
 			type: "object",

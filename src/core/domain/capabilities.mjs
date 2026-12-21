@@ -151,8 +151,8 @@ export function projectCapabilities({
 	const summary =
 		mode === "MAIN" && idle > 0
 			? hostWakeCountUnknown
-				? `Background wake armed (host async count unavailable); do not read running: 0 as idle or split filler work.`
-				: `${idle} of ${SUGGESTED_ASYNC_SLOTS} suggested slots idle (do not split filler work).`
+				? `Background wake armed (host async count unavailable).`
+				: `${idle} of ${SUGGESTED_ASYNC_SLOTS} suggested slots idle (see §Herdchestra Workflow).`
 			: null;
 
 	const resolvedScope = typeof scopeId === "string" && scopeId !== "" ? scopeId : "main";

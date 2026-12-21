@@ -18,7 +18,7 @@ export function nativeStewardBoundary(messages) {
 		content: [
 			{
 				type: "text",
-				text: "mode: NATIVE\nEarlier Herdchestra receipts describe completed work, not the current mode. No scope is open; use normal host tools directly. Start a Herdchestra task only if this request benefits from parallel or isolated roles.",
+				text: "mode: NATIVE\nEarlier Herdchestra receipts describe completed work, not the current mode. Use the normal host tools; no scope is open. Start a Herdchestra task subscope only if this request needs one.",
 			},
 		],
 		attribution: "agent",

@@ -207,7 +207,7 @@ export class StewardStation extends ScopeStation {
 		if (!readOnly && mode !== "native") {
 			const decision = this.stopDecision(counts, hasWake);
 			if (decision.action === "drain") {
-				scheduling = "Accept ready subscope reports before parking; host wake delivers settled subscope reports.";
+				scheduling = "Receive ready reports before parking; host wake delivers settled subscope reports.";
 			}
 			if (decision.action === "park" || decision.action === "await-host") {
 				scheduling = "Background wake is armed. If nothing else is actionable, end your reply normally, even with an active Goal. The host resumes this role.";
@@ -256,7 +256,7 @@ export class StewardStation extends ScopeStation {
 			return {
 				ok: true,
 				exitedScope: true,
-				result: textResult(`Exited sync ${role} in this same session. Live context from sync remains here; yield args are not stored as a separate report.`, {
+				result: textResult(`Exited sync ${role} in this same session.`, {
 					status: "success",
 					type: ["herd-sync"],
 					result: {
@@ -364,7 +364,7 @@ export class StewardStation extends ScopeStation {
 			return { allowed: false, reason: decision.reason };
 		}
 		if (decision.action === "drain") {
-			return { allowed: false, reason: "Accept the ready subscope reports before closing Goal." };
+			return { allowed: false, reason: "Accept the ready subscope records before closing Goal." };
 		}
 		return { allowed: true };
 	}

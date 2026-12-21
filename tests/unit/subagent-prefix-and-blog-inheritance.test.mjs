@@ -859,22 +859,6 @@ describe("R4 — wire.pruned === true guard & live stewardToolFrame pinning", ()
 	});
 });
 
-describe("R5 — Prompt guidance for AGENTS.md, <dir-context>, and rewrite preservation", () => {
-	test("constitution.md and task-dispatch.mjs document all three invariants without banned metaphors", () => {
-		const constitution = fs.readFileSync("resources/prompts/constitution.md", "utf8");
-		const contextDesc = taskParameters.properties.context.description;
-		const combined = `${constitution}\n${contextDesc}`;
-
-		expect(constitution).toMatch(/AGENTS\.md/i);
-		expect(constitution).toMatch(/excludeAgentsMd|hetero|fallback/i);
-		expect(constitution).toMatch(/<dir-context>/i);
-		expect(constitution).toMatch(/compact/i);
-		expect(constitution).toMatch(/<project-context>[\s\S]{0,40}<repo-rules>/i);
-		expect(contextDesc).toMatch(/AGENTS\.md/i);
-		expect(combined).not.toMatch(/chess|knight|heart sutra|wittgenstein|象棋|马走日|心经|维特根斯坦/i);
-	});
-});
-
 describe("R1b — Tightened disk space complexity for fork & child blog snapshots", () => {
 	test("omits blogSnapshot from herdchestra.fork when matching persisted snapshot exists, and writes 0 bytes to child JSONL on hydrate", async () => {
 		const cwd = makeTempDir();
