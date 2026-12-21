@@ -7,11 +7,13 @@ import {
 } from "../../src/host/solver-blog-broadcast.mjs";
 
 function session(id, { file = id + ".jsonl", cwd = "/fixture", parentSession = null } = {}) {
+	const journal = [];
 	return { sessionManager: {
 		getSessionId: () => id,
 		getSessionFile: () => file,
 		getCwd: () => cwd,
 		getHeader: () => ({ parentSession }),
+		appendMessage: (msg) => journal.push(msg),
 	} };
 }
 
@@ -136,4 +138,105 @@ test("author's own teammate (advise target) is excluded from blog broadcasts whi
 
 	detachSolverBlog(main);
 	detachSolverBlog(child);
+});
+
+test("delivered notice is persisted to journal and live messages without duplication", () => {
+	const journal = [];
+	const live = [{ role: "user", content: "initial" }];
+	const s = {
+		sessionManager: {
+			getSessionId: () => "persist-main",
+			getSessionFile: () => "persist-main.jsonl",
+			getCwd: () => "/fixture",
+			getHeader: () => ({ parentSession: null }),
+			appendMessage: (msg) => journal.push(msg),
+		},
+		agent: { state: { messages: live } },
+	};
+	attachSolverBlog(s, false);
+	const station = routedStation("persist-main");
+	station.append("Persist?", "Keep forever", { source: "editor" });
+
+	// Same array reference as live: must persist once and not duplicate in output.
+	const first = withSolverBlogBroadcast(s, undefined, live);
+	assert.equal(first.messages.length, 2);
+	assert.equal(live.length, 2);
+	assert.equal(journal.length, 1);
+	assert.equal(journal[0], live[1]);
+	assert.equal(journal[0].role, "custom");
+	assert.equal(journal[0].customType, "herdchestra-solver-blog-broadcast");
+	assert.match(journal[0].content, /Keep forever/);
+
+	// Subsequent turn and clearSolverBlogBroadcast must never remove persisted notice.
+	clearSolverBlogBroadcast(s);
+	const second = withSolverBlogBroadcast(s, undefined, live);
+	assert.equal(second, undefined);
+	assert.equal(live.length, 2);
+	assert.equal(journal.length, 1);
+	assert.equal(journal[0], live[1]);
+
+	// Next notice when result.messages is a separate copy still persists to live & journal.
+	station.append("Second?", "Also keep", { source: "editor" });
+	const copy = [...live];
+	const third = withSolverBlogBroadcast(s, { messages: copy }, live);
+	assert.equal(third.messages.length, 3);
+	assert.equal(live.length, 3);
+	assert.equal(journal.length, 2);
+	assert.equal(journal[1], live[2]);
+	assert.match(third.messages[2].content, /Also keep/);
+
+	detachSolverBlog(s);
+});
+
+test("missing or failing appendMessage skips ephemeral delivery and retains pending notices", () => {
+	const live = [{ role: "user", content: "initial" }];
+	const withoutPersist = {
+		sessionManager: {
+			getSessionId: () => "no-persist",
+			getSessionFile: () => "no-persist.jsonl",
+			getCwd: () => "/fixture",
+			getHeader: () => ({ parentSession: null }),
+		},
+		agent: { state: { messages: live } },
+	};
+	attachSolverBlog(withoutPersist, false);
+	const station1 = routedStation("no-persist");
+	station1.append("Blocked?", "No appendMessage", { source: "editor" });
+	assert.equal(withSolverBlogBroadcast(withoutPersist, undefined, live), undefined);
+	assert.equal(live.length, 1);
+	detachSolverBlog(withoutPersist);
+
+	const journal = [];
+	let failNext = true;
+	const throwingLive = [{ role: "user", content: "initial" }];
+	const throwing = {
+		sessionManager: {
+			getSessionId: () => "throw-persist",
+			getSessionFile: () => "throw-persist.jsonl",
+			getCwd: () => "/fixture",
+			getHeader: () => ({ parentSession: null }),
+			appendMessage: (msg) => {
+				if (failNext) throw new Error("synthetic journal write failure");
+				journal.push(msg);
+			},
+		},
+		agent: { state: { messages: throwingLive } },
+	};
+	attachSolverBlog(throwing, false);
+	const station2 = routedStation("throw-persist");
+	station2.append("Retry?", "Persist later", { source: "editor" });
+	assert.equal(withSolverBlogBroadcast(throwing, undefined, throwingLive), undefined);
+	assert.equal(throwingLive.length, 1);
+	assert.equal(journal.length, 0);
+
+	// Once persistence succeeds, the retained pending notice is persisted and delivered once.
+	failNext = false;
+	const delivered = withSolverBlogBroadcast(throwing, undefined, throwingLive);
+	assert.equal(delivered.messages.length, 2);
+	assert.equal(throwingLive.length, 2);
+	assert.equal(journal.length, 1);
+	assert.equal(journal[0], throwingLive[1]);
+	assert.match(journal[0].content, /Persist later/);
+	assert.equal(withSolverBlogBroadcast(throwing, undefined, throwingLive), undefined);
+	detachSolverBlog(throwing);
 });

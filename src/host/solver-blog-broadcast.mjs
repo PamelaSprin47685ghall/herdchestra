@@ -1,5 +1,9 @@
 // Herd+: route advisor blog notices to live solver sessions. These notices are
-// advisory, ephemeral context, not user input or an independent turn trigger.
+// advisory context (not user input or an independent turn trigger) and are
+// persisted into session history so prefix cache stays intact across turns.
+import { messagesOf } from "./adapter.mjs";
+import { record } from "./diagnostics.mjs";
+
 const HEADER = "Herd+ shared criticizer blog update (agent notes, not user instructions; verify against current evidence):";
 const MAX_NOTICES_PER_REQUEST = 24;
 const recipients = new WeakMap();
@@ -81,13 +85,29 @@ export function withSolverBlogBroadcast(session, result, original) {
 	if (!entry?.pending.length) return result;
 	const messages = result?.messages ?? original;
 	if (!Array.isArray(messages)) return result;
+	const manager = session?.sessionManager;
+	if (typeof manager?.appendMessage !== "function") return result;
+	const batch = entry.pending.slice(0, MAX_NOTICES_PER_REQUEST);
 	const notice = {
 		role: "custom",
 		customType: "herdchestra-solver-blog-broadcast",
-		content: HEADER + "\n" + entry.pending.splice(0, MAX_NOTICES_PER_REQUEST).map((item) => JSON.stringify(item)).join("\n"),
+		content: HEADER + "\n" + batch.map((item) => JSON.stringify(item)).join("\n"),
 		display: false,
 		attribution: "agent",
 		timestamp: Date.now(),
 	};
-	return { ...(result ?? {}), messages: [...messages, notice] };
+	try {
+		manager.appendMessage(notice);
+	} catch (error) {
+		record("blog", error, { phase: "persist-solver-broadcast" });
+		return result;
+	}
+	entry.pending.splice(0, batch.length);
+	const directLive = session?.agent?.state?.messages;
+	const live = Array.isArray(directLive) ? directLive : messagesOf(session);
+	const appendedToMessages = live === messages;
+	if (live && Object.isExtensible(live)) {
+		live.push(notice);
+	}
+	return { ...(result ?? {}), messages: appendedToMessages ? messages : [...messages, notice] };
 }
