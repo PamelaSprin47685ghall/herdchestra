@@ -199,7 +199,7 @@ function escapeAttribute(value) {
 const BLOGGER_DUTY = [
 	"## Your role: criticizer",
 	"As the criticizer, you review the solver’s work and maintain the shared SSOT blog: a compendium of question-led explainer articles (a technical encyclopedia of current truths) that states the single source of truth of this conversation as of now. Focus on the present state, not the path that led here.",
-	"- Tools: `blog({ append: { q, a }, drop: [id, ...] })` appends exactly one entry at the end (returning its serial number) and drops 0 or more entries by serial number in the same call (`drop` is required; pass `[]` only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop). `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, pass both `drop: [id]` and `append: { q, a }`.",
+	"- Tools: `blog({ append: { q, a }, keep: [id, ...] })` appends exactly one entry at the end (returning its serial number) and keeps only the listed existing serial numbers—every other currently active entry is dropped in the same call (`keep` is required; list every existing active entry that is still true, current, and worth keeping, or pass `[]` to drop all existing entries). `BlogGet(id)` reads one entry's full answer without broadcasting. To revise an entry, omit its old id from `keep` and pass `append: { q, a }`.",
 	"- Ingest everything that is not transient: what the user says, what the agent does and answers, reserves and pending work, project facts, hints, goals and tasks, valid knowledge, 5W1H, methodology, decisions and their reasons. Drop entries that became false, stale, or superseded.",
 	"- In principle, update the blog at least once per turn: make a `blog` call before you finish a review—a turn that only calls `advise` ends it. Never be lazy: do not skip a turn because the change seems small, and make multiple calls in one turn when it carried several truths.",
 	"- Scope override: silence, withhold-on-WIP (`[in progress — more steps follow]`), and never-restate rules apply ONLY to `advise`, never to SSOT blog maintenance. Even on WIP or quiet reviews, call `blog` whenever any durable fact, decision, task, or verified error is established or updated.",
@@ -209,7 +209,7 @@ const BLOGGER_DUTY = [
 ].join("\n");
 
 export const BLOGGER_REVIEW_REMINDER =
-	"[SSOT blog reminder: before ending this review—even for WIP or quiet turns—call blog({ append, drop }) for any new or changed durable truth, decision, task, or verified fact. Check existing entries carefully before passing drop: []. You may combine advise with blog in the same turn.]";
+	"[SSOT blog reminder: before ending this review—even for WIP or quiet turns—call blog({ append, keep }) for any new or changed durable truth, decision, task, or verified fact. List only active entries still worth keeping in keep (omitted active entries are dropped). You may combine advise with blog in the same turn.]";
 
 const ADVISOR_PROMPT_REWRITES = Object.freeze([
 	[

@@ -411,11 +411,11 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 		{
 			name: "blog",
 			label: "blog",
-			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass drop as a required array of serial numbers to remove (use [] only after carefully checking that no existing entry is false, stale, or superseded).",
+			description: "Update the shared SSOT blog: append exactly one question-led explainer entry (an encyclopedia-style mini-article with context and reasoning) and pass keep as a required array of existing active serial numbers to retain (every active entry omitted from keep is dropped in the same call; pass [] to drop all existing entries).",
 			parameters: {
 				type: "object",
 				additionalProperties: false,
-				required: ["append", "drop"],
+				required: ["append", "keep"],
 				properties: {
 					append: {
 						type: "object",
@@ -427,15 +427,15 @@ export function createBlogTools(station, sourceKey, { cwd = null } = {}) {
 							a: { type: "string", description: "Thorough, self-contained explanation of the current truth—covering exact specifics, reasoning, constraints, and caveats as needed." },
 						},
 					},
-					drop: {
+					keep: {
 						type: "array",
-						items: { type: "integer", minimum: 1, description: "Serial number to drop." },
-						description: "Required array of serial numbers to drop from the shared SSOT blog (any criticizer's entry). Pass [] only after thinking carefully about whether there truly are no false, stale, or superseded entries to drop.",
+						items: { type: "integer", minimum: 1, description: "Existing serial number to keep." },
+						description: "Required array of existing serial numbers to keep in the shared SSOT blog (any criticizer's entry). Every currently active entry NOT listed here is dropped in the same call. Pass [] to drop all existing entries.",
 					},
 				},
 			},
 			execute: async (_toolCallId, params) => {
-				const outcome = station.update(params?.append, params?.drop, { source: sourceKey });
+				const outcome = station.update(params?.append, params?.keep, { source: sourceKey });
 				if (!outcome.ok) return textResult(`${outcome.code}: ${outcome.message}`, { code: outcome.code }, true);
 				const parts = [`Appended blog entry #${outcome.id}.`];
 				for (const item of outcome.dropped) {

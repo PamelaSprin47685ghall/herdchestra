@@ -117,19 +117,24 @@ export class BlogStation {
 		return Object.freeze({ ok: true, id, already: false });
 	}
 
-	update(appendEntry, dropIds, { source = null } = {}) {
+	update(appendEntry, keepIds, { source = null } = {}) {
 		const question = normalizeBlogText(appendEntry?.q);
 		const answer = normalizeBlogText(appendEntry?.a);
 		if (question === null || answer === null) {
 			return failure("INVALID_BLOG_ENTRY", "blog append needs a non-empty q and a non-empty a.");
 		}
-		if (!Array.isArray(dropIds)) {
-			return failure("INVALID_BLOG_ID", "blog drop is required and must be an array of positive integer ids (use [] if none).");
+		if (!Array.isArray(keepIds)) {
+			return failure("INVALID_BLOG_ID", "blog keep is required and must be an array of positive integer ids (use [] to drop all existing entries).");
 		}
-		for (const id of dropIds) {
-			if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "blog drop needs positive integer ids.");
+		for (const id of keepIds) {
+			if (!isBlogId(id)) return failure("INVALID_BLOG_ID", "blog keep needs positive integer ids.");
 			if (!this.entries.has(id)) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
 		}
+		const keepSet = new Set(keepIds);
+		const dropIds = [...this.entries.values()]
+			.filter((entry) => entry.removed !== true && !keepSet.has(entry.id))
+			.sort((left, right) => left.id - right.id)
+			.map((entry) => entry.id);
 		const dropped = [];
 		for (const id of dropIds) {
 			const res = this.drop(id, { source });

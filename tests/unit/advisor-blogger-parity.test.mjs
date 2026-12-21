@@ -293,7 +293,7 @@ describe("R1: multi-advisor capture, isolation, broadcast, prefix feed, and asyn
 		}
 
 		// advisor[0] appends -> advisor[1] receives broadcast, advisor[0] does not echo to itself.
-		const app = await toolByName(advisors[0], "blog").execute("c1", { append: { q: "roster?", a: "two advisors" }, drop: [] });
+		const app = await toolByName(advisors[0], "blog").execute("c1", { append: { q: "roster?", a: "two advisors" }, keep: [] });
 		expect(app.details.id).toBe(1);
 		await advisors[0].prompt("delta0");
 		await advisors[1].prompt("delta1");
@@ -356,8 +356,8 @@ describe("R1: multi-advisor capture, isolation, broadcast, prefix feed, and asyn
 		expect(advA.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
 		expect(advB.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
 
-		const resA = await toolByName(advA, "blog").execute("a1", { append: { q: "ownerA", a: "onlyA" }, drop: [] });
-		const resB = await toolByName(advB, "blog").execute("b1", { append: { q: "ownerB", a: "onlyB" }, drop: [] });
+		const resA = await toolByName(advA, "blog").execute("a1", { append: { q: "ownerA", a: "onlyA" }, keep: [] });
+		const resB = await toolByName(advB, "blog").execute("b1", { append: { q: "ownerB", a: "onlyB" }, keep: [] });
 		expect(resA.details.id).toBe(1);
 		expect(resB.details.id).toBe(1);
 		expect(bloggerBridge.blogStationFor(sessA).get(1)?.q).toBe("ownerA");
@@ -686,7 +686,7 @@ describe("R7 (adversarial edge cases): detach/re-attach, -advisor- slug collisio
 		});
 
 		expect(adv.state.tools.map((t) => t.name)).toEqual(["advise", "blog", "BlogGet"]);
-		await toolByName(adv, "blog").execute("x1", { append: { q: "belongs-to-owner?", a: "yes" }, drop: [] });
+		await toolByName(adv, "blog").execute("x1", { append: { q: "belongs-to-owner?", a: "yes" }, keep: [] });
 		// If greedy regex picked decoy `${sessionId}-advisor-my`, owner's station stays empty!
 		expect(bloggerBridge.blogStationFor(owner).get(1)?.q).toBe("belongs-to-owner?");
 		expect(bloggerBridge.blogStationFor(decoys).get(1)).toBeNull();
@@ -818,7 +818,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			if (start1?.systemPrompt !== undefined) h.session.agent.setSystemPrompt(start1.systemPrompt);
 
 			// Blogger appends entry #1 mid-turn, then compaction fires mid-tool-loop (no before_agent_start).
-			await toolByName(adv, "blog").execute("b1", { append: { q: "mid-loop?", a: "swap immediately" }, drop: [] });
+			await toolByName(adv, "blog").execute("b1", { append: { q: "mid-loop?", a: "swap immediately" }, keep: [] });
 			const callsBefore = h.session.agent.events.filter((e) => e === "setSystemPrompt").length;
 			await h.fire("session_compact", {});
 
@@ -826,7 +826,7 @@ describe("R8: class-based advise tool wrapping and immediate session_compact sys
 			expect(promptText(h.session.agent)).toContain("#### #1 mid-loop?\nswap immediately");
 
 			// Second mid-loop compaction replaces snapshot in place (no duplicate managed block).
-			await toolByName(adv, "blog").execute("b2", { append: { q: "second?", a: "replaced in place" }, drop: [] });
+			await toolByName(adv, "blog").execute("b2", { append: { q: "second?", a: "replaced in place" }, keep: [1] });
 			await h.fire("session_compact", {});
 			const afterSecond = promptText(h.session.agent);
 			expect(afterSecond).toContain("#### #1 mid-loop?\nswap immediately");

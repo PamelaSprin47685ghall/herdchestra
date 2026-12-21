@@ -273,17 +273,17 @@ describe("blogger bridge", () => {
 		expect(attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
 		expect(agent.state.tools.map((tool) => tool.name)).toEqual(["advise", "blog", "BlogGet"]);
 		expect(promptText(agent)).toContain(BLOGGER_PROMPT_START);
-		const missingDrop = await toolByName(agent, "blog").execute("c0", { append: { q: "no-drop", a: "nope" } });
-		expect(missingDrop.isError).toBe(true);
-		expect(missingDrop.details.code).toBe("INVALID_BLOG_ID");
-		const appended = await toolByName(agent, "blog").execute("c1", { append: { q: "who", a: "user" }, drop: [] });
+		const missingKeep = await toolByName(agent, "blog").execute("c0", { append: { q: "no-keep", a: "nope" } });
+		expect(missingKeep.isError).toBe(true);
+		expect(missingKeep.details.code).toBe("INVALID_BLOG_ID");
+		const appended = await toolByName(agent, "blog").execute("c1", { append: { q: "who", a: "user" }, keep: [] });
 		expect(appended.details.id).toBe(1);
 		expect(appended.details.dropped).toEqual([]);
 		expect(appended.content[0].text).toContain("#1");
 		const got = await toolByName(agent, "BlogGet").execute("c3", { id: "1" });
 		expect(got.details).toMatchObject({ id: 1, q: "who", a: "user" });
 		expect(got.content[0].text).toBe("#### #1 who\nuser");
-		const bad = await toolByName(agent, "blog").execute("c2", { append: { q: "bad", a: "bad" }, drop: [42] });
+		const bad = await toolByName(agent, "blog").execute("c2", { append: { q: "bad", a: "bad" }, keep: [42] });
 		expect(bad.isError).toBe(true);
 		expect(fs.readFileSync(blogFilePath(cwd, session.sessionManager.getSessionId()), "utf8")).toContain('"q":"who"');
 		expect(fs.readFileSync(blogFilePath(cwd, session.sessionManager.getSessionId()), "utf8")).not.toContain('"q":"bad"');
@@ -294,7 +294,7 @@ describe("blogger bridge", () => {
 		const mainAgent = fakeAgent();
 		const main = fakeSession({ id: uniqueId("main"), cwd, advisor: mainAgent });
 		attachBlogger(main, { agent: { id: "Main" } });
-		await toolByName(mainAgent, "blog").execute("m1", { append: { q: "plan", a: "blogger" }, drop: [] });
+		await toolByName(mainAgent, "blog").execute("m1", { append: { q: "plan", a: "blogger" }, keep: [] });
 		freezeBlogSnapshot(main);
 
 		const child = fakeSession({ id: uniqueId("child"), cwd, advisor: null });
@@ -311,7 +311,7 @@ describe("blogger bridge", () => {
 		expect(composeBlogSystemPrompt(child, ["sys"]).at(-1)).toContain("#### #1 plan\nblogger");
 		attachBlogger(child, { agent: { id: "qa-1", kind: "sub" } });
 
-		const childAppend = await toolByName(child.advisor, "blog").execute("c1", { append: { q: "found", a: "bug" }, drop: [] });
+		const childAppend = await toolByName(child.advisor, "blog").execute("c1", { append: { q: "found", a: "bug" }, keep: [1] });
 		expect(childAppend.details.id).toBe(2);
 		expect(child.advisor.state.tools.map((tool) => tool.name)).toEqual(["advise", "blog", "BlogGet"]);
 		expect(child.advisor.steered).toHaveLength(0);
@@ -321,7 +321,7 @@ describe("blogger bridge", () => {
 		expect(delivered.at(-1)).toBe("delta");
 
 		mainAgent.state.isStreaming = true;
-		const childUpdate = await toolByName(child.advisor, "blog").execute("c2", { append: { q: "revised", a: "fixed" }, drop: [1] });
+		const childUpdate = await toolByName(child.advisor, "blog").execute("c2", { append: { q: "revised", a: "fixed" }, keep: [2] });
 		expect(childUpdate.details).toMatchObject({ id: 3, dropped: [{ id: 1, already: false }] });
 		expect(childUpdate.content[0].text).toContain("Dropped blog entry #1.");
 		expect(mainAgent.steered.some((msg) => msg.content[0].text.includes('op="drop" id="1"'))).toBe(true);
@@ -336,12 +336,12 @@ describe("blogger bridge", () => {
 		const session = fakeSession({ id, cwd, advisor: agent });
 		attachBlogger(session);
 		expect(composeBlogSystemPrompt(session, ["sys"])).toEqual(["sys"]);
-		await toolByName(agent, "blog").execute("a", { append: { q: "k1", a: "v1" }, drop: [] });
+		await toolByName(agent, "blog").execute("a", { append: { q: "k1", a: "v1" }, keep: [] });
 		expect(composeBlogSystemPrompt(session, ["sys"])).toEqual(["sys"]);
 		freezeBlogSnapshot(session);
 		const frozen = composeBlogSystemPrompt(session, ["sys"]);
 		expect(frozen.at(-1)).toContain("#### #1 k1\nv1");
-		await toolByName(agent, "blog").execute("b", { append: { q: "k2", a: "v2" }, drop: [] });
+		await toolByName(agent, "blog").execute("b", { append: { q: "k2", a: "v2" }, keep: [1] });
 		expect(composeBlogSystemPrompt(session, frozen)).toBe(frozen);
 		expect(session.custom.at(-1).type).toBe(BLOG_SNAPSHOT_CUSTOM_TYPE);
 
@@ -368,7 +368,7 @@ describe("blogger bridge", () => {
 		const agent = fakeAgent();
 		const session = fakeSession({ id: mainId, cwd, advisor: agent });
 		attachBlogger(session, { agent: { id: "Main" } });
-		await toolByName(agent, "blog").execute("m1", { append: { q: "What is this session about?", a: "Testing cross-session reading." }, drop: [] });
+		await toolByName(agent, "blog").execute("m1", { append: { q: "What is this session about?", a: "Testing cross-session reading." }, keep: [] });
 		expect(promptText(agent)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
 		expect(promptText(agent)).not.toContain("Rayleigh scattering");
 
