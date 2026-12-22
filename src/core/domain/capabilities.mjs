@@ -101,8 +101,6 @@ export function projectCapabilities({
 	scopeId = "main",
 	hostToolNames = [],
 	chinese = "on",
-	blogActive = [],
-	todoBudget = [],
 } = {}) {
 	const hostNames = cleanHostNames(hostToolNames);
 	let mode;
@@ -158,12 +156,6 @@ export function projectCapabilities({
 			: null;
 
 	const resolvedScope = typeof scopeId === "string" && scopeId !== "" ? scopeId : "main";
-	const blogActiveLines = Array.isArray(blogActive)
-		? blogActive.filter((entry) => typeof entry === "string" && entry !== "")
-		: [];
-	const todoBudgetLines = Array.isArray(todoBudget)
-		? todoBudget.filter((entry) => typeof entry === "string" && entry !== "")
-		: [];
 	const state = {
 		mode,
 		...(readOnly !== true ? { stewardMode } : {}),
@@ -172,8 +164,6 @@ export function projectCapabilities({
 		...(mode === "MAIN" || stewardMode === "sync" ? { running, ready: readyCount } : {}),
 		...(scheduling ? { scheduling } : {}),
 		...(summary !== null ? { scopes_summary: summary } : {}),
-		...(blogActiveLines.length > 0 ? { blog_active: blogActiveLines } : {}),
-		...(todoBudgetLines.length > 0 ? { todo_budget: todoBudgetLines } : {}),
 	};
 
 	const signature = createHash("sha256")

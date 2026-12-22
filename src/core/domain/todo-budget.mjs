@@ -725,6 +725,7 @@ export function admitToolActionOnLedger(ledger, { callId = null, toolName, args,
 		amountCp: amount,
 		remainingCp,
 		overdraftCp,
+		notice: `Todo ${item.id} remaining: ${formatPointsForProbe(remainingCp)}.`,
 		...(warning ? { warning } : {}),
 	};
 }

@@ -230,6 +230,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			shareCp: 100,
 		});
 		expect(charged).toMatchObject({ allowed: true, charged: true, todoId: "T1", amountCp: 100 });
+		expect(charged.notice).toBe("Todo T1 remaining: 3.");
 		expect(station.todoBudgetSnapshot().items[0]).toMatchObject({
 			spent: 1,
 			remaining: 3,

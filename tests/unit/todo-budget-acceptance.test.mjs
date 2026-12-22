@@ -369,6 +369,25 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 		expect(Object.hasOwn(harness.calls.raw[0].args, "for")).toBe(false);
 	});
 
+	test("appends the charged todo's remaining points to the tool result", async () => {
+		const harness = makeGatewayHarness({
+			allowed: true,
+			charged: true,
+			todoId: "T1",
+			amountCp: 100,
+			notice: "Todo T1 remaining: 3.",
+		});
+		const result = await harness.readTool.execute(
+			"call-2",
+			{ path: "src/x.mjs", for: "T1" },
+			undefined,
+			undefined,
+			harness.ctx,
+		);
+		expect(result.content.at(-1)).toEqual({ type: "text", text: "Todo T1 remaining: 3." });
+		expect(result.details?.todoNotice).toBe("Todo T1 remaining: 3.");
+	});
+
 	test("rejects at the boundary without charging or executing the raw tool", async () => {
 		const harness = makeGatewayHarness({
 			allowed: false,

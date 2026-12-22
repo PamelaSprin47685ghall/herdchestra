@@ -47,7 +47,6 @@ import {
 	hasOpenTodo,
 	prepareTodoCallOnLedger,
 	localTodoResult,
-	projectTodoBudgetLines,
 	restoreTodoBudgetLedger,
 	serializeTodoBudgetLedger,
 	todoBudgetSnapshot,
@@ -227,18 +226,6 @@ export class StewardStation extends ScopeStation {
 			}
 			if (decision.action === "nudge" || decision.action === "block") scheduling = decision.reason;
 		}
-		const todoBudget = projectTodoBudgetLines(todoBudgetSnapshot(this.todoLedger));
-		let blogActive = [];
-		try {
-			const active = this.host?.blog?.activeFor?.(ctx);
-			if (Array.isArray(active)) {
-				blogActive = active
-					.filter((entry) => entry && Number.isSafeInteger(entry.id) && typeof entry.q === "string")
-					.map((entry) => `#${entry.id} ${entry.q}`);
-			}
-		} catch {
-			blogActive = [];
-		}
 		return projectCapabilities({
 			stewardMode: mode,
 			workerRole: this.syncScopeRole() ?? "qa",
@@ -250,8 +237,6 @@ export class StewardStation extends ScopeStation {
 			scopeId: this.scopeId(),
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.features.chinese,
-			blogActive,
-			todoBudget,
 		});
 	}
 

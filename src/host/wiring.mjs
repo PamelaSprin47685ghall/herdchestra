@@ -343,10 +343,6 @@ export function wireExtension(pi, env = process.env) {
 				const station = blogStationFor(session, ctx);
 				return station ? { station, sourceKey: session } : null;
 			},
-			activeFor: (ctx) => {
-				const station = blogStationFor(dispatchSession(ctx), ctx);
-				return station?.activeDirectory?.() ?? [];
-			},
 		},
 		report: { record },
 	};

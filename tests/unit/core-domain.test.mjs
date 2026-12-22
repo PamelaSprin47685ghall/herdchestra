@@ -380,6 +380,8 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(disp.tools).toContain("yield");
 		expect(disp.tools).toContain("write");
 		expect(disp.state.scopes_summary).toContain("8 of 10");
+		expect(disp.state).not.toHaveProperty("blog_active");
+		expect(disp.state).not.toHaveProperty("todo_budget");
 
 		const removed = advanceCapKeys(state, disp.tools);
 		expect(removed).toEqual(["edit"]);

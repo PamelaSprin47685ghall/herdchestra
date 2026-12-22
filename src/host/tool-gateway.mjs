@@ -61,16 +61,27 @@ function admitCall({ station, name, args, callId, ctx, nativeFor }) {
 	});
 }
 
-function withAdmissionWarning(result, admission) {
+function withAdmissionFeedback(result, admission) {
+	const lines = [];
+	const details = {};
 	const warning = typeof admission?.warning === "string" ? admission.warning : "";
-	if (warning === "") return result;
+	if (warning !== "") {
+		lines.push(warning);
+		details.todoWarning = warning;
+	}
+	const notice = typeof admission?.notice === "string" ? admission.notice : "";
+	if (notice !== "") {
+		lines.push(notice);
+		details.todoNotice = notice;
+	}
+	if (lines.length === 0) return result;
 	const content = Array.isArray(result?.content) ? result.content : [];
 	return {
 		...(result && typeof result === "object" ? result : {}),
-		content: [...content, { type: "text", text: warning }],
+		content: [...content, ...lines.map((text) => ({ type: "text", text }))],
 		details: {
 			...(result?.details && typeof result.details === "object" ? result.details : {}),
-			todoWarning: warning,
+			...details,
 		},
 	};
 }
@@ -283,7 +294,7 @@ function wrapDirectTool(tool, getEngine, budgeted) {
 		}
 		if (!station || station.stewardMode?.() === "native") {
 			const result = await rawExecute.call(this, callId, strippedArgs, signal, onUpdate, ctx);
-			return withAdmissionWarning(result, admission);
+			return withAdmissionFeedback(result, admission);
 		}
 		const projection = projectionForAdmission(station, owner);
 		const phase = phaseOf(station, projection);
@@ -292,7 +303,7 @@ function wrapDirectTool(tool, getEngine, budgeted) {
 		// instead of failing the call closed.
 		const policy = admissionPolicyFor(name, args, phase, projection);
 		const result = await runUnderlying(name, this, rawExecute, callId, strippedArgs, signal, onUpdate, ctx);
-		return withAdmissionWarning(withStewardWarning(result, policy), admission);
+		return withAdmissionFeedback(withStewardWarning(result, policy), admission);
 	};
 
 	WRAPPED_EXECUTES.add(wrapped);
@@ -485,7 +496,7 @@ export function createToolGateway(getEngine = () => null) {
 
 		return Promise.resolve(
 			runUnderlying(name, tool, rawExecute, callId, strippedArgs, signal, onUpdate, ctx),
-		).then((result) => withAdmissionWarning(withStewardWarning(result, policy), admission));
+		).then((result) => withAdmissionFeedback(withStewardWarning(result, policy), admission));
 	}
 
 	return { listSpecs, execute, beatFor: (ctx, callId) => beatInfoFor(ctx, callId) };

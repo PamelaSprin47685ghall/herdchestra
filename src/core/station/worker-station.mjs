@@ -22,7 +22,7 @@ import {
 	stripInheritedWorkerPrefix,
 } from "../domain/worker-report.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
-import { isFreeCall, projectTodoBudgetLines } from "../domain/todo-budget.mjs";
+import { isFreeCall } from "../domain/todo-budget.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
@@ -107,19 +107,6 @@ export class WorkerStation extends ScopeStation {
 	// -- Capability projection ----------------------------------------------
 
 	projectionFor(ctx) {
-		const snapshot = this.todoBudgetSnapshot();
-		const todoBudget = projectTodoBudgetLines(snapshot);
-		let blogActive = [];
-		try {
-			const active = this.host?.blog?.activeFor?.(ctx);
-			if (Array.isArray(active)) {
-				blogActive = active
-					.filter((entry) => entry && Number.isSafeInteger(entry.id) && typeof entry.q === "string")
-					.map((entry) => `#${entry.id} ${entry.q}`);
-			}
-		} catch {
-			blogActive = [];
-		}
 		return projectCapabilities({
 			stewardMode: "worker",
 			workerRole: this._workerRole,
@@ -127,8 +114,6 @@ export class WorkerStation extends ScopeStation {
 			scopeId: this._scopeId,
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.chinese,
-			blogActive,
-			todoBudget,
 		});
 	}
 
