@@ -17,6 +17,9 @@ import { cwdOf, jsonSchemaOf, sessionOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
+import { isFreeCall } from "../core/domain/todo-budget.mjs";
+import { beatInfoFor } from "./beat.mjs";
+import { injectTodoAttributionSchema } from "./attribution-schema.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
@@ -34,6 +37,46 @@ function errorToolResult(code, text, extra = {}) {
 		isError: true,
 		content: [{ type: "text", text }],
 		details: { code, ...extra },
+	};
+}
+
+function parentCallIdOf(ctx) {
+	const direct = ctx?.parentToolCallId ?? ctx?.toolCall?.parentToolCallId ?? null;
+	return typeof direct === "string" && direct !== "" ? direct : null;
+}
+
+function stripTodoArg(args) {
+	if (!args || typeof args !== "object" || Array.isArray(args) || !Object.hasOwn(args, "todo")) return args;
+	const { todo: _todo, ...rest } = args;
+	return rest;
+}
+
+function admitCall({ station, name, args, callId, ctx }) {
+	if (parentCallIdOf(ctx)) return { allowed: true, charged: false, nested: true };
+	if (!station || typeof station.admitToolAction !== "function") {
+		return { allowed: true, charged: false };
+	}
+	const beat = beatInfoFor(ctx, callId);
+	return station.admitToolAction({
+		callId,
+		toolName: name,
+		args: args && typeof args === "object" ? args : {},
+		shareCp: beat.shareCp,
+		beatKey: beat.beatKey,
+	});
+}
+
+function withAdmissionWarning(result, admission) {
+	const warning = typeof admission?.warning === "string" ? admission.warning : "";
+	if (warning === "") return result;
+	const content = Array.isArray(result?.content) ? result.content : [];
+	return {
+		...(result && typeof result === "object" ? result : {}),
+		content: [...content, { type: "text", text: warning }],
+		details: {
+			...(result?.details && typeof result.details === "object" ? result.details : {}),
+			todoWarning: warning,
+		},
 	};
 }
 
@@ -167,6 +210,7 @@ function wrapWriteTool(tool) {
 	if (WRAPPED_WRITE.has(tool) || WRAPPED_DIRECT.has(tool)) return false;
 	const name = tool.name;
 	if (!isWriteTool(name)) return false;
+	if (!isFreeCall(name, {})) injectTodoAttributionSchema(tool);
 	const original = captureOriginal(tool);
 	const rawExecute = original.execute;
 	if (typeof rawExecute !== "function" || WRAPPED_EXECUTES.has(rawExecute)) return false;
@@ -188,8 +232,9 @@ function wrapDirectTool(tool, getEngine) {
 	if (!tool || typeof tool !== "object") return false;
 	const name = tool.name;
 	if (typeof name !== "string" || name === "") return false;
-	const original = captureOriginal(tool);
 	if (WRAPPED_DIRECT.has(tool)) return true;
+	if (!isFreeCall(name, {})) injectTodoAttributionSchema(tool);
+	const original = captureOriginal(tool);
 
 	if (WRAPPED_WRITE.has(tool)) {
 		try {
@@ -213,18 +258,15 @@ function wrapDirectTool(tool, getEngine) {
 		if (CONTROL_TOOL_NAMES.has(name)) {
 			return rawExecute.call(this, callId, args, signal, onUpdate, ctx);
 		}
-		if (!station || station.stewardMode() === "native") {
-			return nativeGoalCall(station, name, args, () =>
-				rawExecute.call(this, callId, args, signal, onUpdate, ctx),
-			);
-		}
-		const projection = projectionForAdmission(station, owner);
-		const phase = phaseOf(station, projection);
-
-		// Role restrictions are optimistic: run the tool and attach a reminder
-		// instead of failing the call closed.
-		const policy = admissionPolicyFor(name, args, phase, projection);
 		if (name === "goal") {
+			if (!station || station.stewardMode?.() === "native") {
+				return nativeGoalCall(station, name, args, () =>
+					rawExecute.call(this, callId, args, signal, onUpdate, ctx),
+				);
+			}
+			const projection = projectionForAdmission(station, owner);
+			const phase = phaseOf(station, projection);
+			const policy = admissionPolicyFor(name, args, phase, projection);
 			const result = await executeWrappedGoalTool(
 				args,
 				owner,
@@ -234,8 +276,27 @@ function wrapDirectTool(tool, getEngine) {
 			);
 			return withStewardWarning(result, policy);
 		}
-		const result = await runUnderlying(name, this, rawExecute, callId, args, signal, onUpdate, ctx);
-		return withStewardWarning(result, policy);
+		const strippedArgs = stripTodoArg(args);
+		const admission = admitCall({ station, name, args, callId, ctx: owner });
+		if (!admission.allowed) {
+			return errorToolResult(
+				admission.code ?? "TODO_BUDGET_REJECTED",
+				admission.message ?? "Tool blocked by todo budget.",
+				{ tool: name },
+			);
+		}
+		if (!station || station.stewardMode?.() === "native") {
+			const result = await rawExecute.call(this, callId, strippedArgs, signal, onUpdate, ctx);
+			return withAdmissionWarning(result, admission);
+		}
+		const projection = projectionForAdmission(station, owner);
+		const phase = phaseOf(station, projection);
+
+		// Role restrictions are optimistic: run the tool and attach a reminder
+		// instead of failing the call closed.
+		const policy = admissionPolicyFor(name, args, phase, projection);
+		const result = await runUnderlying(name, this, rawExecute, callId, strippedArgs, signal, onUpdate, ctx);
+		return withAdmissionWarning(withStewardWarning(result, policy), admission);
 	};
 
 	WRAPPED_EXECUTES.add(wrapped);
@@ -393,6 +454,15 @@ export function createToolGateway(getEngine = () => null) {
 			throw new Error(`Tool "${name}" is not available in this turn (mode: ${mode}; ${reason}).`);
 		}
 
+		const strippedArgs = stripTodoArg(args);
+		const admission = admitCall({ station, name, args, callId, ctx });
+		if (!admission.allowed) {
+			return Promise.resolve(errorToolResult(
+				admission.code ?? "TODO_BUDGET_REJECTED",
+				admission.message ?? "Tool blocked by todo budget.",
+				{ tool: name },
+			));
+		}
 		let policy = null;
 		if (station && station.stewardMode?.() !== "native") {
 			const projection = projectionForAdmission(station, ctx);
@@ -400,9 +470,9 @@ export function createToolGateway(getEngine = () => null) {
 		}
 
 		return Promise.resolve(
-			runUnderlying(name, tool, rawExecute, callId, args, signal, onUpdate, ctx),
-		).then((result) => withStewardWarning(result, policy));
+			runUnderlying(name, tool, rawExecute, callId, strippedArgs, signal, onUpdate, ctx),
+		).then((result) => withAdmissionWarning(withStewardWarning(result, policy), admission));
 	}
 
-	return { listSpecs, execute };
+	return { listSpecs, execute, beatFor: (ctx, callId) => beatInfoFor(ctx, callId) };
 }

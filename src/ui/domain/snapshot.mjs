@@ -217,6 +217,7 @@ export function projectSnapshot({ state, total, range, interactions, limit = 80,
 		},
 		subagents: mapIfArray(state.subagents ?? []),
 		todos: mapIfArray(state.todos),
+		todoBudget: mapIfArray(state.todoBudget ?? []),
 		usage: state.usage
 			? {
 					...state.usage,

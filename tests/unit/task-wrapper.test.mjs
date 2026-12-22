@@ -13,8 +13,8 @@ import { resolveModelSelection, stopAfterBreak } from "../../src/host/sub-sessio
 import { wireExtension } from "../../src/host/wiring.mjs";
 import { describeWorkflowCall } from "../../src/shared/tool-view.mjs";
 
-describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogGet`", () => {
-	test("wireExtension registers `task`, `yield`, and `BlogGet` (no `js`, `todo`, or `break`)", () => {
+describe("Herdchestra host tools: `task` / `yield` / `todo` wrappers and read-only `BlogGet`", () => {
+	test("wireExtension registers `task`, `yield`, `todo`, and `BlogGet` (no `js` or `break`)", () => {
 		const registered = new Map();
 		const pi = {
 			registerTool: (tool) => registered.set(tool.name, tool),
@@ -22,9 +22,10 @@ describe("Herdchestra host tools: `task` / `yield` wrappers and read-only `BlogG
 			on: () => {},
 		};
 		wireExtension(pi, {});
-		expect([...registered.keys()].sort()).toEqual(["BlogGet", "task", "yield"]);
+		expect([...registered.keys()].sort()).toEqual(["BlogGet", "task", "todo", "yield"]);
 		expect(registered.has("js")).toBe(false);
-		expect(registered.has("todo")).toBe(false);
+		expect(registered.has("todo")).toBe(true);
+		expect(registered.get("todo").parameters.required).toContain("blogHindsight");
 		expect(registered.has("break")).toBe(false);
 	});
 

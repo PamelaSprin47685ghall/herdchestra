@@ -41,6 +41,16 @@ import {
 	withoutParkedGoal,
 } from "../domain/transcript.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
+import {
+	admitToolActionOnLedger,
+	commitTodoCallOnLedger,
+	hasOpenTodo,
+	prepareTodoCallOnLedger,
+	projectTodoBudgetLines,
+	restoreTodoBudgetLedger,
+	serializeTodoBudgetLedger,
+	todoBudgetSnapshot,
+} from "../domain/todo-budget.mjs";
 
 const MAX_PARKED_GOAL_IDS = 256;
 
@@ -98,6 +108,8 @@ export class StewardStation extends ScopeStation {
 		this.modelGoal = null;
 		this.lastOfficialGoalId = null;
 		this.parkedGoalIds = new Set();
+		this.todoLedger = restoreTodoBudgetLedger(restoredState?.todoLedger);
+		this._chargedTodoCalls = new Set();
 		this.lastError = null;
 		this.persistBaseline = null;
 		this.persistSeq = 0;
@@ -214,6 +226,18 @@ export class StewardStation extends ScopeStation {
 			}
 			if (decision.action === "nudge" || decision.action === "block") scheduling = decision.reason;
 		}
+		const todoBudget = projectTodoBudgetLines(todoBudgetSnapshot(this.todoLedger));
+		let blogActive = [];
+		try {
+			const active = this.host?.blog?.activeFor?.(ctx);
+			if (Array.isArray(active)) {
+				blogActive = active
+					.filter((entry) => entry && Number.isSafeInteger(entry.id) && typeof entry.q === "string")
+					.map((entry) => `#${entry.id} ${entry.q}`);
+			}
+		} catch {
+			blogActive = [];
+		}
 		return projectCapabilities({
 			stewardMode: mode,
 			workerRole: this.syncScopeRole() ?? "qa",
@@ -225,7 +249,60 @@ export class StewardStation extends ScopeStation {
 			scopeId: this.scopeId(),
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.features.chinese,
+			blogActive,
+			todoBudget,
 		});
+	}
+
+	// -- Todo-anchored budget (single root ledger; never on scopes) ---------
+
+	hasOpenTodoBudget() {
+		return hasOpenTodo(this.todoLedger);
+	}
+
+	prepareTodoCall(args, _ctx = null) {
+		const result = prepareTodoCallOnLedger(this.todoLedger, args);
+		if (!result.ok) return result;
+		return { ok: true, prepared: result.prepared };
+	}
+
+	commitTodoCall(prepared, phases, options = {}) {
+		const withBeat = {
+			...(prepared ?? {}),
+			...(options && typeof options.beatKey === "string" ? { beatKey: options.beatKey } : {}),
+		};
+		const result = commitTodoCallOnLedger(this.todoLedger, withBeat, phases);
+		if (!result.ok) return result;
+		this.todoLedger = result.ledger;
+		this.persist();
+		return { ok: true, snapshot: todoBudgetSnapshot(this.todoLedger) };
+	}
+
+	admitToolAction({ callId = null, toolName, args, shareCp, beatKey = null } = {}) {
+		if (typeof callId === "string" && callId !== "" && this._chargedTodoCalls.has(callId)) {
+			return { allowed: true, charged: false, alreadyCharged: true };
+		}
+		const result = admitToolActionOnLedger(this.todoLedger, {
+			callId,
+			toolName,
+			args,
+			shareCp,
+			beatKey,
+		});
+		if (!result.allowed) return result;
+		if (result.ledger) {
+			this.todoLedger = result.ledger;
+			if (typeof callId === "string" && callId !== "" && result.charged) {
+				this._chargedTodoCalls.add(callId);
+			}
+			this.persist();
+		}
+		const { ledger: _ledger, ...out } = result;
+		return out;
+	}
+
+	todoBudgetSnapshot() {
+		return todoBudgetSnapshot(this.todoLedger);
 	}
 
 	onBeforeAgentStart(event, ctx) {
@@ -373,7 +450,7 @@ export class StewardStation extends ScopeStation {
 
 	prepareReceipt(ctx, previous = null, historyPrefix = null) {
 		if (this.isReadOnlySubagent(ctx)) return null;
-		if (!this.stewardEngaged()) {
+		if (!this.stewardEngaged() && !this.hasOpenTodoBudget()) {
 			this.resetReceiptDedup();
 			const messages = Array.isArray(historyPrefix) ? historyPrefix : [];
 			return nativeStewardBoundary(messages);
@@ -514,6 +591,7 @@ export class StewardStation extends ScopeStation {
 			version: 1,
 			features: { ...this.features },
 			ledger: serializeScopeLedger(this.ledger),
+			todoLedger: serializeTodoBudgetLedger(this.todoLedger),
 		};
 	}
 

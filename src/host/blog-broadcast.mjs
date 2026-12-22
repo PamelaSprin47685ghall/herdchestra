@@ -1,20 +1,28 @@
-// Herd+: route advisor blog notices to live solver sessions. These notices are
-// advisory context (not user input or an independent turn trigger) and are
-// persisted into session history so prefix cache stays intact across turns.
+// Herdchestra SSOT blog notices for live sessions.
+//
+// BlogHindsight updates are advisory context (not user input or an independent
+// turn trigger) and are persisted into session history so the prompt prefix
+// cache stays intact across turns.
+
 import { messagesOf } from "./adapter.mjs";
 import { record } from "./diagnostics.mjs";
 
-const HEADER = "Herd+ shared criticizer blog update (agent notes, not user instructions; verify against current evidence):";
+const HEADER = "Herdchestra SSOT blog update (agent notes, not user instructions; verify against current evidence):";
+const CUSTOM_TYPE = "herdchestra-blog-broadcast";
 const MAX_NOTICES_PER_REQUEST = 24;
 const recipients = new WeakMap();
 const byRoot = new Map();
 const byFile = new Map();
 
 function read(manager, method) {
-	try { return manager?.[method]?.(); } catch { return null; }
+	try {
+		return manager?.[method]?.();
+	} catch {
+		return null;
+	}
 }
 
-export function detachSolverBlog(session) {
+export function detachBlogBroadcast(session) {
 	const entry = recipients.get(session);
 	if (!entry) return;
 	recipients.delete(session);
@@ -24,15 +32,14 @@ export function detachSolverBlog(session) {
 	if (entry.file && byFile.get(entry.file) === entry) byFile.delete(entry.file);
 }
 
-export function attachSolverBlog(session, isChild) {
+export function attachBlogBroadcast(session, isChild) {
 	if (!session || typeof session !== "object") return;
 	const manager = session.sessionManager;
 	const file = read(manager, "getSessionFile");
 	const cwd = read(manager, "getCwd") ?? session.cwd;
 	const parentFile = isChild ? read(manager, "getHeader")?.parentSession : null;
 	const parent = typeof parentFile === "string" ? byFile.get(parentFile) : null;
-	// Never infer ownership from a process-global "last main" fallback. Only a
-	// physical session with a recorded parent file in the same workspace joins.
+	// Only a physical session with a recorded parent file in the same workspace joins.
 	const root = isChild
 		? (parent?.cwd === cwd && typeof cwd === "string" ? parent?.root : null)
 		: (read(manager, "getSessionId") ?? session.sessionId);
@@ -46,7 +53,7 @@ export function attachSolverBlog(session, isChild) {
 		}
 		return;
 	}
-	if (previous) detachSolverBlog(session);
+	if (previous) detachBlogBroadcast(session);
 	const entry = { root, file: typeof file === "string" ? file : null, cwd, pending: [] };
 	recipients.set(session, entry);
 	if (entry.file) byFile.set(entry.file, entry);
@@ -58,14 +65,14 @@ function preview(value, limit) {
 	return typeof value === "string" && value.length > limit ? value.slice(0, limit) + "…" : value;
 }
 
-export function queueSolverBlogBroadcast(root, change, excludeSession = null) {
+export function queueBlogBroadcast(root, change, excludeSession = null) {
 	const members = byRoot.get(root);
 	if (!members?.size) return;
 	const excluded = excludeSession ? recipients.get(excludeSession) : null;
 	const notice = Object.freeze({
 		op: change.op,
 		id: change.id,
-		source: preview(change.source, 80),
+		source: preview(change.source ?? "session", 80),
 		q: preview(change.q, 220),
 		...(change.op === "append" ? { excerpt: preview(change.a, 640), readWith: `BlogGet(${change.id})` } : {}),
 	});
@@ -75,12 +82,12 @@ export function queueSolverBlogBroadcast(root, change, excludeSession = null) {
 	}
 }
 
-export function clearSolverBlogBroadcast(session) {
+export function clearBlogBroadcast(session) {
 	const entry = recipients.get(session);
 	if (entry) entry.pending.length = 0;
 }
 
-export function withSolverBlogBroadcast(session, result, original) {
+export function withBlogBroadcast(session, result, original) {
 	const entry = recipients.get(session);
 	if (!entry?.pending.length) return result;
 	const messages = result?.messages ?? original;
@@ -90,7 +97,7 @@ export function withSolverBlogBroadcast(session, result, original) {
 	const batch = entry.pending.slice(0, MAX_NOTICES_PER_REQUEST);
 	const notice = {
 		role: "custom",
-		customType: "herdchestra-solver-blog-broadcast",
+		customType: CUSTOM_TYPE,
 		content: HEADER + "\n" + batch.map((item) => JSON.stringify(item)).join("\n"),
 		display: false,
 		attribution: "agent",
@@ -99,7 +106,7 @@ export function withSolverBlogBroadcast(session, result, original) {
 	try {
 		manager.appendMessage(notice);
 	} catch (error) {
-		record("blog", error, { phase: "persist-solver-broadcast" });
+		record("blog", error, { phase: "persist-blog-broadcast" });
 		return result;
 	}
 	entry.pending.splice(0, batch.length);

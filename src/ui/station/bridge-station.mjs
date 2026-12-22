@@ -125,6 +125,31 @@ function wireDelta(event, next, priorStreamingId = null) {
 
 const STOP_AFTER_HANDLER = Symbol("stop-after-handler");
 
+function normalizeTodoBudgetItems(raw) {
+	const items = Array.isArray(raw)
+		? raw
+		: raw && typeof raw === "object" && Array.isArray(raw.items)
+			? raw.items
+			: [];
+	const out = [];
+	for (const item of items) {
+		if (!item || typeof item !== "object") continue;
+		const content = typeof item.content === "string" ? item.content : "";
+		if (!content) continue;
+		const entry = {
+			...(typeof item.id === "string" && item.id !== "" ? { id: item.id } : {}),
+			...(typeof item.phase === "string" && item.phase !== "" ? { phase: item.phase } : {}),
+			content,
+			...(typeof item.status === "string" && item.status !== "" ? { status: item.status } : {}),
+		};
+		for (const key of ["budget", "spent", "remaining", "overdraft"]) {
+			if (typeof item[key] === "number" && Number.isFinite(item[key])) entry[key] = item[key];
+		}
+		out.push(entry);
+	}
+	return out;
+}
+
 // Slash-completion payload cap. The TUI fence already trims its own list before
 // handing it over, so this is only a wire-safety ceiling: anything lower than
 // the real command count silently hides commands past the cut (web and TUI then
@@ -185,6 +210,7 @@ export function createUiBridgeStation(options) {
 		history: { entries: null, index: null, base: 0 },
 		subagents: createSubagentRegistry(),
 		todos: [],
+		todoBudget: [],
 		usage: {
 			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			cost: { total: 0 },
@@ -305,6 +331,7 @@ export function createUiBridgeStation(options) {
 		state.telemetry = createTelemetryState();
 		state.streaming = null;
 		state.toolExecutions = {};
+		state.todoBudget = [];
 		state.queue = { steering: [], followUp: [] };
 		state.usage = {
 			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
@@ -651,6 +678,17 @@ export function createUiBridgeStation(options) {
 				deltaMerger.flush();
 				dispatch({ type: "snapshot", seq: state.seq ?? 0, payload: snapshot() });
 			}
+			if (event?.type === "tool_execution_end" && event?.toolName === "todo") {
+				const result = event?.result;
+				const details = result && typeof result === "object" ? result.details ?? null : null;
+				if (details && typeof details === "object") {
+					if (Array.isArray(details.phases)) state.todos = details.phases;
+					if (details.todoBudget !== undefined) {
+						state.todoBudget = normalizeTodoBudgetItems(details.todoBudget);
+					}
+					dispatch({ type: "todo.update", payload: { phases: state.todos, budget: state.todoBudget } });
+				}
+			}
 			return { ok: true };
 		},
 
@@ -660,7 +698,8 @@ export function createUiBridgeStation(options) {
 
 		onTodoUpdate(phases) {
 			state.todos = Array.isArray(phases) ? phases : [];
-			dispatch({ type: "todo.update", payload: { phases: state.todos } });
+			if (state.todos.length === 0) state.todoBudget = [];
+			dispatch({ type: "todo.update", payload: { phases: state.todos, budget: state.todoBudget } });
 			return { ok: true };
 		},
 

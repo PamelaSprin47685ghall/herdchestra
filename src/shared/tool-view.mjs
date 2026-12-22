@@ -187,6 +187,43 @@ export function describeWorkflowCall(name, args, output) {
 
 	if (name === "todo") {
 		if (Array.isArray(spec.phases)) return null;
+		const op = cleanString(spec.op);
+		const newTodoOps = new Set(["init", "start", "done", "rm", "drop", "append", "view"]);
+		if (newTodoOps.has(op)) {
+			let itemCount = 0;
+			let budgetTotal = 0;
+			const countItems = (items) => {
+				if (!Array.isArray(items)) return;
+				for (const item of items) {
+					if (!item || typeof item !== "object") continue;
+					itemCount += 1;
+					if (typeof item.budget === "number" && Number.isFinite(item.budget)) {
+						budgetTotal += item.budget;
+					}
+				}
+			};
+			if (Array.isArray(spec.list)) {
+				for (const entry of spec.list) {
+					if (entry && typeof entry === "object") countItems(entry.items);
+				}
+			}
+			countItems(spec.items);
+			const taskText = Array.isArray(spec.task)
+				? spec.task.map((item) => cleanString(item)).filter(Boolean).join(", ")
+				: cleanString(spec.task);
+			const parts = [];
+			if (itemCount > 0) parts.push(`${itemCount} 项`);
+			if (budgetTotal > 0) parts.push(`预算 ${budgetTotal}`);
+			return {
+				kind: "workflow",
+				action: "todo",
+				op,
+				...(taskText ? { task: taskText } : {}),
+				title: `TODO · ${op}`,
+				summary: parts.join(" · ") || firstLine(taskText) || firstLine(textOutput) || "待办已更新",
+				result: textOutput,
+			};
+		}
 		const legacyMode = spec.mode === "sync" ? "sync" : "";
 		const role =
 			spec.role === "steward" || spec.role === "qa" || spec.role === "devops"

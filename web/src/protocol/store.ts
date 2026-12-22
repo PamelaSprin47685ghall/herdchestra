@@ -42,6 +42,7 @@ export function createInitialWebState(): WebState {
 		streaming: false,
 		todos: [],
 		todoPhases: [],
+		todoBudget: [],
 		queue: { steering: [], followUp: [] },
 		models: [],
 		model: null,

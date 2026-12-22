@@ -22,6 +22,7 @@ import {
 	normalizeModels,
 	normalizeModes,
 	normalizeQueue,
+	normalizeTodoBudget,
 	normalizeTodos,
 	normalizeUsage,
 } from "./normalize";
@@ -240,8 +241,9 @@ function reduceInteractionError(state: WebState, frame: ServerFrame): WebState {
 }
 
 function reduceTodoUpdate(state: WebState, frame: ServerFrame): WebState {
-	const todos = normalizeTodos(frame.phases ?? frame.todos ?? frame);
-	return { ...state, todos: todos.tasks, todoPhases: todos.phases };
+	const budget = frame.budget !== undefined ? normalizeTodoBudget(frame.budget) : state.todoBudget;
+	const todos = normalizeTodos(frame.phases ?? frame.todos ?? frame, budget);
+	return { ...state, todos: todos.tasks, todoPhases: todos.phases, todoBudget: budget };
 }
 
 function reduceUsageUpdate(state: WebState, frame: ServerFrame): WebState {

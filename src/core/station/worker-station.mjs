@@ -22,6 +22,9 @@ import {
 	stripInheritedWorkerPrefix,
 } from "../domain/worker-report.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
+import {
+	projectTodoBudgetLines,
+} from "../domain/todo-budget.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
@@ -39,6 +42,7 @@ export class WorkerStation extends ScopeStation {
 		host = {},
 		chinese = "on",
 		materializePrefix = null,
+		budgetPort = null,
 	} = {}) {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
@@ -54,6 +58,7 @@ export class WorkerStation extends ScopeStation {
 		this.chinese = chinese === "off" ? "off" : "on";
 		this.features = Object.freeze({ chinese: this.chinese });
 		this.materializePrefix = materializePrefix;
+		this.budgetPort = budgetPort && typeof budgetPort === "object" ? budgetPort : null;
 
 		this.projectionState = createProjectionState(parentCapKeys);
 		this.returnNudges = 0;
@@ -104,6 +109,19 @@ export class WorkerStation extends ScopeStation {
 	// -- Capability projection ----------------------------------------------
 
 	projectionFor(ctx) {
+		const snapshot = this.todoBudgetSnapshot();
+		const todoBudget = projectTodoBudgetLines(snapshot);
+		let blogActive = [];
+		try {
+			const active = this.host?.blog?.activeFor?.(ctx);
+			if (Array.isArray(active)) {
+				blogActive = active
+					.filter((entry) => entry && Number.isSafeInteger(entry.id) && typeof entry.q === "string")
+					.map((entry) => `#${entry.id} ${entry.q}`);
+			}
+		} catch {
+			blogActive = [];
+		}
 		return projectCapabilities({
 			stewardMode: "worker",
 			workerRole: this._workerRole,
@@ -111,7 +129,39 @@ export class WorkerStation extends ScopeStation {
 			scopeId: this._scopeId,
 			hostToolNames: listHostToolNames(this.host, ctx),
 			chinese: this.chinese,
+			blogActive,
+			todoBudget,
 		});
+	}
+
+	// -- Budget port delegation (ledger stays on root StewardStation) --------
+
+	admitToolAction(spec) {
+		if (this.budgetPort && typeof this.budgetPort.admitToolAction === "function") {
+			return this.budgetPort.admitToolAction(spec);
+		}
+		return { allowed: true, charged: false };
+	}
+
+	todoBudgetSnapshot() {
+		if (this.budgetPort && typeof this.budgetPort.todoBudgetSnapshot === "function") {
+			return this.budgetPort.todoBudgetSnapshot();
+		}
+		return { items: [], sunk: { spent: 0, overdraft: 0 } };
+	}
+
+	prepareTodoCall(args, ctx = null) {
+		if (this.budgetPort && typeof this.budgetPort.prepareTodoCall === "function") {
+			return this.budgetPort.prepareTodoCall(args, ctx);
+		}
+		return { ok: false, code: "NO_TODO_BUDGET", message: "No root todo budget is available for this worker." };
+	}
+
+	commitTodoCall(prepared, phases, options = {}) {
+		if (this.budgetPort && typeof this.budgetPort.commitTodoCall === "function") {
+			return this.budgetPort.commitTodoCall(prepared, phases, options);
+		}
+		return { ok: false, code: "NO_TODO_BUDGET", message: "No root todo budget is available for this worker." };
 	}
 
 	// -- Worker exit & lifecycle --------------------------------------------

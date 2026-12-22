@@ -131,6 +131,22 @@ export type TodoItem = {
 	content?: string;
 	status?: TodoStatus | string;
 	description?: string;
+	todoId?: string;
+	budget?: number;
+	spent?: number;
+	remaining?: number;
+	overdraft?: number;
+};
+
+export type TodoBudgetItem = {
+	id?: string;
+	phase?: string;
+	content?: string;
+	status?: string;
+	budget?: number;
+	spent?: number;
+	remaining?: number;
+	overdraft?: number;
 };
 
 export type TodoPhase = {
@@ -365,6 +381,7 @@ export type WebState = {
 	streaming: boolean;
 	todos: TodoItem[];
 	todoPhases: TodoPhase[];
+	todoBudget: TodoBudgetItem[];
 	queue: { steering: string[]; followUp: string[] };
 	models: ModelRef[];
 	model: ModelRef | null;

@@ -30,12 +30,17 @@ export function diffStateSnapshot(prev, next) {
 		JSON.stringify(prev?.features ?? null) !== JSON.stringify(next?.features ?? null);
 	const ledgerChanged =
 		JSON.stringify(prev?.ledger ?? null) !== JSON.stringify(next?.ledger ?? null);
+	const todoLedgerChanged =
+		JSON.stringify(prev?.todoLedger ?? null) !== JSON.stringify(next?.todoLedger ?? null);
 
 	return {
 		...((featuresChanged || ledgerChanged) && isPlainObject(next?.features)
 			? { features: structuredClone(next.features) }
 			: {}),
 		...(ledgerChanged && isPlainObject(next?.ledger) ? { ledger: structuredClone(next.ledger) } : {}),
+		...(todoLedgerChanged
+			? { todoLedger: next?.todoLedger == null ? null : structuredClone(next.todoLedger) }
+			: {}),
 	};
 }
 
@@ -51,10 +56,14 @@ export function applyStateDelta(base, delta) {
 		version: STATE_FORMAT_VERSION,
 		features: isPlainObject(base?.features) ? { ...base.features } : {},
 		ledger: base?.ledger ?? null,
+		todoLedger: base?.todoLedger ?? null,
 	};
 	if (!isPlainObject(delta)) return out;
 	if (isPlainObject(delta.features)) out.features = { ...delta.features };
 	if (isPlainObject(delta.ledger)) out.ledger = structuredClone(delta.ledger);
+	if (Object.hasOwn(delta, "todoLedger")) {
+		out.todoLedger = delta.todoLedger == null ? null : structuredClone(delta.todoLedger);
+	}
 	return out;
 }
 
@@ -74,6 +83,7 @@ export function mergePersistedStateRecords(records) {
 			current = applyStateDelta(null, {
 				features: record.features,
 				ledger: record.ledger,
+				todoLedger: record.todoLedger ?? null,
 			});
 		}
 	}
@@ -114,6 +124,8 @@ export function checkpointSnapshot(snapshot) {
 		version: STATE_FORMAT_VERSION,
 		features: structuredClone(snapshot?.features ?? {}),
 		ledger: pruneLedgerForCheckpoint(snapshot?.ledger ?? null),
+		todoLedger:
+			snapshot?.todoLedger == null ? null : structuredClone(snapshot.todoLedger),
 	};
 }
 

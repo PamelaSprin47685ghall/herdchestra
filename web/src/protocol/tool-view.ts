@@ -667,7 +667,7 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 
 	if (name === "todo") {
 		const phases = Array.isArray(args.phases) ? args.phases : [];
-		const summary = phases.length
+		let summary = phases.length
 			? phases
 					.map((phase) => {
 						const entry = asRecord(phase);
@@ -676,6 +676,39 @@ export function describeTool(tool: ToolExecution, depth = 0): ToolView {
 					})
 					.join(" · ")
 			: output.text || "待办已更新";
+		if (!phases.length && (typeof args.op === "string" || Array.isArray(args.list) || Array.isArray(args.items))) {
+			const countItems = (value: unknown): { count: number; budget: number } => {
+				const items = Array.isArray(value) ? value : [];
+				let count = 0;
+				let budget = 0;
+				for (const item of items) {
+					const entry = asRecord(item);
+					if (!entry) continue;
+					count += 1;
+					const amount = Number(entry.budget);
+					if (Number.isFinite(amount)) budget += amount;
+				}
+				return { count, budget };
+			};
+			let count = 0;
+			let budget = 0;
+			if (Array.isArray(args.list)) {
+				for (const entry of args.list) {
+					const listEntry = asRecord(entry);
+					if (!listEntry) continue;
+					const measured = countItems(listEntry.items);
+					count += measured.count;
+					budget += measured.budget;
+				}
+			}
+			const flat = countItems(args.items);
+			count += flat.count;
+			budget += flat.budget;
+			const parts: string[] = [];
+			if (count > 0) parts.push(`${count} 项`);
+			if (budget > 0) parts.push(`预算 ${budget}`);
+			summary = parts.join(" · ") || (typeof args.op === "string" ? `todo · ${args.op}` : "待办已更新");
+		}
 		return { ...base, kind: "todo", title: "待办清单", summary };
 	}
 

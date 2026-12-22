@@ -23,20 +23,19 @@ import { releaseSessionToolDescriptors, setSessionToolDescriptors } from "./tool
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import {
 	applyInheritedBlogSnapshot,
-	attachBlogger,
 	blockRawBlogRead,
+	blogStationFor,
 	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
 	exportBlogSnapshot,
-	feedInheritedPrefixContext,
 	freezeBlogSnapshot,
 	resetBlogSession,
-} from "./blogger-bridge.mjs";
+} from "./blog-runtime.mjs";
 import { BLOG_SNAPSHOT_END, BLOG_SNAPSHOT_START, injectManagedBlock } from "../core/domain/blog.mjs";
 import { extractRepoRulesBlock, injectRepoRulesBlock } from "../core/prompts.mjs";
 import { withCriticizerCards } from "./criticizer-presentation.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
-import { attachSolverBlog, clearSolverBlogBroadcast, detachSolverBlog, withSolverBlogBroadcast } from "./solver-blog-broadcast.mjs";
+import { attachBlogBroadcast, clearBlogBroadcast, detachBlogBroadcast, withBlogBroadcast } from "./blog-broadcast.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
 	activatePrintGoalFromPrompt,
@@ -78,7 +77,7 @@ import { createToolGateway, installToolGateway, prepareToolWrappers } from "./to
 
 const STATE_CUSTOM_TYPE = "herdchestra.state";
 const CTX_ABORT_WRAPPED = Symbol.for("herdchestra.ctx-abort-wrapped.v1");
-const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise", "blog"]));
+const ADVISOR_ONLY_TOOL_NAMES = Object.freeze(new Set(["advise"]));
 
 function captureParentForkMeta(ctx) {
 	const session = dispatchSession(ctx);
@@ -332,6 +331,17 @@ export function wireExtension(pi, env = process.env) {
 				}),
 		},
 		tools: createToolGateway(() => engine),
+		blog: {
+			forCtx: (ctx) => {
+				const session = dispatchSession(ctx);
+				const station = blogStationFor(session, ctx);
+				return station ? { station, sourceKey: session } : null;
+			},
+			activeFor: (ctx) => {
+				const station = blogStationFor(dispatchSession(ctx), ctx);
+				return station?.activeDirectory?.() ?? [];
+			},
+		},
 		report: { record },
 	};
 
@@ -419,6 +429,16 @@ export function wireExtension(pi, env = process.env) {
 			birthReceipt: fork.birthReceipt ?? "",
 			parentCapKeys: fork.parentCapKeys ?? [],
 			replace: true,
+			budgetPort: (() => {
+				const root = engine.stewardForSessionFile?.(parentSessionFile) ?? null;
+				if (!root) return null;
+				return {
+					admitToolAction: (spec) => root.admitToolAction(spec),
+					todoBudgetSnapshot: () => root.todoBudgetSnapshot(),
+					prepareTodoCall: (args, c) => root.prepareTodoCall(args, c),
+					commitTodoCall: (prepared, phases, options) => root.commitTodoCall(prepared, phases, options),
+				};
+			})(),
 		});
 		if (!workerStation) return null;
 		if (session) {
@@ -455,7 +475,6 @@ export function wireExtension(pi, env = process.env) {
 				pinQaToolPrefix(session, fork.stewardToolFrame);
 			}
 			installReceiptCommit(session, { station: workerStation, ctx });
-			feedInheritedPrefixContext(session, workerStation);
 		}
 		return { station: workerStation, fork };
 	};
@@ -528,8 +547,7 @@ export function wireExtension(pi, env = process.env) {
 		const session = dispatchSession(ctx);
 		if (!session) return result;
 		keepDescriptors(ctx, session);
-		attachSolverBlog(session, isSubagentContext(ctx));
-		attachBlogger(session, ctx);
+		attachBlogBroadcast(session, isSubagentContext(ctx));
 		const base = result?.systemPrompt ?? event?.systemPrompt;
 		const prompt = composeBlogSystemPrompt(session, base);
 		if (prompt === base) return result;
@@ -539,8 +557,7 @@ export function wireExtension(pi, env = process.env) {
 		const session = dispatchSession(ctx);
 		if (session) {
 			keepDescriptors(ctx, session);
-			attachSolverBlog(session, isSubagentContext(ctx));
-			attachBlogger(session, ctx);
+			attachBlogBroadcast(session, isSubagentContext(ctx));
 		}
 	};
 
@@ -652,9 +669,8 @@ export function wireExtension(pi, env = process.env) {
 		// Advisors review stored messages only: hand a worker's lazily composed
 		// inherited prefix to its blogger, attributed to the parent.
 		const session = station ? dispatchSession(ctx) : null;
-		if (session) feedInheritedPrefixContext(session, station);
 		const presented = session ? withCriticizerCards(result, event?.messages) : result;
-		return withSolverBlogBroadcast(session, presented, event?.messages);
+		return withBlogBroadcast(session, presented, event?.messages);
 	});
 
 	on("assistant_message", (event, ctx) => {
@@ -671,7 +687,7 @@ export function wireExtension(pi, env = process.env) {
 		touchBlogger(ctx);
 		const station = ensureBound(ctx);
 		const result = station?.onAgentEnd?.(ctx, event);
-		if (isSubagentContext(ctx) && station?.yieldPayload?.()) detachSolverBlog(dispatchSession(ctx));
+		if (isSubagentContext(ctx) && station?.yieldPayload?.()) detachBlogBroadcast(dispatchSession(ctx));
 		return result;
 	});
 
@@ -702,7 +718,7 @@ export function wireExtension(pi, env = process.env) {
 		const reason = event?.reason ?? event?.handoffReason;
 		const isHandoff = !alwaysReset && (reason === "handoff" || event?.handoff === true);
 		if (!isHandoff) engine.resetSession(ctx);
-		detachSolverBlog(session);
+		detachBlogBroadcast(session);
 		resetBlogSession(session);
 		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
 		if (session) boundSessions.delete(session);
@@ -717,15 +733,14 @@ export function wireExtension(pi, env = process.env) {
 	on("session_compact", (_event, ctx) => {
 		const session = dispatchSession(ctx);
 		if (session) {
-			if (freezeBlogSnapshot(session, ctx) !== null) clearSolverBlogBroadcast(session);
-			attachBlogger(session, ctx);
+			if (freezeBlogSnapshot(session, ctx) !== null) clearBlogBroadcast(session);
 		}
 		return engine.station(ctx)?.onSessionCompact?.(ctx);
 	});
 
 	on("session_shutdown", (_event, ctx) => {
 		releaseSessionToolDescriptors(dispatchSession(ctx));
-		detachSolverBlog(dispatchSession(ctx));
+		detachBlogBroadcast(dispatchSession(ctx));
 		if (isSubagentContext(ctx)) {
 			const scopeId = agentIdOf(ctx);
 			if (scopeId) engine.unregisterWorker(scopeId);

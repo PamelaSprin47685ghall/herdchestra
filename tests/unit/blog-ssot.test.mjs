@@ -1,6 +1,6 @@
 // SSOT blog contract: byte-exact JSONL store, shared serial namespace,
-// broadcast-except-source, one-beat-late snapshot, blogger re-seed on its own
-// compaction/reset, raw-read refusal, and attributed inherited-prefix feeds.
+// BlogHindsight updates, broadcast port, one-beat-late snapshot, BlogGet,
+// raw-read refusal.
 
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -8,7 +8,6 @@ import os from "node:os";
 import path from "node:path";
 import {
 	BLOG_SNAPSHOT_START,
-	BLOGGER_PROMPT_START,
 	encodeBlogLine,
 	injectManagedBlock,
 	isBlogJsonlPath,
@@ -16,21 +15,19 @@ import {
 	parseBlogJsonl,
 	renderSnapshotBlock,
 } from "../../src/core/domain/blog.mjs";
-import { renderInheritedPrefix } from "../../src/core/domain/advisor-feed.mjs";
 import { BlogStation } from "../../src/core/station/blog-station.mjs";
 import { blogFilePath, createBlogPorts, loadBlogFile } from "../../src/host/blog-store.mjs";
 import {
 	BLOG_SNAPSHOT_CUSTOM_TYPE,
-	attachBlogger,
+	applyInheritedBlogSnapshot,
 	blockRawBlogRead,
 	blogStationFor,
 	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
-	feedInheritedPrefixContext,
+	exportBlogSnapshot,
 	freezeBlogSnapshot,
-	inheritBlog,
 	resetBlogSession,
-} from "../../src/host/blogger-bridge.mjs";
+} from "../../src/host/blog-runtime.mjs";
 
 let seq = 0;
 function tmpDir() {
@@ -41,39 +38,9 @@ function uniqueId(label) {
 	return `${label}-${process.pid}-${Date.now()}-${seq}`;
 }
 
-function fakeAgent() {
-	return {
-		state: { tools: [{ name: "advise" }], systemPrompt: ["base advisor prompt"], isStreaming: false, messages: [] },
-		prompts: [],
-		steered: [],
-		setTools(tools) {
-			this.state.tools = tools;
-		},
-		setSystemPrompt(prompt) {
-			this.state.systemPrompt = prompt;
-		},
-		commitWireTools() {},
-		prompt(input) {
-			this.prompts.push(input);
-			return Promise.resolve();
-		},
-		steer(message) {
-			this.steered.push(message);
-		},
-		reset() {
-			this.state.messages = [];
-		},
-		replaceMessages(messages) {
-			this.state.messages = messages.slice();
-		},
-	};
-}
-
-function fakeSession({ id, cwd, advisor = null, branch = [] }) {
+function fakeSession({ id, cwd, branch = [] }) {
 	const custom = [];
-	let enabled = advisor !== null;
 	const session = {
-		advisor,
 		custom,
 		sessionManager: {
 			getSessionId: () => id,
@@ -81,29 +48,8 @@ function fakeSession({ id, cwd, advisor = null, branch = [] }) {
 			getBranch: () => [...branch, ...custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data }))],
 			appendCustomEntry: (type, data) => custom.push({ type, data }),
 		},
-		getAdvisorAgent: () => session.advisor,
-		isAdvisorEnabled: () => enabled,
-		setAdvisorEnabled(value) {
-			enabled = value;
-			if (value && !session.advisor) session.advisor = fakeAgent();
-			return enabled;
-		},
 	};
 	return session;
-}
-
-function toolByName(agent, name) {
-	return agent.state.tools.find((tool) => tool.name === name);
-}
-
-function promptText(agent) {
-	return agent.state.systemPrompt.join("\n");
-}
-
-function textsOf(input) {
-	return (Array.isArray(input) ? input : []).map((message) =>
-		(message.content ?? []).map((block) => block.text ?? "").join(""),
-	);
 }
 
 describe("blog domain: canonical lines and parsing", () => {
@@ -172,8 +118,16 @@ describe("blog domain: canonical lines and parsing", () => {
 describe("BlogStation + disk store", () => {
 	function makeStation(blogId = uniqueId("blog")) {
 		const file = blogFilePath(tmpDir(), blogId);
-		const station = new BlogStation({ blogId, restored: loadBlogFile(file), ports: createBlogPorts(file) });
-		return { file, station };
+		const broadcasts = [];
+		const station = new BlogStation({
+			blogId,
+			restored: loadBlogFile(file),
+			ports: {
+				...createBlogPorts(file),
+				broadcastToSolvers: (payload, sourceKey) => broadcasts.push({ payload, sourceKey }),
+			},
+		});
+		return { file, station, broadcasts };
 	}
 
 	test("append writes canonical lines; drop flips one byte in place and never rewrites the file", () => {
@@ -257,137 +211,80 @@ describe("BlogStation + disk store", () => {
 		expect(station.get(9)).toBeNull();
 	});
 
-	test("changes broadcast to every other blogger with the source label, never back to the source", () => {
-		const { station } = makeStation();
-		const inbox = { main: [], qa: [], dev: [] };
-		for (const key of Object.keys(inbox)) {
-			station.registerBlogger(key, { label: key, deliver: (text) => inbox[key].push(text) });
-		}
+	test("changes broadcast through the host port with source labels", () => {
+		const { station, broadcasts } = makeStation();
 		const { id } = station.append("goal?", "kill relax", { source: "qa" });
 		station.drop(id, { source: "main" });
-		expect(inbox.qa).toHaveLength(1);
-		expect(inbox.main).toHaveLength(1);
-		expect(inbox.dev).toHaveLength(2);
-		expect(inbox.main[0]).toContain('source="qa" op="append" id="1"');
-		expect(inbox.qa[0]).toContain('source="main" op="drop" id="1"');
+		expect(broadcasts).toHaveLength(2);
+		expect(broadcasts[0]).toMatchObject({
+			payload: { op: "append", id: 1, q: "goal?", a: "kill relax", source: "qa" },
+			sourceKey: "qa",
+		});
+		expect(broadcasts[1]).toMatchObject({
+			payload: { op: "drop", id: 1, q: "goal?", source: "main" },
+			sourceKey: "main",
+		});
+	});
+
+	test("validateHindsight/applyHindsight validate everything before mutating and broadcast each change", () => {
+		const { station, broadcasts } = makeStation();
+		expect(station.validateHindsight({ keep: [], append: [] })).toMatchObject({ ok: true });
+		expect(station.validateHindsight({ keep: [1], append: [] })).toMatchObject({ ok: false });
+		expect(station.applyHindsight({ keep: [], append: [{ q: "Q1", a: "A1" }, { q: "Q2", a: "A2" }] }, { sourceKey: "s1" })).toMatchObject({
+			ok: true,
+			appended: [1, 2],
+			dropped: [],
+		});
+		expect(station.activeDirectory()).toEqual([{ id: 1, q: "Q1" }, { id: 2, q: "Q2" }]);
+		const before = broadcasts.length;
+		expect(station.applyHindsight({ keep: [1], append: [{ q: "bad", a: "" }] })).toMatchObject({ ok: false });
+		expect(station.activeEntries().map((entry) => entry.id)).toEqual([1, 2]);
+		expect(broadcasts.length).toBe(before);
+		const next = station.applyHindsight({ keep: [2], append: [{ q: "Q3", a: "A3" }] }, { sourceKey: "s2" });
+		expect(next).toMatchObject({ ok: true, appended: [3], dropped: [1], active: [{ id: 2, q: "Q2" }, { id: 3, q: "Q3" }] });
+		expect(broadcasts.some((item) => item.payload.op === "drop" && item.payload.id === 1 && item.sourceKey === "s2")).toBe(true);
 	});
 });
 
-describe("blogger bridge", () => {
-	test("promotes the advisor once: blog/BlogGet tools, blogger prompt with the live list", async () => {
-		const cwd = tmpDir();
-		const agent = fakeAgent();
-		const session = fakeSession({ id: uniqueId("main"), cwd, advisor: agent });
-		expect(attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
-		expect(attachBlogger(session, { agent: { id: "Main" } })).toBe(true);
-		expect(agent.state.tools.map((tool) => tool.name)).toEqual(["advise", "blog", "BlogGet"]);
-		expect(promptText(agent)).toContain(BLOGGER_PROMPT_START);
-		const missingKeep = await toolByName(agent, "blog").execute("c0", { append: { q: "no-keep", a: "nope" } });
-		expect(missingKeep.isError).toBe(true);
-		expect(missingKeep.details.code).toBe("INVALID_BLOG_ID");
-		const appended = await toolByName(agent, "blog").execute("c1", { append: { q: "who", a: "user" }, keep: [] });
-		expect(appended.details.id).toBe(1);
-		expect(appended.details.dropped).toEqual([]);
-		expect(appended.content[0].text).toContain("#1");
-		const got = await toolByName(agent, "BlogGet").execute("c3", { id: "1" });
-		expect(got.details).toMatchObject({ id: 1, q: "who", a: "user" });
-		expect(got.content[0].text).toBe("#### #1 who\nuser");
-		const bad = await toolByName(agent, "blog").execute("c2", { append: { q: "bad", a: "bad" }, keep: [42] });
-		expect(bad.isError).toBe(true);
-		expect(fs.readFileSync(blogFilePath(cwd, session.sessionManager.getSessionId()), "utf8")).toContain('"q":"who"');
-		expect(fs.readFileSync(blogFilePath(cwd, session.sessionManager.getSessionId()), "utf8")).not.toContain('"q":"bad"');
-	});
-
-	test("subagent shares file, namespace, and snapshot; broadcasts reach idle (prepended) and running (steered) bloggers", async () => {
-		const cwd = tmpDir();
-		const mainAgent = fakeAgent();
-		const main = fakeSession({ id: uniqueId("main"), cwd, advisor: mainAgent });
-		attachBlogger(main, { agent: { id: "Main" } });
-		await toolByName(mainAgent, "blog").execute("m1", { append: { q: "plan", a: "blogger" }, keep: [] });
-		freezeBlogSnapshot(main);
-
-		const child = fakeSession({ id: uniqueId("child"), cwd, advisor: null });
-		child.isAdvisorEnabled = () => false;
-		let enabled = false;
-		child.setAdvisorEnabled = (value) => {
-			enabled = value;
-			child.advisor = fakeAgent();
-			return true;
-		};
-		inheritBlog(child, main, "qa-1");
-		expect(enabled).toBe(true);
-		expect(blogStationFor(child)).toBe(blogStationFor(main));
-		expect(composeBlogSystemPrompt(child, ["sys"]).at(-1)).toContain("#### #1 plan\nblogger");
-		attachBlogger(child, { agent: { id: "qa-1", kind: "sub" } });
-
-		const childAppend = await toolByName(child.advisor, "blog").execute("c1", { append: { q: "found", a: "bug" }, keep: [1] });
-		expect(childAppend.details.id).toBe(2);
-		expect(child.advisor.state.tools.map((tool) => tool.name)).toEqual(["advise", "blog", "BlogGet"]);
-		expect(child.advisor.steered).toHaveLength(0);
-		await mainAgent.prompt("delta");
-		const delivered = textsOf(mainAgent.prompts.at(-1));
-		expect(delivered[0]).toContain('source="qa-1" op="append" id="2"');
-		expect(delivered.at(-1)).toBe("delta");
-
-		mainAgent.state.isStreaming = true;
-		const childUpdate = await toolByName(child.advisor, "blog").execute("c2", { append: { q: "revised", a: "fixed" }, keep: [2] });
-		expect(childUpdate.details).toMatchObject({ id: 3, dropped: [{ id: 1, already: false }] });
-		expect(childUpdate.content[0].text).toContain("Dropped blog entry #1.");
-		expect(mainAgent.steered.some((msg) => msg.content[0].text.includes('op="drop" id="1"'))).toBe(true);
-		expect(mainAgent.steered.some((msg) => msg.content[0].text.includes('op="append" id="3"'))).toBe(true);
-		const childRevive = await toolByName(child.advisor, "blog").execute("c3", { append: { q: "keep-all", a: "revived" }, keep: [1, 2, 3] });
-		expect(childRevive.details).toMatchObject({ id: 4, dropped: [], revived: [{ id: 1, already: false }] });
-		expect(childRevive.content[0].text).toContain("Revived blog entry #1.");
-		expect(blogStationFor(main).get(1)).toMatchObject({ id: 1, q: "plan", a: "blogger" });
-		expect(loadBlogFile(blogFilePath(cwd, main.sessionManager.getSessionId())).entries.find((e) => e.id === 1)?.removed).toBe(false);
-		resetBlogSession(child);
-	});
-
-	test("snapshot is one beat late: changes after a compaction stay out until the next compaction, and survive restart", async () => {
+describe("blog runtime: snapshots, inheritance, BlogGet, raw read block", () => {
+	test("snapshot is one beat late: changes after compaction stay out until next compaction and survive restart", () => {
 		const cwd = tmpDir();
 		const id = uniqueId("main");
-		const agent = fakeAgent();
-		const session = fakeSession({ id, cwd, advisor: agent });
-		attachBlogger(session);
+		const session = fakeSession({ id, cwd });
 		expect(composeBlogSystemPrompt(session, ["sys"])).toEqual(["sys"]);
-		await toolByName(agent, "blog").execute("a", { append: { q: "k1", a: "v1" }, keep: [] });
+		const station = blogStationFor(session);
+		station.append("k1", "v1");
 		expect(composeBlogSystemPrompt(session, ["sys"])).toEqual(["sys"]);
-		freezeBlogSnapshot(session);
+		expect(freezeBlogSnapshot(session)).toHaveLength(1);
 		const frozen = composeBlogSystemPrompt(session, ["sys"]);
 		expect(frozen.at(-1)).toContain("#### #1 k1\nv1");
-		await toolByName(agent, "blog").execute("b", { append: { q: "k2", a: "v2" }, keep: [1] });
+		station.append("k2", "v2");
 		expect(composeBlogSystemPrompt(session, frozen)).toBe(frozen);
 		expect(session.custom.at(-1).type).toBe(BLOG_SNAPSHOT_CUSTOM_TYPE);
 
 		const resumed = fakeSession({
 			id: `${id}-resumed`,
 			cwd,
-			advisor: null,
 			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
 		});
 		expect(composeBlogSystemPrompt(resumed, ["sys"])).toEqual(frozen);
 	});
 
-	test("other sessions' questions are indexed (Q only) in snapshot and blogger prompt; BlogGet reads answers without broadcasting", async () => {
+	test("other sessions' questions are indexed (Q only); BlogGet reads answers without broadcasting", async () => {
 		const cwd = tmpDir();
 		const otherId = uniqueId("other");
+		const otherFile = blogFilePath(cwd, otherId);
 		const other = new BlogStation({
 			blogId: otherId,
-			restored: loadBlogFile(blogFilePath(cwd, otherId)),
-			ports: createBlogPorts(blogFilePath(cwd, otherId)),
+			restored: loadBlogFile(otherFile),
+			ports: createBlogPorts(otherFile),
 		});
 		other.append("Why is the sky blue?", "Rayleigh scattering favors short wavelengths.");
 
 		const mainId = uniqueId("main");
-		const agent = fakeAgent();
-		const session = fakeSession({ id: mainId, cwd, advisor: agent });
-		attachBlogger(session, { agent: { id: "Main" } });
-		await toolByName(agent, "blog").execute("m1", { append: { q: "What is this session about?", a: "Testing cross-session reading." }, keep: [] });
-		expect(promptText(agent)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
-		expect(promptText(agent)).not.toContain("Rayleigh scattering");
-
-		// Even before the first compaction, the main session immediately sees other sessions' Q index,
-		// keeps the prefix stable against later writes from other sessions, and restores identically on resume.
+		const session = fakeSession({ id: mainId, cwd });
+		const station = blogStationFor(session);
+		station.append("What is this session about?", "Testing cross-session reading.");
 		const initial = composeBlogSystemPrompt(session, ["sys"]);
 		expect(initial.at(-1)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
 		expect(initial.at(-1)).not.toContain("Rayleigh scattering");
@@ -397,7 +294,6 @@ describe("blogger bridge", () => {
 		const resumedInitial = fakeSession({
 			id: `${mainId}-resumed-initial`,
 			cwd,
-			advisor: null,
 			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
 		});
 		expect(composeBlogSystemPrompt(resumedInitial, ["sys"])).toEqual(initial);
@@ -407,23 +303,14 @@ describe("blogger bridge", () => {
 		expect(frozen.at(-1)).toContain(`\`${otherId}#1\` Why is the sky blue?`);
 		expect(frozen.at(-1)).toContain(`\`${otherId}#2\` Added after main started?`);
 		expect(frozen.at(-1)).not.toContain("Rayleigh scattering");
-		const resumed = fakeSession({
-			id: `${mainId}-resumed`,
-			cwd,
-			advisor: null,
-			branch: session.custom.map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })),
-		});
-		expect(composeBlogSystemPrompt(resumed, ["sys"])).toEqual(frozen);
 
-		const station = blogStationFor(session);
-		const inbox = [];
-		station.registerBlogger("watch", { label: "watch", deliver: (text) => inbox.push(text) });
 		const getTool = createGlobalBlogGetTool();
 		const ctx = { session, sessionManager: session.sessionManager };
 		const otherAnswer = await getTool.execute("g1", { id: `${otherId}#1` }, null, null, ctx);
 		expect(otherAnswer.isError).toBeUndefined();
-		expect(otherAnswer.content[0].text).toBe("#### " + otherId + "#1 Why is the sky blue?\nRayleigh scattering favors short wavelengths.");
-		expect(otherAnswer.details).toMatchObject({ id: 1, blogId: otherId, a: "Rayleigh scattering favors short wavelengths." });
+		expect(otherAnswer.content[0].text).toBe(
+			`#### ${otherId}#1 Why is the sky blue?\nRayleigh scattering favors short wavelengths.`,
+		);
 		const current = await getTool.execute("g2", { id: "1" }, null, null, ctx);
 		expect(current.content[0].text).toBe("#### #1 What is this session about?\nTesting cross-session reading.");
 		const missing = await getTool.execute("g3", { id: `${otherId}#99` }, null, null, ctx);
@@ -432,97 +319,28 @@ describe("blogger bridge", () => {
 		const invalid = await getTool.execute("g4", { id: "../evil#1" }, null, null, ctx);
 		expect(invalid.isError).toBe(true);
 		expect(invalid.details.code).toBe("INVALID_BLOG_ID");
-		expect(inbox).toEqual([]);
-		station.unregisterBlogger("watch");
 	});
 
-	test("blogger compaction re-seeds with the live blog and drops stale broadcasts; reset forgets inherited prefix context too", async () => {
+	test("inherited blog snapshot applies to child session and resetBlogSession forgets it", () => {
 		const cwd = tmpDir();
-		const agent = fakeAgent();
-		const session = fakeSession({ id: uniqueId("main"), cwd, advisor: agent });
-		attachBlogger(session);
-		const station = blogStationFor(session);
-		station.registerBlogger("peer", { label: "peer", deliver: () => {} });
-		station.append("peer fact", "x", { source: "peer" });
-		expect(promptText(agent)).not.toContain("peer fact");
+		const main = fakeSession({ id: uniqueId("main"), cwd });
+		const station = blogStationFor(main);
+		station.append("plan", "blogger");
+		freezeBlogSnapshot(main);
+		const inherited = exportBlogSnapshot(main);
 
-		const pointer = { kind: "memory" };
-		const worker = {
-			role: () => "worker",
-			prefixPointer: pointer,
-			isPrefixRetired: () => false,
-			materializeParentPrefix: () => [
-				{ role: "user", content: [{ type: "text", text: "inherited parent finding" }] },
-			],
-		};
-		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
-		expect(feedInheritedPrefixContext(session, worker)).toBe(0);
-
-		agent.replaceMessages([{ role: "compactionSummary", summary: "s" }]);
-		expect(promptText(agent)).toContain("peer fact");
-		await agent.prompt("next");
-		const afterCompaction = textsOf(agent.prompts.at(-1));
-		expect(afterCompaction.some((text) => text.includes("blog-broadcast"))).toBe(false);
-		expect(afterCompaction.some((text) => text.includes('kind="inherited-prefix"'))).toBe(true);
-
-		agent.reset();
-		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
-		station.unregisterBlogger("peer");
-	});
-
-	test("worker blogger gets the inherited prefix attributed to the parent, once per pointer, and not after retirement", async () => {
-		const cwd = tmpDir();
-		const agent = fakeAgent();
-		const session = fakeSession({ id: uniqueId("worker"), cwd, advisor: agent });
-		attachBlogger(session, { agent: { id: "dev-1", kind: "sub" } });
-		let retired = false;
-		const pointer = { kind: "memory" };
-		const worker = {
-			role: () => "worker",
-			prefixPointer: pointer,
-			isPrefixRetired: () => retired,
-			materializeParentPrefix: () => [
-				{ role: "user", content: [{ type: "text", text: "build the blogger" }] },
-				{ role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "a.mjs" } }] },
-				{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(5000) }] },
-			],
-		};
-		expect(feedInheritedPrefixContext(session, worker)).toBe(1);
-		await agent.prompt("birth receipt delta");
-		const [fed, delta] = textsOf(agent.prompts.at(-1));
-		expect(fed).toContain('kind="inherited-prefix" author="the parent session (main)"');
-		expect(fed).toContain("[user] build the blogger");
-		expect(fed).toContain("chars elided");
-		expect(delta).toBe("birth receipt delta");
-		retired = true;
-		agent.reset();
-		expect(feedInheritedPrefixContext(session, worker)).toBe(0);
+		const child = fakeSession({ id: uniqueId("child"), cwd });
+		expect(applyInheritedBlogSnapshot(child, inherited, { label: "qa-1", persist: false })).toBe(true);
+		expect(blogStationFor(child)).toBe(station);
+		expect(composeBlogSystemPrompt(child, ["sys"]).at(-1)).toContain("#### #1 plan\nblogger");
+		resetBlogSession(child);
+		const afterReset = composeBlogSystemPrompt(child, ["sys"]);
+		expect(afterReset.at(-1) ?? "").not.toContain("#### #1 plan\nblogger");
 	});
 
 	test("raw reads of blog files are blocked for any agent; other reads pass", () => {
 		expect(blockRawBlogRead({ toolName: "read", input: { path: ".agents/blog/s.jsonl:raw" } })).toMatchObject({ block: true });
 		expect(blockRawBlogRead({ toolName: "read", input: { path: "src/a.mjs" } })).toBeUndefined();
 		expect(blockRawBlogRead({ toolName: "bash", input: { command: "jq . .agents/blog/s.jsonl" } })).toBeUndefined();
-	});
-});
-
-describe("inherited prefix rendering", () => {
-	test("attributes the author, never emits assistant-role messages, and elides long results", () => {
-		const text = renderInheritedPrefix({
-			author: "the parent session (main)",
-			messages: [
-				{ role: "user", content: [{ type: "text", text: "do X" }] },
-				{ role: "assistant", content: [{ type: "thinking", thinking: "secret" }, { type: "toolCall", name: "read", arguments: { path: "a" } }] },
-				{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "y".repeat(3000) }] },
-			],
-			cap: 100,
-		});
-		expect(text).toStartWith('<lazy-context kind="inherited-prefix" author="the parent session (main)">');
-		expect(text).toContain("not your agent's work");
-		expect(text).toContain("[user] do X");
-		expect(text).toContain('[tool call read] {"path":"a"}');
-		expect(text).toContain("[2900 chars elided]");
-		expect(text).not.toContain("secret");
-		expect(renderInheritedPrefix({ author: "x", messages: [] })).toBe("");
 	});
 });

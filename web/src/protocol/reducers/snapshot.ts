@@ -27,6 +27,7 @@ import {
 	normalizeNotifications,
 	normalizeQueue,
 	normalizeSession,
+	normalizeTodoBudget,
 	normalizeTodos,
 	normalizeToolMap,
 	normalizeUsage,
@@ -148,7 +149,13 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 			]);
 		}
 	}
-	const todos = normalizeTodos(snap.todos ?? snap.todoPhases);
+	const todoBudget =
+		snap.todoBudget !== undefined
+			? normalizeTodoBudget(snap.todoBudget)
+			: sameSession
+				? state.todoBudget
+				: [];
+	const todos = normalizeTodos(snap.todos ?? snap.todoPhases, todoBudget);
 	const models = snap.models !== undefined ? normalizeModels(snap.models) : state.models;
 	const model = normalizeModel(meta.model) ?? (models.length === 1 ? models[0] : state.model);
 	const surface = normalizeSurfaceForSnapshot(snap.surface ?? snap.surfaceDoc ?? null);
@@ -190,6 +197,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	return liveCommit(state, { messages, session, history }, {
 		todos: todos.tasks,
 		todoPhases: todos.phases,
+		todoBudget,
 		queue: normalizeQueue(snap.queue),
 		models,
 		model,

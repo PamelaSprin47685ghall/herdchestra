@@ -5,21 +5,30 @@
 // - Compute -> Persist (sync port) -> Commit -> Tail Dispatch.
 //   The persist port runs before commit, so a failed write leaves the
 //   station untouched and the tool reports the error.
-// - Every main/sub blogger of one root session shares this instance, so
-//   serial numbers live in one namespace. Each change is broadcast to every
-//   registered blogger except its source.
+// - Every main/sub session of one root session shares this instance, so
+//   serial numbers live in one namespace. Each change broadcasts to other
+//   sessions through the host broadcast port.
 
 import {
 	activeEntries,
 	byteLength,
 	encodeBlogLine,
-	formatBlogBroadcast,
 	isBlogId,
 	normalizeBlogText,
+	validateBlogHindsightShape,
 } from "../domain/blog.mjs";
 
 function failure(code, message) {
 	return Object.freeze({ ok: false, code, message });
+}
+
+function sourceLabelOf(sourceKey) {
+	if (typeof sourceKey === "string" && sourceKey.trim() !== "") return sourceKey.trim();
+	if (sourceKey && typeof sourceKey === "object") {
+		const candidate = sourceKey.sessionId ?? sourceKey.label ?? sourceKey.id;
+		if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim();
+	}
+	return "session";
 }
 
 export class BlogStation {
@@ -36,23 +45,6 @@ export class BlogStation {
 		this.nextId = Number.isSafeInteger(restored?.nextId) && restored.nextId > 0 ? restored.nextId : 1;
 		this.size = Number.isSafeInteger(restored?.size) && restored.size >= 0 ? restored.size : 0;
 		this.needsNewline = restored?.needsNewline === true;
-		this.bloggers = new Map();
-	}
-
-	// -- Blogger roster -------------------------------------------------------
-
-	registerBlogger(key, { label, deliver }) {
-		if (key === null || key === undefined || typeof deliver !== "function") return false;
-		this.bloggers.set(key, { label: typeof label === "string" && label !== "" ? label : "blogger", deliver });
-		return true;
-	}
-
-	unregisterBlogger(key) {
-		return this.bloggers.delete(key);
-	}
-
-	labelOf(key) {
-		return this.bloggers.get(key)?.label ?? "unknown";
 	}
 
 	// -- Queries --------------------------------------------------------------
@@ -61,11 +53,103 @@ export class BlogStation {
 		return activeEntries([...this.entries.values()].sort((left, right) => left.id - right.id));
 	}
 
+	activeDirectory() {
+		return Object.freeze(this.activeEntries().map((entry) => Object.freeze({ id: entry.id, q: entry.q })));
+	}
+
 	get(id) {
 		if (!isBlogId(id)) return null;
 		const entry = this.entries.get(id);
 		if (!entry || entry.removed === true) return null;
 		return Object.freeze({ id: entry.id, q: entry.q, a: entry.a });
+	}
+
+	// -- BlogHindsight validation & atomic batch update -----------------------
+
+	validateHindsight(hindsight) {
+		const shape = validateBlogHindsightShape(hindsight);
+		if (!shape.ok) return shape;
+		for (const id of shape.keep) {
+			if (!this.entries.has(id)) return failure("UNKNOWN_BLOG_ID", `No blog entry #${id}.`);
+		}
+		return shape;
+	}
+
+	applyHindsight(hindsight, { sourceKey = null } = {}) {
+		const validated = this.validateHindsight(hindsight);
+		if (!validated.ok) return validated;
+		const keepSet = new Set(validated.keep);
+		const sorted = [...this.entries.values()].sort((left, right) => left.id - right.id);
+		const dropIds = sorted
+			.filter((entry) => entry.removed !== true && !keepSet.has(entry.id))
+			.map((entry) => entry.id);
+		const reviveIds = sorted
+			.filter((entry) => entry.removed === true && keepSet.has(entry.id))
+			.map((entry) => entry.id);
+
+		// Pre-encode every appended line and write them in one appendText call.
+		const appended = [];
+		if (validated.append.length > 0) {
+			let nextId = this.nextId;
+			const prefix = this.needsNewline ? "\n" : "";
+			let lineStart = this.size + prefix.length;
+			let text = prefix;
+			for (const item of validated.append) {
+				const id = nextId;
+				nextId += 1;
+				const encoded = encodeBlogLine({ id, q: item.q, a: item.a });
+				appended.push({
+					id,
+					q: item.q,
+					a: item.a,
+					offset: lineStart + encoded.removedOffset,
+					bytes: encoded.bytes,
+					line: encoded.line,
+				});
+				text += encoded.line;
+				lineStart += encoded.bytes;
+			}
+			try {
+				this.ports.appendText?.(text);
+			} catch (error) {
+				return failure("BLOG_WRITE_FAILED", String(error?.message ?? error));
+			}
+			for (const entry of appended) {
+				this.entries.set(entry.id, {
+					id: entry.id,
+					q: entry.q,
+					a: entry.a,
+					removed: false,
+					offset: entry.offset,
+				});
+			}
+			this.nextId = nextId;
+			this.size = lineStart;
+			this.needsNewline = false;
+		}
+
+		const dropped = [];
+		for (const id of dropIds) {
+			const res = this.drop(id, { source: sourceKey });
+			if (!res.ok) return res;
+			dropped.push(res.id);
+		}
+		const revived = [];
+		for (const id of reviveIds) {
+			const res = this.revive(id, { source: sourceKey });
+			if (!res.ok) return res;
+			revived.push(res.id);
+		}
+		for (const entry of appended) {
+			this.broadcast(sourceKey, { op: "append", id: entry.id, q: entry.q, a: entry.a });
+		}
+		return Object.freeze({
+			ok: true,
+			appended: Object.freeze(appended.map((entry) => entry.id)),
+			dropped: Object.freeze(dropped),
+			revived: Object.freeze(revived),
+			active: this.activeDirectory(),
+		});
 	}
 
 	// -- Commands -------------------------------------------------------------
@@ -143,6 +227,7 @@ export class BlogStation {
 		return Object.freeze({ ok: true, id, already: false });
 	}
 
+	// Legacy single-append helper kept for focused BlogStation unit tests.
 	update(appendEntry, keepIds, { source = null } = {}) {
 		const question = normalizeBlogText(appendEntry?.q);
 		const answer = normalizeBlogText(appendEntry?.a);
@@ -185,20 +270,14 @@ export class BlogStation {
 	// -- Tail dispatch --------------------------------------------------------
 
 	broadcast(sourceKey, change) {
-		const payload = { ...change, source: this.labelOf(sourceKey) };
-		const text = formatBlogBroadcast(payload);
+		const payload = {
+			...change,
+			...(change.source === undefined ? { source: sourceLabelOf(sourceKey) } : {}),
+		};
 		try {
 			this.ports.broadcastToSolvers?.(payload, sourceKey);
 		} catch (error) {
-			this.ports.report?.("blog", error, { phase: "solver-broadcast" });
-		}
-		for (const [key, blogger] of this.bloggers) {
-			if (key === sourceKey) continue;
-			try {
-				blogger.deliver(text);
-			} catch (error) {
-				this.ports.report?.("blog", error, { phase: "broadcast", blogger: blogger.label });
-			}
+			this.ports.report?.("blog", error, { phase: "broadcast" });
 		}
 	}
 }

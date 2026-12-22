@@ -29,7 +29,7 @@ import {
 	exportBlogSnapshot,
 	freezeBlogSnapshot,
 	resetBlogSession,
-} from "../../src/host/blogger-bridge.mjs";
+} from "../../src/host/blog-runtime.mjs";
 import {
 	HERD_FORK_CUSTOM_TYPE,
 	lookupInMemoryFork,

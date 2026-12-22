@@ -10,6 +10,7 @@ import type {
   ServerFrame,
   SessionModeState,
   SessionSummary,
+  TodoBudgetItem,
   TodoItem,
   TodoPhase,
   ToolExecution,
@@ -293,7 +294,99 @@ export function normalizeQueue(raw: unknown): {
   };
 }
 
-export function normalizeTodos(raw: unknown): {
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function normalizeTodoTask(raw: unknown): TodoItem | null {
+  if (!isRecord(raw)) return null;
+  const content = asString(raw.content ?? raw.task ?? raw.title);
+  if (!content) return null;
+  const todoId = asString(raw.todoId ?? raw.id);
+  const description = typeof raw.description === "string" ? raw.description : undefined;
+  const budget = finiteNumber(raw.budget);
+  const spent = finiteNumber(raw.spent);
+  const remaining = finiteNumber(raw.remaining);
+  const overdraft = finiteNumber(raw.overdraft);
+  return {
+    content,
+    status: asString(raw.status, "pending"),
+    ...(description !== undefined ? { description } : {}),
+    ...(todoId ? { todoId } : {}),
+    ...(budget !== undefined ? { budget } : {}),
+    ...(spent !== undefined ? { spent } : {}),
+    ...(remaining !== undefined ? { remaining } : {}),
+    ...(overdraft !== undefined ? { overdraft } : {}),
+  };
+}
+
+export function normalizeTodoBudget(raw: unknown): TodoBudgetItem[] {
+  const source = Array.isArray(raw)
+    ? raw
+    : isRecord(raw) && Array.isArray(raw.items)
+      ? raw.items
+      : [];
+  const out: TodoBudgetItem[] = [];
+  for (const entry of source) {
+    if (!isRecord(entry)) continue;
+    const content = asString(entry.content ?? entry.task ?? entry.title);
+    if (!content) continue;
+    const item: TodoBudgetItem = { content };
+    const id = asString(entry.id);
+    if (id) item.id = id;
+    const phase = asString(entry.phase);
+    if (phase) item.phase = phase;
+    const status = asString(entry.status);
+    if (status) item.status = status;
+    const budget = finiteNumber(entry.budget);
+    if (budget !== undefined) item.budget = budget;
+    const spent = finiteNumber(entry.spent);
+    if (spent !== undefined) item.spent = spent;
+    const remaining = finiteNumber(entry.remaining);
+    if (remaining !== undefined) item.remaining = remaining;
+    const overdraft = finiteNumber(entry.overdraft);
+    if (overdraft !== undefined) item.overdraft = overdraft;
+    out.push(item);
+  }
+  return out;
+}
+
+function mergeTaskBudget(task: TodoItem, item: TodoBudgetItem): TodoItem {
+  const next: TodoItem = { ...task };
+  const todoId = task.todoId ?? item.id;
+  if (todoId) next.todoId = todoId;
+  if (item.budget !== undefined) next.budget = item.budget;
+  if (item.spent !== undefined) next.spent = item.spent;
+  if (item.remaining !== undefined) next.remaining = item.remaining;
+  if (item.overdraft !== undefined) next.overdraft = item.overdraft;
+  return next;
+}
+
+function attachTodoBudget(phases: TodoPhase[], budget: TodoBudgetItem[]): {
+  phases: TodoPhase[];
+  tasks: TodoItem[];
+} {
+  const remaining = [...budget];
+  const nextPhases = phases.map((phase) => ({
+    ...phase,
+    tasks: phase.tasks.map((task) => {
+      let index = -1;
+      if (task.todoId) index = remaining.findIndex((item) => item.id === task.todoId);
+      if (index < 0) {
+        index = remaining.findIndex(
+          (item) => item.phase === phase.name && item.content === task.content,
+        );
+      }
+      if (index < 0) index = remaining.findIndex((item) => item.content === task.content);
+      if (index < 0) return task;
+      const item = remaining.splice(index, 1)[0];
+      return mergeTaskBudget(task, item);
+    }),
+  }));
+  return { phases: nextPhases, tasks: nextPhases.flatMap((phase) => phase.tasks) };
+}
+
+export function normalizeTodos(raw: unknown, budgetRaw?: unknown): {
   phases: TodoPhase[];
   tasks: TodoItem[];
 } {
@@ -323,19 +416,9 @@ export function normalizeTodos(raw: unknown): {
       }
     }
   }
+  const budget = normalizeTodoBudget(budgetRaw);
+  if (budget.length > 0) return attachTodoBudget(phases, budget);
   return { phases, tasks: phases.flatMap((phase) => phase.tasks) };
-}
-
-export function normalizeTodoTask(raw: unknown): TodoItem | null {
-  if (!isRecord(raw)) return null;
-  const content = asString(raw.content ?? raw.task ?? raw.title);
-  if (!content) return null;
-  return {
-    content,
-    status: asString(raw.status, "pending"),
-    description:
-      typeof raw.description === "string" ? raw.description : undefined,
-  };
 }
 
 export function normalizeModes(
