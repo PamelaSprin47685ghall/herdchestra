@@ -126,8 +126,7 @@ export function createEngine({
 		parentCapKeys = [],
 		chinese = "on",
 		replace = false,
-		todoLedger = null,
-		onPersistTodo = null,
+		budgetPort = null,
 	} = {}) => {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") return null;
 		const existing = shared.workers.get(scopeId);
@@ -141,8 +140,7 @@ export function createEngine({
 			host,
 			chinese,
 			materializePrefix: host?.prefix?.materialize ?? null,
-			todoLedger,
-			onPersistTodo,
+			budgetPort,
 		});
 		shared.workers.set(scopeId, workerStation);
 		return workerStation;

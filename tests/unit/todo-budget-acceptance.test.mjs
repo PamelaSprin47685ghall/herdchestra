@@ -405,30 +405,27 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 	});
 });
 
-describe("exp-A todo budget acceptance: isolated worker ledger and old chain removal", () => {
-	test("forked workers independently inherit budgets and persist their own mutations", () => {
+describe("exp-A todo budget acceptance: shared worker ledger and old chain removal", () => {
+	test("workers share one live authoritative ledger including todo mutations", () => {
 		const root = makeStation();
 		startItem(root, { budget: 4 });
 		root.admitToolAction({ callId: "root-1", toolName: "read", args: { path: "x", for: "T1" }, shareCp: 100 });
-		const fork = root.forkTodoLedger();
-		const stored = [];
-		const a = new WorkerStation({ scopeId: "a", todoLedger: fork, onPersistTodo: (ledger) => stored.push(ledger) });
-		const b = new WorkerStation({ scopeId: "b", todoLedger: fork });
+		const port = root.budgetPort();
+		const a = new WorkerStation({ scopeId: "a", budgetPort: port });
+		const b = new WorkerStation({ scopeId: "b", budgetPort: port });
+		const other = makeStation();
 		expect(a.todoBudgetSnapshot()).toEqual(root.todoBudgetSnapshot());
-		expect(b.todoBudgetSnapshot()).toEqual(root.todoBudgetSnapshot());
 		expect(a.admitToolAction({ callId: "a-1", toolName: "read", args: { path: "x", for: "T1" }, shareCp: 100 }).charged).toBe(true);
-		expect(a.todoBudgetSnapshot().items[0].spent).toBe(2);
-		expect(b.todoBudgetSnapshot().items[0].spent).toBe(1);
-		expect(root.todoBudgetSnapshot().items[0].spent).toBe(1);
+		expect(b.todoBudgetSnapshot().items[0].spent).toBe(2);
+		expect(root.todoBudgetSnapshot().items[0].spent).toBe(2);
+		expect(other.todoBudgetSnapshot().items).toEqual([]);
 		const prepared = a.prepareTodoCall({ op: "done", task: "Edit src/x.mjs to add persistence", blogHindsight: HINDSIGHT });
 		expect(prepared.ok).toBe(true);
 		const result = a.localTodoResult(prepared.prepared);
 		expect(a.commitTodoCall(prepared.prepared, result.details.phases).ok).toBe(true);
-		expect(a.todoBudgetSnapshot().items[0].status).toBe("completed");
-		expect(b.todoBudgetSnapshot().items[0].status).toBe("in_progress");
-		expect(root.todoBudgetSnapshot().items[0].status).toBe("in_progress");
-		const resumed = new WorkerStation({ scopeId: "a", todoLedger: stored.at(-1) });
-		expect(resumed.todoBudgetSnapshot()).toEqual(a.todoBudgetSnapshot());
+		expect(b.todoBudgetSnapshot().items[0].status).toBe("completed");
+		expect(root.todoBudgetSnapshot().items[0].status).toBe("completed");
+		expect(b.admitToolAction({ callId: "b-1", toolName: "read", args: { for: "T1" }, shareCp: 100 }).allowed).toBe(false);
 	});
 
 	test("old advisor→blogger write chain files and symbols are removed from src", () => {

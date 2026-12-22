@@ -22,16 +22,7 @@ import {
 	stripInheritedWorkerPrefix,
 } from "../domain/worker-report.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
-import {
-	admitToolActionOnLedger,
-	commitTodoCallOnLedger,
-	prepareTodoCallOnLedger,
-	restoreTodoBudgetLedger,
-	serializeTodoBudgetLedger,
-	todoBudgetSnapshot,
-	localTodoResult,
-	projectTodoBudgetLines,
-} from "../domain/todo-budget.mjs";
+import { isFreeCall, projectTodoBudgetLines } from "../domain/todo-budget.mjs";
 
 export const MAX_RETURN_NUDGES = 2;
 
@@ -49,8 +40,7 @@ export class WorkerStation extends ScopeStation {
 		host = {},
 		chinese = "on",
 		materializePrefix = null,
-		todoLedger = null,
-		onPersistTodo = null,
+		budgetPort = null,
 	} = {}) {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
@@ -66,9 +56,7 @@ export class WorkerStation extends ScopeStation {
 		this.chinese = chinese === "off" ? "off" : "on";
 		this.features = Object.freeze({ chinese: this.chinese });
 		this.materializePrefix = materializePrefix;
-		this.todoLedger = restoreTodoBudgetLedger(todoLedger);
-		this._chargedTodoCalls = new Set();
-		this.onPersistTodo = onPersistTodo;
+		this.budgetPort = budgetPort;
 
 		this.projectionState = createProjectionState(parentCapKeys);
 		this.returnNudges = 0;
@@ -144,49 +132,28 @@ export class WorkerStation extends ScopeStation {
 		});
 	}
 
-	// -- The worker owns an independent snapshot of the fork-time ledger ------
-
-	persistTodoLedger() {
-		this.onPersistTodo?.(serializeTodoBudgetLedger(this.todoLedger));
-	}
+	// -- Shared root authority, including todo mutations -------------------
 
 	admitToolAction(spec) {
-		const callId = spec?.callId;
-		if (typeof callId === "string" && callId !== "" && this._chargedTodoCalls.has(callId)) {
-			return { allowed: true, charged: false, alreadyCharged: true };
-		}
-		const result = admitToolActionOnLedger(this.todoLedger, spec);
-		if (!result.allowed) return result;
-		if (result.ledger) {
-			this.todoLedger = result.ledger;
-			if (result.charged && typeof callId === "string" && callId !== "") this._chargedTodoCalls.add(callId);
-			this.persistTodoLedger();
-		}
-		const { ledger: _ledger, ...out } = result;
-		return out;
+		if (this.budgetPort) return this.budgetPort.admitToolAction(spec);
+		if (isFreeCall(spec?.toolName, spec?.args)) return { allowed: true, charged: false, free: true };
+		return { allowed: false, code: "NO_TODO_BUDGET", message: "No shared todo ledger for this worker." };
 	}
 
 	todoBudgetSnapshot() {
-		return todoBudgetSnapshot(this.todoLedger);
+		return this.budgetPort?.todoBudgetSnapshot() ?? { items: [], sunk: { spent: 0, overdraft: 0 } };
 	}
 
 	prepareTodoCall(args) {
-		return prepareTodoCallOnLedger(this.todoLedger, args);
+		return this.budgetPort?.prepareTodoCall(args) ?? { ok: false, code: "NO_TODO_BUDGET", message: "No shared todo ledger for this worker." };
 	}
 
 	localTodoResult(prepared) {
-		return localTodoResult(this.todoLedger, prepared);
+		return this.budgetPort?.localTodoResult(prepared) ?? errorResult("NO_TODO_BUDGET", "No shared todo ledger for this worker.");
 	}
 
 	commitTodoCall(prepared, phases, options = {}) {
-		const result = commitTodoCallOnLedger(this.todoLedger, {
-			...prepared,
-			...(typeof options.beatKey === "string" ? { beatKey: options.beatKey } : {}),
-		}, phases);
-		if (!result.ok) return result;
-		this.todoLedger = result.ledger;
-		this.persistTodoLedger();
-		return { ok: true, snapshot: todoBudgetSnapshot(this.todoLedger) };
+		return this.budgetPort?.commitTodoCall(prepared, phases, options) ?? { ok: false, code: "NO_TODO_BUDGET", message: "No shared todo ledger for this worker." };
 	}
 
 	// -- Worker exit & lifecycle --------------------------------------------

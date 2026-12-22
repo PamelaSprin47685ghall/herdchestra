@@ -46,6 +46,7 @@ import {
 	commitTodoCallOnLedger,
 	hasOpenTodo,
 	prepareTodoCallOnLedger,
+	localTodoResult,
 	projectTodoBudgetLines,
 	restoreTodoBudgetLedger,
 	serializeTodoBudgetLedger,
@@ -254,7 +255,7 @@ export class StewardStation extends ScopeStation {
 		});
 	}
 
-	// -- Todo-anchored budget (MAIN and sync share this session) ---------
+	// -- Todo-anchored budget (one root authority for this conversation tree) ---------
 
 	hasOpenTodoBudget() {
 		return hasOpenTodo(this.todoLedger);
@@ -302,8 +303,18 @@ export class StewardStation extends ScopeStation {
 		return out;
 	}
 
-	forkTodoLedger() {
-		return serializeTodoBudgetLedger(this.todoLedger);
+	localTodoResult(prepared) {
+		return localTodoResult(this.todoLedger, prepared);
+	}
+
+	budgetPort() {
+		return Object.freeze({
+			admitToolAction: (spec) => this.admitToolAction(spec),
+			todoBudgetSnapshot: () => this.todoBudgetSnapshot(),
+			prepareTodoCall: (args) => this.prepareTodoCall(args),
+			localTodoResult: (prepared) => this.localTodoResult(prepared),
+			commitTodoCall: (prepared, phases, options) => this.commitTodoCall(prepared, phases, options),
+		});
 	}
 
 	todoBudgetSnapshot() {

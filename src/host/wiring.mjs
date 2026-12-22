@@ -199,31 +199,6 @@ function persistState(ctx, stateSnapshot) {
 	}
 }
 
-const WORKER_TODO_CUSTOM_TYPE = "herdchestra.worker-todo";
-
-function readWorkerTodoLedger(ctx, scopeId) {
-	try {
-		const branch = managerOf(ctx)?.getBranch?.() ?? [];
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const entry = branch[i];
-			if (entry?.customType === WORKER_TODO_CUSTOM_TYPE && entry.data?.scopeId === scopeId) {
-				return entry.data.ledger ?? null;
-			}
-		}
-	} catch (error) {
-		record("restore", error);
-	}
-	return null;
-}
-
-function persistWorkerTodoLedger(ctx, scopeId, ledger) {
-	try {
-		managerOf(ctx)?.appendCustomEntry?.(WORKER_TODO_CUSTOM_TYPE, { scopeId, ledger });
-	} catch (error) {
-		record("persist", error);
-	}
-}
-
 function goalStatusOf(mode) {
 	const goal = mode?.goal ?? null;
 	if (typeof goal === "string") return goal;
@@ -290,6 +265,7 @@ function detach(domain, start) {
 export function wireExtension(pi, env = process.env) {
 	let engine = null;
 	const officialForkState = getProcessRegistry().officialForkState();
+	const sharedTodoState = getProcessRegistry().sharedTodoState();
 	const seededReminders = new WeakSet();
 	const hydratedForks = new WeakMap();
 
@@ -349,11 +325,16 @@ export function wireExtension(pi, env = process.env) {
 			materialize: prefixMaterializer.materialize,
 			markPendingForks: (ctx, scopes) =>
 				markOfficialPendingForks(managerOf(ctx), scopes, { inMemoryState: officialForkState }),
-			recordForks: (ctx, forks) =>
-				recordOfficialForks(managerOf(ctx), forks, {
+			recordForks: (ctx, forks) => {
+				const port = bindTodoRoot(ctx, engine.peekStation(ctx));
+				for (const fork of forks) {
+					if (port && fork.pointer && typeof fork.pointer === "object") sharedTodoState.pointers.set(fork.pointer, port);
+				}
+				return recordOfficialForks(managerOf(ctx), forks, {
 					inMemoryState: officialForkState,
 					parentMeta: captureParentForkMeta(ctx),
-				}),
+				});
+			},
 		},
 		tools: createToolGateway(() => engine),
 		blog: {
@@ -454,11 +435,11 @@ export function wireExtension(pi, env = process.env) {
 			birthReceipt: fork.birthReceipt ?? "",
 			parentCapKeys: fork.parentCapKeys ?? [],
 			replace: true,
-			todoLedger: readWorkerTodoLedger(ctx, scopeId) ?? fork.todoLedger,
-			onPersistTodo: (ledger) => persistWorkerTodoLedger(ctx, scopeId, ledger),
+			budgetPort: (typeof parentSessionFile === "string" && parentSessionFile !== ""
+				? sharedTodoState.roots.get(parentSessionFile)?.port
+				: sharedTodoState.pointers.get(fork.pointer)) ?? null,
 		});
 		if (!workerStation) return null;
-		workerStation.persistTodoLedger();
 		prepareToolWrappers(() => engine, ctx);
 		if (session) {
 			keepDescriptors(ctx, session, workerStation);
@@ -509,6 +490,33 @@ export function wireExtension(pi, env = process.env) {
 		});
 	};
 
+	// Give each parent tree a distinct port, visible from every extension activation.
+	// Keep no fallback to unrelated root sessions.
+	const bindTodoRoot = (ctx, station) => {
+		if (!station?.isRootScope?.()) return null;
+		const manager = managerOf(ctx);
+		const session = dispatchSession(ctx) ?? manager;
+		const port = station.budgetPort();
+		const file = manager?.getSessionFile?.();
+		if (typeof file === "string" && file !== "") {
+			const prior = session && sharedTodoState.owners.get(session);
+			if (prior && prior.file !== file && sharedTodoState.roots.get(prior.file)?.session === session) {
+				sharedTodoState.roots.delete(prior.file);
+			}
+			sharedTodoState.roots.set(file, { port, session });
+			if (session) sharedTodoState.owners.set(session, { file });
+		}
+		return port;
+	};
+	const releaseTodoRoot = (ctx) => {
+		const session = dispatchSession(ctx) ?? managerOf(ctx);
+		const prior = session && sharedTodoState.owners.get(session);
+		if (prior && sharedTodoState.roots.get(prior.file)?.session === session) {
+			sharedTodoState.roots.delete(prior.file);
+			sharedTodoState.owners.delete(session);
+		}
+	};
+
 	const boundSessions = new WeakSet();
 	const keepDescriptors = (ctx, session = dispatchSession(ctx), station = engine.peekStation(ctx)) => {
 		const nativeGoal = goalStatusOf(session?.getGoalModeState?.() ?? session?.goalRuntime?.getState?.());
@@ -533,6 +541,7 @@ export function wireExtension(pi, env = process.env) {
 		}
 		const station = engine.station(ctx);
 		if (!station) return null;
+		bindTodoRoot(ctx, station);
 		prepareToolWrappers(() => engine, ctx);
 		keepDescriptors(ctx, session, station);
 		if (session) {
@@ -738,7 +747,10 @@ export function wireExtension(pi, env = process.env) {
 		const session = dispatchSession(ctx);
 		const reason = event?.reason ?? event?.handoffReason;
 		const isHandoff = !alwaysReset && (reason === "handoff" || event?.handoff === true);
-		if (!isHandoff) engine.resetSession(ctx);
+		if (!isHandoff) {
+			if (!isSubagentContext(ctx)) releaseTodoRoot(ctx);
+			engine.resetSession(ctx);
+		}
 		detachBlogBroadcast(session);
 		resetBlogSession(session);
 		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
@@ -760,6 +772,7 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("session_shutdown", (_event, ctx) => {
+		if (!isSubagentContext(ctx)) releaseTodoRoot(ctx);
 		releaseSessionToolDescriptors(dispatchSession(ctx));
 		detachBlogBroadcast(dispatchSession(ctx));
 		if (isSubagentContext(ctx)) {

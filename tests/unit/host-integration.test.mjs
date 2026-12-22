@@ -1279,8 +1279,8 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		expect(rootStation.admitToolAction({ callId: "after-fork", toolName: "read", args: { for: "T1" }, shareCp: 100 }).charged).toBe(true);
 		releaseChild();
 		await childDone;
-		expect(childBudgetWitness).toEqual({ initial: 1, spent: 3, errors: [], viewSpent: 3 });
-		expect(rootStation.todoBudgetSnapshot().items[0].spent).toBe(2);
+		expect(childBudgetWitness).toEqual({ initial: 2, spent: 4, errors: [], viewSpent: 4 });
+		expect(rootStation.todoBudgetSnapshot().items[0].spent).toBe(4);
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		expect(host.deliveredAsyncResults).toEqual([{ id: "qa-wire", status: "completed" }]);
 
@@ -1352,7 +1352,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const childDisk = fs.readFileSync(path.join(subDir, subFiles[0]), "utf8");
 		expect(childDisk).not.toContain("Exercise QA prefix parity offline.");
 		expect(childDisk).not.toContain("Ticket Station Method");
-		expect(childDisk).toContain("herdchestra.worker-todo");
+		expect(childDisk).not.toContain("herdchestra.worker-todo");
 		// Compare with committed-head at the fork, not the live native roster after Goal completes.
 		expect(host.spawnedSubSessions[0].session.agent.wireTools?.tools).toEqual(forkTools);
 		expect(host.spawnedSubSessions).toHaveLength(1);
