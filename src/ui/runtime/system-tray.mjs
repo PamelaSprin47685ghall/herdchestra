@@ -4,6 +4,7 @@
 // Dynamically imported so missing binaries or headless copies degrade gracefully.
 
 import { fileURLToPath } from "node:url";
+import { ensureDisplayEnv } from "./display-env.mjs";
 
 const TRAY_ICON_44 = fileURLToPath(new URL("../../../resources/tray/tray-icon-44.png", import.meta.url));
 const TRAY_ICON_TEMPLATE = fileURLToPath(new URL("../../../resources/tray/tray-icon-template.png", import.meta.url));
@@ -30,6 +31,7 @@ function buildMenuItems(tooltip, includeQuit = false) {
 }
 
 async function defaultLoadTray() {
+	ensureDisplayEnv(process.env);
 	const mod = await import("@trayjs/trayjs");
 	if (typeof mod?.Tray !== "function") {
 		throw new Error("@trayjs/trayjs 未导出 Tray 类。");

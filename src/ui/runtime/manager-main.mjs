@@ -18,6 +18,7 @@ import { createSessionService } from "./session-service.mjs";
 import { systemTray } from "./system-tray.mjs";
 import { executeTmuxLaunch } from "./tmux-launch.mjs";
 import { record } from "./diagnostics.mjs";
+import { ensureDisplayEnv } from "./display-env.mjs";
 
 const EPHEMERAL_STARTUP_IDLE_MS = 20_000;
 
@@ -186,7 +187,10 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		throw error;
 	}
 
-	if (tray) void tray.start();
+	if (tray) {
+		ensureDisplayEnv(process.env);
+		void tray.start();
+	}
 
 	const shutdown = () => {
 		void server.close().catch((error) => record("manager-signal-close", error));

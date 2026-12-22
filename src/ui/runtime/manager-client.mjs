@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createLaunchContext, removeLaunchContext } from "./launch-context.mjs";
+import { ensureDisplayEnv } from "./display-env.mjs";
 
 const MANAGER_MAIN_PATH = fileURLToPath(new URL("./manager-main.mjs", import.meta.url));
 const LOCK_STALE_MS = 15_000;
@@ -145,6 +146,7 @@ export async function spawnStandaloneManager({ ompPath, url, port, token, diagno
 		BUN_BE_BUN: "1",
 		OMP_UI_LAUNCH_CONTEXT: contextPath,
 	};
+	ensureDisplayEnv(env);
 	try {
 		const child = Bun.spawn([binary, MANAGER_MAIN_PATH, "--ephemeral"], {
 			env,

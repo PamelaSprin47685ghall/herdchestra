@@ -8,6 +8,7 @@
 
 import { isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
+import { displayEnvArgs } from "./display-env.mjs";
 
 const TMUX_NAME_PREFIX = "omp-";
 
@@ -136,7 +137,7 @@ function launchCommand({ ompPath, launchId, contextPath, args = "" }) {
 /** A fresh argv per call: both launch kinds share one tmux invocation shape. */
 function tmuxArgs({ tmuxSession, cwd, shell, commandLine }) {
 	return [
-		"new-session", "-d", "-s", tmuxSession, "-c", cwd, shell, "-lc", commandLine,
+		"new-session", "-d", "-s", tmuxSession, "-c", cwd, ...displayEnvArgs(), shell, "-lc", commandLine,
 		// Keep the session alive after the user attaches and detaches again:
 		// a host-level `destroy-unattached on` would otherwise kill this omp.
 		";", "set-option", "-t", tmuxSession, "destroy-unattached", "off",
