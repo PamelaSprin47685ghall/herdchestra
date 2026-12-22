@@ -441,6 +441,7 @@ export function wireExtension(pi, env = process.env) {
 			})(),
 		});
 		if (!workerStation) return null;
+		prepareToolWrappers(() => engine, ctx);
 		if (session) {
 			keepDescriptors(ctx, session, workerStation);
 			hydratedForks.set(session, fork);
@@ -493,7 +494,7 @@ export function wireExtension(pi, env = process.env) {
 	const boundSessions = new WeakSet();
 	const keepDescriptors = (ctx, session = dispatchSession(ctx), station = engine.peekStation(ctx)) => {
 		const nativeGoal = goalStatusOf(session?.getGoalModeState?.() ?? session?.goalRuntime?.getState?.());
-		const engaged = nativeGoal === "active" || station?.stewardEngaged?.() === true;
+		const engaged = nativeGoal === "active" || typeof station?.admitToolAction === "function";
 		setSessionToolDescriptors(session, settingsFor(ctx) ?? session?.settings, engaged);
 	};
 	const bindSession = (ctx) => {
@@ -514,6 +515,8 @@ export function wireExtension(pi, env = process.env) {
 		}
 		const station = engine.station(ctx);
 		if (!station) return null;
+		prepareToolWrappers(() => engine, ctx);
+		keepDescriptors(ctx, session, station);
 		if (session) {
 			if (ctx?.ui) registerOwnerUI(session, ctx.ui);
 			stopAfterBreak(session.agent, session, station);

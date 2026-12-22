@@ -1,7 +1,7 @@
 // Direct-call tool gateway.
 //
-// Host and MCP tools retain their native descriptions so native mode is 100%
-// transparent. While Herdchestra is engaged, `wait` is an immediate no-op
+// Host and MCP tools retain their native descriptions; todo budget admission
+// applies to all managed sessions, even without a Goal or task dispatch. While Herdchestra is engaged, `wait` is an immediate no-op
 // (never the blocking native wait). When Steward is engaged, every direct
 // tool call shares the exact same admission policy, Goal wrapping, write
 // serialization, and outer-Steward read warning.
@@ -45,17 +45,9 @@ function parentCallIdOf(ctx) {
 	return typeof direct === "string" && direct !== "" ? direct : null;
 }
 
-function budgetActive(station) {
-	if (typeof station?.admitToolAction !== "function") return false;
-	// Unengaged MAIN stays native unless it explicitly opened a todo ledger.
-	return typeof station.hasOpenTodoBudget !== "function"
-		|| station.stewardMode?.() !== "native"
-		|| station.hasOpenTodoBudget();
-}
-
 function admitCall({ station, name, args, callId, ctx, nativeFor }) {
 	if (parentCallIdOf(ctx)) return { allowed: true, charged: false, nested: true };
-	if (!budgetActive(station)) {
+	if (typeof station?.admitToolAction !== "function") {
 		return { allowed: true, charged: false };
 	}
 	const beat = beatInfoFor(ctx, callId);
@@ -318,7 +310,7 @@ function wrapRoster(agent, getEngine, ctx) {
 	if (!agent) return null;
 	const tools = toolsOf(agent);
 	if (!tools) return null;
-	const budgeted = budgetActive(resolveStation(getEngine, ctx));
+	const budgeted = typeof resolveStation(getEngine, ctx)?.admitToolAction === "function";
 	const hasControl = tools.some((tool) => tool && CONTROL_TOOL_NAMES.has(tool.name));
 	if (!hasControl) {
 		// Some Herd workers have no control tools in their roster. Attach the

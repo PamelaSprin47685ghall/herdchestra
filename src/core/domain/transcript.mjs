@@ -18,7 +18,7 @@ export function nativeStewardBoundary(messages) {
 		content: [
 			{
 				type: "text",
-				text: "mode: NATIVE\nEarlier Herdchestra receipts describe completed work, not the current mode. Use the normal host tools; no scope is open. Start a Herdchestra task subscope only if this request needs one.",
+				text: "mode: NATIVE\nEarlier Herdchestra receipts describe completed work, not the current mode. No scope is open, but the todo budget still applies. Before any chargeable call, get a current todo ID using the free todo tool, then pass it as for. Dispatch a subscope only if this request needs one.",
 			},
 		],
 		attribution: "agent",

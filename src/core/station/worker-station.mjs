@@ -23,6 +23,7 @@ import {
 } from "../domain/worker-report.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 import {
+	isFreeCall,
 	projectTodoBudgetLines,
 } from "../domain/todo-budget.mjs";
 
@@ -140,7 +141,8 @@ export class WorkerStation extends ScopeStation {
 		if (this.budgetPort && typeof this.budgetPort.admitToolAction === "function") {
 			return this.budgetPort.admitToolAction(spec);
 		}
-		return { allowed: true, charged: false };
+		if (isFreeCall(spec?.toolName, spec?.args)) return { allowed: true, charged: false, free: true };
+		return { allowed: false, code: "NO_TODO_BUDGET", message: "The worker cannot reach the root todo ledger. Do not retry chargeable work until the root ledger is attached." };
 	}
 
 	todoBudgetSnapshot() {

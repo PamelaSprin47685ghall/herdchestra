@@ -395,22 +395,50 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 }
 
 describe("activate(pi) end-to-end host integration", () => {
-	test("native mode is completely transparent and model self-goal keeps native mode", async () => {
-		const dir = makeTempDir();
-		const host = createFakeHost({ cwd: dir });
+	test("plain ls enforces for without any Goal or task dispatch", async () => {
+		const host = createFakeHost({ cwd: makeTempDir() });
+		const seen = [];
+		const bash = {
+			name: "bash",
+			parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+			execute: async (_id, args) => {
+				seen.push(args);
+				return { content: [{ type: "text", text: "README.md" }] };
+			},
+		};
+		host.rootSession.agent.state.tools.push(bash);
 		const engine = activate(host.pi);
-
 		await host.fire("session_start", {}, host.rootCtx);
 		const station = engine.station(host.rootCtx);
 		expect(station.stewardMode()).toBe("native");
+		expect(bash.parameters.required).toEqual(["command", "for"]);
 
-		// Direct write succeeds in native mode without Steward interference.
-		const writeTool = host.rootSession.agent.state.tools.find((t) => t.name === "write");
-		const res = await writeTool.execute("w1", { path: "a.txt" }, undefined, undefined, host.rootCtx);
-		expect(res.isError).toBeUndefined();
-		expect(host.writeSpy).toHaveLength(1);
+		const ls = (id, args) => bash.execute(id, { command: "ls", ...args }, undefined, undefined, host.rootCtx);
+		expect((await ls("missing")).details.code).toBe("TODO_ATTRIBUTION_REQUIRED");
+		expect((await ls("none", { for: "none" })).details.code).toBe("INVALID_TODO_TARGET");
+		expect(seen).toEqual([]);
 
-		// Model self-created goal stays native.
+		const content = "Run ls and return its exact output";
+		const setup = await host.tools.get("todo").execute("init", {
+			op: "init",
+			list: [{ phase: "Listing", items: [{ content, budget: 1 }] }],
+			blogHindsight: { keep: [], append: [] },
+		}, undefined, undefined, {
+			...host.rootCtx,
+			invokeTool: async () => ({
+				content: [{ type: "text", text: "Todo initialized" }],
+				details: { phases: [{ name: "Listing", tasks: [{ content, status: "pending" }] }] },
+			}),
+		});
+		expect(setup.isError).not.toBe(true);
+		expect(setup.content.at(-1).text).toContain("T1 pending 1/1");
+		expect((await ls("wrong", { for: "T9" })).details.code).toBe("INVALID_TODO_TARGET");
+		expect(seen).toEqual([]);
+		expect((await ls("correct", { for: "T1" })).content[0].text).toBe("README.md");
+		expect(seen).toEqual([{ command: "ls" }]);
+		expect(station.todoBudgetSnapshot().items[0]).toMatchObject({ id: "T1", spent: 1, remaining: 0 });
+
+		// Goal lifecycle remains unchanged; only the attribution exemption is removed.
 		const goalTool = host.rootSession.agent.state.tools.find((t) => t.name === "goal");
 		await goalTool.execute("g1", { op: "create", objective: "self goal" }, undefined, undefined, host.rootCtx);
 		await host.fire("goal_updated", { goal: { id: "g-self", status: "active" }, state: { enabled: true } }, host.rootCtx);
