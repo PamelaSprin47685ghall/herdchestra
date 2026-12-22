@@ -714,7 +714,7 @@ export function AppShell() {
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}
 						activeSubagentId={activeSubagent?.id ?? null}
-						showPagerSlot={!activeSubagent}
+						showPagerSlot
 						onPagerSlot={setPagerSlot}
 						onSelectSubagent={setActiveSubagentId}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
@@ -737,6 +737,7 @@ export function AppShell() {
 							view={activeSubagentView}
 							cwd={currentCwd}
 							connected={connected}
+							pagerSlot={pagerSlot}
 							onBackToMain={() => setActiveSubagentId(null)}
 							onRetry={retryActiveSubagent}
 							onInspectSubagent={handleInspectSubagent}
@@ -783,7 +784,7 @@ export function AppShell() {
 						working={
 							activeSubagent
 								? activeSubagent.status === "running" || activeSubagentView?.busy
-									? "子代理正在工作…"
+									? `${activeSubagent.agent || "子代理"}正在工作…`
 									: null
 									: selectWorkingText(state)
 						}
