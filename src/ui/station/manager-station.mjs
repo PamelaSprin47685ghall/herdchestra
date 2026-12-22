@@ -6,6 +6,8 @@
 // - Tracks connected instances, browser clients, snapshot barriers, operation tokens,
 //   and known session/subagent paths for read-only transcript inspection.
 
+import { compactModels, compactSnapshotPayload } from "../domain/snapshot.mjs";
+
 const MAX_BARRIER_FRAMES = 4096;
 const MAX_BARRIER_BYTES = 16 * 1024 * 1024;
 
@@ -40,6 +42,15 @@ export function createManagerStation({
 	};
 
 	const cwdOf = (agent) => agent?.session?.cwd;
+
+	function compactFrame(frame) {
+		if (!frame || typeof frame !== "object") return frame;
+		if (frame.type === "snapshot") return compactSnapshotPayload(frame);
+		if (frame.type === "meta.update" && Array.isArray(frame.models)) {
+			return { ...frame, models: compactModels(frame.models) };
+		}
+		return frame;
+	}
 
 	function list() {
 		return [...agents.values()].map(({ instanceId, pid, session, mode, capabilities }) => ({
@@ -197,7 +208,7 @@ export function createManagerStation({
 			instanceId: frame.instanceId,
 			pid: frame.pid,
 			session: frame.session,
-			snapshot: frame.snapshot,
+			snapshot: compactFrame(frame.snapshot),
 			launchId: frame.launchId,
 			mode: frame.mode,
 			capabilities: frame.capabilities,
@@ -242,7 +253,9 @@ export function createManagerStation({
 	}
 
 	function agentFrame(agent, frame) {
-		const payload = frame.frame;
+		const compacted = compactFrame(frame.frame);
+		const normalized = compacted === frame.frame ? frame : { ...frame, frame: compacted };
+		const payload = normalized.frame;
 		if (payload.type === "snapshot") {
 			agent.snapshot = payload;
 			if (payload.session) agent.session = payload.session;
@@ -251,13 +264,13 @@ export function createManagerStation({
 		} else if (payload.type === "subagent.update") {
 			rememberSubagentsFromFrame(payload);
 		}
-		forwardFrame(agent, frame);
+		forwardFrame(agent, normalized);
 	}
 
 	function clientFrame(agent, frame) {
 		const client = clients.get(frame.clientId);
 		if (client?.selected !== agent.instanceId) return;
-		const payload = frame.frame;
+		const payload = compactFrame(frame.frame);
 		if (payload?.type === "snapshot") {
 			const barrier = client.barrier;
 			if (!barrier || frame.generation !== barrier.generation) return;
@@ -308,8 +321,9 @@ export function createManagerStation({
 		agent.session = frame.session ?? agent.session;
 		rememberSessionDir(agent.session);
 		if (frame.snapshot) {
-			agent.snapshot = frame.snapshot;
-			rememberSubagentsFromFrame(frame.snapshot);
+			const compacted = compactFrame(frame.snapshot);
+			agent.snapshot = compacted;
+			rememberSubagentsFromFrame(compacted);
 		}
 		publish();
 		if (agent.session?.id) {

@@ -2,7 +2,6 @@
 // Zero I/O, zero async/await, zero host imports.
 
 import { alignToTurnStart, TURN_ALIGN_LIMIT } from "./history-page.mjs";
-import { groupTranscriptForDisplay } from "./transcript.mjs";
 import { snapshotTelemetry } from "./telemetry.mjs";
 
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
@@ -92,6 +91,58 @@ export function capTool(entry) {
 	return next;
 }
 
+/** The subset of a model record the Web UI renders. */
+export function compactModels(models) {
+	if (!Array.isArray(models)) return [];
+	const out = [];
+	for (const model of models) {
+		if (!model || typeof model !== "object") continue;
+		const provider =
+			typeof model.provider === "string"
+				? model.provider
+				: typeof model.providerId === "string"
+					? model.providerId
+					: "";
+		const id =
+			typeof model.id === "string"
+				? model.id
+				: typeof model.modelId === "string"
+					? model.modelId
+					: typeof model.model === "string"
+						? model.model
+						: "";
+		if (!provider && !id) continue;
+		const entry = { provider, id };
+		for (const key of ["name", "displayName", "label"]) {
+			if (typeof model[key] === "string" && model[key]) entry[key] = model[key];
+		}
+		out.push(entry);
+	}
+	return out;
+}
+
+/**
+ * Strip fields the Web UI never renders from a snapshot payload. Old extension
+ * instances still send the TUI surface document, raw host model records, and
+ * displayGroups, which can push one snapshot to several megabytes.
+ */
+export function compactSnapshotPayload(payload) {
+	if (!payload || typeof payload !== "object" || payload.type !== "snapshot") return payload;
+	let changed = false;
+	const next = { ...payload };
+	for (const key of ["surface", "surfaceDoc", "displayGroups", "overlays"]) {
+		if (key in next) {
+			delete next[key];
+			changed = true;
+		}
+	}
+	if (Array.isArray(next.models)) {
+		next.models = compactModels(next.models);
+		changed = true;
+	}
+	return changed ? next : payload;
+}
+
 function sizeOf(value) {
 	if (typeof value === "string") return value.length;
 	if (Array.isArray(value)) return value.reduce((total, item) => total + sizeOf(item), 0);
@@ -159,7 +210,6 @@ export function fitSnapshot(doc) {
 		);
 	}
 	if (total > MAX_SNAPSHOT_CHARS) {
-		doc.surface = capValue(doc.surface, MAX_MESSAGE_CHARS);
 		doc.sessions = Array.isArray(doc.sessions) ? doc.sessions.slice(-50) : doc.sessions;
 		doc.widgets = Array.isArray(doc.widgets)
 			? doc.widgets.slice(-50).map((widget) => ({
@@ -170,7 +220,6 @@ export function fitSnapshot(doc) {
 				}))
 			: doc.widgets;
 	}
-	doc.displayGroups = groupTranscriptForDisplay(doc.messages);
 	const requestedEarlierTurns =
 		typeof doc.history?.earlierTurns === "number" && doc.history.earlierTurns >= 0
 			? doc.history.earlierTurns
@@ -244,10 +293,9 @@ export function projectSnapshot({ state, total, range, interactions, limit = 80,
 			key,
 			lines: copyIfArray(lines),
 		})),
-		surface: state.surface ? { ...state.surface } : state.surface,
 		toasts: mapIfArray(state.toasts),
 		streaming: Boolean(state.meta.busy),
-		models: copyIfArray(state.models),
+		models: compactModels(state.models),
 		thinkingLevel: state.meta.thinkingLevel,
 		thinkingLevels: state.meta.thinkingLevels,
 		modes: state.meta.modes,

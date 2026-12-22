@@ -15,7 +15,7 @@ import {
 import { applyAgentEvent, countTurnsBefore, messageOrdinalOfId } from "../domain/transcript.mjs";
 import { createHistoryWindow } from "../domain/history-window.mjs";
 import { stripAnsi } from "../../shared/tool-view.mjs";
-import { capMessage, capTool, projectSnapshot } from "../domain/snapshot.mjs";
+import { capMessage, capTool, compactModels, projectSnapshot } from "../domain/snapshot.mjs";
 import {
 	MAX_HISTORY_LIMIT,
 	normalizeHistoryLimit,
@@ -922,7 +922,7 @@ export function createUiBridgeStation(options) {
 		},
 
 		onModelsUpdate(models) {
-			state.models = Array.isArray(models) ? models : [];
+			state.models = compactModels(models);
 			dispatch({ type: "meta.update", payload: { models: state.models } });
 			return { ok: true };
 		},
