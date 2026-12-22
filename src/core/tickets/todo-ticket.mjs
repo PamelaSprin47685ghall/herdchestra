@@ -10,7 +10,8 @@ import { errorResult } from "../results.mjs";
 
 export const TODO_TOOL_SPECS = Object.freeze({
 	description: [
-		"Maintain the todo list. Every todo item is an O(1) real-environment change (no pure exploration/read-only items) with a self-reported positive integer budget in points (1 point = one assistant beat = 100 centipoints).",
+		"Each todo item MUST be the smallest independently verifiable O(1) closed loop: one concrete outcome plus one observable acceptance condition. Include its necessary discovery, action, and verification; split independent outcomes, not steps or tool calls. No standalone speculative exploration. Mark done only after observing the acceptance condition.",
+		"Each item specifies a positive integer budget in points (1 point = one assistant beat = 100 centipoints). O(1) limits the scope of the outcome, not its budget or number of tool calls.",
 		"Every call requires blogHindsight: { keep: number[], append: Array<{ q, a }> } — keep lists every active blog serial number still worth keeping (omitted active entries are dropped in place; pass [] to drop all), and append appends zero or more standalone Q&A entries to the shared SSOT blog and broadcasts them to other sessions. Use append: [] when nothing new was learned.",
 		"Before any chargeable work, create a concrete todo with init/append, then use its returned ID as for in a later assistant turn. The todo tool itself is free and does not take for.",
 		"init requires list: [{ phase, items: [{ content, budget }] }]; append requires items: [{ content, budget }] (phase optional); start/done/rm/drop require task text; view reads only. Old string item arrays are rejected.",
@@ -42,7 +43,11 @@ export const TODO_TOOL_SPECS = Object.freeze({
 								additionalProperties: false,
 								required: ["content", "budget"],
 								properties: Object.freeze({
-									content: Object.freeze({ type: "string", minLength: 1 }),
+									content: Object.freeze({
+										type: "string",
+										minLength: 1,
+										description: "One smallest O(1) closed loop: deliver one concrete outcome; verify one observable acceptance condition.",
+									}),
 									budget: Object.freeze({ type: "integer", minimum: 1 }),
 								}),
 							}),
@@ -59,7 +64,11 @@ export const TODO_TOOL_SPECS = Object.freeze({
 					additionalProperties: false,
 					required: ["content", "budget"],
 					properties: Object.freeze({
-						content: Object.freeze({ type: "string", minLength: 1 }),
+						content: Object.freeze({
+							type: "string",
+							minLength: 1,
+							description: "One smallest O(1) closed loop: deliver one concrete outcome; verify one observable acceptance condition.",
+						}),
 						budget: Object.freeze({ type: "integer", minimum: 1 }),
 					}),
 				}),
