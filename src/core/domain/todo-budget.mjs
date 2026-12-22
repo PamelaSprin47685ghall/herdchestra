@@ -575,6 +575,55 @@ export function commitTodoCallOnLedger(ledger, prepared, phases) {
 	return { ok: true, ledger: next };
 }
 
+// Worker todos live in the forked ledger, not the host's independently
+// initialized native todo store. Project the same phased result contract.
+export function localTodoResult(ledger, prepared) {
+	const args = prepared?.canonicalArgs ?? {};
+	const phases = [];
+	const phaseFor = (name) => {
+		let phase = phases.find((entry) => entry.name === name);
+		if (!phase) { phase = { name, tasks: [] }; phases.push(phase); }
+		return phase;
+	};
+	const append = (phase, items) => {
+		const target = phaseFor(phase);
+		for (const content of items) {
+			if (!target.tasks.some((task) => task.content === content)) {
+				target.tasks.push({ content, status: "pending" });
+			}
+		}
+	};
+	if (args.op === "init") {
+		for (const p of args.list) append(p.phase, p.items);
+	} else {
+		for (const item of todoBudgetSnapshot(ledger).items) {
+			if (item.status === "removed" || item.status === "abandoned") continue;
+			phaseFor(item.phase).tasks.push({ content: item.content, status: item.status });
+		}
+		if (args.op === "append") {
+			append(args.phase ?? phases.at(-1)?.name ?? "Tasks", args.items);
+		} else if (args.op !== "view") {
+			const requested = Array.isArray(args.task) ? args.task : [args.task];
+			for (const content of requested) {
+				const matches = phases.flatMap((p) => args.phase && args.phase !== p.name ? [] :
+					p.tasks.filter((t) => t.content === content).map((t) => [p, t]));
+				if (matches.length !== 1) {
+					return { isError: true, content: [{ type: "text", text: "Use exact unambiguous todo task text and phase: " + content }] };
+				}
+				const [p, task] = matches[0];
+				if (args.op === "rm") task.status = "removed";
+				else if (args.op === "drop") task.status = "abandoned";
+				else if (args.op === "start") task.status = "in_progress";
+				else if (args.op === "done") task.status = "completed";
+			}
+		}
+	}
+	return {
+		content: [{ type: "text", text: "Updated this session's local todo list." }],
+		details: { phases },
+	};
+}
+
 export function todoBudgetSnapshot(ledger) {
 	const source = isPlainObject(ledger) ? ledger : createTodoBudgetLedger();
 	const items = [];

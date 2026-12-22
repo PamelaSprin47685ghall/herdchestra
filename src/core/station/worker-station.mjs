@@ -23,7 +23,13 @@ import {
 } from "../domain/worker-report.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 import {
-	isFreeCall,
+	admitToolActionOnLedger,
+	commitTodoCallOnLedger,
+	prepareTodoCallOnLedger,
+	restoreTodoBudgetLedger,
+	serializeTodoBudgetLedger,
+	todoBudgetSnapshot,
+	localTodoResult,
 	projectTodoBudgetLines,
 } from "../domain/todo-budget.mjs";
 
@@ -43,7 +49,8 @@ export class WorkerStation extends ScopeStation {
 		host = {},
 		chinese = "on",
 		materializePrefix = null,
-		budgetPort = null,
+		todoLedger = null,
+		onPersistTodo = null,
 	} = {}) {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") {
 			throw new TypeError("WorkerStation requires a non-empty scopeId.");
@@ -59,7 +66,9 @@ export class WorkerStation extends ScopeStation {
 		this.chinese = chinese === "off" ? "off" : "on";
 		this.features = Object.freeze({ chinese: this.chinese });
 		this.materializePrefix = materializePrefix;
-		this.budgetPort = budgetPort && typeof budgetPort === "object" ? budgetPort : null;
+		this.todoLedger = restoreTodoBudgetLedger(todoLedger);
+		this._chargedTodoCalls = new Set();
+		this.onPersistTodo = onPersistTodo;
 
 		this.projectionState = createProjectionState(parentCapKeys);
 		this.returnNudges = 0;
@@ -135,35 +144,49 @@ export class WorkerStation extends ScopeStation {
 		});
 	}
 
-	// -- Budget port delegation (ledger stays on root StewardStation) --------
+	// -- The worker owns an independent snapshot of the fork-time ledger ------
+
+	persistTodoLedger() {
+		this.onPersistTodo?.(serializeTodoBudgetLedger(this.todoLedger));
+	}
 
 	admitToolAction(spec) {
-		if (this.budgetPort && typeof this.budgetPort.admitToolAction === "function") {
-			return this.budgetPort.admitToolAction(spec);
+		const callId = spec?.callId;
+		if (typeof callId === "string" && callId !== "" && this._chargedTodoCalls.has(callId)) {
+			return { allowed: true, charged: false, alreadyCharged: true };
 		}
-		if (isFreeCall(spec?.toolName, spec?.args)) return { allowed: true, charged: false, free: true };
-		return { allowed: false, code: "NO_TODO_BUDGET", message: "The worker cannot reach the root todo ledger. Do not retry chargeable work until the root ledger is attached." };
+		const result = admitToolActionOnLedger(this.todoLedger, spec);
+		if (!result.allowed) return result;
+		if (result.ledger) {
+			this.todoLedger = result.ledger;
+			if (result.charged && typeof callId === "string" && callId !== "") this._chargedTodoCalls.add(callId);
+			this.persistTodoLedger();
+		}
+		const { ledger: _ledger, ...out } = result;
+		return out;
 	}
 
 	todoBudgetSnapshot() {
-		if (this.budgetPort && typeof this.budgetPort.todoBudgetSnapshot === "function") {
-			return this.budgetPort.todoBudgetSnapshot();
-		}
-		return { items: [], sunk: { spent: 0, overdraft: 0 } };
+		return todoBudgetSnapshot(this.todoLedger);
 	}
 
-	prepareTodoCall(args, ctx = null) {
-		if (this.budgetPort && typeof this.budgetPort.prepareTodoCall === "function") {
-			return this.budgetPort.prepareTodoCall(args, ctx);
-		}
-		return { ok: false, code: "NO_TODO_BUDGET", message: "No root todo budget is available for this worker." };
+	prepareTodoCall(args) {
+		return prepareTodoCallOnLedger(this.todoLedger, args);
+	}
+
+	localTodoResult(prepared) {
+		return localTodoResult(this.todoLedger, prepared);
 	}
 
 	commitTodoCall(prepared, phases, options = {}) {
-		if (this.budgetPort && typeof this.budgetPort.commitTodoCall === "function") {
-			return this.budgetPort.commitTodoCall(prepared, phases, options);
-		}
-		return { ok: false, code: "NO_TODO_BUDGET", message: "No root todo budget is available for this worker." };
+		const result = commitTodoCallOnLedger(this.todoLedger, {
+			...prepared,
+			...(typeof options.beatKey === "string" ? { beatKey: options.beatKey } : {}),
+		}, phases);
+		if (!result.ok) return result;
+		this.todoLedger = result.ledger;
+		this.persistTodoLedger();
+		return { ok: true, snapshot: todoBudgetSnapshot(this.todoLedger) };
 	}
 
 	// -- Worker exit & lifecycle --------------------------------------------

@@ -199,6 +199,31 @@ function persistState(ctx, stateSnapshot) {
 	}
 }
 
+const WORKER_TODO_CUSTOM_TYPE = "herdchestra.worker-todo";
+
+function readWorkerTodoLedger(ctx, scopeId) {
+	try {
+		const branch = managerOf(ctx)?.getBranch?.() ?? [];
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry?.customType === WORKER_TODO_CUSTOM_TYPE && entry.data?.scopeId === scopeId) {
+				return entry.data.ledger ?? null;
+			}
+		}
+	} catch (error) {
+		record("restore", error);
+	}
+	return null;
+}
+
+function persistWorkerTodoLedger(ctx, scopeId, ledger) {
+	try {
+		managerOf(ctx)?.appendCustomEntry?.(WORKER_TODO_CUSTOM_TYPE, { scopeId, ledger });
+	} catch (error) {
+		record("persist", error);
+	}
+}
+
 function goalStatusOf(mode) {
 	const goal = mode?.goal ?? null;
 	if (typeof goal === "string") return goal;
@@ -429,18 +454,11 @@ export function wireExtension(pi, env = process.env) {
 			birthReceipt: fork.birthReceipt ?? "",
 			parentCapKeys: fork.parentCapKeys ?? [],
 			replace: true,
-			budgetPort: (() => {
-				const root = engine.stewardForSessionFile?.(parentSessionFile) ?? null;
-				if (!root) return null;
-				return {
-					admitToolAction: (spec) => root.admitToolAction(spec),
-					todoBudgetSnapshot: () => root.todoBudgetSnapshot(),
-					prepareTodoCall: (args, c) => root.prepareTodoCall(args, c),
-					commitTodoCall: (prepared, phases, options) => root.commitTodoCall(prepared, phases, options),
-				};
-			})(),
+			todoLedger: readWorkerTodoLedger(ctx, scopeId) ?? fork.todoLedger,
+			onPersistTodo: (ledger) => persistWorkerTodoLedger(ctx, scopeId, ledger),
 		});
 		if (!workerStation) return null;
+		workerStation.persistTodoLedger();
 		prepareToolWrappers(() => engine, ctx);
 		if (session) {
 			keepDescriptors(ctx, session, workerStation);

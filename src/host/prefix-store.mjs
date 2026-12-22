@@ -452,6 +452,7 @@ export function recordOfficialForks(
 		const pointer = fork.pointer;
 		const meta = fork.parentMeta ?? parentMeta ?? null;
 		const blogSnapshot = normalizeBlogSnapshot(fork.blogSnapshot ?? meta?.blogSnapshot ?? null);
+		const todoLedger = cloneIfDefined(fork.todoLedger ?? null);
 		const persistedBlogSnapshot =
 			meta === parentMeta
 				? sharedPersistedSnapshot
@@ -485,6 +486,7 @@ export function recordOfficialForks(
 				parentCapKeys: Array.isArray(fork.parentCapKeys) ? [...fork.parentCapKeys] : [],
 				pointer,
 				blogSnapshot,
+				todoLedger,
 				modelKey,
 				systemPrompt,
 				wire,
@@ -518,6 +520,7 @@ export function recordOfficialForks(
 					excludeToolCallIds: Array.isArray(pointer.excludeToolCallIds) ? [...pointer.excludeToolCallIds] : [],
 					trailingMessages: Array.isArray(pointer.trailingMessages) ? [...pointer.trailingMessages] : [],
 					...diskBlogFields,
+					...(todoLedger ? { todoLedger } : {}),
 				});
 				wrote = true;
 			} catch (error) {
@@ -551,6 +554,7 @@ export function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey, model
 			pointer: entry.pointer,
 			dateCwdReminders: Array.isArray(entry.dateCwdReminders) ? entry.dateCwdReminders : [],
 			blogSnapshot: normalizeBlogSnapshot(entry.blogSnapshot),
+			todoLedger: cloneIfDefined(entry.todoLedger ?? null),
 			repoRules: nonEmptyString(entry.repoRules) ?? extractRepoRulesBlock(cleanedPrompt),
 			systemPrompt: sameModel && hasSystemPrompt ? injectSystemPrompt(cleanedPrompt) : null,
 			wire: sameModel ? (entry.wire ?? null) : null,
@@ -670,6 +674,7 @@ export function readOfficialParentForkContext({
 		wire,
 		promptCacheKey,
 		blogSnapshot,
+		todoLedger: cloneIfDefined(fork.todoLedger ?? null),
 		repoRules,
 		stewardToolFrame,
 	};

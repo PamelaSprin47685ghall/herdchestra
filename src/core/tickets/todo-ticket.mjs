@@ -13,7 +13,7 @@ export const TODO_TOOL_SPECS = Object.freeze({
 		"Each todo item MUST be the smallest independently verifiable O(1) closed loop: one concrete outcome plus one observable acceptance condition. Include its necessary discovery, action, and verification; split independent outcomes, not steps or tool calls. No standalone speculative exploration. Mark done only after observing the acceptance condition.",
 		"Each item specifies a positive integer budget in points (1 point = one assistant beat = 100 centipoints). O(1) limits the scope of the outcome, not its budget or number of tool calls.",
 		"Every call requires blogHindsight: { keep: number[], append: Array<{ q, a }> } — keep lists every active blog serial number still worth keeping (omitted active entries are dropped in place; pass [] to drop all), and append appends zero or more standalone Q&A entries to the shared SSOT blog and broadcasts them to other sessions. Use append: [] when nothing new was learned.",
-		"Before any chargeable work, create a concrete todo with init/append, then use its returned ID as for in a later assistant turn. The todo tool itself is free and does not take for.",
+		"Each async session inherits an independent copy of the fork-time todo ledger. Subsequent changes and deductions never affect other sessions. View the local ledger; if needed create a concrete todo with init/append, then use its returned ID as for in a later assistant turn. The todo tool itself is free and does not take for.",
 		"init requires list: [{ phase, items: [{ content, budget }] }]; append requires items: [{ content, budget }] (phase optional); start/done/rm/drop require task text; view reads only. Old string item arrays are rejected.",
 	].join("\n"),
 	parameters: Object.freeze({
@@ -134,7 +134,7 @@ export async function executeTodoTicket({
 	if (!station || typeof station !== "object") {
 		return errorResult("NO_STATION", "No station is bound to this context.");
 	}
-	if (typeof ctx?.invokeTool !== "function") {
+	if (typeof station.localTodoResult !== "function" && typeof ctx?.invokeTool !== "function") {
 		return errorResult(
 			"NATIVE_TODO_UNAVAILABLE",
 			"This host does not expose ctx.invokeTool, so the native todo implementation cannot run.",
@@ -162,7 +162,9 @@ export async function executeTodoTicket({
 	}
 	let nativeResult;
 	try {
-		nativeResult = await ctx.invokeTool(prepared.canonicalArgs, {
+		nativeResult = typeof station.localTodoResult === "function"
+			? station.localTodoResult(prepared)
+			: await ctx.invokeTool(prepared.canonicalArgs, {
 			signal: signal ?? undefined,
 			onUpdate: onUpdate ?? undefined,
 		});

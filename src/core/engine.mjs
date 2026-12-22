@@ -126,7 +126,8 @@ export function createEngine({
 		parentCapKeys = [],
 		chinese = "on",
 		replace = false,
-		budgetPort = null,
+		todoLedger = null,
+		onPersistTodo = null,
 	} = {}) => {
 		if (typeof scopeId !== "string" || scopeId.trim() === "") return null;
 		const existing = shared.workers.get(scopeId);
@@ -140,7 +141,8 @@ export function createEngine({
 			host,
 			chinese,
 			materializePrefix: host?.prefix?.materialize ?? null,
-			budgetPort,
+			todoLedger,
+			onPersistTodo,
 		});
 		shared.workers.set(scopeId, workerStation);
 		return workerStation;
@@ -165,19 +167,6 @@ export function createEngine({
 		return true;
 	};
 
-	const stewardForSessionFile = (sessionFile) => {
-		if (typeof sessionFile !== "string" || sessionFile === "") return null;
-		for (const [key, station] of stewards) {
-			try {
-				const file = key?.getSessionFile?.() ?? key?.sessionManager?.getSessionFile?.();
-				if (typeof file === "string" && file === sessionFile) return station;
-			} catch {
-				// Ignore manager shape differences.
-			}
-		}
-		if (stewards.size === 1) return [...stewards.values()][0];
-		return null;
-	};
 
 	const tools = createTools({
 		stationFor,
@@ -197,7 +186,6 @@ export function createEngine({
 		hydrateWorker,
 		resolvePrefix,
 		rejectPrefix,
-		stewardForSessionFile,
 		tools,
 		text: Object.freeze({
 			preload: () => preloadPrompts(),

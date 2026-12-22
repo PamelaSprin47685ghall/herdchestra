@@ -405,69 +405,30 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 	});
 });
 
-describe("exp-A todo budget acceptance: worker budget port and old chain removal", () => {
-	test("WorkerStation delegates budget operations through its port without owning a ledger", () => {
-		const calls = [];
-		const snapshot = {
-			items: [
-				{
-					id: "T1",
-					phase: "P1",
-					content: "Edit src/x.mjs to add persistence",
-					status: "in_progress",
-					budget: 4,
-					spent: 1,
-					remaining: 3,
-					overdraft: 0,
-				},
-			],
-			sunk: { spent: 0, overdraft: 0 },
-		};
-		const port = {
-			admitToolAction: (spec) => {
-				calls.push(["admit", spec]);
-				return { allowed: true, charged: true, todoId: "T1", amountCp: 100 };
-			},
-			todoBudgetSnapshot: () => {
-				calls.push(["snapshot"]);
-				return snapshot;
-			},
-			prepareTodoCall: (args, ctx) => {
-				calls.push(["prepare", args, ctx]);
-				return {
-					ok: true,
-					prepared: {
-						op: "append",
-						canonicalArgs: { op: "append", items: ["Fix x"] },
-						additions: [],
-						blogHindsight: HINDSIGHT,
-					},
-				};
-			},
-			commitTodoCall: (prepared, phases, options) => {
-				calls.push(["commit", prepared, phases, options]);
-				return { ok: true, snapshot };
-			},
-		};
-		const worker = new WorkerStation({ scopeId: "worker-1", workerRole: "qa", host: {}, budgetPort: port });
-		expect(worker.todoLedger).toBeUndefined();
-
-		const admitted = worker.admitToolAction({
-			callId: "c1",
-			toolName: "read",
-			args: { path: "src/x.mjs", for: "T1" },
-			shareCp: 100,
-		});
-		expect(admitted).toMatchObject({ allowed: true, charged: true, todoId: "T1" });
-		expect(worker.todoBudgetSnapshot()).toEqual(snapshot);
-
-		const projection = worker.projectionFor({});
-		expect(projection.state.todo_budget?.[0]).toContain("T1 in_progress 3/4 Edit src/x.mjs to add persistence");
-
-		const prepared = worker.prepareTodoCall({ op: "append" }, {});
+describe("exp-A todo budget acceptance: isolated worker ledger and old chain removal", () => {
+	test("forked workers independently inherit budgets and persist their own mutations", () => {
+		const root = makeStation();
+		startItem(root, { budget: 4 });
+		root.admitToolAction({ callId: "root-1", toolName: "read", args: { path: "x", for: "T1" }, shareCp: 100 });
+		const fork = root.forkTodoLedger();
+		const stored = [];
+		const a = new WorkerStation({ scopeId: "a", todoLedger: fork, onPersistTodo: (ledger) => stored.push(ledger) });
+		const b = new WorkerStation({ scopeId: "b", todoLedger: fork });
+		expect(a.todoBudgetSnapshot()).toEqual(root.todoBudgetSnapshot());
+		expect(b.todoBudgetSnapshot()).toEqual(root.todoBudgetSnapshot());
+		expect(a.admitToolAction({ callId: "a-1", toolName: "read", args: { path: "x", for: "T1" }, shareCp: 100 }).charged).toBe(true);
+		expect(a.todoBudgetSnapshot().items[0].spent).toBe(2);
+		expect(b.todoBudgetSnapshot().items[0].spent).toBe(1);
+		expect(root.todoBudgetSnapshot().items[0].spent).toBe(1);
+		const prepared = a.prepareTodoCall({ op: "done", task: "Edit src/x.mjs to add persistence", blogHindsight: HINDSIGHT });
 		expect(prepared.ok).toBe(true);
-		expect(worker.commitTodoCall(prepared.prepared, [], { beatKey: "b1" }).ok).toBe(true);
-		expect(calls.map((entry) => entry[0])).toEqual(["admit", "snapshot", "snapshot", "prepare", "commit"]);
+		const result = a.localTodoResult(prepared.prepared);
+		expect(a.commitTodoCall(prepared.prepared, result.details.phases).ok).toBe(true);
+		expect(a.todoBudgetSnapshot().items[0].status).toBe("completed");
+		expect(b.todoBudgetSnapshot().items[0].status).toBe("in_progress");
+		expect(root.todoBudgetSnapshot().items[0].status).toBe("in_progress");
+		const resumed = new WorkerStation({ scopeId: "a", todoLedger: stored.at(-1) });
+		expect(resumed.todoBudgetSnapshot()).toEqual(a.todoBudgetSnapshot());
 	});
 
 	test("old advisor→blogger write chain files and symbols are removed from src", () => {
@@ -536,7 +497,7 @@ describe("for budget metadata at the tool entry point", () => {
 		expect(branches[0].required).toEqual(["kind"]);
 	});
 
-	test("enforces for and splits a worker beat across two real root-ledger targets", async () => {
+	test("enforces for and splits a worker beat across two real local-ledger targets", async () => {
 		const station = makeStation();
 		const prepared = station.prepareTodoCall({
 			op: "init",

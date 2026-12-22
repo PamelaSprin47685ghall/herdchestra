@@ -254,7 +254,7 @@ export class StewardStation extends ScopeStation {
 		});
 	}
 
-	// -- Todo-anchored budget (single root ledger; never on scopes) ---------
+	// -- Todo-anchored budget (MAIN and sync share this session) ---------
 
 	hasOpenTodoBudget() {
 		return hasOpenTodo(this.todoLedger);
@@ -300,6 +300,10 @@ export class StewardStation extends ScopeStation {
 		}
 		const { ledger: _ledger, ...out } = result;
 		return out;
+	}
+
+	forkTodoLedger() {
+		return serializeTodoBudgetLedger(this.todoLedger);
 	}
 
 	todoBudgetSnapshot() {

@@ -1037,6 +1037,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const parentFile = path.join(dir, "sessions", "main.jsonl");
 		let childWireRequest = null;
 		let childCtx = null;
+		let childBudgetWitness = null;
 		let releaseChild;
 		const childGate = new Promise((resolve) => {
 			releaseChild = resolve;
@@ -1051,6 +1052,19 @@ describe("wire prefix parity & zero-copy isolation", () => {
 			sessionFile: parentFile,
 			onQaPrompt: async (subSession, birthText, subCtx) => {
 				await childGate;
+				const worker = engine.peekStation(subCtx);
+				const initial = worker.todoBudgetSnapshot().items[0].spent;
+				const read = subSession.agent.state.tools.find((t) => t.name === "read");
+				const first = await read.execute("child-budget-1", { path: "x", for: "T1" }, undefined, undefined, subCtx);
+				const second = await read.execute("child-budget-2", { path: "x", for: "T1" }, undefined, undefined, subCtx);
+				const view = await host.tools.get("todo").execute("child-budget-view", {
+					op: "view", blogHindsight: { keep: [], append: [] },
+				}, undefined, undefined, subCtx);
+				childBudgetWitness = {
+					initial, spent: worker.todoBudgetSnapshot().items[0].spent,
+					errors: [first.isError, second.isError, view.isError].filter(Boolean),
+					viewSpent: view.details?.todoBudget?.items[0]?.spent,
+				};
 				const userMsg = textMessage("user", birthText, 300);
 				const messages = await host.runModelCall(subSession, subCtx, [userMsg]);
 				const config = host.spawnedSubSessions.find((entry) => entry.session === subSession)?.config;
@@ -1162,6 +1176,16 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const yieldTool = host.tools.get("yield");
 		const goalTool = root.agent.state.tools.find((tool) => tool.name === "goal");
 
+		const rootStation = engine.station(host.rootCtx);
+		const content = "Edit x; verify output";
+		const setup = rootStation.prepareTodoCall({
+			op: "init", list: [{ phase: "test", items: [{ content, budget: 10 }] }],
+			blogHindsight: { keep: [], append: [] },
+		});
+		expect(setup.ok).toBe(true);
+		expect(rootStation.commitTodoCall(setup.prepared, [{ name: "test", tasks: [{ content, status: "pending" }] }]).ok).toBe(true);
+		expect(rootStation.admitToolAction({ callId: "before-fork", toolName: "read", args: { for: "T1" }, shareCp: 100 }).charged).toBe(true);
+
 		// R1: active Goal, outer MAIN turn.
 		const r1 = await parentRequest(await host.runModelCall(root, host.rootCtx));
 
@@ -1252,8 +1276,11 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// Natural idle stop parks the parent while QA is still running.
 		appendParent(textMessage("assistant", "Waiting for QA.", 16));
 		await host.fire("session_stop", { hostAwaitingAsyncWork: true }, host.rootCtx);
+		expect(rootStation.admitToolAction({ callId: "after-fork", toolName: "read", args: { for: "T1" }, shareCp: 100 }).charged).toBe(true);
 		releaseChild();
 		await childDone;
+		expect(childBudgetWitness).toEqual({ initial: 1, spent: 3, errors: [], viewSpent: 3 });
+		expect(rootStation.todoBudgetSnapshot().items[0].spent).toBe(2);
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		expect(host.deliveredAsyncResults).toEqual([{ id: "qa-wire", status: "completed" }]);
 
@@ -1325,6 +1352,7 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const childDisk = fs.readFileSync(path.join(subDir, subFiles[0]), "utf8");
 		expect(childDisk).not.toContain("Exercise QA prefix parity offline.");
 		expect(childDisk).not.toContain("Ticket Station Method");
+		expect(childDisk).toContain("herdchestra.worker-todo");
 		// Compare with committed-head at the fork, not the live native roster after Goal completes.
 		expect(host.spawnedSubSessions[0].session.agent.wireTools?.tools).toEqual(forkTools);
 		expect(host.spawnedSubSessions).toHaveLength(1);

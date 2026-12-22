@@ -463,7 +463,9 @@ export class ScopeStation {
 			pointer,
 		}));
 		try {
+			const todoLedger = this.forkTodoLedger?.();
 			const forks = captures.map(({ scopeId, pointer: p }) => ({
+				...(todoLedger ? { todoLedger } : {}),
 				scopeKey: scopeId,
 				role: this.ledger?.scopes?.[scopeId]?.role ?? "qa",
 				task: this.ledger?.scopes?.[scopeId]?.task ?? "",
