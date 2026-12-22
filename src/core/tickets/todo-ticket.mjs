@@ -9,7 +9,7 @@ import { errorResult } from "../results.mjs";
 
 export const TODO_TOOL_SPECS = Object.freeze({
 	description: [
-		"Maintain the todo list. Every todo item is an O(1) real-environment change (no pure exploration/read-only items) with a self-reported integer budget 1..4 points (1 point = one assistant beat = 100 centipoints).",
+		"Maintain the todo list. Every todo item is an O(1) real-environment change (no pure exploration/read-only items) with a self-reported positive integer budget in points (1 point = one assistant beat = 100 centipoints).",
 		"Every call requires blogHindsight: { keep: number[], append: Array<{ q, a }> } — keep lists every active blog serial number still worth keeping (omitted active entries are dropped in place; pass [] to drop all), and append appends zero or more standalone Q&A entries to the shared SSOT blog and broadcasts them to other sessions. Use append: [] when nothing new was learned.",
 		"init requires list: [{ phase, items: [{ content, budget }] }]; append requires items: [{ content, budget }] (phase optional); start/done/rm/drop require task text; view reads only. Old string item arrays are rejected.",
 	].join("\n"),
@@ -25,7 +25,7 @@ export const TODO_TOOL_SPECS = Object.freeze({
 			}),
 			list: Object.freeze({
 				type: "array",
-				description: "Phases for init: each item requires { content, budget (integer 1..4) }.",
+				description: "Phases for init: each item requires { content, budget (positive integer) }.",
 				items: Object.freeze({
 					type: "object",
 					additionalProperties: false,
@@ -41,7 +41,7 @@ export const TODO_TOOL_SPECS = Object.freeze({
 								required: ["content", "budget"],
 								properties: Object.freeze({
 									content: Object.freeze({ type: "string", minLength: 1 }),
-									budget: Object.freeze({ type: "integer", minimum: 1, maximum: 4 }),
+									budget: Object.freeze({ type: "integer", minimum: 1 }),
 								}),
 							}),
 						}),
@@ -51,14 +51,14 @@ export const TODO_TOOL_SPECS = Object.freeze({
 			items: Object.freeze({
 				type: "array",
 				minItems: 1,
-				description: "Flat items for append: each requires { content, budget (integer 1..4) }.",
+				description: "Flat items for append: each requires { content, budget (positive integer) }.",
 				items: Object.freeze({
 					type: "object",
 					additionalProperties: false,
 					required: ["content", "budget"],
 					properties: Object.freeze({
 						content: Object.freeze({ type: "string", minLength: 1 }),
-						budget: Object.freeze({ type: "integer", minimum: 1, maximum: 4 }),
+						budget: Object.freeze({ type: "integer", minimum: 1 }),
 					}),
 				}),
 			}),

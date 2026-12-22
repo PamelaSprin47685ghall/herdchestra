@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
 	BUDGET_SCALE,
-	MAX_TODO_BUDGET_POINTS,
 	OVERDRAFT_CIRCUIT_BREAKER_POINTS,
 	createTodoBudgetLedger,
 	isFreeCall,
@@ -15,7 +14,6 @@ import {
 describe("todo budget pure domain", () => {
 	test("exports the locked budget constants", () => {
 		expect(BUDGET_SCALE).toBe(100);
-		expect(MAX_TODO_BUDGET_POINTS).toBe(4);
 		expect(OVERDRAFT_CIRCUIT_BREAKER_POINTS).toBe(1);
 	});
 

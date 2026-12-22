@@ -45,7 +45,7 @@ function startedItem({
 }
 
 describe("StewardStation todo budget ledger and attribution", () => {
-	test("prepareTodoCall validates the new todo shape, budget 1..4, O(1) impact gate, and required blogHindsight", () => {
+	test("prepareTodoCall validates the new todo shape, positive integer budget, O(1) impact gate, and required blogHindsight", () => {
 		const station = makeStation();
 		const prep = station.prepareTodoCall(
 			{
@@ -115,7 +115,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		);
 		expect(stringItems.ok).toBe(false);
 
-		for (const budget of [0, 5, 1.5, "2", undefined]) {
+		for (const budget of [0, -1, 1.5, "2", undefined]) {
 			const res = station.prepareTodoCall(
 				{
 					op: "init",
@@ -126,6 +126,15 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			);
 			expect(res.ok, `budget ${String(budget)} must be rejected`).toBe(false);
 		}
+		const largeBudget = station.prepareTodoCall(
+			{
+				op: "init",
+				list: [{ phase: "P1", items: [{ content: "Edit src/x.mjs to add persistence", budget: 10 }] }],
+				blogHindsight: HINDSIGHT,
+			},
+			{},
+		);
+		expect(largeBudget.ok).toBe(true);
 
 		expect(
 			station.prepareTodoCall({ op: "bogus", blogHindsight: HINDSIGHT }, {}).ok,

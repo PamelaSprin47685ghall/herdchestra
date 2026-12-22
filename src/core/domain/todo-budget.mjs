@@ -1,14 +1,12 @@
 // Pure synchronous todo-anchored budget ledger domain.
 //
 // Budget belongs to todo entries, never to scopes. Each new todo carries a
-// self-reported integer budget (1..4 points; 1 point = one assistant beat =
+// self-reported positive integer budget (1 point = one assistant beat =
 // 100 centipoints). Every chargeable action must report a target todo id when
 // at least one open todo exists. Overdraft is public and never refunded.
 
 export const BUDGET_SCALE = 100;
-export const MAX_TODO_BUDGET_POINTS = 4;
 export const OVERDRAFT_CIRCUIT_BREAKER_POINTS = 1;
-export const MAX_TODO_BUDGET_CP = MAX_TODO_BUDGET_POINTS * BUDGET_SCALE;
 export const OVERDRAFT_CIRCUIT_BREAKER_CP = OVERDRAFT_CIRCUIT_BREAKER_POINTS * BUDGET_SCALE;
 export const TODO_OP_NAMES = Object.freeze([
 	"init",
@@ -339,11 +337,11 @@ function validateBudgetedItem(raw, where) {
 	if (typeof raw.content !== "string" || raw.content.trim() === "") {
 		return { ok: false, code: "INVALID_TODO_ITEM", message: `${where}.content must be non-empty.` };
 	}
-	if (!Number.isInteger(raw.budget) || raw.budget < 1 || raw.budget > MAX_TODO_BUDGET_POINTS) {
+	if (!Number.isInteger(raw.budget) || raw.budget < 1) {
 		return {
 			ok: false,
 			code: "INVALID_TODO_BUDGET",
-			message: `${where}.budget must be an integer 1..${MAX_TODO_BUDGET_POINTS}.`,
+			message: `${where}.budget must be a positive integer.`,
 		};
 	}
 	const gate = validateTodoImpactGate(raw.content);
