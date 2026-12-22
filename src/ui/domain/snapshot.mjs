@@ -20,8 +20,39 @@ function capValue(value, limit) {
 	if (Array.isArray(value)) return value.map((item) => capValue(item, limit));
 	if (value && typeof value === "object") {
 		const next = {};
-		for (const [key, item] of Object.entries(value)) next[key] = capValue(item, limit);
+		for (const [key, item] of Object.entries(value)) {
+			if (key === "trace") continue;
+			next[key] = capValue(item, limit);
+		}
 		return next;
+	}
+	return value;
+}
+
+/** Remove diagnostic trace arrays (hundreds of KB per bash result) recursively. */
+function stripTraceDeep(value) {
+	if (Array.isArray(value)) {
+		let changed = false;
+		const next = value.map((item) => {
+			const cleaned = stripTraceDeep(item);
+			if (cleaned !== item) changed = true;
+			return cleaned;
+		});
+		return changed ? next : value;
+	}
+	if (value && typeof value === "object") {
+		let changed = false;
+		const next = {};
+		for (const [key, item] of Object.entries(value)) {
+			if (key === "trace") {
+				changed = true;
+				continue;
+			}
+			const cleaned = stripTraceDeep(item);
+			if (cleaned !== item) changed = true;
+			next[key] = cleaned;
+		}
+		return changed ? next : value;
 	}
 	return value;
 }
@@ -68,6 +99,9 @@ export function capMessage(message) {
 		}
 	}
 	if (Array.isArray(next.result)) next.result = next.result.map(capBlock);
+	if (next.details !== undefined && next.details !== null) {
+		next.details = capValue(next.details, MAX_TOOL_CHARS);
+	}
 	cappedMessages.set(message, next);
 	return next;
 }
@@ -85,6 +119,9 @@ export function capTool(entry) {
 		} else if (next[key] && typeof next[key] === "object") {
 			next[key] = capValue(next[key], MAX_TOOL_CHARS);
 		}
+	}
+	if (next.details !== undefined && next.details !== null) {
+		next.details = capValue(next.details, MAX_TOOL_CHARS);
 	}
 	capArgs(next);
 	cappedTools.set(entry, next);
@@ -139,6 +176,44 @@ export function compactSnapshotPayload(payload) {
 	if (Array.isArray(next.models)) {
 		next.models = compactModels(next.models);
 		changed = true;
+	}
+	if (Array.isArray(next.messages)) {
+		let messagesChanged = false;
+		const messages = next.messages.map((message) => {
+			if (!message || typeof message !== "object" || message.details == null) return message;
+			const cleaned = stripTraceDeep(message.details);
+			if (cleaned === message.details) return message;
+			messagesChanged = true;
+			return { ...message, details: capValue(cleaned, MAX_TOOL_CHARS) };
+		});
+		if (messagesChanged) {
+			next.messages = messages;
+			changed = true;
+		}
+	}
+	if (next.toolExecutions && typeof next.toolExecutions === "object") {
+		let toolsChanged = false;
+		const tools = {};
+		for (const [key, entry] of Object.entries(next.toolExecutions)) {
+			if (!entry || typeof entry !== "object") {
+				tools[key] = entry;
+				continue;
+			}
+			let updated = entry;
+			for (const field of ["details", "result", "partialResult"]) {
+				if (updated[field] === undefined || updated[field] === null) continue;
+				const cleaned = stripTraceDeep(updated[field]);
+				if (cleaned === updated[field]) continue;
+				if (updated === entry) updated = { ...entry };
+				updated[field] = cleaned;
+			}
+			if (updated !== entry) toolsChanged = true;
+			tools[key] = updated;
+		}
+		if (toolsChanged) {
+			next.toolExecutions = tools;
+			changed = true;
+		}
 	}
 	return changed ? next : payload;
 }

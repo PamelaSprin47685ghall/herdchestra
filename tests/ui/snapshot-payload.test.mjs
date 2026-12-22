@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+	capMessage,
+	capTool,
 	compactModels,
 	compactSnapshotPayload,
 	projectSnapshot,
@@ -115,5 +117,46 @@ describe("snapshot payload compaction", () => {
 		expect("surface" in delivered).toBe(false);
 		expect("displayGroups" in delivered).toBe(false);
 		expect(delivered.models).toEqual(compactModels(hugeSnapshot.models));
+	});
+
+	test("trace arrays are stripped from capped messages, tools, and forwarded snapshots", () => {
+		const hugeTrace = Array.from({ length: 50 }, (_, index) => ({
+			i: index,
+			data: "x".repeat(5000),
+		}));
+		const message = capMessage({
+			id: "m1",
+			role: "toolResult",
+			details: { trace: hugeTrace, exitCode: 0, output: "ok" },
+			blocks: [],
+		});
+		expect(message.details.trace).toBeUndefined();
+		expect(message.details.output).toBe("ok");
+		expect(message.details.exitCode).toBe(0);
+
+		const tool = capTool({
+			toolCallId: "t1",
+			result: { content: [], details: { trace: hugeTrace, innerCalls: [1] } },
+			details: { trace: hugeTrace, beat: { durationMs: 5 } },
+		});
+		expect(tool.result.details.trace).toBeUndefined();
+		expect(tool.result.details.innerCalls).toEqual([1]);
+		expect(tool.details.trace).toBeUndefined();
+		expect(tool.details.beat).toEqual({ durationMs: 5 });
+
+		const compacted = compactSnapshotPayload({
+			type: "snapshot",
+			messages: [{ id: "m1", role: "toolResult", details: { trace: hugeTrace, exitCode: 0 } }],
+			toolExecutions: {
+				t1: {
+					toolCallId: "t1",
+					result: { content: [], details: { trace: hugeTrace } },
+					details: { trace: hugeTrace, exitCode: 0 },
+				},
+			},
+		});
+		expect(compacted.messages[0].details).toEqual({ exitCode: 0 });
+		expect(compacted.toolExecutions.t1.result.details.trace).toBeUndefined();
+		expect(compacted.toolExecutions.t1.details).toEqual({ exitCode: 0 });
 	});
 });
