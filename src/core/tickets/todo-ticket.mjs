@@ -5,12 +5,14 @@
 // the station ledger is reconciled and the blog is updated atomically per the
 // prevalidated shape; the result carries details.todoBudget for UI/probe use.
 
+import { projectTodoBudgetLines } from "../domain/todo-budget.mjs";
 import { errorResult } from "../results.mjs";
 
 export const TODO_TOOL_SPECS = Object.freeze({
 	description: [
 		"Maintain the todo list. Every todo item is an O(1) real-environment change (no pure exploration/read-only items) with a self-reported positive integer budget in points (1 point = one assistant beat = 100 centipoints).",
 		"Every call requires blogHindsight: { keep: number[], append: Array<{ q, a }> } — keep lists every active blog serial number still worth keeping (omitted active entries are dropped in place; pass [] to drop all), and append appends zero or more standalone Q&A entries to the shared SSOT blog and broadcasts them to other sessions. Use append: [] when nothing new was learned.",
+		"Before any chargeable work, create a concrete todo with init/append, then use its returned ID as for in a later assistant turn. The todo tool itself is free and does not take for.",
 		"init requires list: [{ phase, items: [{ content, budget }] }]; append requires items: [{ content, budget }] (phase optional); start/done/rm/drop require task text; view reads only. Old string item arrays are rejected.",
 	].join("\n"),
 	parameters: Object.freeze({
@@ -189,5 +191,17 @@ export async function executeTodoTicket({
 		todoBudget: committed.snapshot ?? station.todoBudgetSnapshot?.() ?? { items: [], sunk: { spent: 0, overdraft: 0 } },
 		...(blogResult?.ok ? { blogHindsight: normalizeBlogOutcome(blogResult) } : {}),
 	};
-	return { ...nativeResult, details };
+	const open = (details.todoBudget.items ?? []).filter(({ status }) => status === "pending" || status === "in_progress");
+	const lines = projectTodoBudgetLines({ ...details.todoBudget, items: open });
+	const attribution = open.length > 0
+		? "Use an open todo ID from this list as the required for on chargeable calls. A newly created ID cannot be used until the next assistant turn."
+		: "No open todo. Before a chargeable call, create a concrete todo, then use its ID as for in the next assistant turn.";
+	return {
+		...nativeResult,
+		content: [
+			...(Array.isArray(nativeResult.content) ? nativeResult.content : []),
+			{ type: "text", text: ["Todo budget targets:", ...lines, attribution].join("\n") },
+		],
+		details,
+	};
 }

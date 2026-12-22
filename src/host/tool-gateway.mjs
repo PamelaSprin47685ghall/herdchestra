@@ -19,7 +19,7 @@ import { executeWrappedGoalTool } from "./goal-adapter.mjs";
 import { executeControlTicket, sanitizeNativeYieldArgs } from "../core/tickets/control-ticket.mjs";
 import { isFreeCall } from "../core/domain/todo-budget.mjs";
 import { beatInfoFor } from "./beat.mjs";
-import { injectTodoAttributionSchema } from "./attribution-schema.mjs";
+import { injectTodoAttributionSchema, restoreAttributionSchema, stripAttributionArg, toolOwnsFor } from "./attribution-schema.mjs";
 import { abortedError, isWriteTool, serializeWrite } from "./write-serialization.mjs";
 
 const CONTROL_TOOL_NAMES = new Set(["task", "yield"]);
@@ -45,15 +45,17 @@ function parentCallIdOf(ctx) {
 	return typeof direct === "string" && direct !== "" ? direct : null;
 }
 
-function stripTodoArg(args) {
-	if (!args || typeof args !== "object" || Array.isArray(args) || !Object.hasOwn(args, "todo")) return args;
-	const { todo: _todo, ...rest } = args;
-	return rest;
+function budgetActive(station) {
+	if (typeof station?.admitToolAction !== "function") return false;
+	// Unengaged MAIN stays native unless it explicitly opened a todo ledger.
+	return typeof station.hasOpenTodoBudget !== "function"
+		|| station.stewardMode?.() !== "native"
+		|| station.hasOpenTodoBudget();
 }
 
-function admitCall({ station, name, args, callId, ctx }) {
+function admitCall({ station, name, args, callId, ctx, nativeFor }) {
 	if (parentCallIdOf(ctx)) return { allowed: true, charged: false, nested: true };
-	if (!station || typeof station.admitToolAction !== "function") {
+	if (!budgetActive(station)) {
 		return { allowed: true, charged: false };
 	}
 	const beat = beatInfoFor(ctx, callId);
@@ -63,6 +65,7 @@ function admitCall({ station, name, args, callId, ctx }) {
 		args: args && typeof args === "object" ? args : {},
 		shareCp: beat.shareCp,
 		beatKey: beat.beatKey,
+		...(nativeFor ? { nativeFor: true } : {}),
 	});
 }
 
@@ -210,7 +213,6 @@ function wrapWriteTool(tool) {
 	if (WRAPPED_WRITE.has(tool) || WRAPPED_DIRECT.has(tool)) return false;
 	const name = tool.name;
 	if (!isWriteTool(name)) return false;
-	if (!isFreeCall(name, {})) injectTodoAttributionSchema(tool);
 	const original = captureOriginal(tool);
 	const rawExecute = original.execute;
 	if (typeof rawExecute !== "function" || WRAPPED_EXECUTES.has(rawExecute)) return false;
@@ -228,12 +230,13 @@ function wrapWriteTool(tool) {
 	return true;
 }
 
-function wrapDirectTool(tool, getEngine) {
+function wrapDirectTool(tool, getEngine, budgeted) {
 	if (!tool || typeof tool !== "object") return false;
 	const name = tool.name;
 	if (typeof name !== "string" || name === "") return false;
+	if (budgeted && !isFreeCall(name, {})) injectTodoAttributionSchema(tool);
+	else restoreAttributionSchema(tool);
 	if (WRAPPED_DIRECT.has(tool)) return true;
-	if (!isFreeCall(name, {})) injectTodoAttributionSchema(tool);
 	const original = captureOriginal(tool);
 
 	if (WRAPPED_WRITE.has(tool)) {
@@ -276,8 +279,9 @@ function wrapDirectTool(tool, getEngine) {
 			);
 			return withStewardWarning(result, policy);
 		}
-		const strippedArgs = stripTodoArg(args);
-		const admission = admitCall({ station, name, args, callId, ctx: owner });
+		const nativeFor = toolOwnsFor(tool);
+		const strippedArgs = isFreeCall(name, {}) ? args : stripAttributionArg(args, nativeFor);
+		const admission = admitCall({ station, name, args, callId, ctx: owner, nativeFor });
 		if (!admission.allowed) {
 			return errorToolResult(
 				admission.code ?? "TODO_BUDGET_REJECTED",
@@ -314,14 +318,15 @@ function wrapRoster(agent, getEngine, ctx) {
 	if (!agent) return null;
 	const tools = toolsOf(agent);
 	if (!tools) return null;
+	const budgeted = budgetActive(resolveStation(getEngine, ctx));
 	const hasControl = tools.some((tool) => tool && CONTROL_TOOL_NAMES.has(tool.name));
 	if (!hasControl) {
-		// Roster-less sessions still need the engaged `wait` noop interceptor;
-		// other tools keep only write serialization here.
+		// Some Herd workers have no control tools in their roster. Attach the
+		// gateway whenever this session actually owns a budget port.
 		for (const tool of tools) {
-			if (tool?.name === WAIT_TOOL_NAME) {
+			if (budgeted || tool?.name === WAIT_TOOL_NAME) {
 				BOUND_CONTEXTS.set(tool, ctx);
-				wrapDirectTool(tool, getEngine);
+				wrapDirectTool(tool, getEngine, budgeted);
 			} else wrapWriteTool(tool);
 		}
 		return null;
@@ -340,7 +345,7 @@ function wrapRoster(agent, getEngine, ctx) {
 		visible.add(tool.name);
 		BOUND_CONTEXTS.set(tool, ctx);
 		const original = captureOriginal(tool);
-		wrapDirectTool(tool, getEngine);
+		wrapDirectTool(tool, getEngine, budgeted);
 		snapshot.set(tool.name, { tool, original });
 	}
 	for (const name of [...snapshot.keys()]) {
@@ -454,8 +459,9 @@ export function createToolGateway(getEngine = () => null) {
 			throw new Error(`Tool "${name}" is not available in this turn (mode: ${mode}; ${reason}).`);
 		}
 
-		const strippedArgs = stripTodoArg(args);
-		const admission = admitCall({ station, name, args, callId, ctx });
+		const nativeFor = toolOwnsFor(tool);
+		const strippedArgs = isFreeCall(name, {}) ? args : stripAttributionArg(args, nativeFor);
+		const admission = admitCall({ station, name, args, callId, ctx, nativeFor });
 		if (!admission.allowed) {
 			return Promise.resolve(errorToolResult(
 				admission.code ?? "TODO_BUDGET_REJECTED",

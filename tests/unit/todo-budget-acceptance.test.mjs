@@ -5,7 +5,7 @@ import { StewardStation } from "../../src/core/station/steward-station.mjs";
 import { WorkerStation } from "../../src/core/station/worker-station.mjs";
 import { executeTodoTicket } from "../../src/core/tickets/todo-ticket.mjs";
 import { injectTodoAttributionSchema } from "../../src/host/attribution-schema.mjs";
-import { prepareToolWrappers } from "../../src/host/tool-gateway.mjs";
+import { createToolGateway, prepareToolWrappers } from "../../src/host/tool-gateway.mjs";
 import { makeFakeHost } from "../helpers/engine-harness.mjs";
 
 const HINDSIGHT = Object.freeze({ keep: [], append: [] });
@@ -47,7 +47,15 @@ describe("exp-A todo budget acceptance: beat isolation and attribution", () => {
 			shareCp: 100,
 			beatKey: "beat-a",
 		});
-		expect(sameBeat).toMatchObject({ allowed: true, charged: false });
+		expect(sameBeat).toMatchObject({ allowed: false, code: "TODO_ATTRIBUTION_REQUIRED" });
+		for (const target of ["T1", "none"]) {
+			expect(station.admitToolAction({
+				callId: "same-target",
+				toolName: "read",
+				args: { path: "src/x.mjs", for: target },
+				beatKey: "beat-a",
+			})).toMatchObject({ allowed: false, code: "INVALID_TODO_TARGET" });
+		}
 		expect(station.todoBudgetSnapshot().items[0]).toMatchObject({ spent: 0, remaining: 4 });
 
 		// In a later beat the open todo requires attribution.
@@ -63,7 +71,7 @@ describe("exp-A todo budget acceptance: beat isolation and attribution", () => {
 		const attributed = station.admitToolAction({
 			callId: "next-2",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T1" },
+			args: { path: "src/x.mjs", for: "T1" },
 			shareCp: 100,
 			beatKey: "beat-b",
 		});
@@ -113,7 +121,7 @@ describe("exp-A todo budget acceptance: beat isolation and attribution", () => {
 		const newTarget = station.admitToolAction({
 			callId: "new-target",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T2" },
+			args: { path: "src/x.mjs", for: "T2" },
 			shareCp: 100,
 			beatKey: "beat-1",
 		});
@@ -122,7 +130,7 @@ describe("exp-A todo budget acceptance: beat isolation and attribution", () => {
 		const oldTarget = station.admitToolAction({
 			callId: "old-target",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T1" },
+			args: { path: "src/x.mjs", for: "T1" },
 			shareCp: 100,
 			beatKey: "beat-1",
 		});
@@ -236,6 +244,7 @@ describe("exp-A todo budget acceptance: todo ticket preflight and BlogHindsight"
 		});
 		expect(ok.isError).not.toBe(true);
 		expect(ok.details.todoBudget).toEqual(snapshot);
+		expect(ok.content.at(-1).text).toContain("T1 pending 1/1 Fix parser guard");
 		expect(ok.details.blogHindsight).toEqual({
 			appended: [7],
 			dropped: [],
@@ -268,10 +277,11 @@ describe("exp-A todo budget acceptance: static attribution schema injection", ()
 		expect(injectTodoAttributionSchema(tool)).toBe(true);
 		expect(tool.parameters).not.toBe(original);
 		expect(Object.hasOwn(tool, "parameters")).toBe(true);
-		expect(tool.parameters.properties.todo?.type).toBe("string");
-		expect(typeof tool.parameters.properties.todo?.description).toBe("string");
+		expect(tool.parameters.properties.for?.type).toBe("string");
+		expect(typeof tool.parameters.properties.for?.description).toBe("string");
+		expect(tool.parameters.required).toEqual(["path", "for"]);
 		expect(tool.parameters.properties.path).toEqual({ type: "string" });
-		expect(original.properties.todo).toBeUndefined();
+		expect(original.properties.for).toBeUndefined();
 
 		// Shadowing one instance must not mutate the prototype or other instances.
 		const second = new HostTool();
@@ -290,7 +300,7 @@ describe("exp-A todo budget acceptance: static attribution schema injection", ()
 		expect(injectTodoAttributionSchema(tool)).toBe(false);
 		expect(tool.lenientArgValidation).toBe(true);
 		expect(tool.parameters).toBe(original);
-		expect(original.properties.todo).toBeUndefined();
+		expect(original.properties.for).toBeUndefined();
 	});
 });
 
@@ -333,15 +343,15 @@ function makeGatewayHarness(admitResult) {
 }
 
 describe("exp-A todo budget acceptance: gateway admission and eval nesting", () => {
-	test("strips todo before executing a chargeable tool and injects it into the static schema", async () => {
+	test("strips for before executing a chargeable tool and injects it into the static schema", async () => {
 		const harness = makeGatewayHarness({ allowed: true, charged: true, todoId: "T1", amountCp: 100 });
 		expect(harness.readTool.parameters).not.toBe(harness.originalSchema);
-		expect(harness.readTool.parameters.properties.todo?.type).toBe("string");
-		expect(harness.originalSchema.properties.todo).toBeUndefined();
+		expect(harness.readTool.parameters.properties.for?.type).toBe("string");
+		expect(harness.originalSchema.properties.for).toBeUndefined();
 
 		const result = await harness.readTool.execute(
 			"call-1",
-			{ path: "src/x.mjs", todo: "T1" },
+			{ path: "src/x.mjs", for: "T1" },
 			undefined,
 			undefined,
 			harness.ctx,
@@ -353,10 +363,10 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 			toolName: "read",
 			shareCp: 100,
 		});
-		expect(harness.calls.admit[0].args.todo).toBe("T1");
+		expect(harness.calls.admit[0].args.for).toBe("T1");
 		expect(harness.calls.raw).toHaveLength(1);
 		expect(harness.calls.raw[0].args).toEqual({ path: "src/x.mjs" });
-		expect(Object.hasOwn(harness.calls.raw[0].args, "todo")).toBe(false);
+		expect(Object.hasOwn(harness.calls.raw[0].args, "for")).toBe(false);
 	});
 
 	test("rejects at the boundary without charging or executing the raw tool", async () => {
@@ -367,7 +377,7 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 		});
 		const result = await harness.readTool.execute(
 			"call-reject",
-			{ path: "src/x.mjs", todo: "T1" },
+			{ path: "src/x.mjs", for: "T1" },
 			undefined,
 			undefined,
 			harness.ctx,
@@ -383,7 +393,7 @@ describe("exp-A todo budget acceptance: gateway admission and eval nesting", () 
 		const nestedCtx = { ...harness.ctx, parentToolCallId: "parent-1" };
 		const result = await harness.readTool.execute(
 			"nested-1",
-			{ path: "src/x.mjs", todo: "T99" },
+			{ path: "src/x.mjs", for: "T99" },
 			undefined,
 			undefined,
 			nestedCtx,
@@ -445,7 +455,7 @@ describe("exp-A todo budget acceptance: worker budget port and old chain removal
 		const admitted = worker.admitToolAction({
 			callId: "c1",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T1" },
+			args: { path: "src/x.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		expect(admitted).toMatchObject({ allowed: true, charged: true, todoId: "T1" });
@@ -502,5 +512,93 @@ describe("exp-A todo budget acceptance: worker budget port and old chain removal
 				expect(source.includes(token), `${path.relative(srcRoot, file)} still contains ${token}`).toBe(false);
 			}
 		}
+	});
+});
+
+describe("for budget metadata at the tool entry point", () => {
+	test("injects required for in closed union branches without mutating native parameters", () => {
+		const branches = ["first", "second"].map((kind) => ({
+			type: "object",
+			properties: { kind: { const: kind } },
+			required: ["kind"],
+			additionalProperties: false,
+		}));
+		const tool = { name: "test_tool", parameters: { oneOf: branches } };
+		expect(injectTodoAttributionSchema(tool)).toBe(true);
+		const patched = tool.parameters;
+		expect(injectTodoAttributionSchema(tool)).toBe(true);
+		expect(tool.parameters).toBe(patched);
+		for (const branch of patched.oneOf) {
+			expect(branch.required).toEqual(["kind", "for"]);
+			expect(branch.properties.for).toMatchObject({ type: "string", minLength: 1 });
+			expect(branch.additionalProperties).toBe(false);
+		}
+		expect(branches[0].required).toEqual(["kind"]);
+	});
+
+	test("enforces for and splits a worker beat across two real root-ledger targets", async () => {
+		const station = makeStation();
+		const prepared = station.prepareTodoCall({
+			op: "init",
+			list: [{ phase: "P1", items: [
+				{ content: "Edit src/a.mjs", budget: 2 },
+				{ content: "Edit src/b.mjs", budget: 2 },
+			] }],
+			blogHindsight: HINDSIGHT,
+		}, {});
+		expect(prepared.ok).toBe(true);
+		expect(station.commitTodoCall(prepared.prepared, [{ name: "P1", tasks: [
+			{ content: "Edit src/a.mjs", status: "pending" },
+			{ content: "Edit src/b.mjs", status: "pending" },
+		] }]).ok).toBe(true);
+
+		const seen = [];
+		const readTool = {
+			name: "read",
+			parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+			execute: (_id, args) => { seen.push(args); return { content: [] }; },
+		};
+		const nativeTool = {
+			name: "native_tool",
+			parameters: { type: "object", properties: { for: { type: "string" } }, required: ["for"] },
+			execute: (_id, args) => { seen.push(args); return { content: [] }; },
+		};
+		const tools = [readTool, nativeTool]; // No task/yield controls in this roster.
+		const free = { path: "skill://fork-join" };
+		const argsA = { path: "src/a.mjs", for: "T1" };
+		const argsB = { path: "src/b.mjs", for: "T2" };
+		const ctx = {
+			agent: { id: "worker", state: { tools } },
+			messages: [{ role: "assistant", content: [
+				{ type: "toolCall", id: "a", name: "read", arguments: argsA },
+				{ type: "toolCall", id: "b", name: "read", arguments: argsB },
+				{ type: "toolCall", id: "free", name: "read", arguments: free },
+			] }],
+		};
+		const worker = {
+			stewardMode: () => "native",
+			admitToolAction: (spec) => station.admitToolAction(spec),
+		};
+		const engine = () => ({ peekStation: () => worker });
+		const call = (id, args) => readTool.execute(id, args, undefined, undefined, ctx);
+		prepareToolWrappers(engine, ctx);
+		expect(readTool.parameters.required).toEqual(["path"]);
+		expect(readTool.parameters.properties.for).toBeDefined();
+		expect((await call("no", { path: "src/a.mjs" })).details.code).toBe("TODO_ATTRIBUTION_REQUIRED");
+		for (const target of ["none", "T99"]) {
+			expect((await call("bad", { path: "src/a.mjs", for: target })).details.code).toBe("INVALID_TODO_TARGET");
+		}
+		expect((await nativeTool.execute("collision", { for: "T1" }, undefined, undefined, ctx)).details.code)
+			.toBe("TODO_ATTRIBUTION_UNAVAILABLE");
+		expect(seen).toEqual([]);
+		const gateway = createToolGateway(engine);
+		await gateway.execute("read", "a", argsA, undefined, undefined, ctx);
+		await call("b", argsB);
+		await call("free", free);
+		expect(seen).toEqual([{ path: "src/a.mjs" }, { path: "src/b.mjs" }, free]);
+		expect(argsA.for).toBe("T1");
+		expect(argsB.for).toBe("T2");
+		expect(station.todoBudgetSnapshot().items.map(({ id, spent }) => [id, spent]))
+			.toEqual([["T1", 0.5], ["T2", 0.5]]);
 	});
 });

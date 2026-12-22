@@ -185,14 +185,14 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		expect(snapshot.sunk).toEqual({ spent: 0, overdraft: 0 });
 	});
 
-	test("attribution is required only while an open todo exists; missing/unknown/closed targets are rejected without charging", () => {
+	test("attribution is required even with no open todo; missing/unknown/closed targets do not charge", () => {
 		const station = makeStation();
 		const { content } = startedItem({ station, budget: 4 });
 
 		const idle = makeStation();
 		expect(
 			idle.admitToolAction({ callId: "idle-1", toolName: "read", args: { path: "src/a.mjs" }, shareCp: 100 }),
-		).toMatchObject({ allowed: true });
+		).toMatchObject({ allowed: false, code: "TODO_ATTRIBUTION_REQUIRED" });
 
 		const before = station.todoBudgetSnapshot();
 		const missing = station.admitToolAction({
@@ -207,7 +207,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const unknown = station.admitToolAction({
 			callId: "c-2",
 			toolName: "read",
-			args: { path: "src/a.mjs", todo: "T99" },
+			args: { path: "src/a.mjs", for: "T99" },
 			shareCp: 100,
 		});
 		expect(unknown).toMatchObject({ allowed: false, code: "INVALID_TODO_TARGET" });
@@ -226,7 +226,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const charged = station.admitToolAction({
 			callId: "c-3",
 			toolName: "read",
-			args: { path: "src/a.mjs", todo: "T1" },
+			args: { path: "src/a.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		expect(charged).toMatchObject({ allowed: true, charged: true, todoId: "T1", amountCp: 100 });
@@ -254,7 +254,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			station.admitToolAction({
 				callId: "c-4",
 				toolName: "read",
-				args: { path: "src/a.mjs", todo: "T1" },
+				args: { path: "src/a.mjs", for: "T1" },
 				shareCp: 100,
 			}),
 		).toMatchObject({ allowed: false, code: "INVALID_TODO_TARGET" });
@@ -262,7 +262,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			station.admitToolAction({
 				callId: "c-5",
 				toolName: "read",
-				args: { path: "src/a.mjs", todo: "T2" },
+				args: { path: "src/a.mjs", for: "T2" },
 				shareCp: 100,
 			}),
 		).toMatchObject({ allowed: true, charged: true, todoId: "T2" });
@@ -275,7 +275,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const first = station.admitToolAction({
 			callId: "ov-1",
 			toolName: "read",
-			args: { path: "src/a.mjs", todo: "T1" },
+			args: { path: "src/a.mjs", for: "T1" },
 			shareCp: 150,
 		});
 		expect(first.allowed).toBe(true);
@@ -284,7 +284,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const mild = station.admitToolAction({
 			callId: "ov-2",
 			toolName: "read",
-			args: { path: "src/a.mjs", todo: "T1" },
+			args: { path: "src/a.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		expect(mild.allowed).toBe(true);
@@ -296,7 +296,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const heavyExploration = station.admitToolAction({
 			callId: "ov-3",
 			toolName: "grep",
-			args: { pattern: "budget", todo: "T1" },
+			args: { pattern: "budget", for: "T1" },
 			shareCp: 100,
 		});
 		expect(heavyExploration).toMatchObject({ allowed: false, code: "TODO_BUDGET_EXHAUSTED" });
@@ -305,7 +305,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		const write = station.admitToolAction({
 			callId: "ov-4",
 			toolName: "edit",
-			args: { path: "src/a.mjs", todo: "T1" },
+			args: { path: "src/a.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		expect(write.allowed).toBe(true);
@@ -321,7 +321,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			station.admitToolAction({
 				callId: "spend-1",
 				toolName: "read",
-				args: { path: "src/x.mjs", todo: "T1" },
+				args: { path: "src/x.mjs", for: "T1" },
 				shareCp: 150,
 			}).allowed,
 		).toBe(true);
@@ -364,7 +364,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		station.admitToolAction({
 			callId: "persist-1",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T1" },
+			args: { path: "src/x.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		const base = station.serializeState();
@@ -380,7 +380,7 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		station.admitToolAction({
 			callId: "persist-2",
 			toolName: "read",
-			args: { path: "src/x.mjs", todo: "T1" },
+			args: { path: "src/x.mjs", for: "T1" },
 			shareCp: 100,
 		});
 		const next = station.serializeState();

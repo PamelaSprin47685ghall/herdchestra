@@ -2,9 +2,9 @@
 //
 // Budget belongs to todo entries, never to scopes. Each new todo carries a
 // self-reported positive integer budget (1 point = one assistant beat =
-// 100 centipoints). Every chargeable action must report a target todo id when
-// at least one open todo exists. Overdraft is public and never refunded.
+// 100 centipoints). Every chargeable action must name an eligible open todo. Overdraft is public and never refunded.
 
+export const TODO_ATTRIBUTION_FIELD = "for";
 export const BUDGET_SCALE = 100;
 export const OVERDRAFT_CIRCUIT_BREAKER_POINTS = 1;
 export const OVERDRAFT_CIRCUIT_BREAKER_CP = OVERDRAFT_CIRCUIT_BREAKER_POINTS * BUDGET_SCALE;
@@ -609,23 +609,33 @@ function beatOpenItems(ledger, beatKey) {
 	return open.filter((item) => !item.createdBeatKey || item.createdBeatKey !== beatKey);
 }
 
-export function admitToolActionOnLedger(ledger, { callId = null, toolName, args, shareCp, beatKey = null } = {}) {
+export function admitToolActionOnLedger(ledger, { callId = null, toolName, args, shareCp, beatKey = null, nativeFor = false } = {}) {
 	const source = isPlainObject(ledger) ? ledger : createTodoBudgetLedger();
 	if (isFreeCall(toolName, args)) {
 		return { allowed: true, charged: false, free: true };
 	}
 	const available = beatOpenItems(source, beatKey);
-	if (available.length === 0) {
-		// No open todo exists for this beat: attribution is not required.
-		return { allowed: true, charged: false };
+	if (nativeFor) {
+		return {
+			allowed: false,
+			code: "TODO_ATTRIBUTION_UNAVAILABLE",
+			message: 'This tool already uses "for" as a native argument. Use a tool that supports todo budget attribution.',
+		};
 	}
-	const targetId = isPlainObject(args) && typeof args.todo === "string" ? args.todo.trim() : "";
+	const target = isPlainObject(args) ? args[TODO_ATTRIBUTION_FIELD] : undefined;
+	const targetId = typeof target === "string" ? target.trim() : "";
 	if (targetId === "") {
 		return {
 			allowed: false,
 			code: "TODO_ATTRIBUTION_REQUIRED",
-			message:
-				"Open todo entries exist. Pass the target todo id `todo: \"T<k>\"` on every chargeable tool call; free tools (task/yield/todo/goal/ask/wait/BlogGet and protocol-URI reads/writes) need none.",
+			message: 'Required: pass for: "T<k>" with an eligible open todo ID. Missing for blocks execution. If there is no eligible todo, create one and call the tool in a later beat.',
+		};
+	}
+	if (available.length === 0) {
+		return {
+			allowed: false,
+			code: "INVALID_TODO_TARGET",
+			message: 'No eligible open todo for this beat. Create a todo and call the tool in a later beat. "none" is not a todo ID.',
 		};
 	}
 	const item = source.items?.[targetId];

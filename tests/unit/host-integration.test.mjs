@@ -490,9 +490,20 @@ describe("activate(pi) end-to-end host integration", () => {
 		await host.fire("goal_updated", { goal: { id: "g-user", status: "active" }, state: { enabled: true } }, host.rootCtx);
 		expect(engine.station(host.rootCtx).stewardMode()).toBe("dispatch");
 
+		// Open a budget before issuing chargeable tools.
+		const root = engine.station(host.rootCtx);
+		const content = "Edit x.txt";
+		const setup = root.prepareTodoCall({
+			op: "init", list: [{ phase: "test", items: [{ content, budget: 4 }] }],
+			blogHindsight: { keep: [], append: [] },
+		});
+		expect(setup.ok).toBe(true);
+		expect(root.commitTodoCall(setup.prepared, [{ name: "test", tasks: [{ content, status: "pending" }] }]).ok)
+			.toBe(true);
+
 		// Outer Steward write is optimistically allowed and the result reminds the model not to repeat it.
 		const writeTool = host.rootSession.agent.state.tools.find((t) => t.name === "write");
-		const warnedWrite = await writeTool.execute("w-bad", { path: "x.txt" }, undefined, undefined, host.rootCtx);
+		const warnedWrite = await writeTool.execute("w-bad", { path: "x.txt", for: "T1" }, undefined, undefined, host.rootCtx);
 		expect(warnedWrite.isError).toBeUndefined();
 		expect(host.writeSpy).toHaveLength(1);
 		expect(warnedWrite.content.some((b) => b.text.includes("wrote:x.txt"))).toBe(true);
@@ -500,7 +511,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(warnedWrite.content.some((b) => b.text.includes("do not use") && b.text.includes("next time"))).toBe(true);
 
 		const readTool = host.rootSession.agent.state.tools.find((t) => t.name === "read");
-		const warnedRead = await readTool.execute("r-out", { path: "x.txt" }, undefined, undefined, host.rootCtx);
+		const warnedRead = await readTool.execute("r-out", { path: "x.txt", for: "T1" }, undefined, undefined, host.rootCtx);
 		expect(warnedRead.content.some((b) => b.text.includes("Outside a scope"))).toBe(true);
 
 		// Dispatch an independent QA subscope alongside the required sync foreground.
@@ -1026,19 +1037,6 @@ describe("wire prefix parity & zero-copy isolation", () => {
 				"utf8",
 			);
 		}
-		root.sessionManager.appendCustomEntry("committed-head", {
-			version: "19.8.2",
-			modelKey: "fake\u0000fake-model\u0000",
-			systemPrompt: [...root.systemPrompt],
-			wire: {
-				modelKey: "fake\u0000fake-model\u0000",
-				tools: wireTools(root),
-				standby: [],
-				dialect: undefined,
-				intentTracing: false,
-				pruned: false,
-			},
-		});
 		const appendParent = (message) => {
 			root.sessionManager.appendMessage(message);
 			root.agent.state.messages.push(message);
@@ -1119,6 +1117,21 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		// R3 is the parent frame immediately before the QA fork; its messages
 		// must be the exact prefix of the QA child's first wire request.
 		const p = await parentRequest(await host.runModelCall(root, host.rootCtx));
+		const forkTools = wireTools(root);
+		// Simulate the host committing the frame it just used for the parent request.
+		root.sessionManager.appendCustomEntry("committed-head", {
+			version: "19.8.2",
+			modelKey: "fake\u0000fake-model\u0000",
+			systemPrompt: [...root.systemPrompt],
+			wire: {
+				modelKey: "fake\u0000fake-model\u0000",
+				tools: forkTools,
+				standby: [],
+				dialect: undefined,
+				intentTracing: false,
+				pruned: false,
+			},
+		});
 
 		// Dispatch async QA; R4 captures the fork pointer before its own receipt.
 		const qaArgs = {
@@ -1228,8 +1241,8 @@ describe("wire prefix parity & zero-copy isolation", () => {
 		const childDisk = fs.readFileSync(path.join(subDir, subFiles[0]), "utf8");
 		expect(childDisk).not.toContain("Exercise QA prefix parity offline.");
 		expect(childDisk).not.toContain("Ticket Station Method");
-		// Verify adoptWireTools ran from parent committed-head!
-		expect(host.spawnedSubSessions[0].session.agent.wireTools?.tools).toEqual(wireTools(root));
+		// Compare with committed-head at the fork, not the live native roster after Goal completes.
+		expect(host.spawnedSubSessions[0].session.agent.wireTools?.tools).toEqual(forkTools);
 		expect(host.spawnedSubSessions).toHaveLength(1);
 		expect(host.spawnedSubSessions[0].session.disposed).toBe(true);
 	}

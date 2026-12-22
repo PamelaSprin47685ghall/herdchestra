@@ -278,7 +278,7 @@ export class StewardStation extends ScopeStation {
 		return { ok: true, snapshot: todoBudgetSnapshot(this.todoLedger) };
 	}
 
-	admitToolAction({ callId = null, toolName, args, shareCp, beatKey = null } = {}) {
+	admitToolAction({ callId = null, toolName, args, shareCp, beatKey = null, nativeFor = false } = {}) {
 		if (typeof callId === "string" && callId !== "" && this._chargedTodoCalls.has(callId)) {
 			return { allowed: true, charged: false, alreadyCharged: true };
 		}
@@ -288,6 +288,7 @@ export class StewardStation extends ScopeStation {
 			args,
 			shareCp,
 			beatKey,
+			nativeFor,
 		});
 		if (!result.allowed) return result;
 		if (result.ledger) {
