@@ -23,6 +23,7 @@ import {
 import { liveCommit } from "./reducers/live";
 import { applyDelta } from "./reducers/transcript";
 import { reduceSnapshot, surfacePatch } from "./reducers/snapshot";
+import { reduceSubagentDelta, reduceSubagentSnapshot } from "./reducers/subagent";
 import { createInitialTelemetryState, reduceFrame } from "./reducers/frames";
 export { renderIndexes } from "./reducers/live";
 import { MessageLog } from "./message-log";
@@ -33,6 +34,7 @@ export function createInitialWebState(): WebState {
 	const emptyMessages = MessageLog.empty();
 	return {
 		transcriptSeq: 0,
+		subagentViews: {},
 		streamRev: 0,
 		streamDirtyFrom: 0,
 		commands: {},
@@ -128,6 +130,12 @@ function reduceWebStateInner(state: WebState, frame: ServerFrame): WebState {
 
 		case "transcript.delta":
 			return applyDelta(state, frame);
+
+		case "subagent.snapshot":
+			return reduceSubagentSnapshot(state, frame);
+
+		case "subagent.delta":
+			return reduceSubagentDelta(state, frame);
 
 		case "completion.state": {
 			const raw: Record<string, unknown> = frame;

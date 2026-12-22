@@ -10,6 +10,9 @@ const DRAFT_EVENT = "syncEditorDraft";
 const TICKET_BY_EVENT = {
 	[DRAFT_EVENT]: "syncEditorDraftTicket",
 	submitComposer: "submitComposerTicket",
+	openSubagent: "openSubagentTicket",
+	submitSubagent: "submitSubagentTicket",
+	abortSubagent: "abortSubagentTicket",
 	abort: "abortSessionTicket",
 	setModel: "setModelTicket",
 	setThinking: "setThinkingTicket",

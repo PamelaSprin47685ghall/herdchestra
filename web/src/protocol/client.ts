@@ -17,6 +17,7 @@ export type BridgeClient = {
   readonly token: string | null;
   sendCommand(type: string, payload?: Record<string, unknown>): void;
   submitCommand(payload: Record<string, unknown>): Promise<void>;
+  submitSubagentCommand(payload: Record<string, unknown>): Promise<void>;
   requestHistory(before: string): Promise<Record<string, unknown>>;
   unlock(token: string): void;
   fetchBootstrap(): Promise<Record<string, unknown>>;
@@ -287,6 +288,17 @@ export function createBridgeClient(): BridgeClient {
     return isRecord(value) ? value : { value };
   };
 
+  const submitTracked = (type: string, payload: Record<string, unknown>): Promise<void> => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("未连接，未发送"));
+    const requestId = crypto.randomUUID();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
+    submissions.set(requestId, { resolve, reject, timer });
+    try { socket!.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
+    catch (error) { clearTimeout(timer); submissions.delete(requestId); reject(error); }
+    return promise;
+  };
+
   const client: BridgeClient = {
     get state() {
       return state;
@@ -339,14 +351,10 @@ export function createBridgeClient(): BridgeClient {
       });
     },
     submitCommand(payload) {
-      if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("未连接，未发送"));
-      const requestId = crypto.randomUUID();
-      return new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
-        submissions.set(requestId, { resolve, reject, timer });
-        try { socket!.send(JSON.stringify({ type: "composer.submit", payload: { ...payload, requestId } })); }
-        catch (error) { clearTimeout(timer); submissions.delete(requestId); reject(error); }
-      });
+      return submitTracked("composer.submit", payload);
+    },
+    submitSubagentCommand(payload) {
+      return submitTracked("subagent.submit", payload);
     },
     unlock(next) {
       const clean = next.trim();

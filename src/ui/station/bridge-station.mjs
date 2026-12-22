@@ -15,7 +15,7 @@ import {
 import { applyAgentEvent, countTurnsBefore, messageOrdinalOfId } from "../domain/transcript.mjs";
 import { createHistoryWindow } from "../domain/history-window.mjs";
 import { stripAnsi } from "../../shared/tool-view.mjs";
-import { capMessage, projectSnapshot } from "../domain/snapshot.mjs";
+import { capMessage, capTool, projectSnapshot } from "../domain/snapshot.mjs";
 import {
 	MAX_HISTORY_LIMIT,
 	normalizeHistoryLimit,
@@ -125,6 +125,20 @@ function wireDelta(event, next, priorStreamingId = null) {
 
 const STOP_AFTER_HANDLER = Symbol("stop-after-handler");
 
+// Only agent-turn events drive a subagent's live transcript view; session
+// housekeeping frames (notices, mode changes, queue snapshots) must not mark a
+// settled subagent busy again.
+const SUBAGENT_STREAM_EVENTS = new Set([
+	"agent_start",
+	"agent_end",
+	"message_start",
+	"message_update",
+	"message_end",
+	"tool_execution_start",
+	"tool_execution_update",
+	"tool_execution_end",
+]);
+
 function normalizeTodoBudgetItems(raw) {
 	const items = Array.isArray(raw)
 		? raw
@@ -174,6 +188,18 @@ export function createClientCommandHandlers(transitions, dispatch) {
 		},
 		"composer.submit": ({ clientId, payload }) => {
 			transitions.submitComposer({ ...payload, clientId });
+		},
+		"subagent.open": ({ clientId, payload }) => {
+			transitions.openSubagent({ ...payload, clientId });
+			return STOP_AFTER_HANDLER;
+		},
+		"subagent.submit": ({ clientId, payload }) => {
+			transitions.submitSubagent({ ...payload, clientId });
+			return STOP_AFTER_HANDLER;
+		},
+		"subagent.abort": ({ clientId, payload }) => {
+			transitions.abortSubagent({ ...payload, clientId });
+			return STOP_AFTER_HANDLER;
 		},
 		"session.abort": ({ clientId, payload }) => {
 			transitions.abort({ ...payload, clientId });
@@ -270,6 +296,68 @@ export function createUiBridgeStation(options) {
 
 	const history = createHistoryWindow(state);
 
+	// Per-subagent transcript views live outside the main snapshot: the browser
+	// fetches one when a tab opens and then follows `subagent.delta` frames.
+	const subagentViews = new Map();
+	const MAX_SUBAGENT_MESSAGES = 600;
+	const MAX_SUBAGENT_TOOLS = 200;
+	const MAX_SUBAGENT_SNAPSHOT_CHARS = 2 * 1024 * 1024;
+
+	function approximateSize(value) {
+		if (typeof value === "string") return value.length;
+		if (Array.isArray(value)) return value.reduce((total, item) => total + approximateSize(item), 0);
+		if (value && typeof value === "object") {
+			return Object.values(value).reduce((total, item) => total + approximateSize(item), 0);
+		}
+		return 0;
+	}
+
+	function fitSubagentMessages(capped) {
+		let total = 0;
+		for (let index = capped.length - 1; index >= 0; index -= 1) {
+			const size = approximateSize(capped[index]);
+			if (total > 0 && total + size > MAX_SUBAGENT_SNAPSHOT_CHARS) {
+				return capped.slice(index + 1);
+			}
+			total += size;
+		}
+		return capped;
+	}
+
+	function subagentViewOf(id) {
+		let view = subagentViews.get(id);
+		if (!view) {
+			view = { messages: [], streaming: null, toolExecutions: {}, busy: false };
+			subagentViews.set(id, view);
+		}
+		return view;
+	}
+
+	function subagentSnapshotPayload(id) {
+		const view = subagentViews.get(id) ?? {
+			messages: [],
+			streaming: null,
+			toolExecutions: {},
+			busy: false,
+		};
+		const messages = view.messages.slice();
+		if (view.streaming && typeof view.streaming === "object") {
+			messages.push({ ...view.streaming, streaming: true });
+		}
+		const tools = Object.values(view.toolExecutions)
+			.slice(-32)
+			.map(capTool);
+		const cappedMessages = fitSubagentMessages(messages.map(capMessage));
+		return {
+			subagentId: id,
+			messages: cappedMessages,
+			busy: Boolean(view.busy),
+			toolExecutions: Object.fromEntries(
+				tools.map((entry) => [entry.toolCallId ?? entry.id, entry]),
+			),
+		};
+	}
+
 	function currentHistoryIndex() {
 		return history.currentIndex();
 	}
@@ -328,6 +416,7 @@ export function createUiBridgeStation(options) {
 		}
 		resetHistory(manager?.getBranch?.() ?? []);
 		state.subagents = createSubagentRegistry();
+		subagentViews.clear();
 		state.telemetry = createTelemetryState();
 		state.streaming = null;
 		state.toolExecutions = {};
@@ -536,6 +625,85 @@ export function createUiBridgeStation(options) {
 			return { ok: true, count: state.subagents.length };
 		},
 
+		subagentFile(subagentId) {
+			const run = state.subagents.find((item) => item?.id === subagentId);
+			return typeof run?.sessionFile === "string" && run.sessionFile ? run.sessionFile : null;
+		},
+
+		resetSubagentViews() {
+			subagentViews.clear();
+			return { ok: true };
+		},
+
+		onSubagentSnapshot(subagentId, snapshot = {}) {
+			const id = typeof subagentId === "string" ? subagentId.trim() : "";
+			if (!id) return { ok: false };
+			const rawMessages = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
+			const messages = rawMessages.slice(-MAX_SUBAGENT_MESSAGES);
+			const streaming =
+				snapshot?.streaming && typeof snapshot.streaming === "object"
+					? snapshot.streaming
+					: null;
+			const toolExecutions = {};
+			if (snapshot?.toolExecutions && typeof snapshot.toolExecutions === "object") {
+				for (const [key, entry] of Object.entries(snapshot.toolExecutions)) {
+					if (entry && typeof entry === "object") toolExecutions[key] = entry;
+				}
+			}
+			subagentViews.set(id, {
+				messages,
+				streaming,
+				toolExecutions,
+				busy: snapshot?.busy === true || Boolean(streaming),
+			});
+			dispatch({ type: "subagent.snapshot", payload: subagentSnapshotPayload(id) });
+			return { ok: true };
+		},
+
+		onSubagentAgentEvent(subagentId, event) {
+			const id = typeof subagentId === "string" ? subagentId.trim() : "";
+			if (!id || !event || typeof event !== "object") return { ok: false };
+			if (!SUBAGENT_STREAM_EVENTS.has(event.type)) return { ok: true, ignored: true };
+			const view = subagentViewOf(id);
+			const priorStreamingId = view.streaming?.id ?? null;
+			const next = applyAgentEvent(
+				{
+					messages: view.messages,
+					streaming: view.streaming,
+					toolExecutions: view.toolExecutions,
+				},
+				event,
+			);
+			view.messages = next.messages;
+			view.streaming = next.streaming ?? null;
+			view.toolExecutions = next.toolExecutions ?? {};
+			if (view.messages.length > MAX_SUBAGENT_MESSAGES) {
+				view.messages = view.messages.slice(-MAX_SUBAGENT_MESSAGES);
+			}
+			const toolKeys = Object.keys(view.toolExecutions);
+			if (toolKeys.length > MAX_SUBAGENT_TOOLS) {
+				view.toolExecutions = Object.fromEntries(
+					toolKeys.slice(-MAX_SUBAGENT_TOOLS).map((key) => [key, view.toolExecutions[key]]),
+				);
+			}
+			view.busy = event.type !== "agent_end";
+			const delta = wireDelta(event, next, priorStreamingId);
+			if (delta) {
+				deltaMerger.push({
+					type: "subagent.delta",
+					payload: { subagentId: id, ...delta.payload },
+				});
+			}
+			if (event.type === "message_end" || event.type === "agent_end") {
+				deltaMerger.flush();
+				dispatch({ type: "subagent.snapshot", payload: subagentSnapshotPayload(id) });
+			} else if (event.type === "agent_start") {
+				deltaMerger.flush();
+				dispatch({ type: "subagent.snapshot", payload: subagentSnapshotPayload(id) });
+			}
+			return { ok: true };
+		},
+
 		onTuiCompletionChanged(input) {
 			const items = Array.isArray(input?.items)
 				? input.items.slice(0, MAX_COMPLETION_ITEMS).map((item) => ({
@@ -574,6 +742,46 @@ export function createUiBridgeStation(options) {
 				clientId: input?.clientId,
 			};
 			dispatch({ type: "submitComposer", payload });
+			return { ok: true };
+		},
+
+		openSubagent(input) {
+			dispatch({
+				type: "openSubagent",
+				payload: {
+					subagentId: input?.subagentId,
+					file: input?.file,
+					clientId: input?.clientId,
+					requestId: input?.requestId,
+				},
+			});
+			return { ok: true };
+		},
+
+		submitSubagent(input) {
+			dispatch({
+				type: "submitSubagent",
+				payload: {
+					subagentId: input?.subagentId,
+					text: String(input?.text ?? ""),
+					mode: input?.mode ?? "default",
+					attachments: input?.attachments ?? [],
+					clientId: input?.clientId,
+					requestId: input?.requestId,
+				},
+			});
+			return { ok: true };
+		},
+
+		abortSubagent(input) {
+			dispatch({
+				type: "abortSubagent",
+				payload: {
+					subagentId: input?.subagentId,
+					clientId: input?.clientId,
+					requestId: input?.requestId,
+				},
+			});
 			return { ok: true };
 		},
 
@@ -858,6 +1066,9 @@ export function createUiBridgeStation(options) {
 			applyDraft: station.applyDraft,
 			historyPage: station.historyPage,
 			submitComposer: station.submitComposer,
+			openSubagent: station.openSubagent,
+			submitSubagent: station.submitSubagent,
+			abortSubagent: station.abortSubagent,
 			abort: station.abort,
 			setModel: station.setModel,
 			setThinking: station.setThinking,

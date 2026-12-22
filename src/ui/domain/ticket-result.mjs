@@ -12,6 +12,9 @@
 const EVENT_ACTIONS = Object.freeze({
 	syncEditorDraft: "同步草稿",
 	submitComposer: "发送消息",
+	openSubagent: "打开子代理对话",
+	submitSubagent: "向子代理发送消息",
+	abortSubagent: "中止子代理生成",
 	abort: "中止当前生成",
 	setModel: "切换模型",
 	setThinking: "切换思考强度",
@@ -60,6 +63,12 @@ const TICKET_ERROR_MESSAGES = Object.freeze({
 	unavailable: "当前宿主的这项能力不可用，操作未执行。",
 	invalid_limit: "分页参数无效，请刷新后重试。",
 	stale_cursor: "历史记录已更新，请重新加载。",
+	subagent_not_found: "找不到该子代理，可能已清理；请刷新后重试。",
+	subagent_unavailable: "该子代理会话当前不可用；请等待它运行后重试。",
+	subagent_revive_failed: "无法恢复该子代理会话；请稍后重试。",
+	subagent_prompt_rejected: "子代理未接受这条消息；请确认其状态后重试。",
+	subagent_send_failed: "向子代理发送消息失败，请重试。",
+	subagent_abort_failed: "中止子代理失败，请重试。",
 });
 
 function eventActionLabel(eventType) {

@@ -27,7 +27,7 @@ export function createDeltaMerger(dispatch, schedule = (run) => setTimeout(run, 
 	const push = (frame) => {
 		const payload = frame?.payload;
 		const mergeable =
-			frame?.type === "transcript.delta" &&
+			(frame?.type === "transcript.delta" || frame?.type === "subagent.delta") &&
 			(payload?.kind === "text_delta" || payload?.kind === "thinking_delta");
 		if (!mergeable) {
 			flush();
@@ -36,6 +36,8 @@ export function createDeltaMerger(dispatch, schedule = (run) => setTimeout(run, 
 		}
 		if (
 			pending &&
+			pending.type === frame.type &&
+			pending.payload.subagentId === payload.subagentId &&
 			pending.payload.kind === payload.kind &&
 			pending.payload.messageId === payload.messageId &&
 			pending.payload.blockIndex === payload.blockIndex
@@ -44,7 +46,7 @@ export function createDeltaMerger(dispatch, schedule = (run) => setTimeout(run, 
 			if (typeof frame.seq === "number") pending.seq = Math.max(pending.seq ?? 0, frame.seq);
 		} else {
 			flush();
-			pending = { type: "transcript.delta", seq: frame.seq, payload: { ...payload } };
+			pending = { type: frame.type, seq: frame.seq, payload: { ...payload } };
 		}
 		if (!scheduled) {
 			scheduled = true;

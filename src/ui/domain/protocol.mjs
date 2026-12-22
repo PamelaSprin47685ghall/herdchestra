@@ -4,6 +4,9 @@
 const REQUIRED = {
 	"composer.draft": ["text"],
 	"composer.submit": ["text"],
+	"subagent.open": ["subagentId"],
+	"subagent.submit": ["subagentId", "text"],
+	"subagent.abort": ["subagentId"],
 	"session.abort": [],
 	"session.set_model": ["provider", "modelId"],
 	"session.set_thinking": ["level"],
@@ -47,7 +50,7 @@ export function parseClientCommand(raw) {
 				!(
 					field === "text" &&
 					(type === "composer.draft" ||
-						(type === "composer.submit" &&
+						((type === "composer.submit" || type === "subagent.submit") &&
 							Array.isArray(value.attachments) &&
 							value.attachments.length > 0))
 				));
@@ -81,6 +84,8 @@ export const SERVER_FRAMES = new Set([
 	"surface.frame",
 	"session.switched",
 	"subagent.update",
+	"subagent.snapshot",
+	"subagent.delta",
 	"telemetry.update",
 ]);
 

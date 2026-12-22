@@ -5,6 +5,8 @@
 
 import { record } from "./runtime/diagnostics.mjs";
 import { createHostTickets } from "./tickets/host-tickets.mjs";
+import { createSubagentTickets } from "./tickets/subagent-tickets.mjs";
+import { createSubagentHub } from "./runtime/subagent-hub.mjs";
 import { createUiBridge } from "./tickets/interaction-bridge.mjs";
 import { mountTuiFence } from "./tickets/fence-ticket.mjs";
 import { createSessionAdapter } from "./runtime/session-adapter.mjs";
@@ -25,8 +27,6 @@ import { wireCommands } from "./commands.mjs";
 import { wireHooks } from "./hooks.mjs";
 import { buildBridgeCapabilities } from "./capabilities.mjs";
 
-let runtime = null;
-
 const STATUS_REASONS = Object.freeze({
 	noMainSession: "当前没有可用的主会话；请在运行 omp 的终端主会话中输入 /web。",
 	subagentSession: "当前是子代理会话，不提供 Web 工作台；请在运行 omp 的终端主会话中输入 /web。",
@@ -35,11 +35,6 @@ const STATUS_REASONS = Object.freeze({
 
 function diagnostics() {
 	return { record };
-}
-
-function status() {
-	if (runtime?.url) return { url: runtime.url, reason: null };
-	return { url: null, reason: runtime?.reason ?? STATUS_REASONS.noMainSession };
 }
 
 const startRuntime = createStartRuntimeTicket({ record });
@@ -66,10 +61,10 @@ export function bindStationDispatch(runtimeRef) {
 
 export async function shutdownRuntime(current, { deadlineMs = 2000 } = {}) {
 	if (!current) return;
+	current.tickets?.resetSubagentSubscriptions?.();
 	current.disposed = true;
 	await settleBoot(current.bootPromise, deadlineMs);
 	current.station?.flushDeltas?.();
-	if (runtime === current) runtime = null;
 	current.unsubscribeCapture?.();
 	try {
 		current.editorBinding?.dispose?.();
@@ -99,9 +94,18 @@ export async function shutdownRuntime(current, { deadlineMs = 2000 } = {}) {
 }
 
 export function wireUiExtension(pi, env = {}) {
+	// One slot per ExtensionAPI binding. omp rebinds every extension factory to
+	// in-process subagent sessions; sharing one slot across bindings let a
+	// subagent's `session_start` replace the main runtime (freezing the web
+	// bridge for the rest of the process).
+	let runtime = null;
+	const status = () => {
+		if (runtime?.url) return { url: runtime.url, reason: null };
+		return { url: null, reason: runtime?.reason ?? STATUS_REASONS.noMainSession };
+	};
 	const onSessionStart = async (_event, ctx) => {
 		try {
-			if (!ctx || ctx.agent?.kind === "sub") {
+			if (!ctx || ctx.agent?.kind === "sub" || ctx.agent?.kind === "subagent") {
 				runtime = { reason: STATUS_REASONS.subagentSession, url: null };
 				return;
 			}
@@ -130,22 +134,31 @@ export function wireUiExtension(pi, env = {}) {
 				cwd: ctx.cwd,
 				capabilities: { dispatch: bindStationDispatch(runtimeRef) },
 			});
-			const tickets = createHostTickets({
-				adapter,
-				pi,
-				ctx,
-				diagnostics: diagnostics(),
-				getServer: () => runtimeRef.server,
-				getEditor: () => runtimeRef.editorBinding,
-				getSurfaceRuntime: () => ({
-					reconciler: runtimeRef.reconciler,
-					shell: runtimeRef.capture?.shell ?? null,
-					surface: runtimeRef.capture?.surface ?? runtimeRef.capture?.shell?.surface ?? null,
-					dispatch: runtimeRef.modules?.dispatch ?? null,
-					reactive: runtimeRef.modules?.reactive ?? null,
-					onAfterInput: () => runtimeRef.editorBinding?.refreshCompletion?.({ fresh: true }),
+			const subagentHub = createSubagentHub({ pi, record });
+			const tickets = {
+				...createHostTickets({
+					adapter,
+					pi,
+					ctx,
+					diagnostics: diagnostics(),
+					getServer: () => runtimeRef.server,
+					getEditor: () => runtimeRef.editorBinding,
+					getSurfaceRuntime: () => ({
+						reconciler: runtimeRef.reconciler,
+						shell: runtimeRef.capture?.shell ?? null,
+						surface: runtimeRef.capture?.surface ?? runtimeRef.capture?.shell?.surface ?? null,
+						dispatch: runtimeRef.modules?.dispatch ?? null,
+						reactive: runtimeRef.modules?.reactive ?? null,
+						onAfterInput: () => runtimeRef.editorBinding?.refreshCompletion?.({ fresh: true }),
+					}),
 				}),
-			});
+				...createSubagentTickets({
+					hub: subagentHub,
+					station,
+					diagnostics: diagnostics(),
+					fileForSubagent: (id) => station.subagentFile?.(id) ?? null,
+				}),
+			};
 			const bridge = createUiBridge({ station, getServer: () => runtimeRef.server });
 			runtimeRef.station = station;
 			runtimeRef.tickets = tickets;
@@ -177,7 +190,9 @@ export function wireUiExtension(pi, env = {}) {
 	};
 
 	const onSessionShutdown = async () => {
-		await shutdownRuntime(runtime);
+		const current = runtime;
+		runtime = null;
+		await shutdownRuntime(current);
 	};
 
 	wireHooks({
@@ -190,6 +205,7 @@ export function wireUiExtension(pi, env = {}) {
 		onSessionChange: (ctx) => {
 			const current = runtime;
 			if (!current?.adapter) return;
+			current.tickets?.resetSubagentSubscriptions?.();
 			const next = ctx ?? current.ctx;
 			void hydrateStation(current.station, current.adapter, next)
 				.then(() => {

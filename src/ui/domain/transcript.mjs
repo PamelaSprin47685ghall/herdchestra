@@ -142,6 +142,34 @@ function messageFromEntry(entry) {
 }
 
 /**
+ * Project a live AgentMessage from an AgentSession into the web UiMessage
+ * shape. A message carries its own id only when the host assigned one; the
+ * caller supplies a stable fallback id otherwise.
+ */
+export function uiMessageFromAgentMessage(message, fallbackId, streaming = false) {
+  if (!message || typeof message !== "object") return null;
+  const rawId = typeof message.id === "string" && message.id ? message.id : null;
+  const id = rawId ?? String(fallbackId ?? "live-message");
+  const projected = messageFromEntry({ id, message });
+  if (!projected) return null;
+  return streaming ? { ...projected, streaming: true } : projected;
+}
+
+/** Project an AgentSession's `messages` array into the web transcript shape. */
+export function transcriptFromAgentMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const out = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const message = list[index];
+    const role = message && typeof message === "object" ? message.role ?? "message" : "message";
+    const timestamp = message && typeof message === "object" ? message.timestamp ?? "" : "";
+    const projected = uiMessageFromAgentMessage(message, `live:${role}:${timestamp}:${index}`);
+    if (projected) out.push(projected);
+  }
+  return out;
+}
+
+/**
  * One entry as a display message, or null when it shows nothing.
  *
  * This is the same projection `reconstructTranscriptFromEntries` performs, per

@@ -348,7 +348,7 @@ function ToolBody({
 							{canInspectSubscope && (
 								<button
 									type="button"
-									onClick={() => onInspectSubagent?.(view.scopeName!)}
+									onClick={() => onInspectSubagent?.(view.id)}
 									className="clearlooks-btn text-brand ml-auto inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 								>
 									<GitForkIcon className="size-3" /> 查看子代理轨迹
@@ -375,7 +375,7 @@ function ToolBody({
 									{item.lane === "async" && item.scopeName && view.allocatedScopes?.includes(item.scopeName) && onInspectSubagent && (
 										<button
 											type="button"
-											onClick={() => onInspectSubagent(item.scopeName!)}
+											onClick={() => onInspectSubagent(view.id)}
 											className="clearlooks-btn text-brand mt-1 inline-flex h-6 items-center gap-1 px-2 text-[11px]"
 										>
 											<GitForkIcon className="size-3" /> 查看子代理轨迹

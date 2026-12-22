@@ -78,6 +78,10 @@ export function normalizeSubagent(raw: unknown): SubagentRun | null {
 		task: asString(raw.task, asString(raw.description)),
 		status,
 		sessionFile: typeof raw.sessionFile === "string" && raw.sessionFile ? raw.sessionFile : undefined,
+		parentToolCallId:
+			typeof raw.parentToolCallId === "string" && raw.parentToolCallId
+				? raw.parentToolCallId
+				: undefined,
 		currentTool:
 			status === "running" && typeof raw.currentTool === "string" && raw.currentTool
 				? raw.currentTool

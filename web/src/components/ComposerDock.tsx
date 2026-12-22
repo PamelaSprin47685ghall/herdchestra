@@ -120,6 +120,7 @@ type ComposerProps = {
 	completion: CompletionState;
 	history?: string[];
 	busy?: boolean;
+	hideModelControls?: boolean;
 	cwd?: string | null;
 	candidateCwds?: string[];
 	onKeys: (data: string) => void;
@@ -152,6 +153,7 @@ function ComposerForm({
 	blocked,
 	completion,
 	history,
+	hideModelControls,
 	cwd,
 	candidateCwds,
 	onKeys,
@@ -520,22 +522,24 @@ function ComposerForm({
 								}}
 							/>
 						</label>
-						<ModelControlsBar
-							modelKey={modelKey}
-							models={models}
-							thinkingLevel={thinkingLevel}
-							thinkingLevels={levels}
-							modes={modes}
-							disabled={blocked}
-							connection={connection}
-							busy={busy}
-							cwd={cwd}
-							candidateCwds={candidateCwds}
-							onModel={onModel}
-							onThinking={onThinking}
-							onMode={onMode}
-							onMoveDirectory={onMoveDirectory}
-						/>
+						{!hideModelControls && (
+							<ModelControlsBar
+								modelKey={modelKey}
+								models={models}
+								thinkingLevel={thinkingLevel}
+								thinkingLevels={levels}
+								modes={modes}
+								disabled={blocked}
+								connection={connection}
+								busy={busy}
+								cwd={cwd}
+								candidateCwds={candidateCwds}
+								onModel={onModel}
+								onThinking={onThinking}
+								onMode={onMode}
+								onMoveDirectory={onMoveDirectory}
+							/>
+						)}
 					</PromptInputTools>
 					<PromptInputTools className="ml-auto flex-none items-center gap-1.5 [order:4]">
 						{(() => {
@@ -674,6 +678,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.thinkingLevel === b.thinkingLevel &&
 		a.thinkingLevels === b.thinkingLevels &&
 		a.modes === b.modes &&
+		a.hideModelControls === b.hideModelControls &&
 		a.streaming === b.streaming &&
 		a.working === b.working &&
 		a.disabled === b.disabled &&

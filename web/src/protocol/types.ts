@@ -95,6 +95,7 @@ export type SubagentRun = {
 	status: SubagentStatus;
 	sessionFile?: string;
 	currentTool?: string;
+	parentToolCallId?: string;
 	recentTools?: SubagentToolEntry[];
 	toolCount: number;
 	tokens: number;
@@ -372,6 +373,7 @@ export type TelemetryState = {
 
 export type WebState = {
 	transcriptSeq: number;
+	subagentViews: Record<string, SubagentTranscriptView>;
 	streamRev: number;
 	streamDirtyFrom: number;
 	commands: Record<string, CommandEntry>;
@@ -406,6 +408,16 @@ export type WebState = {
 	toolExecutions: Record<string, ToolExecution>;
 	widgets: Record<string, string[] | null>;
 	telemetry: TelemetryState;
+};
+
+export type SubagentTranscriptView = {
+	messages: MessageLog;
+	streaming: boolean;
+	toolExecutions: Record<string, ToolExecution>;
+	busy: boolean;
+	streamRev: number;
+	streamDirtyFrom: number;
+	loaded: boolean;
 };
 
 export type ToolExecution = {

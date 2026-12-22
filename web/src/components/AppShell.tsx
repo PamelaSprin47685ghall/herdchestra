@@ -15,7 +15,12 @@ import {
 	selectModelKey,
 	selectWorkingText,
 } from "../protocol/store";
-import type { ServerFrame, WebState } from "../protocol/types";
+import type {
+	CompletionState,
+	DraftState,
+	ServerFrame,
+	WebState,
+} from "../protocol/types";
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
@@ -33,6 +38,16 @@ import { collectCandidateCwds, describeClientError } from "../lib/shell-view";
 
 const THEME_KEY = "herd.omp-ui.theme";
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
+
+const EMPTY_SUBAGENT_DRAFT: DraftState = { rev: 0, text: "", origin: "tui" };
+const EMPTY_QUEUE = { steering: [] as string[], followUp: [] as string[] };
+const EMPTY_COMPLETION: CompletionState = {
+	open: false,
+	prefix: "",
+	items: [],
+	selectedIndex: -1,
+	enterAccepts: false,
+};
 
 function readTheme(): "dark" | "light" {
 	try {
@@ -63,6 +78,8 @@ export function AppShell() {
 	const [mobileSidebar, setMobileSidebar] = useState(false);
 	const [pagerSlot, setPagerSlot] = useState<HTMLDivElement | null>(null);
 	const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
+	const [subagentDrafts, setSubagentDrafts] = useState<Record<string, DraftState>>({});
+	const requestedSubagents = useRef<Set<string>>(new Set());
 	const [tokenDraft, setTokenDraft] = useState("");
 	const [tokenError, setTokenError] = useState<string | null>(null);
 	const [theme, setTheme] = useState<"dark" | "light">(readTheme);
@@ -284,6 +301,14 @@ export function AppShell() {
 	}, [client]);
 
 	const capabilities = capabilitiesForSession(instances, state.liveSession.session?.id);
+	const connected = connection === "connected";
+	const activeSubagent = activeSubagentId
+		? state.subagents.find((run) => run.id === activeSubagentId) ?? null
+		: null;
+	const activeSubagentView = activeSubagent
+		? state.subagentViews[activeSubagent.id]
+		: undefined;
+	const subagentSessionKey = state.liveSession.session?.id ?? "";
 
 	// What the composer recalls with ArrowUp: the prompts already sent in this
 	// conversation, oldest first. Derived, so a resumed session recalls its own
@@ -296,6 +321,13 @@ export function AppShell() {
 				.filter((text) => text.trim().length > 0),
 		[state.messages],
 	);
+	const subagentPromptHistory = useMemo(() => {
+		if (!activeSubagent || !activeSubagentView) return [];
+		return activeSubagentView.messages
+			.filter((message) => message.role === "user")
+			.map((message) => message.text ?? "")
+			.filter((text) => text.trim().length > 0);
+	}, [activeSubagent, activeSubagentView]);
 
 	const send = useCallback(
 		(type: string, payload?: Record<string, unknown>) => {
@@ -303,6 +335,35 @@ export function AppShell() {
 		},
 		[client],
 	);
+
+	const requestSubagentOpen = useCallback(
+		(subagentId: string) => {
+			if (!subagentId) return;
+			client.sendCommand("subagent.open", { subagentId });
+		},
+		[client],
+	);
+
+	useEffect(() => {
+		if (!activeSubagentId || !connected) return;
+		if (state.subagentViews[activeSubagentId]?.loaded) return;
+		const key = `${subagentSessionKey}:${activeSubagentId}`;
+		if (requestedSubagents.current.has(key)) return;
+		requestedSubagents.current.add(key);
+		requestSubagentOpen(activeSubagentId);
+	}, [
+		activeSubagentId,
+		connected,
+		requestSubagentOpen,
+		state.subagentViews,
+		subagentSessionKey,
+	]);
+
+	const retryActiveSubagent = useCallback(() => {
+		if (!activeSubagentId) return;
+		requestedSubagents.current.delete(`${subagentSessionKey}:${activeSubagentId}`);
+		requestSubagentOpen(activeSubagentId);
+	}, [activeSubagentId, requestSubagentOpen, subagentSessionKey]);
 
 	const openSession = useCallback(
 		(id: string) => {
@@ -402,14 +463,60 @@ export function AppShell() {
 		[client],
 	);
 
-	const fetchSubagentTranscript = useCallback(
-		(file: string) => client.fetchSubagentTranscript(file),
-		[client],
-	);
-
 	const handleDraft = useCallback((text: string) => send("composer.draft", { text }), [send]);
 	const handleKeys = useCallback((data: string) => send("surface.keys", { data }), [send]);
 	const handleAbort = useCallback(() => send("session.abort", {}), [send]);
+	const handleSubagentDraft = useCallback(
+		(text: string) => {
+			if (!activeSubagentId) return;
+			setSubagentDrafts((previous) => {
+				const current = previous[activeSubagentId] ?? EMPTY_SUBAGENT_DRAFT;
+				return {
+					...previous,
+					[activeSubagentId]: {
+						...current,
+						rev: current.rev + 1,
+						text,
+						origin: "web",
+					},
+				};
+			});
+		},
+		[activeSubagentId],
+	);
+	const dispatchDraft = useCallback(
+		(text: string) => {
+			if (activeSubagentId) handleSubagentDraft(text);
+			else handleDraft(text);
+		},
+		[activeSubagentId, handleDraft, handleSubagentDraft],
+	);
+	const dispatchSubmit = useCallback(
+		(
+			text: string,
+			mode: SubmitMode = "default",
+			attachments: { name: string; mimeType: string; data: string }[] = [],
+		) => {
+			if (activeSubagentId) {
+				return client
+					.submitSubagentCommand({ subagentId: activeSubagentId, text, mode, attachments })
+					.then((res) => {
+						setSubmitSeq((n) => n + 1);
+						return res;
+					});
+			}
+			return submit(text, mode, attachments);
+		},
+		[activeSubagentId, client, submit],
+	);
+	const dispatchAbort = useCallback(() => {
+		if (activeSubagentId) {
+			client.sendCommand("subagent.abort", { subagentId: activeSubagentId });
+			return;
+		}
+		handleAbort();
+	}, [activeSubagentId, client, handleAbort]);
+	const ignore = useCallback(() => {}, []);
 	const handleModel = useCallback(
 		(provider: string, modelId: string) => send("session.set_model", { provider, modelId }),
 		[send],
@@ -428,9 +535,21 @@ export function AppShell() {
 		[submit],
 	);
 
-	const handleInspectSubagent = useCallback((_scopeId: string) => {
-		setActiveSubagentId(_scopeId);
-	}, []);
+	const handleInspectSubagent = useCallback(
+		(scopeId: string) => {
+			const runs = state.subagents;
+			const match =
+				runs.find((run) => run.id === scopeId) ??
+				runs.find((run) => run.parentToolCallId === scopeId) ??
+				[...runs].reverse().find((run) => run.agent === scopeId);
+			if (match) {
+				setActiveSubagentId(match.id);
+				return;
+			}
+			toast.error("没有找到对应的子代理；请稍候重试。");
+		},
+		[state.subagents],
+	);
 
 	const quitManager = useCallback(() => {
 		send("manager.quit", {});
@@ -550,8 +669,6 @@ export function AppShell() {
 	const availableCwds = instances
 		.map((item) => item.session?.cwd)
 		.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
-	const activeSubagent = activeSubagentId ? state.subagents.find((run) => run.id === activeSubagentId) ?? null : null;
-	const connected = connection === "connected";
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
 	const candidateCwds = collectCandidateCwds(currentCwd, [
 		...availableCwds,
@@ -617,8 +734,12 @@ export function AppShell() {
 					{activeSubagent ? (
 						<SubagentView
 							run={activeSubagent}
+							view={activeSubagentView}
+							cwd={currentCwd}
+							connected={connected}
 							onBackToMain={() => setActiveSubagentId(null)}
-							onFetchSubagentTranscript={fetchSubagentTranscript}
+							onRetry={retryActiveSubagent}
+							onInspectSubagent={handleInspectSubagent}
 						/>
 					) : (
 						<>
@@ -650,34 +771,45 @@ export function AppShell() {
 						</>
 					)}
 					<ComposerDock
-						key={`composer:${composerKey}`}
-						draft={state.draft}
+						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
+						draft={activeSubagent ? subagentDrafts[activeSubagent.id] ?? EMPTY_SUBAGENT_DRAFT : state.draft}
 						models={state.models}
 						modelKey={selectModelKey(state.model)}
 						thinkingLevel={state.thinkingLevel}
 						thinkingLevels={state.thinkingLevels}
 						modes={state.modes}
-						streaming={state.streaming}
-						working={selectWorkingText(state)}
+						hideModelControls={Boolean(activeSubagent)}
+						streaming={activeSubagent ? Boolean(activeSubagentView?.busy) : state.streaming}
+						working={
+							activeSubagent
+								? activeSubagent.status === "running" || activeSubagentView?.busy
+									? "子代理正在工作…"
+									: null
+									: selectWorkingText(state)
+						}
 						disabled={disabled}
 						connected={connected}
 						connection={connection}
-						hasPendingInteraction={state.openInteractions.length > 0}
-						hasError={Object.keys(state.interactionErrors).length > 0}
-						capabilities={capabilities}
-						queue={state.queue}
-						completion={state.completion}
-						history={promptHistory}
+						hasPendingInteraction={!activeSubagent && state.openInteractions.length > 0}
+						hasError={!activeSubagent && Object.keys(state.interactionErrors).length > 0}
+						capabilities={
+							activeSubagent && capabilities
+								? { ...capabilities, canCompose: true }
+								: capabilities
+						}
+						queue={activeSubagent ? EMPTY_QUEUE : state.queue}
+						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
+						history={activeSubagent ? subagentPromptHistory : promptHistory}
 						cwd={currentCwd}
 						candidateCwds={candidateCwds}
-						onKeys={handleKeys}
-						onDraft={handleDraft}
-						onSubmit={submit}
-						onAbort={handleAbort}
-						onModel={handleModel}
-						onThinking={handleThinking}
-						onMode={handleMode}
-						onMoveDirectory={handleMoveDirectory}
+						onKeys={activeSubagent ? ignore : handleKeys}
+						onDraft={dispatchDraft}
+						onSubmit={dispatchSubmit}
+						onAbort={dispatchAbort}
+						onModel={activeSubagent ? ignore : handleModel}
+						onThinking={activeSubagent ? ignore : handleThinking}
+						onMode={activeSubagent ? ignore : handleMode}
+						onMoveDirectory={activeSubagent ? undefined : handleMoveDirectory}
 					/>
 				</main>
 			</div>

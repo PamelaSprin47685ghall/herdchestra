@@ -116,6 +116,7 @@ export function applySubagentLifecycle(list, event, now = Date.now()) {
 		task: cleanString(event.task) ?? existing?.task ?? cleanString(event.description) ?? "",
 		status,
 		sessionFile: cleanString(event.sessionFile) ?? cleanString(event.file) ?? existing?.sessionFile,
+		parentToolCallId: cleanString(event.parentToolCallId) ?? existing?.parentToolCallId,
 		currentTool: TERMINAL_STATUSES.has(status)
 			? undefined
 			: cleanString(event.currentTool) ?? existing?.currentTool,
@@ -199,6 +200,10 @@ export function applySubagentProgress(list, event, now = Date.now()) {
 			cleanString(progress.sessionFile) ??
 			cleanString(event.file) ??
 			existing?.sessionFile,
+		parentToolCallId:
+			cleanString(event.parentToolCallId) ??
+			cleanString(progress.parentToolCallId) ??
+			existing?.parentToolCallId,
 		currentTool: TERMINAL_STATUSES.has(status)
 			? undefined
 			: progress.currentTool === undefined
@@ -260,6 +265,7 @@ export function hydrateSubagents(list, discovered, now = Date.now()) {
 			task,
 			status,
 			sessionFile: cleanString(raw.sessionFile) ?? cleanString(raw.file) ?? existing?.sessionFile,
+			parentToolCallId: cleanString(raw.parentToolCallId) ?? existing?.parentToolCallId,
 			currentTool: TERMINAL_STATUSES.has(status)
 				? undefined
 				: cleanString(raw.currentTool) ?? existing?.currentTool,
