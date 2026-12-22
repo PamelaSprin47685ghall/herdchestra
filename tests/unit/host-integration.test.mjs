@@ -5,6 +5,7 @@ import path from "node:path";
 import { activate } from "../../src/host/main.mjs";
 import { createToolGateway } from "../../src/host/tool-gateway.mjs";
 import { wireRouteKey } from "../../src/host/qa-cache-prefix.mjs";
+import { installTodoPresentationPatch } from "../../src/host/todo-presentation.mjs";
 
 const tempDirs = [];
 
@@ -120,6 +121,7 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 			this.disposed = false;
 			this.beforeModelCallHooks = [];
 			this.subscribers = new Set();
+			this.builtInToolNames = new Set();
 			this.asyncJobManager = {
 				jobs: [],
 				register: (type, label, run, opts) => {
@@ -212,11 +214,21 @@ function createFakeHost({ cwd, sessionFile = null, onQaPrompt = null } = {}) {
 		getEnabledToolNames() {
 			return this.agent.state.tools.map((t) => t.name);
 		}
+		getAllToolNames() {
+			return this.agent.state.tools.map((t) => t.name);
+		}
 		getActiveToolNames() {
 			return this.getEnabledToolNames();
 		}
 		getMountedToolCommandNames() {
 			return [];
+		}
+		hasBuiltInTool(name) {
+			return this.builtInToolNames.has(name);
+		}
+		setToolBuiltIn(name, builtIn) {
+			if (builtIn) this.builtInToolNames.add(name);
+			else this.builtInToolNames.delete(name);
 		}
 		subscribe(fn) {
 			this.subscribers.add(fn);
@@ -443,6 +455,50 @@ describe("activate(pi) end-to-end host integration", () => {
 		await goalTool.execute("g1", { op: "create", objective: "self goal" }, undefined, undefined, host.rootCtx);
 		await host.fire("goal_updated", { goal: { id: "g-self", status: "active" }, state: { enabled: true } }, host.rootCtx);
 		expect(station.stewardMode()).toBe("native");
+	});
+
+	test("keeps the native todo presenter while the todo tool stays custom", async () => {
+		const host = createFakeHost({ cwd: makeTempDir() });
+		activate(host.pi);
+		// omp clears built-in provenance when an extension registers `todo`; the
+		// custom schema/execute must stay while the native presenter returns.
+		host.rootSession.setToolBuiltIn("todo", false);
+		expect(host.rootSession.hasBuiltInTool("todo")).toBe(true);
+		expect(host.rootSession.hasBuiltInTool("read")).toBe(false);
+		expect(host.rootSession.builtInToolNames.has("todo")).toBe(true);
+
+		// A later extension-registry refresh clears it again; the next hook restores provenance
+		// for consumers that read the flag directly.
+		host.rootSession.setToolBuiltIn("todo", false);
+		await host.fire("context", { messages: [] }, host.rootCtx);
+		expect(host.rootSession.builtInToolNames.has("todo")).toBe(true);
+	});
+
+	test("installTodoPresentationPatch only promotes a registered todo and is idempotent", () => {
+		class SessionProto {
+			constructor(names) {
+				this.names = names;
+				this.builtIn = new Set();
+			}
+			getAllToolNames() {
+				return this.names;
+			}
+			hasBuiltInTool(name) {
+				return this.builtIn.has(name);
+			}
+			setToolBuiltIn(name, builtIn) {
+				if (builtIn) this.builtIn.add(name);
+				else this.builtIn.delete(name);
+			}
+		}
+		expect(installTodoPresentationPatch(SessionProto)).toBe(true);
+		expect(installTodoPresentationPatch(SessionProto)).toBe(true);
+		const withoutTodo = new SessionProto(["bash"]);
+		expect(withoutTodo.hasBuiltInTool("todo")).toBe(false);
+		const withTodo = new SessionProto(["todo", "bash"]);
+		expect(withTodo.hasBuiltInTool("todo")).toBe(true);
+		expect(withTodo.builtIn.has("todo")).toBe(true);
+		expect(withTodo.hasBuiltInTool("bash")).toBe(false);
 	});
 
 	test("full waterfall: disk-backed lazy prefix isolation, zero copied parent history in child JSONL, DevOps green, QA break wake, telemetry, and status Σ", async () => {

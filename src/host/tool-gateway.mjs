@@ -352,7 +352,23 @@ function snapshotFor(getEngine, ctx) {
 	return SNAPSHOTS.get(agent) ?? wrapRoster(agent, getEngine, ctx);
 }
 
+// omp's transcript selects the built-in todo presenter only while the session
+// still records `todo` as a built-in tool. An extension registering `todo`
+// shadows the built-in and clears that provenance, so restore it while keeping
+// Herdchestra's custom schema and execute.
+function restoreNativeTodoPresenter(ctx) {
+	const session = sessionOf(ctx);
+	if (!session || typeof session.setToolBuiltIn !== "function") return;
+	try {
+		if (typeof session.hasBuiltInTool === "function" && session.hasBuiltInTool("todo")) return;
+		session.setToolBuiltIn("todo", true);
+	} catch (error) {
+		record("activation", error, { phase: "todo-presentation" });
+	}
+}
+
 export function prepareToolWrappers(getEngine, ctx) {
+	restoreNativeTodoPresenter(ctx);
 	try {
 		return wrapRoster(agentOf(ctx), getEngine, ctx);
 	} catch (error) {
