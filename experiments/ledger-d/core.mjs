@@ -64,12 +64,6 @@ export function reflect(state, op) {
   return apply(state,op).state;
 }
 
-export function singletonWarning(state) {
- const keys=Object.keys(state);
- const singles=keys.filter(p=>/^\/hindsight\/[^/]+$/.test(p)&&keys.filter(k=>k.startsWith(p+'/')).length===1);
- return singles.length ? 'That was embarrassingly careless. Single-valued axes are invalid: '+singles.join(', ')+'. Add genuinely contrasting values or remove these axes. Do not let this happen again.' : '';
-}
-
 // Display only: no Cartesian product is enumerated and no work record is changed.
 export function renderHindsight(state) {
   const root='/hindsight/';

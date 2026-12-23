@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {make,apply,singletonWarning} from '../../experiments/ledger-d/core.mjs';
+import {make,apply} from '../../experiments/ledger-d/core.mjs';
 const put=(path,text,status)=>({op:'PUT',path,body:{text,...(status?{status}:{})}});
 const del=path=>({op:'DELETE',path});
 const dim=(p,a='x',b='y')=>({op:'DIM',sub:[put(p+'/'+a,a.toUpperCase()),put(p+'/'+b,b.toUpperCase())]});
@@ -117,18 +117,17 @@ test('exact exhaustion without a null escape, canonical paths, zero-axis product
  expect(checkNovelCombination(s,['/hindsight/a/x'],[x,y])).toEqual(['/hindsight/a/x']);
 });
 
-test('DIM adds a genuine binary coordinate atomically; singleton states are retained with corrective feedback',()=>{
+test('DIM adds a genuine binary coordinate atomically; singleton states are retained without corrective feedback',()=>{
  const s=make(),p='/hindsight/new-axis';
  const single=reflect(s,put(p+'/x','X'));
- expect(single[p+'/x'].text).toBe('X');expect(singletonWarning(single)).toContain('Single-valued axes are invalid');
+ expect(single[p+'/x'].text).toBe('X');
  expect(checkNovelCombination(single,[p+'/x'],[])).toEqual([p+'/x']);
- expect(singletonWarning(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]}))).toContain(p);
+ expect(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]})[p+'/x'].text).toBe('X again');
  expect(s).toEqual(make());
  const next=reflect(s,dim(p));
  expect(checkNovelCombination(next,[p+'/x'],[])).toEqual([p+'/x']);
  expect(checkNovelCombination(next,[p+'/y'],[[p+'/x']])).toEqual([p+'/y']);
- expect(singletonWarning(next)).toBe('');
- expect(singletonWarning(reflect(next,del(p+'/x')))).toContain(p);
+ expect(reflect(next,del(p+'/x'))[p+'/y'].text).toBe('Y');
  expect(reflect(single,del(p+'/x'))).toEqual(make());
  expect(reflect(next,{op:'MERGE',sub:[del(p+'/x'),del(p+'/y')]})).toEqual(make());
 });
