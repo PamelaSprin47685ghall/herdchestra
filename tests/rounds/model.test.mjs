@@ -35,3 +35,16 @@ test('productive text is not a delivery-only echo, and first-turn amendment cann
  call(s,'new',m({type:'text',text:'a new result'}));expect(s.events.at(-1).kind).toBe('no-amend');expect(s.phase).toBe('axis');expect(s.sealed).toBe(false);expect(s.delivery).toBe(null);
  call(s,'stale-final',m({type:'text',text:'final'}));expect(s.events.at(-1).kind).toBe('scope-continues');
 });
+
+test('one natural terminal handoff belongs to the user request whose axis just closed',()=>{
+ const s=fresh('A');const t=(id,msg,key,ex=[])=>advance(s,{id,message:msg,executed:ex,userKey:key,ordinaryNames:['bash']});
+ const bash=id=>c(id,'bash',{command:'ordinary work'}), ax={name:'axis',arguments:{text:'Measured once.'}};
+ const text=x=>({...m({type:'text',text:x}),stopReason:'stop'});
+ t('work',m(bash('1')),'user-one');t('exit',m(bash('2')),'user-one',[ax]);
+ const after=structuredClone(s),separate=structuredClone(s);
+ t('natural',text('The directory has no visible entries.'),'user-one');expect(s.events.at(-1).kind).toBe('delivered');expect(s.phase).toBe('work');
+ t('again',text('A separate reply.'),'user-one');expect(s.phase).toBe('axis');
+ advance(after,{id:'different',message:text('I handled a new task.'),userKey:'user-two'});expect(after.phase).toBe('axis');
+ advance(separate,{id:'new-work',message:m(bash('3')),userKey:'user-one',ordinaryNames:['bash']});expect(separate.phase).toBe('axis');
+ const first=fresh('B');advance(first,{id:'first',message:text('First answer.'),userKey:'user-one'});expect(first.phase).toBe('axis');
+});

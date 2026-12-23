@@ -21,6 +21,7 @@ retry:
   enabled: false
 inlineToolDescriptors: off
 YAML
+if [[ -n ${ROUND_SHELL:-} ]]; then sed -i "s/discoveryMode: false/discoveryMode: true/" "$F/agent/config.yml"; fi
 FIX="$F" python3 "$R/tests/rounds/mock.py" >"$F/mock.log" 2>&1 & M=$!
 trap 'kill "$M" 2>/dev/null || true' EXIT
 for i in $(seq 1 50);do [ -s "$F/port" ] && break;sleep .1;done;PORT=$(cat "$F/port")
@@ -41,11 +42,26 @@ providers:
 YAML
 TOOLS=fixture_business,axis
 if [ "$HERD_ROUND_ARM" = A ]; then TOOLS="$TOOLS,amend"; fi
-HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$R/tests/rounds/fixture.mjs" --no-skills --no-rules --no-context-files --no-lsp --tools "$TOOLS" --print 'Run ordinary synthetic fixture only' >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
+TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); fi
+HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$R/tests/rounds/fixture.mjs" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print 'Run ordinary synthetic fixture only' >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
 FIX="$F" python3 - <<'PY2'
 import json,pathlib,os
 r=pathlib.Path(os.environ['FIX']);arm=os.environ['HERD_ROUND_ARM']
 w=[json.loads(l) for l in (r/'wire.jsonl').read_text().splitlines()]
+if os.getenv('ROUND_SHELL'):
+ rows=[json.loads(l) for f in (r/'sessions').glob('*.jsonl') for l in f.read_text().splitlines()]
+ s=[x['data'] for x in rows if x.get('customType')=='herd-cognitive-round-v1'][-1]
+ print('shell trace', [(x.get('round'),x['kind']) for x in s['events']])
+ assert len(w)==(7 if os.getenv('ROUND_SHELL') in ('amend','batch') else 5),len(w)
+ assert [e['kind'] for e in s['events']][:4]==['no-amend','scope-continues','scope-continues','scope-exit']
+ assert s['phase']=='work' and s['events'][-1]['kind']=='delivered'
+ assert all('You are in an AXIS SCOPE.' in str(w[i]['messages'][-1]) for i in [1,2,3])
+ assert 'You are in an AXIS SCOPE.' not in str(w[4]['messages'][-1])
+ if os.getenv('ROUND_SHELL')=='batch':assert s['revisions'][-1]['text']=='Last correction in the response',s['revisions']
+ assert len(s['revisions'])==(1 if os.getenv('ROUND_SHELL') in ('amend','batch') else 0)
+ results=[x['message'] for x in rows if x.get('type')=='message' and x['message'].get('role')=='toolResult']
+ assert all(x['toolName']=='bash' for x in results) and any('Distinction received' in str(x['content']) for x in results)
+ print('Shell routing PASS',arm,len(w));raise SystemExit
 assert len(w)==5,len(w)
 for q in w:
  tools={t['function']['name']:t['function'] for t in q['tools']}; p=tools['fixture_business']['parameters']

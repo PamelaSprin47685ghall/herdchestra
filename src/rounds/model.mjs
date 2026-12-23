@@ -14,16 +14,24 @@ export function amendments(arm,calls) {
  const values=calls.flatMap(c=>arm==='A'?(c.name==='amend'?[c.arguments]:[]):(!control.has(c.name)?[c.arguments?.amend]:[]));
  return values.filter(x=>x&&typeof x==='object'&&bounded(x.text)&&(x.axis===undefined||typeof x.axis==='boolean')).map(x=>({text:x.text.trim(),axis:x.axis===true}));
 }
-export function advance(s,{id,message,successfulControls=[],ordinaryNames=[]}){
+export function advance(s,{id,message,successfulControls=[],ordinaryNames=[],executed,userKey=null}){
  if(!id||Object.hasOwn(s.seen,id))return false;
  if(!message||message.role!=='assistant'||['error','aborted'].includes(message.stopReason))return false;
  const calls=callsOf(message), words=wordsOf(message), work=calls.filter(c=>ordinaryNames.includes(c.name)), ok=new Set(successfulControls);
- // A delivery-only echo adds no new evidence: no artificial third scope.
- if(s.phase==='work'&&!calls.length&&s.delivery&&words===s.delivery){s.events.push({id,kind:'delivered'});s.seen[id]=true;s.delivery=null;s.protocolHolds=0;return true;}
+ // The response that exits scope is already settled. One natural terminal delivery
+ // of that SAME user request is transport, not another productive beat. Never
+ // exempt an initial reply, a further tool call, or the next user's request.
+ const handoff=s.handoff&&s.handoff.userKey===userKey;
+ if(s.phase==='work'&&!calls.length&&words&&handoff&&(message.stopReason==='stop'||(s.delivery&&words===s.delivery))){
+  s.events.push({id,kind:'delivered'});s.seen[id]=true;s.delivery=null;s.handoff=null;s.protocolHolds=0;return true;
+ }
+ // OMP can place a real control callback behind its bash builtin. The live
+ // adapter supplies only accepted callbacks, in outer assistant-call order.
+ const controls=executed??calls.filter(c=>control.has(c.name)&&ok.has(c.id));
  const eid='R'+s.next++, from=s.phase;let kind,chosen=null;
  const enter=()=>{s.phase='axis';s.scope={origin:eid,finalDraft:!calls.length&&words?words:null};};
  if(from==='axis'){
-  const entry=calls.filter(c=>c.name==='axis'&&ok.has(c.id)&&bounded(c.arguments?.text)).at(-1);
+  const entry=controls.filter(c=>c.name==='axis'&&bounded(c.arguments?.text)).at(-1);
   if(!entry)kind='scope-continues';
   else{
    const a=entry.arguments;
@@ -34,12 +42,12 @@ export function advance(s,{id,message,successfulControls=[],ordinaryNames=[]}){
    if(!same)s.axes[key]={id:key,text:a.text.trim(),status:'recorded',origin:eid};
    s.axisEvents.push({round:eid,scope:s.scope?.origin,ref:key,text:a.text.trim(),basis:a.basis?.slice(0,1000)??null,fresh:!same});
    kind='scope-exit';s.phase='work';
-   s.delivery=bounded(a.final,12000)?a.final.trim():(s.scope?.finalDraft??null);s.scope=null;s.sealed=true;
+   s.delivery=bounded(a.final,12000)?a.final.trim():(s.scope?.finalDraft??null);s.scope=null;s.sealed=true;s.handoff={userKey};
   }
  }else{
-  const list=amendments(s.arm,s.arm==='B'?work:calls.filter(c=>c.name!=='amend'||ok.has(c.id)));
+  const list=amendments(s.arm,s.arm==='B'?work:controls);
   chosen=list.at(-1)??null;
-  s.delivery=null;s.sealed=false;
+  s.delivery=null;s.handoff=null;s.sealed=false;
   if(chosen&&s.latest){
     s.revisions.push({round:eid,target:s.latest,text:chosen.text});kind='amended';
     if(chosen.axis)enter();else s.sealed=true;

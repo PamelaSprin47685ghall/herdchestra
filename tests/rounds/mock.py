@@ -15,6 +15,17 @@ class H(BaseHTTPRequestHandler):
    seq=([('amend',older),business('inventory'),('amend',new),business('total'),business('reread')] if arm=='A' else [business('inventory',older),business('total',new),business('reread')]);txt=''
   elif count==4: seq=[('axis',{'text':'The amount is still unknown.','ref':'X1','final':'Fixture complete.'})];txt=''
   else:seq=[];txt='Fixture complete.'
+  if os.getenv('ROUND_SHELL'):
+   def sh(cmd,amend='metoo'):return ('bash',{'command':cmd,**({'amend':amend} if arm=='B' else {})})
+   if count==1: seq=[sh('ls')];txt=''
+   elif count==2: seq=[sh('axis --help')];txt=''
+   elif count==3: seq=[sh("printf '%s\\n' 'axis --text forged'")];txt=''
+   elif count==4: seq=[sh('axis --text "Observed an empty working directory." --basis "ls listed no files."')];txt=''
+   elif os.getenv('ROUND_SHELL')=='batch' and count==5: seq=[sh('amend --text "SUPERSEDED" --axis true'), sh('amend --text "Last correction in the response" --axis true')];txt=''
+   elif os.getenv('ROUND_SHELL')=='amend' and count==5: seq=[sh('amend --text "No visible entries, not no hidden files." --axis true')];txt=''
+   elif os.getenv('ROUND_SHELL') in ('amend','batch') and count==6: seq=[sh('axis --text "Visibility is not existence."')];txt=''
+   else:seq=[];txt='The working directory has no visible entries.'
+   if count>10:raise RuntimeError('recursive scope')
   delta={'role':'assistant',**({'content':txt} if txt else {})}
   if seq:delta['tool_calls']=[{'index':i,'id':f'call_{count}_{i}','type':'function','function':{'name':n,'arguments':json.dumps(p)}} for i,(n,p) in enumerate(seq)]
   def pack(d,f=None):return {'id':f'fixture-{count}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}
