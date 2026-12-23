@@ -13,7 +13,7 @@ Herdchestra is an OMP/pi extension for keeping a working ledger while solving so
 
 The research source and schema are byte-for-byte those of **G2 `fdef5a6661833d241a1182c39020c75f99af98bf`**. The historical rounds API remains available explicitly; it is not the package default.
 
-9.0.4 starts directly from 9.0.0. It keeps the original method and field guidance verbatim before adding a worked Moon example for Ashby, MECE, discriminating tests and transfer. The schema structure, runtime and errors are unchanged.
+9.0.4 starts directly from 9.0.0. It retains every sentence of the original method verbatim, placing each instruction next to a concrete lunar observation or counterexample. It also retains the 9.0.3 worked distinction, full transfer example, legal ledger call and closing ladder; the original schema descriptions remain intact. The schema structure, runtime and errors are unchanged.
 
 ## Verify locally
 
