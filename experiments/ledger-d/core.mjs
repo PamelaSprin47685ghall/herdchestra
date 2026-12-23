@@ -1,13 +1,13 @@
 // Both books are ordinary working records. The reducer never touches tool
 // results, session messages, permissions or files outside its own state.
-const pathPattern = /^\/(todo|hindsight)(\/[a-z0-9][a-z0-9-]*)*$/;
+const pathPattern = /^\/(todo|hindsight)(\/[a-z0-9][a-z0-9-]*){0,2}$/;
 const ancestors = p => p.slice(0, p.lastIndexOf('/'));
 const isRoot = p => /^\/(todo|hindsight)$/.test(p);
 const inTree = (p, root) => p === root || p.startsWith(root + '/');
 const fail = message => { throw new Error(message); };
 export const make = () => ({ '/todo': {text:'Todo'}, '/hindsight': {text:'Hindsight'} });
 function path(p) {
-  if (typeof p !== 'string' || p.length > 512 || !pathPattern.test(p)) fail('Use a path such as /todo/phase/task or /hindsight/axis/value.');
+  if (typeof p !== 'string' || p.length > 512 || !pathPattern.test(p)) fail('Use at most two levels below the book: /todo/phase/task or /hindsight/axis/value. Split dimensions instead of nesting a third level.');
   return p;
 }
 function body(b) {
@@ -40,7 +40,7 @@ export function apply(state, operation) {
   return {state:next, view:next};
 }
 export function schema(z, mutationOnly=false) {
-  const path = z.string().regex(pathPattern).max(512);
+  const path = z.string().regex(pathPattern).max(512).describe('Book + at most two slugs: /todo/phase/task or /hindsight/axis/value');
   const body = z.object({text:z.string().min(1), status:z.enum(['open','in_progress','done']).optional()}).strict();
   const put = z.object({op:z.literal('PUT'),path,body}).strict();
   const del = z.object({op:z.literal('DELETE'),path}).strict();
@@ -66,8 +66,8 @@ export function renderHindsight(state) {
   const entries=Object.entries(state).filter(([p])=>p.startsWith(root));
   const axes=entries.filter(([p])=>!p.slice(root.length).includes('/'));
   return '\u0000\uFEFF'+(axes.map(([p,node])=>{
-    const values=entries.filter(([q])=>q.startsWith(p+'/')&&!entries.some(([r])=>r.startsWith(q+'/')));
-    const items=values.length?values:[[p,node]];
-    return '{'+items.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
+    const values=entries.filter(([q])=>q.startsWith(p+'/'));
+    if(!values.length)return '{'+p.slice(root.length)+': no values yet}';
+    return '{'+values.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
   }).join(' × ')||'{}');
 }

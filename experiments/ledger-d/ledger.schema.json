@@ -8,7 +8,8 @@
         },
         "path": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 512,
+          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
         },
         "hindsight": {
           "anyOf": [
@@ -20,7 +21,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 },
                 "body": {
                   "type": "object",
@@ -59,7 +61,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 }
               },
               "required": [
@@ -86,7 +89,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -125,7 +129,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -163,7 +168,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -202,7 +208,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -241,7 +248,8 @@
         },
         "path": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 512,
+          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
         },
         "body": {
           "type": "object",
@@ -274,7 +282,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 },
                 "body": {
                   "type": "object",
@@ -313,7 +322,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 }
               },
               "required": [
@@ -340,7 +350,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -379,7 +390,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -417,7 +429,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -456,7 +469,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -496,7 +510,8 @@
         },
         "path": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 512,
+          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
         },
         "hindsight": {
           "anyOf": [
@@ -508,7 +523,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 },
                 "body": {
                   "type": "object",
@@ -547,7 +563,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 }
               },
               "required": [
@@ -574,7 +591,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -613,7 +631,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -651,7 +670,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -690,7 +710,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -739,7 +760,8 @@
                   },
                   "path": {
                     "type": "string",
-                    "maxLength": 512
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                   },
                   "body": {
                     "type": "object",
@@ -778,7 +800,8 @@
                   },
                   "path": {
                     "type": "string",
-                    "maxLength": 512
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                   }
                 },
                 "required": [
@@ -801,7 +824,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 },
                 "body": {
                   "type": "object",
@@ -840,7 +864,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 }
               },
               "required": [
@@ -867,7 +892,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -906,7 +932,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -944,7 +971,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -983,7 +1011,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -1032,7 +1061,8 @@
                   },
                   "path": {
                     "type": "string",
-                    "maxLength": 512
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                   },
                   "body": {
                     "type": "object",
@@ -1071,7 +1101,8 @@
                   },
                   "path": {
                     "type": "string",
-                    "maxLength": 512
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                   }
                 },
                 "required": [
@@ -1094,7 +1125,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 },
                 "body": {
                   "type": "object",
@@ -1133,7 +1165,8 @@
                 },
                 "path": {
                   "type": "string",
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                 }
               },
               "required": [
@@ -1160,7 +1193,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -1199,7 +1233,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [
@@ -1237,7 +1272,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           },
                           "body": {
                             "type": "object",
@@ -1276,7 +1312,8 @@
                           },
                           "path": {
                             "type": "string",
-                            "maxLength": 512
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
                           }
                         },
                         "required": [

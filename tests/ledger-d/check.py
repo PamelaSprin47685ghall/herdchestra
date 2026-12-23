@@ -37,7 +37,7 @@ def views(row):
   elif isinstance(v,list):
    for x in v:yield from visit(x)
  return list(visit(row['messages']))
-assert views(rows[1])==['\x00\ufeff{invoice: "Read business record"}']
+assert views(rows[1])==['\x00\ufeff{invoice: no values yet}']
 assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):
  v=views(before); assert views(after)[:len(v)]==v

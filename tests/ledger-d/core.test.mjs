@@ -52,3 +52,12 @@ test('hindsight renderer uses literal NUL BOM and Unicode multiplication; todo c
  for(const [p,t] of [['/hindsight/a','Axis A'],['/hindsight/a/x','X'],['/hindsight/a/y','Y'],['/hindsight/b','Axis B'],['/hindsight/b/z','Z'],['/todo/hidden','Other book']])s=apply(s,put(p,t)).state;
  expect(renderHindsight(s)).toBe('\u0000\uFEFF{a/x: "X", a/y: "Y"} × {b/z: "Z"}');
 });
+test('two-level geometry, no silent flattening; empty axis is explicitly empty',()=>{
+ let s=make();s=apply(s,put('/hindsight/a','Axis A')).state;
+ expect(renderHindsight(s)).toBe('\u0000\uFEFF{a: no values yet}');
+ s=apply(s,put('/hindsight/a/x','X')).state;
+ expect(()=>apply(s,put('/hindsight/a/x/sub','Sub-axis'))).toThrow();
+ expect(()=>apply(s,{op:'SPLIT',sub:[put('/hindsight/b','B'),put('/hindsight/a/x/sub','Sub-axis')]})).toThrow();
+ expect(s['/hindsight/b']).toBeUndefined();
+ expect(renderHindsight(s)).toBe('\u0000\uFEFF{a/x: "X"}');
+});
