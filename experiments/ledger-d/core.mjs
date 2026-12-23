@@ -1,0 +1,61 @@
+// Both books are ordinary working records. The reducer never touches tool
+// results, session messages, permissions or files outside its own state.
+const pathPattern = /^\/(todo|hindsight)(\/[a-z0-9][a-z0-9-]*)*$/;
+const ancestors = p => p.slice(0, p.lastIndexOf('/'));
+const isRoot = p => /^\/(todo|hindsight)$/.test(p);
+const inTree = (p, root) => p === root || p.startsWith(root + '/');
+const fail = message => { throw new Error(message); };
+export const make = () => ({ '/todo': {text:'Todo'}, '/hindsight': {text:'Hindsight'} });
+function path(p) {
+  if (typeof p !== 'string' || p.length > 512 || !pathPattern.test(p)) fail('Use a path such as /todo/phase/task or /hindsight/axis/value.');
+  return p;
+}
+function body(b) {
+  if (!b || typeof b.text !== 'string' || !b.text.trim() || Object.keys(b).some(k=>!['text','status'].includes(k))) fail('Body needs nonempty text and may include status.');
+  if (b.status !== undefined && !['open','in_progress','done'].includes(b.status)) fail('status must be open, in_progress or done.');
+  return structuredClone(b);
+}
+function mutate(s, x) {
+  const p = path(x.path);
+  if (isRoot(p)) fail('The two book roots are fixed.');
+  if (x.op === 'PUT') {
+    if (!Object.hasOwn(s, ancestors(p))) fail('Create parent first: ' + ancestors(p));
+    s[p] = body(x.body);
+  } else if (x.op === 'DELETE') {
+    if (!Object.hasOwn(s,p)) fail('No such node: ' + p);
+    for (const k of Object.keys(s)) if (inTree(k,p)) delete s[k];
+  } else fail('Transactions contain PUT and DELETE only.');
+}
+export function apply(state, operation) {
+  if (operation.op === 'GET') {
+    const p = path(operation.path);
+    if (!Object.hasOwn(state,p)) fail('No such node: ' + p);
+    return {state, view: Object.fromEntries(Object.entries(state).filter(([k])=>inTree(k,p)))};
+  }
+  const next = structuredClone(state);
+  if (operation.op === 'MERGE' || operation.op === 'SPLIT') {
+    if (!Array.isArray(operation.sub) || operation.sub.length < 2) fail('Provide a sequence of at least two PUT/DELETE operations.');
+    for (const x of operation.sub) mutate(next,x);
+  } else mutate(next,operation);
+  return {state:next, view:next};
+}
+export function schema(z, mutationOnly=false) {
+  const path = z.string().regex(pathPattern).max(512);
+  const body = z.object({text:z.string().min(1), status:z.enum(['open','in_progress','done']).optional()}).strict();
+  const put = z.object({op:z.literal('PUT'),path,body}).strict();
+  const del = z.object({op:z.literal('DELETE'),path}).strict();
+  const mut = z.union([put,del]);
+  return z.union([
+    ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),put,del,
+    z.object({op:z.literal('MERGE'),sub:z.array(mut).min(2)}).strict(),
+    z.object({op:z.literal('SPLIT'),sub:z.array(mut).min(2)}).strict()
+  ]);
+}
+
+// Hindsight is an ordinary working-record transaction, never a tool instruction.
+export function reflect(state, op) {
+  const members = op?.op === 'MERGE' || op?.op === 'SPLIT' ? op.sub : [op];
+  if (!Array.isArray(members) || !members.length || members.some(x=>!['PUT','DELETE'].includes(x?.op) || !inTree(path(x.path),'/hindsight')))
+    fail('Hindsight needs a PUT, DELETE, MERGE or SPLIT within /hindsight.');
+  return apply(state,op).state;
+}

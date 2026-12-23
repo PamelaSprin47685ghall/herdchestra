@@ -1,0 +1,71 @@
+import {make,apply,reflect,schema} from './core.mjs';
+const J='herd-ledger-d-v1';
+export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight.';
+const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep','find','glob','lsp','eval','task','wait','goal','debug','ledger']);
+function augment(p,h){
+ if(!p||typeof p!=='object'||p.properties?.hindsight)return null;
+ const n={...p};let variants=false;
+ for(const k of ['oneOf','anyOf','allOf'])if(Array.isArray(n[k])){variants=true;n[k]=n[k].map(v=>augment(v,h));if(n[k].some(x=>!x))return null;}
+ if(!variants||p.properties||p.additionalProperties===false){n.properties={...p.properties,hindsight:h};n.required=[...(p.required??[]),'hindsight'];}
+ return n;
+}
+export function activateD(pi) {
+ const z=pi.zod,parameters=schema(z),hindsight=schema(z,true);
+ const h=hindsight.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
+ const current=m=>{const sid=m.getSessionId();return m.getBranch().findLast(e=>e.type==='custom'&&e.customType===J&&e.data?.session===sid)?.data?.state??make();};
+ const save=(m,s)=>m.appendCustomEntry(J,{session:m.getSessionId(),state:s});
+ const sessions=new WeakMap(),patched=new WeakSet(),rosters=new WeakMap(),frames=new WeakMap();
+ const proto=pi?.pi?.AgentSession?.prototype,d=proto&&Object.getOwnPropertyDescriptor(proto,'extensionRunner');
+ if(d?.get)Object.defineProperty(proto,'extensionRunner',{...d,get(){const out=d.get.call(this);if(this.sessionManager)sessions.set(this.sessionManager,this);return out;}});
+ const session=c=>c?.session?.agent?c.session:sessions.get(c?.sessionManager),mgr=c=>session(c)?.sessionManager??c?.sessionManager;
+
+ function bind(_e,c) {
+  const a=session(c)?.agent;if(!a)return;const found=[];
+  for(const t of a.state?.tools??[]){
+   if(!ordinary.has(t.name))continue;
+   if(!patched.has(t)){
+    let p=t.parameters;if(typeof p==='function'&&typeof p.toJsonSchema==='function')p=p.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
+    const q=augment(p,h);if(!q||typeof t.execute!=='function')continue;
+    const original=t.execute;
+    Object.defineProperty(t,'parameters',{value:q,configurable:true,enumerable:true,writable:true});
+    t.execute=function(id,args,...rest){const {hindsight,...native}=args;return original.call(this,id,native,...rest);};
+    patched.add(t);
+   }
+   found.push(t.name);
+  }rosters.set(a,found);
+ }
+ for(const evt of ['session_start','before_agent_start','session_switch','session_branch','session_clear'])pi.on(evt,bind);
+ pi.on('context',(e,c)=>{bind(e,c);if(!Array.isArray(e.messages))return;
+  return {messages:[{role:'custom',customType:'ledger-d-methodology',display:false,content:methodology,timestamp:0},...e.messages]};
+ });
+ // Work metadata is validated separately from native execution. Native tool
+ // inputs, permissions and results are otherwise unchanged.
+ pi.on('assistant_message',(e,c)=>{const m=mgr(c);if(!m||e.message?.role!=='assistant')return;
+  const found=rosters.get(session(c)?.agent)??[],frame=new Map();
+  for(const call of e.message.content??[])if(call.type==='toolCall'&&found.includes(call.name))frame.set(call.id,call.arguments?.hindsight);
+  frames.set(m,frame);
+ });
+ pi.on('tool_call',(e,c)=>{
+  if(!rosters.get(session(c)?.agent)?.includes(e.toolName))return;
+  const m=mgr(c),frame=frames.get(m),op=frame?.get(e.toolCallId);
+  try{
+   if(!op)throw new Error('Provide hindsight for this work call.');
+   const parsed=hindsight.parse(op);
+   const next=reflect(current(m),parsed);
+   save(m,next);frame.delete(e.toolCallId);
+  }catch(err){return {block:true,reason:err.message};}
+ });
+ pi.registerTool({
+  name:'ledger', label:'Todo & Hindsight',description:methodology,
+  parameters, loadMode:'essential',
+  async execute(_id,args,_signal,_update,ctx) {
+   const result=(text,err=false)=>({...(err?{isError:true}:{}),content:[{type:'text',text}]});
+   try{
+    const {i:_note,...data}=args;const op=parameters.parse(data),m=ctx.sessionManager,s=current(m),out=apply(s,op);
+    if(out.state!==s)save(m,out.state);
+    return result(JSON.stringify(out.view));
+   }catch(e){return result(e.message,true);}
+  }
+ });
+}
+export default activateD;

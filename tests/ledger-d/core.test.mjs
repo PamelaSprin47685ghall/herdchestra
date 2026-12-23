@@ -1,0 +1,47 @@
+import {test,expect} from 'bun:test';
+import {make,apply} from '../../experiments/ledger-d/core.mjs';
+const put=(path,text,status)=>({op:'PUT',path,body:{text,...(status?{status}:{})}});
+const del=path=>({op:'DELETE',path});
+test('same paths and operations for both books, leaves are first class',()=>{
+ for (const book of ['todo','hindsight']) {
+  let s=make(),p='/'+book+'/rounding';
+  s=apply(s,put(p,'Rounding')).state;
+  s=apply(s,put(p+'/ties','Check ties')).state;
+  s=apply(s,put(p+'/ties','Ties round even','done')).state;
+  s=apply(s,put(p,'Rounding rules')).state;
+  expect(apply(s,{op:'GET',path:p}).view[p+'/ties']).toEqual({text:'Ties round even',status:'done'});
+  expect(apply(s,del(p+'/ties')).state[p+'/ties']).toBeUndefined();
+  expect(apply(s,del(p)).state[p+'/ties']).toBeUndefined();
+ }
+});
+test('transaction can merge and split, failures roll back every operation',()=>{
+ let s=make(); const p='/hindsight/';
+ for(const [k,v] of [['a','A'],['b','B'],['a/x','X'],['b/y','Y']])s=apply(s,put(p+k,v)).state;
+ const m={op:'MERGE',sub:[put(p+'ab','AB'),put(p+'ab/x','X'),put(p+'ab/y','Y'),del(p+'a'),del(p+'b')]};
+ let t=apply(s,m).state;
+ expect(t[p+'ab/x'].text).toBe('X');
+ expect(t[p+'a/x']).toBeUndefined();
+ const before=structuredClone(t);
+ expect(()=>apply(t,{op:'SPLIT',sub:[del(p+'ab'),put(p+'missing/z','Z')]})).toThrow();
+ expect(t).toEqual(before);
+ t=apply(t,{op:'SPLIT',sub:[put(p+'a','A'),put(p+'a/x','X'),put(p+'b','B'),put(p+'b/y','Y'),del(p+'ab')]}).state;
+ expect(t).toEqual(s);
+});
+test('path validation and book roots; read is nonmutating',()=>{
+ const s=make();
+ expect(apply(s,{op:'GET',path:'/todo'}).state).toBe(s);
+ expect(()=>apply(s,put('/todo/../x','x'))).toThrow();
+ expect(()=>apply(s,del('/todo'))).toThrow();
+ expect(()=>apply(s,{op:'MERGE',sub:[put('/todo/a','a'),{op:'GET',path:'/todo'}]})).toThrow();
+ expect(s).toEqual(make());
+});
+
+import {reflect} from '../../experiments/ledger-d/core.mjs';
+test('hindsight is the same mutation algebra, but cannot modify todo or merely read',()=>{
+ const s=make(),p='/hindsight/rounding';
+ expect(reflect(s,put(p,'Rounding'))[p].text).toBe('Rounding');
+ expect(()=>reflect(s,put('/todo/other','Other'))).toThrow();
+ expect(()=>reflect(s,{op:'GET',path:'/hindsight'})).toThrow();
+ expect(()=>reflect(s,{op:'SPLIT',sub:[put(p,'Rounding'),put('/todo/other','Other')]})).toThrow();
+ expect(s).toEqual(make());
+});
