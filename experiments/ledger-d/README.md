@@ -51,3 +51,5 @@ X = W plus Klein’s Erlangen Program analogy encouraging MERGE for genuine equi
 Y = X with the elaboration field reframed as Mill’s method of difference, requiring a neighboring contrast and its actionable consequence in prose rather than a new mechanical constraint.
 
 D13 = Y without model-visible numeric exploration feedback.
+
+D14 = D13 without squeeze theorem.
