@@ -90,7 +90,8 @@
         "path": {
           "type": "string",
           "maxLength": 512,
-          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+          "pattern": "^/todo/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
         },
         "body": {
           "type": "object",
@@ -113,7 +114,8 @@
             }
           },
           "required": [
-            "text"
+            "text",
+            "budget"
           ],
           "additionalProperties": false
         },
@@ -198,6 +200,110 @@
             "amount"
           ],
           "additionalProperties": false
+        }
+      },
+      "required": [
+        "op",
+        "path",
+        "body",
+        "hindsight",
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "PUT"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+          "pattern": "^/(?:todo/[a-z0-9][a-z0-9-]*|hindsight/[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)$"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "open",
+                "in_progress",
+                "done"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "hindsight": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "REPLACE"
+                },
+                "axes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512,
+                      "pattern": "^[a-z0-9][a-z0-9-]*$"
+                    }
+                  }
+                }
+              },
+              "required": [
+                "op",
+                "axes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "PUT"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+                }
+              },
+              "required": [
+                "op",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "const": "sorry"
+            }
+          ]
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -310,7 +416,8 @@
                   "path": {
                     "type": "string",
                     "maxLength": 512,
-                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/todo/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                   },
                   "body": {
                     "type": "object",
@@ -333,7 +440,8 @@
                       }
                     },
                     "required": [
-                      "text"
+                      "text",
+                      "budget"
                     ],
                     "additionalProperties": false
                   },
@@ -356,6 +464,47 @@
                     "required": [
                       "id",
                       "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "body"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "PUT"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/(?:todo/[a-z0-9][a-z0-9-]*|hindsight/[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)$"
+                  },
+                  "body": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "enum": [
+                          "open",
+                          "in_progress",
+                          "done"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
                     ],
                     "additionalProperties": false
                   }
@@ -478,7 +627,8 @@
                   "path": {
                     "type": "string",
                     "maxLength": 512,
-                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/todo/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                   },
                   "body": {
                     "type": "object",
@@ -501,7 +651,8 @@
                       }
                     },
                     "required": [
-                      "text"
+                      "text",
+                      "budget"
                     ],
                     "additionalProperties": false
                   },
@@ -524,6 +675,47 @@
                     "required": [
                       "id",
                       "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "body"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "PUT"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/(?:todo/[a-z0-9][a-z0-9-]*|hindsight/[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)$"
+                  },
+                  "body": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "enum": [
+                          "open",
+                          "in_progress",
+                          "done"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
                     ],
                     "additionalProperties": false
                   }
@@ -646,7 +838,8 @@
                   "path": {
                     "type": "string",
                     "maxLength": 512,
-                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/todo/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                   },
                   "body": {
                     "type": "object",
@@ -669,7 +862,8 @@
                       }
                     },
                     "required": [
-                      "text"
+                      "text",
+                      "budget"
                     ],
                     "additionalProperties": false
                   },
@@ -692,6 +886,47 @@
                     "required": [
                       "id",
                       "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "body"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "PUT"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value",
+                    "pattern": "^/(?:todo/[a-z0-9][a-z0-9-]*|hindsight/[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)$"
+                  },
+                  "body": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "enum": [
+                          "open",
+                          "in_progress",
+                          "done"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
                     ],
                     "additionalProperties": false
                   }

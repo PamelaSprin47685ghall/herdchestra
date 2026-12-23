@@ -12,8 +12,8 @@ export function updateTodoData(next,path,prev,body,observation) {
   if(!taskPath.test(path)) {
     if(hasBudget||observation!==undefined)throw Error('Planning data belongs on /todo/<phase>/<task>.');return;
   }
-  if(hasBudget)task.budget=points(body.budget);
-  else if(prev?.budget!==undefined)task.budget=prev.budget;
+  if(!hasBudget)throw Error('Todo item PUT requires an explicit budget, including edits.');
+  task.budget=points(body.budget);
   if(observation===undefined)return;
   if(body.status===undefined && prev?.status!==undefined)task.status=prev.status;
   const e=observation;

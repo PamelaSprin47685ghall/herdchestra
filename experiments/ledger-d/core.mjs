@@ -1,4 +1,4 @@
-import {observationSchema,updateTodoData,renderTodoSummary} from '../plan-910/core.mjs';
+import {taskPath,observationSchema,updateTodoData,renderTodoSummary} from '../plan-910/core.mjs';
 // Both books are ordinary working records. The reducer never touches tool
 // results, session messages, permissions or files outside its own state.
 const pathPattern = /^\/(todo|hindsight)(\/[a-z0-9][a-z0-9-]*){0,2}$/;
@@ -46,12 +46,14 @@ export function apply(state, operation) {
 }
 export function schema(z, mutationOnly=false) {
   const path = z.string().regex(pathPattern).max(512).describe('Book + at most two slugs: /todo/phase/task or /hindsight/axis/value');
-  const body = z.object({text:z.string().min(1), status:z.enum(['open','in_progress','done']).optional(), budget:z.number().int().nonnegative().optional()}).strict();
-  const put = z.object({op:z.literal('PUT'),path,body,observation:observationSchema(z).optional()}).strict();
+  const fields={text:z.string().min(1),status:z.enum(['open','in_progress','done']).optional()};
+  const item=z.object({op:z.literal('PUT'),path:z.string().regex(taskPath).max(512),
+    body:z.object({...fields,budget:z.number().int().nonnegative()}).strict(),observation:observationSchema(z).optional()}).strict();
+  const other=z.object({op:z.literal('PUT'),path:z.string().regex(/^\/(?:todo\/[a-z0-9][a-z0-9-]*|hindsight\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?)$/).max(512),body:z.object(fields).strict()}).strict();
   const del = z.object({op:z.literal('DELETE'),path}).strict();
-  const mut = z.union([put,del]);
+  const mut = z.union([item,other,del]);
   return z.union([
-    ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),put,del,
+    ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),item,other,del,
     z.object({op:z.literal('DIM'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('MERGE'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('SPLIT'),sub:z.array(mut).min(2)}).strict()
