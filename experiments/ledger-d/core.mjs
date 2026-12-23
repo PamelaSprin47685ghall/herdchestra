@@ -90,3 +90,29 @@ export function checkCombination(state, paths) {
   if(axes.size!==populated.size)fail('Choose one value from every populated axis.');
   return paths;
 }
+
+// The Cartesian product is counted, never enumerated. Path slugs are the
+// coordinate identities. Only previously accepted tuples that are still valid
+// in the current geometry contribute to the visited count.
+const tupleKey = paths => JSON.stringify([...paths].sort());
+export function checkNovelCombination(state, proposal, history) {
+ const sizes=new Map();
+ for(const p of Object.keys(state))if(/^\/hindsight\/[^/]+\/[^/]+$/.test(p)){
+  const a=ancestors(p);sizes.set(a,(sizes.get(a)??0n)+1n);
+ }
+ let total=1n;for(const size of sizes.values())total*=size;
+ const seen=new Set();
+ for(const paths of history){
+  if(!Array.isArray(paths))continue;
+  try{checkCombination(state,paths);seen.add(tupleKey(paths));}catch{}
+ }
+ const remaining=total-BigInt(seen.size);
+ if(proposal===null){
+  if(remaining!==0n)fail('You claimed exhaustion but '+remaining.toString()+' unconsidered legal combination(s) remain.');
+  return null;
+ }
+ checkCombination(state,proposal);
+ if(remaining===0n)fail('Every legal combination has already been considered; use null.');
+ if(seen.has(tupleKey(proposal)))fail('That combination was already considered; select an unconsidered one.');
+ return proposal;
+}

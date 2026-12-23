@@ -233,11 +233,18 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema"
         },
         "trickiestUnconsideredCombination": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight. Use null exactly when every legal tuple has been considered."
         },
         "trickiestElaboration": {
           "type": "string",
@@ -507,11 +514,18 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema"
         },
         "trickiestUnconsideredCombination": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight. Use null exactly when every legal tuple has been considered."
         },
         "trickiestElaboration": {
           "type": "string",
@@ -761,11 +775,18 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema"
         },
         "trickiestUnconsideredCombination": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight. Use null exactly when every legal tuple has been considered."
         },
         "trickiestElaboration": {
           "type": "string",
@@ -1075,11 +1096,18 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema"
         },
         "trickiestUnconsideredCombination": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight. Use null exactly when every legal tuple has been considered."
         },
         "trickiestElaboration": {
           "type": "string",
@@ -1389,11 +1417,18 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema"
         },
         "trickiestUnconsideredCombination": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight. Use null exactly when every legal tuple has been considered."
         },
         "trickiestElaboration": {
           "type": "string",

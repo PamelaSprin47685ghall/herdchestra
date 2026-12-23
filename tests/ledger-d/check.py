@@ -21,12 +21,12 @@ assert not err,err
 assert 'INVOICE-FIXTURE' in json.dumps(rows[1]['messages']), 'native read did not return real fixture'
 read=next(t['function'] for t in rows[0]['tools'] if t['function']['name']=='read')
 assert 'hindsight' in read['parameters']['required'],read
-assert len(states)==18,len(states)
+assert len(states)==19,len(states)
 assert states[-1]['/todo/rounding/tie']['status']=='done'
 assert '/hindsight/rounding/positive' in states[-1] and '/hindsight/rounding/negative' in states[-1]
 assert '/hindsight/rounding/combined' not in states[-1]
 assert 'Negative tie' in json.dumps(rows[-1]['messages']), 'hindsight not restored'
-print('14 actual local OMP requests, 18 state mutations (including required hindsight), persisted across continue')
+print('14 actual local OMP requests, 19 state mutations (including required hindsight), persisted across continue')
 # The marker exists as two actual characters on the wire, not escaped
 # display text. A distinct snapshot follows the unchanged native receipt.
 def views(row):
@@ -48,7 +48,7 @@ assert rows[1]['messages'][receipt_i+1]['role']=='tool'
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
 
 chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]
-assert any('/hindsight/invoice/new' in c['combination'] and '/hindsight/invoice/new' in c['state'] for c in chosen)
+assert any(isinstance(c['combination'],list) and '/hindsight/invoice/new' in c['combination'] and '/hindsight/invoice/new' in c['state'] for c in chosen)
 print('a value created by the current hindsight change is immediately selectable')
 
 warnings=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combinationError' in e.get('data',{})]
@@ -72,3 +72,6 @@ print('bad working metadata produces standalone feedback; original authorized fi
 
 assert all(c.get('elaboration')=='Check the boundary between two settlement cases.' for c in chosen)
 print('required elaboration on the wire and in the ordinary working journal')
+
+assert any(c.get('call')=='c_1_exhausted' and c['combination'] is None for c in chosen)
+print('valid null when exhausted and invalid premature null both confirmed in actual wire fixture')
