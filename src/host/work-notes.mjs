@@ -18,8 +18,8 @@ const fields={
  hindsight:{description:'Update the single hindsight space shared by this task tree: append one /hindsight/<axis>/<value> with PUT, replace the whole tree’s note set with REPLACE, or use the literal "sorry" if nothing new was learned. A concurrent REPLACE wins over an unseen PUT; add again only if the new shared view warrants it.',anyOf:[
   object({op:{const:'PUT'},path:{type:'string',pattern:hp,maxLength:512}}),
   object({op:{const:'REPLACE'},axes:{type:'object',additionalProperties:{type:'array',items:{type:'string',pattern:'^[a-z0-9][a-z0-9-]*$',maxLength:512}}}}),{const:'sorry'}]},
- [COMBO]:{type:'array',items:{type:'string'},description:'Choose the trickiest previously unconsidered combination: one existing value path per populated axis after the hindsight update.'},
- [ELAB]:{type:'string',description:'Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or next decision, and state the concrete check or action. Do not invent contrasts.'},
+ [COMBO]:{type:'array',items:{type:'string'},description:'One previously unconsidered tuple after the hindsight change: one existing value path per populated axis, as in phase × horizon × cloud.'},
+ [ELAB]:{type:'string',description:'Mill’s method of difference: change one coordinate. Pólya’s analogy parallelogram: does a relation survive across a family of cases, e.g. the full Moon’s altitude × cloud grid transferred to a crescent? Name the next observation that could break it, or the real distinction missing.'},
 };
 export function noteParameters(p){
  if(!p||typeof p!=='object'||Array.isArray(p))return null;
@@ -55,7 +55,7 @@ function reduceNote(head,args,baseRevision) {
   const op=args?.hindsight, proposed=reflect(state,op); // Also validate a superseded PUT.
   if(op?.op==='PUT' && baseRevision<head.lastReplaceRevision)mutationOutcome='superseded';
   else {state=proposed;acceptedReplace=op?.op==='REPLACE';mutationOutcome=acceptedReplace?'replace':op?.op==='PUT'?'put':'unchanged';}
- }catch(e){error='Invalid hindsight: '+e.message;}
+ }catch(e){error='Invalid hindsight: '+e.message+' Name a condition of the problem, not the finger pointing at it.';}
  if(!error)try{
   if(typeof elaboration!=='string')throw new Error('Provide trickiestElaboration as text.');
   combination=checkNovelCombination(state,args?.[COMBO],head.history);

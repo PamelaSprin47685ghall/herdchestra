@@ -20,7 +20,9 @@ Ordinary native tools such as `read`, `edit`, `eval` and `bash` keep their nativ
 
 While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
 
-## Working records (8.6.4)
+## Working records (8.6.5)
+
+[8.6.5 release notes](resources/RELEASE-8.6.5.md): the ordinary hindsight guidance now teaches one lunar visibility example; all 8.6.4 planning and tool behavior remains intact.
 
 [8.6.4 release notes](resources/RELEASE-8.6.4.md): only the scope advisory changed; the 8.6.2 plan and hindsight mechanisms are unchanged.
 

@@ -90,7 +90,7 @@ export function renderExploration(state, history) {
 export function checkNovelCombination(state, proposal, history) {
  const {total,seen}=currentExploration(state,history);
  const remaining=total-BigInt(seen.size);
- if(remaining===0n)fail('Every legal combination has already been considered. Your hindsight is embarrassingly shallow! Open up the problem space: discover consequential distinctions, not empty axes. Do not excuse this failure to find a new combination.');
+ if(remaining===0n)fail('Every legal combination has already been considered. What real condition would separate two cases you currently treat alike? Think of cloud obscuring an otherwise visible Moon; do not just rename a value.');
  checkCombination(state,proposal);
  if(seen.has(tupleKey(proposal)))fail('That combination was already considered; select an unconsidered one.');
  return proposal;
