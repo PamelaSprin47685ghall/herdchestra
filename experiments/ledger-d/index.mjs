@@ -1,19 +1,21 @@
-import {make,apply,reflect,schema,renderHindsight} from './core.mjs';
+import {make,apply,reflect,schema,renderHindsight,checkCombination} from './core.mjs';
 const J='herd-ledger-d-v1', V='herd-ledger-d-snapshot-v1';
-export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Use multiple orthogonal axes to open up the problem space. Each axis is a coordinate and its values are alternatives, not sub-axes. Both books have at most two levels below the book root; split a conflated dimension into sibling axes instead of nesting it. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight.';
+export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Use multiple orthogonal axes to open up the problem space. Each axis is a coordinate and its values are alternatives, not sub-axes. Both books have at most two levels below the book root; split a conflated dimension into sibling axes instead of nesting it. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight. Also provide trickiestUnconsideredCombination: after the hindsight change, choose one existing value path from each populated axis which together form the trickiest combination you have not considered before. Empty only if no axis has values. Use this to test the limits of your understanding, not to re-report an already examined case.';
 const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep','find','glob','lsp','eval','task','wait','goal','debug','ledger']);
-function augment(p,h){
+const combinationKey="trickiestUnconsideredCombination";
+function augment(p,h,combination){
  if(!p||typeof p!=='object'||p.properties?.hindsight)return null;
  const n={...p};let variants=false;
- for(const k of ['oneOf','anyOf','allOf'])if(Array.isArray(n[k])){variants=true;n[k]=n[k].map(v=>augment(v,h));if(n[k].some(x=>!x))return null;}
- if(!variants||p.properties||p.additionalProperties===false){n.properties={...p.properties,hindsight:h};n.required=[...(p.required??[]),'hindsight'];}
+ for(const k of ['oneOf','anyOf','allOf'])if(Array.isArray(n[k])){variants=true;n[k]=n[k].map(v=>augment(v,h,combination));if(n[k].some(x=>!x))return null;}
+ if(!variants||p.properties||p.additionalProperties===false){n.properties={...p.properties,hindsight:h,[combinationKey]:combination};n.required=[...(p.required??[]),'hindsight',combinationKey];}
  return n;
 }
 export function activateD(pi) {
  const z=pi.zod,parameters=schema(z),hindsight=schema(z,true);
  const h=hindsight.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
+ const combination={type:'array',items:{type:'string'},description:'The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change.'};
  const current=m=>{const sid=m.getSessionId();return m.getBranch().findLast(e=>e.type==='custom'&&e.customType===J&&e.data?.session===sid)?.data?.state??make();};
- const save=(m,s)=>m.appendCustomEntry(J,{session:m.getSessionId(),state:s});
+ const save=(m,s,paths)=>m.appendCustomEntry(J,{session:m.getSessionId(),state:s,...(paths===undefined?{}:{combination:paths})});
  const sessions=new WeakMap(),patched=new WeakSet(),rosters=new WeakMap(),frames=new WeakMap();
  const proto=pi?.pi?.AgentSession?.prototype,d=proto&&Object.getOwnPropertyDescriptor(proto,'extensionRunner');
  if(d?.get)Object.defineProperty(proto,'extensionRunner',{...d,get(){const out=d.get.call(this);if(this.sessionManager)sessions.set(this.sessionManager,this);return out;}});
@@ -25,10 +27,10 @@ export function activateD(pi) {
    if(!ordinary.has(t.name))continue;
    if(!patched.has(t)){
     let p=t.parameters;if(typeof p==='function'&&typeof p.toJsonSchema==='function')p=p.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
-    const q=augment(p,h);if(!q||typeof t.execute!=='function')continue;
+    const q=augment(p,h,combination);if(!q||typeof t.execute!=='function')continue;
     const original=t.execute;
     Object.defineProperty(t,'parameters',{value:q,configurable:true,enumerable:true,writable:true});
-    t.execute=function(id,args,...rest){const {hindsight,...native}=args;return original.call(this,id,native,...rest);};
+    t.execute=function(id,args,...rest){const {hindsight,[combinationKey]:_combination,...native}=args;return original.call(this,id,native,...rest);};
     patched.add(t);
    }
    found.push(t.name);
@@ -58,7 +60,7 @@ export function activateD(pi) {
  // inputs, permissions and results are otherwise unchanged.
  pi.on('assistant_message',(e,c)=>{const m=mgr(c);if(!m||e.message?.role!=='assistant')return;
   const found=rosters.get(session(c)?.agent)??[],frame=new Map();
-  for(const call of e.message.content??[])if(call.type==='toolCall'&&found.includes(call.name))frame.set(call.id,call.arguments?.hindsight);
+  for(const call of e.message.content??[])if(call.type==='toolCall'&&found.includes(call.name))frame.set(call.id,{hindsight:call.arguments?.hindsight,combination:call.arguments?.[combinationKey]});
   frames.set(m,frame);
  });
  pi.on('tool_call',(e,c)=>{
@@ -66,9 +68,10 @@ export function activateD(pi) {
   const m=mgr(c),frame=frames.get(m),op=frame?.get(e.toolCallId);
   try{
    if(!op)throw new Error('Provide hindsight for this work call.');
-   const parsed=hindsight.parse(op);
+   const parsed=hindsight.parse(op.hindsight);
    const next=reflect(current(m),parsed);
-   save(m,next);frame.delete(e.toolCallId);
+   const paths=checkCombination(next,op.combination);
+   save(m,next,paths);frame.delete(e.toolCallId);
   }catch(err){return {block:true,reason:err.message};}
  });
  pi.registerTool({

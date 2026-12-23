@@ -61,3 +61,19 @@ test('two-level geometry, no silent flattening; empty axis is explicitly empty',
  expect(s['/hindsight/b']).toBeUndefined();
  expect(renderHindsight(s)).toBe('\u0000\uFEFF{a/x: "X"}');
 });
+import {checkCombination} from '../../experiments/ledger-d/core.mjs';
+test('tricky combination is one existing value per populated axis',()=>{
+ let s=make();for(const [p,t] of [['/hindsight/a','A'],['/hindsight/a/x','X'],['/hindsight/a/y','Y'],['/hindsight/b','B'],['/hindsight/b/z','Z'],['/hindsight/c','empty']])s=apply(s,put(p,t)).state;
+ expect(checkCombination(s,['/hindsight/a/x','/hindsight/b/z'])).toEqual(['/hindsight/a/x','/hindsight/b/z']);
+ expect(()=>checkCombination(s,['/hindsight/a/x'])).toThrow();
+ expect(()=>checkCombination(s,['/hindsight/a/x','/hindsight/a/y'])).toThrow();
+ expect(()=>checkCombination(s,['/hindsight/a/x','/hindsight/b/bad'])).toThrow();
+ expect(checkCombination(make(),[])).toEqual([]);
+});
+test('apply hindsight before checking combination; invalid combo leaves original draft untouched',()=>{
+ let s=apply(make(),put('/hindsight/a','Axis A')).state;
+ const next=reflect(s,put('/hindsight/a/x','X'));
+ expect(checkCombination(next,['/hindsight/a/x'])).toEqual(['/hindsight/a/x']);
+ expect(()=>checkCombination(next,['/hindsight/a/nonexistent'])).toThrow();
+ expect(s['/hindsight/a/x']).toBeUndefined();
+});

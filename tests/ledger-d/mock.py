@@ -32,6 +32,8 @@ class H(BaseHTTPRequestHandler):
     n='read';args={'path':'invoice.txt','i':'Read the synthetic invoice'}
     if item=='read-ok':args['hindsight']=put('/hindsight/invoice','Read business record')
     if item=='read-get':args['hindsight']={'op':'GET','path':'/hindsight'}
+   if i==4:args['hindsight']=put('/hindsight/invoice/gross','Gross 100')
+   args['trickiestUnconsideredCombination']=(['/hindsight/invoice/gross'] if i>=4 else [])+([] if i<=7 else ['/hindsight/rounding/'+('even' if i==8 else 'combined' if i==9 else 'positive')])
    d['tool_calls']=[{'index':0,'id':f'c_{i}','type':'function','function':{'name':n,'arguments':json.dumps(args)}} for n in [n]]
 
   def packet(d,f=None):return {'id':f'c{i}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}

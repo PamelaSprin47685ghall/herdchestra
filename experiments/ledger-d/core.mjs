@@ -71,3 +71,18 @@ export function renderHindsight(state) {
     return '{'+values.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
   }).join(' × ')||'{}');
 }
+
+// Validate only coordinates. Whether a combination is genuinely new and
+// informative is a reasoning judgment, not something a path comparison proves.
+export function checkCombination(state, paths) {
+  if(!Array.isArray(paths))fail('Choose a combination as a path array.');
+  const populated=new Set(Object.keys(state).filter(p=>/^\/hindsight\/[^/]+\/[^/]+$/.test(p)).map(ancestors));
+  const axes=new Set();
+  for(const p of paths){
+    if(!/^\/hindsight\/[^/]+\/[^/]+$/.test(path(p))||!Object.hasOwn(state,p))fail('Choose an existing hindsight value: '+p);
+    const a=ancestors(p);if(axes.has(a))fail('Choose only one value per axis: '+a);
+    axes.add(a);
+  }
+  if(axes.size!==populated.size)fail('Choose one value from every populated axis.');
+  return paths;
+}

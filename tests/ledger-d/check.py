@@ -7,7 +7,7 @@ assert len(tools)==1,tools
 def mandatory(p):
  for k in ('oneOf','anyOf','allOf'):
   if k in p:return all(mandatory(x) for x in p[k])
- return 'hindsight' in p.get('required',[])
+ return all(x in p.get('required',[]) for x in ('hindsight','trickiestUnconsideredCombination'))
 roster=[x['function'] for x in rows[0]['tools']]
 assert not any(x['name']=='todo' for x in roster), 'native todo unexpectedly present'
 assert all(mandatory(x['parameters']) for x in roster),[(x['name'],mandatory(x['parameters'])) for x in roster]
@@ -45,3 +45,7 @@ receipt_i=next(i for i,m in enumerate(rows[1]['messages']) if m.get('role')=='to
 assert rows[1]['messages'][receipt_i]['content']=='INVOICE-FIXTURE: gross 100'
 assert '\x00\ufeff' in rows[1]['messages'][receipt_i+1]['content'][0]['text']
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
+
+chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]
+assert any('/hindsight/invoice/gross' in c['combination'] and '/hindsight/invoice/gross' in c['state'] for c in chosen)
+print('a value created by the current hindsight change is immediately selectable')

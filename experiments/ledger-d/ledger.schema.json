@@ -231,12 +231,20 @@
             }
           ],
           "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
         }
       },
       "required": [
         "op",
         "path",
-        "hindsight"
+        "hindsight",
+        "trickiestUnconsideredCombination"
       ],
       "additionalProperties": false
     },
@@ -492,13 +500,21 @@
             }
           ],
           "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
         }
       },
       "required": [
         "op",
         "path",
         "body",
-        "hindsight"
+        "hindsight",
+        "trickiestUnconsideredCombination"
       ],
       "additionalProperties": false
     },
@@ -733,12 +749,20 @@
             }
           ],
           "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
         }
       },
       "required": [
         "op",
         "path",
-        "hindsight"
+        "hindsight",
+        "trickiestUnconsideredCombination"
       ],
       "additionalProperties": false
     },
@@ -1034,12 +1058,20 @@
             }
           ],
           "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
         }
       },
       "required": [
         "op",
         "sub",
-        "hindsight"
+        "hindsight",
+        "trickiestUnconsideredCombination"
       ],
       "additionalProperties": false
     },
@@ -1335,12 +1367,20 @@
             }
           ],
           "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
         }
       },
       "required": [
         "op",
         "sub",
-        "hindsight"
+        "hindsight",
+        "trickiestUnconsideredCombination"
       ],
       "additionalProperties": false
     }
