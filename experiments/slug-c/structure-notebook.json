@@ -1,0 +1,161 @@
+{
+  "g": {
+    "op": "expand",
+    "slug": "gross",
+    "phi": "gross amount",
+    "separate": {
+      "left": "zero",
+      "right": "nonzero",
+      "why": "different invoiced amounts",
+      "receipts": [
+        "task"
+      ]
+    },
+    "collapse": {
+      "left": "paper ticket",
+      "right": "digital duplicate",
+      "why": "the medium does not change the stated amount",
+      "receipts": [
+        "task"
+      ]
+    },
+    "transfer": {
+      "newCase": "a third invoice",
+      "expected": "read its stated amount"
+    }
+  },
+  "n": {
+    "op": "expand",
+    "slug": "net",
+    "phi": "net amount",
+    "separate": {
+      "left": "zero",
+      "right": "nonzero",
+      "why": "different invoiced amounts",
+      "receipts": [
+        "task"
+      ]
+    },
+    "collapse": {
+      "left": "paper ticket",
+      "right": "digital duplicate",
+      "why": "the medium does not change the stated amount",
+      "receipts": [
+        "task"
+      ]
+    },
+    "transfer": {
+      "newCase": "a third invoice",
+      "expected": "read its stated amount"
+    }
+  },
+  "q": {
+    "op": "quotient",
+    "refs": [
+      "gross",
+      "net"
+    ],
+    "why": "On the two observed tax-free invoices gross and net coincide. Preserve this quotient provisionally for that cohort.",
+    "receipts": [
+      "r1.1",
+      "r1.2"
+    ],
+    "slug": "zero-tax",
+    "phi": "amount on tax-free invoices",
+    "separate": {
+      "left": "zero",
+      "right": "nonzero",
+      "why": "different invoiced amounts",
+      "receipts": [
+        "r1.1"
+      ]
+    },
+    "collapse": {
+      "left": "gross 100",
+      "right": "net 100",
+      "why": "the observed tax is zero",
+      "receipts": [
+        "r1.1"
+      ]
+    },
+    "transfer": {
+      "newCase": "a third invoice",
+      "expected": "gross equals net if tax is zero"
+    }
+  },
+  "sp": {
+    "op": "split",
+    "slug": "split-tax",
+    "ref": "zero-tax",
+    "why": "At positive tax the third invoice reports gross 200 and net 180. Distinguish gross and net when extending beyond the earlier tax-free cohort.",
+    "receipts": [
+      "r3.1"
+    ],
+    "children": [
+      {
+        "slug": "gross-tax",
+        "phi": "gross amount before tax",
+        "separate": {
+          "left": "gross 200",
+          "right": "net 180",
+          "why": "taxed invoice distinguishes the two amounts",
+          "receipts": [
+            "r3.1"
+          ]
+        },
+        "collapse": {
+          "left": "paper ticket",
+          "right": "digital duplicate",
+          "why": "the medium does not change the stated amount",
+          "receipts": [
+            "r3.1"
+          ]
+        },
+        "transfer": {
+          "newCase": "a third invoice",
+          "expected": "read its stated amount"
+        }
+      },
+      {
+        "slug": "net-tax",
+        "phi": "net amount after tax",
+        "separate": {
+          "left": "net 180",
+          "right": "gross 200",
+          "why": "the observed tax of 20 changes the net amount",
+          "receipts": [
+            "r3.1"
+          ]
+        },
+        "collapse": {
+          "left": "paper ticket",
+          "right": "digital duplicate",
+          "why": "the medium does not change the stated amount",
+          "receipts": [
+            "r3.1"
+          ]
+        },
+        "transfer": {
+          "newCase": "a third invoice",
+          "expected": "read its stated amount"
+        }
+      }
+    ]
+  },
+  "rv": {
+    "op": "revise",
+    "slug": "later-evidence",
+    "ref": "gross-tax",
+    "evidence": {
+      "receipt": "r5.1",
+      "part": "separate",
+      "observation": "The next taxed invoice also distinguishes gross from net."
+    }
+  },
+  "ct": {
+    "op": "contract",
+    "slug": "ended-net",
+    "ref": "net-tax",
+    "why": "The requested report now concerns gross amounts alone; preserve earlier net evidence."
+  }
+}
