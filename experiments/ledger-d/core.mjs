@@ -116,8 +116,9 @@ function currentExploration(state, history) {
  return {total,seen};
 }
 export function renderExploration(state, history) {
- const {total,seen}=currentExploration(state,history);
- const count=BigInt(seen.size), tenths=(count*1000n+total/2n)/total;
+ const {total}=currentExploration(state,history);
+ // History contains only accepted registrations, even if they are no longer full coordinates.
+ const count=BigInt(new Set(history.filter(Array.isArray).map(tupleKey)).size), tenths=(count*1000n+total/2n)/total;
  return `Exploration: ${count}/${total} (${tenths/10n}.${tenths%10n}%)`;
 }
 export function checkNovelCombination(state, proposal, history) {

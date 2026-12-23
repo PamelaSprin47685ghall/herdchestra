@@ -48,6 +48,6 @@ W = V minus the single Occam razor sentence; the squeeze theorem remains.
 
 X = W plus Klein’s Erlangen Program analogy encouraging MERGE for genuine equivalence and SPLIT on consequential counterexamples.
 
-Y = X with the elaboration field reframed as Mill’s method of difference, requiring a neighboring contrast and its actionable consequence in prose rather than a new mechanical constraint.
+X1 restores the exact original Occam razor sentence; all other variant behavior is unchanged.
 
-Y1 restores the exact original Occam razor sentence; all other variant behavior is unchanged.
+X2 = predecessor plus cumulative exploration display. Count distinct historically accepted registrations even when no longer valid in current coordinates; denominator remains current cardinality, no clipping. Current-geometry validation is unchanged.
