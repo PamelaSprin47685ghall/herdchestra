@@ -28,4 +28,4 @@ H adds DIM, an atomic PUT/DELETE batch with the same reducer as MERGE/SPLIT. A h
 
 I restores the C-era methodological substance in concise prose: phi in axis text, separate across values, collapse within a value, actual prior observations without mandatory receipt IDs, and transfer through the fresh case and expected outcome in trickiestElaboration. No extra fields or mechanism are introduced.
 
-I final arm uses the original D wording without a PANIC prefix.
+J final arm uses the original D wording without a PANIC prefix.
