@@ -45,3 +45,5 @@ U = T plus S’s explicit sorry option, retaining required combination/elaborati
 V = U plus the squeeze theorem analogy: match exploration (lower bound) and space (upper bound) through useful exploration and genuine simplification.
 
 W = V minus the single Occam razor sentence; the squeeze theorem remains.
+
+X = W plus Klein’s Erlangen Program analogy encouraging MERGE for genuine equivalence and SPLIT on consequential counterexamples.
