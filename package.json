@@ -1,7 +1,7 @@
 {
   "name": "herdchestra",
   "version": "8.5.15",
-  "description": "Clean-break: deterministic prediction, evidence, and representation feedback for ordinary tool-assisted problem solving",
+  "description": "Experimental per-response amend vs AXIS SCOPE accounting for ordinary software work",
   "type": "module",
   "private": true,
   "exports": {
@@ -20,7 +20,7 @@
     ]
   },
   "files": [
-    "src/clean/",
+    "src/rounds/",
     "src/host/main.mjs",
     "src/index.mjs",
     "src/index.d.mts",
@@ -32,8 +32,8 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/clean",
-    "check": "bun test tests/clean"
+    "test": "bun test tests/rounds tests/clean",
+    "check": "bun test tests/rounds tests/clean"
   },
   "optionalDependencies": {
     "@fontsource-variable/noto-serif-sc": "^5.3.2",

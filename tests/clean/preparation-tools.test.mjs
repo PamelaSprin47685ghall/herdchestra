@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import activate from '../../src/host/main.mjs';
+import {activate} from '../../src/clean/host.mjs'; // frozen v1 regression, independent of the selected experiment
 
 test('preparation and control tools stay native; only observations earn prediction receipts', async () => {
   const events = new Map(), writes = [], calls = [], branch = [];

@@ -1,0 +1,56 @@
+import {createHash} from 'node:crypto';
+import {advance, callsOf, fresh, guidance, project, wordsOf} from './model.mjs';
+const T='herd-cognitive-round-v1', TAG='herd-cognitive-guide';
+const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep','find','glob','lsp','eval','fixture_business']);
+const field={anyOf:[{type:'string',enum:['metoo']},{type:'object',additionalProperties:false,required:['text'],properties:{text:{type:'string',minLength:1,maxLength:2000},axis:{type:'boolean',default:false}}}]};
+const textResult=(text,error=false)=>({...(error?{isError:true}:{}),content:[{type:'text',text}]});
+const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+function withField(schema){
+ if(!schema||typeof schema!=='object'||schema.properties?.amend||schema.required?.includes('amend'))return null;
+ const n={...schema};let complex=false;
+ for(const k of ['oneOf','anyOf','allOf'])if(Array.isArray(n[k])){complex=true;n[k]=n[k].map(withField);if(n[k].some(x=>!x))return null;}
+ if(!complex||schema.properties||schema.additionalProperties===false){n.properties={...schema.properties,amend:field};n.required=[...(schema.required??[]),'amend'];}
+ return n;
+}
+export function activateRoundArm(pi,{arm,certify}){
+ if(!['A','B'].includes(arm))throw Error('unknown A/B arm');
+ const managers=new WeakMap(),patched=new WeakSet(),sessions=new WeakMap(),nativeNames=new WeakMap();
+ const proto=pi?.pi?.AgentSession?.prototype,d=proto&&Object.getOwnPropertyDescriptor(proto,'extensionRunner');
+ if(d?.get)Object.defineProperty(proto,'extensionRunner',{...d,get(){const out=d.get.call(this);if(this.sessionManager)sessions.set(this.sessionManager,this);return out;}});
+ function session(c){return c?.session?.agent?c.session:sessions.get(c?.sessionManager);}
+ function mgr(c){return session(c)?.sessionManager??c?.sessionManager;}
+ function state(m){if(!m)return null;let x=managers.get(m);if(!x||x.sid!==m.getSessionId?.()){
+  let last;for(const e of m.getBranch?.()??[])if(e.type==='custom'&&e.customType===T&&e.data?.arm===arm)last=e.data;
+  x={sid:m.getSessionId?.(),s:last?structuredClone(last):fresh(arm)};managers.set(m,x);}return x.s;}
+ const save=(m,s)=>m.appendCustomEntry(T,structuredClone(s));
+ function bind(_e,c){const a=session(c)?.agent;if(!a)return;const roster=a.state?.tools??[],names=[];
+  for(const t of roster){if(!ordinary.has(t.name))continue;if(arm==='A'||patched.has(t)){names.push(t.name);continue;}
+   let p=t.parameters;if(typeof p==='function'&&typeof p.toJsonSchema==='function')p=p.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
+   const q=withField(p);if(!q||typeof t.execute!=='function')continue;
+   const orig=t.execute;Object.defineProperty(t,'parameters',{value:q,configurable:true,enumerable:true,writable:true});
+   t.execute=function(id,args,...rest){const {amend:unused,...actual}=args;return orig.call(this,id,actual,...rest);};patched.add(t);names.push(t.name);
+  }nativeNames.set(a,names);
+ }
+ for(const ev of ['session_start','before_agent_start'])pi.on(ev,bind);
+ for(const ev of ['session_switch','session_branch','session_clear'])pi.on(ev,(e,c)=>{const m=mgr(c);if(m)managers.delete(m);bind(e,c);});
+ pi.on('context',(e,c)=>{bind(e,c);const m=mgr(c),s=state(m);if(!s||!Array.isArray(e.messages))return;
+  const view=project(s,e.messages,certify);
+  const recent=s.revisions.at(-1);
+  const note=[guidance(s),recent?'Last amended business account ('+recent.target+'): '+recent.text:'',s.delivery?'Deliver the already settled final verbatim; that delivery needs no further bookkeeping: '+s.delivery:''].filter(Boolean).join('\n');
+  return {messages:[...view,{role:'custom',customType:TAG,display:false,content:note,timestamp:0}]};});
+ pi.on('turn_end',(e,c)=>{const m=mgr(c),s=state(m);if(!s||!e.message||e.message.role!=='assistant')return;
+  const results=e.toolResults??[],success=results.filter(r=>!r.isError).map(r=>r.toolCallId);
+  const batch=callsOf(e.message);if(s.phase==='work'&&s.sealed&&batch.length===1&&batch[0].name==='goal'&&batch[0].arguments?.op==='complete'&&success.includes(batch[0].id))return;
+  const b=m.getBranch?.()??[],calls=callsOf(e.message).map(x=>x.id);
+  const entry=b.findLast(x=>x.type==='message'&&x.message?.role==='assistant'&&x.message.timestamp===e.message.timestamp&&JSON.stringify(callsOf(x.message).map(y=>y.id))===JSON.stringify(calls));
+  const id=entry?.id??digest([e.message.timestamp??null,calls,wordsOf(e.message)]);
+  if(advance(s,{id,message:e.message,successfulControls:success,ordinaryNames:nativeNames.get(session(c)?.agent)??[...ordinary]}))save(m,s);
+ });
+ pi.on('tool_call',(e,c)=>{if(e.toolName==='goal'&&e.input?.op==='complete'){const s=state(mgr(c));if(s&&(s.phase==='axis'||!s.sealed))return {block:true,reason:'Close the cognitive round before declaring the goal complete. A final transport acknowledgment does not open a new scope.'};}});
+ pi.on('session_stop',(e,c)=>{if(e.signal?.aborted)return;const m=mgr(c),s=state(m);if(!s||s.phase!=='axis')return;
+  if(s.protocolHolds>=2){if(!s.events.some(x=>x.kind==='protocol-incomplete'&&x.origin===s.scope?.origin)){s.events.push({kind:'protocol-incomplete',origin:s.scope?.origin});save(m,s);}return;} // classify as unfinished; never synthesize an axis
+  s.protocolHolds++;save(m,s);return {decision:'block',reason:guidance(s)};});
+ const z=pi.zod;
+ if(arm==='A')pi.registerTool({name:'amend',label:'Amend previous working account',description:'What changed your mind? Revise the previous ordinary working account. Commands and their effects stay. axis:true opens AXIS SCOPE afterwards. If multiple corrections appear, the last actual correction in reply order wins.',parameters:z.object({text:z.string().min(1).max(2000),axis:z.boolean().optional()}),async execute(_id,a,_s,_u,c){const st=state(mgr(c));return st?.phase==='axis'?textResult('Already in AXIS SCOPE; call axis.',true):textResult('Correction received for this response.');}});
+ pi.registerTool({name:'axis',label:'Record a distinction',description:'In AXIS SCOPE, state the distinction supported by what you saw. Cite evidence in basis if relevant; ref identifies an existing distinction. Optional final carries the exact user-facing delivery. This records your judgment, not proof.',parameters:z.object({text:z.string().min(1).max(2000),basis:z.string().max(1000).optional(),ref:z.string().optional(),final:z.string().max(12000).optional()}),async execute(_id,a,_s,_u,c){const st=state(mgr(c));if(st?.phase!=='axis')return textResult('No active AXIS SCOPE.',true);if(a.ref&&!Object.hasOwn(st.axes,a.ref))return textResult('Unknown distinction reference.',true);return textResult('Distinction received. Exit is recorded at the response boundary.');}});
+}
