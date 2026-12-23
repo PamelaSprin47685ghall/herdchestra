@@ -161,3 +161,14 @@ test('exploration counts unique registered tuples in current geometry',()=>{
  s=apply(s,del('/hindsight/b')).state;
  expect(renderExploration(s,[t])).toBe('Exploration: 0/2 (0.0%)');
 });
+
+test('per-op field boundaries are enforced on flat object operations',()=>{
+ const s=apply(make(),put('/todo/a/t','Task',undefined,2)).state;
+ expect(()=>apply(s,{op:'GET',path:'/todo',body:{text:'bad'}})).toThrow();
+ expect(()=>apply(s,{op:'GET',path:'/todo',sub:[]})).toThrow();
+ expect(()=>apply(s,{op:'DELETE',path:'/todo/a/t',body:{text:'bad'}})).toThrow();
+ expect(()=>apply(s,{op:'PUT',path:'/todo/a/t',body:{text:'Task',budget:2},sub:[]})).toThrow();
+ expect(()=>apply(s,{op:'DIM',path:'/hindsight/a',sub:[put('/hindsight/a/x','X'),put('/hindsight/a/y','Y')]})).toThrow();
+ expect(()=>apply(s,{op:'GET'})).toThrow();
+ expect(()=>apply(s,{op:'PUT',path:'/todo/a/t'})).toThrow();
+});

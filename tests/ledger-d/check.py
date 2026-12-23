@@ -19,6 +19,7 @@ def check(s):
   if op=='REPLACE':assert set(branch['required'])=={'op','axes'} and branch['properties']['axes']['type']=='object'
  return True
 roster=[x['function'] for x in rows[0]['tools']]
+assert all(x['parameters'].get('type')=='object' and not any(k in x['parameters'] for k in ('oneOf','anyOf','allOf')) for x in roster), [(x['name'],x['parameters'].get('type'),list(x['parameters'])) for x in roster]
 assert all(check(x['parameters']) for x in roster)
 assert not any(x['name']=='todo' for x in roster)
 ld=next(x for x in roster if x['name']=='ledger')['description']
