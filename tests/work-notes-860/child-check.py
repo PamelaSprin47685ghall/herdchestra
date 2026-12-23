@@ -8,6 +8,13 @@ assert children,'native async child never requested local model'
 assert len(followup)>=3,'MAIN did not issue shared-state followup and repeated-tuple work'
 print('native child requests:',len(children),'MAIN followup requests:',len(followup),'initial MAIN requests:',sum(r['actor']=='main' for r in rows))
 def contexts(row):return json.dumps([m.get('content') for m in row['messages'] if m.get('role')!='assistant'],ensure_ascii=False)
+hint='When no work scope is active, consider entering one before starting work.'
+mainrows={r['i']: r['request'] for r in rows if r['actor']=='main'}
+assert contexts(mainrows[2]).count(hint)==1,'pre-scope MAIN missing unique hint'
+assert contexts(mainrows[3]).count(hint)==1,'MAIN emitted a new hint inside its sync scope'
+assert contexts(mainrows[4]).count(hint)==2,'MAIN exit did not receive exactly one new hint'
+assert all(contexts(row).count(hint)<=1 for row in children),'active child added its own no-scope hint'
+assert all('Avoid work outside the current scope.' not in contexts(r['request']) for r in rows)
 assert 'invoice/gross' in contexts(children[0]) and 'invoice/net' in contexts(children[0]),'child missing visible parent work notes'
 assert any('INVOICE-FIXTURE: gross 100' in contexts(row) for row in children[1:]),'child did not read synthetic invoice'
 notes={};snapshots={};headers={}

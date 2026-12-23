@@ -146,7 +146,7 @@ export function projectWorkNotes(m,messages){
  // the newer boundary snapshot and falsely roll the displayed state backward.
  const boundary=Boolean(snapshot&&!sourceSurvives);
  const notes=new Map((boundary?xs.slice(index+1):xs).filter(x=>x.customType===ENTRY).map(x=>[x.data.call,x.data]));
- const out=[],pending=[];const emit=(text,revision,kind='view')=>{const message={role:'custom',customType:'herdchestra.work-notes-'+kind,display:false,content:text+'\nAvoid work outside the current scope.',timestamp:0};localViews.set(message,revision);return message;};
+ const out=[],pending=[];const emit=(text,revision,kind='view')=>{const message={role:'custom',customType:'herdchestra.work-notes-'+kind,display:false,content:text,timestamp:0};localViews.set(message,revision);return message;};
  if(boundary)out.push(emit('Working hindsight at this context boundary:\n'+renderHindsight(snapshot.state)+'\nG2 r'+snapshot.revision,snapshot.revision,'boundary'));
  function flush(){for(const x of pending)out.push(emit(x.text,x.revision));pending.length=0;}
  for(const msg of messages){

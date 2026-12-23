@@ -14,13 +14,15 @@ Herdchestra acts as a thin context and role-lifecycle lens over native `omp` pri
 | **Advisor (if enabled in native OMP)** | Native advice remains directed to the advised session. Advisor is no longer responsible for maintaining the ordinary working-note set; the historical `BlogGet` lookup is read-only and does not broadcast. |
 | **`goal`** | Suppresses premature Goal continuation and parks cleanly while asynchronous subagents are in flight, delegating all state transitions to native `goalRuntime`. Sync roles cannot complete a Goal; `yield` to MAIN first. |
 | **`wait`** | No-op while Herdchestra is engaged: returns immediately so the agent can end its reply and let the host wake it when subagents settle—no polling. If `wait` is the only tool call in a turn, that turn ends naturally and the host wakes on settlement; native mode stays transparent. |
-| **Work-note display** | After ordinary work, the model sees the G2 record and one short reminder: `Avoid work outside the current scope.` No synthetic console probe, repeated language instruction, or mode summary is appended. Actual tool results and availability changes remain visible. |
+| **Work-note display** | The G2 snapshot describes past work. Separately, when no work scope is active, MAIN receives a short suggestion to enter one before starting work. It does not repeat inside a sync or worker scope. No synthetic console probe, repeated language instruction, or mode summary is appended. Actual tool results and availability changes remain visible. |
 
 Ordinary native tools such as `read`, `edit`, `eval` and `bash` keep their native work behavior; supported ordinary calls carry structured working-note metadata and the existing todo-budget attribution where required. Steering, including settled async reports, can arrive during a sync role and does not exit it. In MAIN and sync, `running` counts unfinished subagents and `ready` counts pending reports. Process ready reports first. If only background work remains, end the reply normally—even with an active Goal. The host wakes the same role; parking neither exits sync nor completes the Goal.
 
 While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
 
-## Working records (8.6.2)
+## Working records (8.6.4)
+
+[8.6.4 release notes](resources/RELEASE-8.6.4.md): only the scope advisory changed; the 8.6.2 plan and hindsight mechanisms are unchanged.
 
 Concurrent additions merge. A whole-space REPLACE wins over a PUT proposed from a view that did not include that replacement, regardless of which tool call arrived first. A PUT made after observing the new view applies normally. For two REPLACEs, the last transaction wins. See [8.6.2 release notes](resources/RELEASE-8.6.2.md).
 
