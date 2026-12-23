@@ -17,23 +17,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },
@@ -101,23 +95,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },
@@ -165,23 +153,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },
@@ -289,23 +271,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },
@@ -413,23 +389,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },
@@ -537,23 +507,17 @@
               "type": "object",
               "properties": {
                 "op": {
-                  "const": "REPLACE"
+                  "const": "PUT"
                 },
-                "axes": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 512,
-                      "pattern": "^[a-z0-9][a-z0-9-]*$"
-                    }
-                  }
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
                 }
               },
               "required": [
                 "op",
-                "axes"
+                "path"
               ],
               "additionalProperties": false
             },

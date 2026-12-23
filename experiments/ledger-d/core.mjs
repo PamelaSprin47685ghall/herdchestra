@@ -57,7 +57,7 @@ export function schema(z, mutationOnly=false) {
 }
 
 // The hindsight metadata is a working note set, independent of the todo book.
-export const hindsightMode = 'replace';
+export const hindsightMode = 'append';
 const valuePathPattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 const slugPattern = /^[a-z0-9][a-z0-9-]*$/;
 export function hindsightSchema(z) {
