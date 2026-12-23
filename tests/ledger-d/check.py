@@ -22,7 +22,7 @@ roster=[x['function'] for x in rows[0]['tools']]
 assert all(check(x['parameters']) for x in roster)
 assert not any(x['name']=='todo' for x in roster)
 ld=next(x for x in roster if x['name']=='ledger')['description']
-assert 'Ashby’s Law' not in ld and 'Klein' not in ld and 'squeeze theorem' not in ld
+assert 'Ashby’s Law' in ld and 'Klein' not in ld and 'squeeze theorem' not in ld
 entries=[json.loads(l) for f in (p/'sessions').glob('*.jsonl') for l in f.open()]
 records=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1']
 bycall={r['call']:r for r in records if 'call' in r}

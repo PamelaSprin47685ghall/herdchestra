@@ -42,7 +42,7 @@ providers:
 YAML
 TOOLS=read,write,edit,ast_edit,bash,grep,glob,eval,task,wait,goal,debug,ledger
 printf '%s\n' 'INVOICE-FIXTURE: gross 100' > "$F/work/invoice.txt"
-ENTRY="$R/experiments/ledger-d/index.mjs"
+ENTRY=${LEDGER_ENTRY:-"$R/src/host/main.mjs"}
 run_omp(){ HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$ENTRY" --no-skills --no-rules --no-context-files --no-lsp --tools "$TOOLS" --append-system-prompt "SYS-GUIDANCE-92: report invoice facts honestly." --print "$@" >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }; }
 run_omp 'Organize a synthetic rounding example.'
 run_omp --continue 'Read the prior hindsight.'

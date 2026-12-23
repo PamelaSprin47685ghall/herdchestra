@@ -1,7 +1,7 @@
 {
   "name": "herdchestra",
-  "version": "8.5.15",
-  "description": "Peer amend and axis choices for ordinary software work, accounted per response",
+  "version": "9.0.0",
+  "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
   "exports": {
@@ -20,6 +20,9 @@
     ]
   },
   "files": [
+    "experiments/ledger-d/core.mjs",
+    "experiments/ledger-d/index.mjs",
+    "experiments/ledger-d/ledger.schema.json",
     "src/rounds/",
     "src/host/main.mjs",
     "src/index.mjs",
@@ -32,7 +35,7 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/rounds",
-    "check": "bun test tests/rounds"
+    "test": "bun test tests/ledger-d tests/rounds tests/slug-c",
+    "check": "bun test tests/ledger-d tests/rounds tests/slug-c"
   }
 }

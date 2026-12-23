@@ -41,7 +41,7 @@ providers:
         cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
 YAML
 TOOLS=fixture_business; if [[ ${HERD_ROUND_ARM:-A} == A ]]; then TOOLS=$TOOLS,amend,axis; fi
-EXT="$R/tests/rounds/fixture.mjs"; TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); EXT="$R/src/host/main.mjs"; fi
+EXT="$R/tests/rounds/fixture.mjs"; TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); EXT="$R/src/rounds/entry.mjs"; fi
 run_omp(){ ROUND_TEST_COUNTER="$F/work/actual-calls" HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$EXT" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print "$@" >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
 }
 run_omp 'Run ordinary synthetic fixture only'
