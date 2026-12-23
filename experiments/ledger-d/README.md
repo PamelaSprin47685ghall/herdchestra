@@ -56,4 +56,6 @@ D1 = D original methodology and corrective messages plus DIM, soft singleton fee
 
 D3 = D1 with model-facing exploration number removed, internal ledger/novelty/statistics unchanged; no squeeze theorem guidance.
 
-D11 = no singleton warning or discouragement; zero-value axes remain invalid and all ordinary validations unchanged.
+D4 = D3 plus only the Y-family actionable Mill elaboration wording; no numerical feedback, squeeze or other philosophical additions.
+
+D12 = no singleton warning or discouragement; zero-value axes remain invalid and all ordinary validations unchanged.
