@@ -53,3 +53,5 @@ Y = X with the elaboration field reframed as Mill’s method of difference, requ
 D13 = Y without model-visible numeric exploration feedback.
 
 D14 = D13 without squeeze theorem.
+
+D15 = no singleton warning or discouragement; zero-value axes remain invalid and all ordinary validations unchanged.
