@@ -33,3 +33,5 @@ L = H + the 3+ mece and Occam/dense-probing sentences, without I's restored meth
 N = L with single-value geometry retained and visibly corrected instead of rejected. Zero-value axes, invalid paths, and other constraints remain unchanged.
 
 O = N plus the map/territory methodology paragraph. No change to ledger operations or feedback.
+
+P = O with Alfred Korzybski and Zhuangzi explicitly named. No other change.
