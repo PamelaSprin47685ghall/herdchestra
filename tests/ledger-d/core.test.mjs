@@ -38,36 +38,13 @@ test('path validation and book roots; read is nonmutating',()=>{
 });
 
 import {reflect} from '../../experiments/ledger-d/core.mjs';
-import {hindsightMode} from '../../experiments/ledger-d/core.mjs';
-const aPut=path=>({op:'PUT',path});
-const replace=axes=>({op:'REPLACE',axes});
-const note=(axis,values)=>hindsightMode==='replace'?replace({[axis]:values}):aPut('/hindsight/'+axis+'/'+values[0]);
-test('hindsight is a note set and leaves todo untouched',()=>{
- const s=apply(make(),put('/todo/rounding/task','Work')).state, p='/hindsight/rounding/x';
- const next=reflect(s,note('rounding',['x']));
- expect(next[p]).toEqual({text:'x'});
- expect(next['/todo/rounding/task']).toEqual(s['/todo/rounding/task']);
- expect(reflect(next,'sorry')).toBe(next);
- expect(()=>reflect(s,aPut('/todo/other'))).toThrow();
- expect(()=>reflect(s,aPut('/hindsight/axis'))).toThrow();
- expect(()=>reflect(s,{op:'DELETE',path:p})).toThrow();
- expect(()=>reflect(s,{...aPut(p),body:{text:'bad'}})).toThrow();
- expect(s[p]).toBeUndefined();
- if(hindsightMode!=='replace'){
-  const withText=apply(next,put(p,'Original note')).state;
-  expect(reflect(withText,aPut(p))).toEqual(withText);
- }
- if(hindsightMode!=='append'){
-  const replaced=reflect(next,replace({new:['y','y'],empty:[]}));
-  expect(replaced[p]).toBeUndefined();
-  expect(replaced['/hindsight/new/y']).toEqual({text:'y'});
-  expect(replaced['/hindsight/empty']).toBeUndefined();
-  expect(replaced['/todo/rounding/task']).toEqual(s['/todo/rounding/task']);
-  expect(reflect(next,replace({}))).toEqual(s);
-  expect(()=>reflect(next,replace({valid:['x'],invalid:['bad/slash']}))).toThrow();
-  expect(next[p]).toEqual({text:'x'});
- }else expect(()=>reflect(next,replace({}))).toThrow();
- if(hindsightMode==='replace')expect(()=>reflect(next,aPut(p))).toThrow();
+test('hindsight is the same mutation algebra, but cannot modify todo or merely read',()=>{
+ const s=make(),p='/hindsight/rounding';
+ expect(reflect(s,dim(p))[p].text).toBe('rounding');expect(reflect(s,put(p+'/x','X'))[p+'/x'].text).toBe('X');
+ expect(()=>reflect(s,put('/todo/other','Other'))).toThrow();
+ expect(()=>reflect(s,{op:'GET',path:'/hindsight'})).toThrow();
+ expect(()=>reflect(s,{op:'SPLIT',sub:[put(p,'Rounding'),put('/todo/other','Other')]})).toThrow();
+ expect(s).toEqual(make());
 });
 
 import {renderHindsight} from '../../experiments/ledger-d/core.mjs';
@@ -95,7 +72,7 @@ test('tricky combination is one existing value per populated axis',()=>{
 });
 test('apply hindsight before checking combination; invalid combo leaves original draft untouched',()=>{
  let s=make();
- const next=reflect(s,note('a',['x']));
+ const next=reflect(s,dim('/hindsight/a'));
  expect(checkCombination(next,['/hindsight/a/x'])).toEqual(['/hindsight/a/x']);
  expect(()=>checkCombination(next,['/hindsight/a/nonexistent'])).toThrow();
  expect(s['/hindsight/a/x']).toBeUndefined();
@@ -140,15 +117,21 @@ test('exact exhaustion without a null escape, canonical paths, zero-axis product
  expect(checkNovelCombination(s,['/hindsight/a/x'],[x,y])).toEqual(['/hindsight/a/x']);
 });
 
-test('singleton is legal; current-note action is reflected before combination',()=>{
+test('DIM adds a genuine binary coordinate atomically; singleton states are retained without corrective feedback',()=>{
  const s=make(),p='/hindsight/new-axis';
- const single=reflect(s,note('new-axis',['x']));
- expect(single[p+'/x'].text).toBe('x');
+ const single=reflect(s,put(p+'/x','X'));
+ expect(single[p+'/x'].text).toBe('X');
  expect(checkNovelCombination(single,[p+'/x'],[])).toEqual([p+'/x']);
+ expect(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]})[p+'/x'].text).toBe('X again');
  expect(s).toEqual(make());
- const next=reflect(single,hindsightMode==='replace'?replace({'new-axis':['x','y']}):aPut(p+'/y'));
+ const next=reflect(s,dim(p));
+ expect(checkNovelCombination(next,[p+'/x'],[])).toEqual([p+'/x']);
  expect(checkNovelCombination(next,[p+'/y'],[[p+'/x']])).toEqual([p+'/y']);
+ expect(reflect(next,del(p+'/x'))[p+'/y'].text).toBe('Y');
+ expect(reflect(single,del(p+'/x'))).toEqual(make());
+ expect(reflect(next,{op:'MERGE',sub:[del(p+'/x'),del(p+'/y')]})).toEqual(make());
 });
+
 import {renderExploration} from '../../experiments/ledger-d/core.mjs';
 test('exploration counts unique registered tuples in current geometry',()=>{
  let s=make();expect(renderExploration(s,[])).toBe('Exploration: 0/1 (0.0%)');

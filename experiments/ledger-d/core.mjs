@@ -56,44 +56,12 @@ export function schema(z, mutationOnly=false) {
   ]);
 }
 
-// The hindsight metadata is a working note set, independent of the todo book.
-export const hindsightMode = 'replace';
-const valuePathPattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
-const slugPattern = /^[a-z0-9][a-z0-9-]*$/;
-export function hindsightSchema(z) {
-  const put = z.object({op:z.literal('PUT'),path:z.string().regex(valuePathPattern).max(512)}).strict();
-  const slug=z.string().regex(slugPattern).max(512);
-  const replace=z.object({op:z.literal('REPLACE'),axes:z.record(z.string(),z.array(slug))}).strict();
-  const variants = [z.literal('sorry')];
-  if(hindsightMode!=='replace')variants.unshift(put);
-  if(hindsightMode!=='append')variants.unshift(replace);
-  return z.union(variants);
-}
-function appendValue(state,p) {
-  if(typeof p!=='string'||p.length>512||!valuePathPattern.test(p))fail('Use /hindsight/<axis>/<value> with meaningful slugs.');
-  if(Object.hasOwn(state,p))return;
-  const a=ancestors(p);
-  if(!Object.hasOwn(state,a))state[a]={text:a.slice(a.lastIndexOf('/')+1)};
-  state[p]={text:p.slice(p.lastIndexOf('/')+1)};
-}
+// Hindsight is an ordinary working-record transaction, never a tool instruction.
 export function reflect(state, op) {
-  if(op==='sorry')return state;
-  const next=structuredClone(state);
-  if(op?.op==='PUT'&&hindsightMode!=='replace') {
-    if(Object.keys(op).some(k=>!['op','path'].includes(k)))fail('PUT contains only op and path.');
-    appendValue(next,op.path);
-  } else if(op?.op==='REPLACE'&&hindsightMode!=='append') {
-    if(Object.keys(op).some(k=>!['op','axes'].includes(k))||!op.axes||typeof op.axes!=='object'||Array.isArray(op.axes))fail('REPLACE needs axes as a record of value slug arrays.');
-    for(const p of Object.keys(next))if(p.startsWith('/hindsight/'))delete next[p];
-    for(const [a,values] of Object.entries(op.axes)) {
-      if(!slugPattern.test(a)||!Array.isArray(values))fail('Use an axis slug mapped to value slugs.');
-      for(const v of values) {
-        if(typeof v!=='string'||!slugPattern.test(v))fail('Use a meaningful value slug.');
-        appendValue(next,'/hindsight/'+a+'/'+v);
-      }
-    }
-  } else fail('Invalid hindsight operation.');
-  return next;
+  const members = ['DIM','MERGE','SPLIT'].includes(op?.op) ? op.sub : [op];
+  if (!Array.isArray(members) || !members.length || members.some(x=>!['PUT','DELETE'].includes(x?.op) || !inTree(path(x.path),'/hindsight')))
+    fail('Hindsight needs PUT, DELETE, DIM, MERGE or SPLIT within /hindsight.');
+  return apply(state,op).state;
 }
 
 // Display only: no Cartesian product is enumerated and no work record is changed.

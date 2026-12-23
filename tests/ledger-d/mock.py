@@ -4,29 +4,19 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(os.environ['FIX']); i=0
 def put(path,text,**kw): return dict(op='PUT',path=path,body=dict(text=text,**kw))
 def delete(path): return dict(op='DELETE',path=path)
-import re
-mode=re.search(r"hindsightMode = '([^']+)'",(Path(__file__).parents[2]/'experiments/ledger-d/core.mjs').read_text()).group(1)
-def note(axis,value, prior=None):
- if mode=='replace': return dict(op='REPLACE',axes={axis: (prior or [])+[value]})
- return dict(op='PUT',path=f'/hindsight/{axis}/{value}')
-def r(h,c):
- return ('read', {'path':'invoice.txt','hindsight':h,'trickiestUnconsideredCombination':c})
-def l(op,h='sorry',c=None):
- return ('ledger',{**op,'hindsight':h,'trickiestUnconsideredCombination':c or ['/hindsight/invoice/gross']})
 seq=[
- r(note('invoice','gross'),['/hindsight/invoice/gross']),
- r(note('invoice','net',['gross']),['/hindsight/invoice/net']),
- r('sorry',['/hindsight/invoice/gross']),
- r(dict(op='PUT',path='/todo/wrong') if mode!='replace' else dict(op='REPLACE',axes={'bad/path':['x']}), []),
- l(put('/todo/rounding','Rounding work')),
- l(put('/todo/rounding/tie','Verify ties',status='open')),
- l(put('/todo/rounding/tie','Verified ties',status='done')),
- r(dict(op='REPLACE',axes={'new':['a']}) if mode!='append' else note('invoice','tax'), ['/hindsight/new/a'] if mode!='append' else ['/hindsight/invoice/tax']),
- l(dict(op='GET',path='/todo')),
+ "read-ok","read-get","read-missing",
+ put('/todo/rounding','Rounding work'),
+ put('/todo/rounding/tie','Verify ties',status='open'),
+ dict(op='DIM',sub=[put('/hindsight/rounding/even','Rounding distinction'),put('/hindsight/rounding/odd','Odd ties')]),
+ put('/hindsight/rounding/even','Half ties go to even'),
+ dict(op='MERGE',sub=[put('/hindsight/rounding/combined','Half ties go to even'),delete('/hindsight/rounding/even')]),
+ dict(op='SPLIT',sub=[put('/hindsight/rounding/positive','Positive tie'),put('/hindsight/rounding/negative','Negative tie'),delete('/hindsight/rounding/combined')]),
+ put('/todo/rounding/tie','Verified ties',status='done'),
+ dict(op='GET',path='/todo'),
  None,
- l(dict(op='GET',path='/hindsight')),
- None
-]
+ dict(op='GET',path='/hindsight'),
+ None]
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def do_POST(self):
@@ -37,9 +27,23 @@ class H(BaseHTTPRequestHandler):
   d={'role':'assistant'}
   if item is None:d['content']='Fixture completed.'
   else:
-   n,args=item
-   args={**args,'i':'Ordinary invoice fixture','trickiestElaboration':'Check neighboring settlement cases.'}
-   d['tool_calls']=[{'index':0,'id':f'c_{i}','type':'function','function':{'name':n,'arguments':json.dumps(args)}}]
+   n='ledger'; args=dict(item,i='Ledger fixture',hindsight=put('/hindsight/invoice/round-'+str(i),'Prior observation '+str(i))) if isinstance(item,dict) else {}
+   if isinstance(item,str):
+    n='read';args={'path':'invoice.txt','i':'Read the synthetic invoice'}
+    if item=='read-ok':args['hindsight']=dict(op='DIM',sub=[put('/hindsight/invoice/gross','Gross 100'),put('/hindsight/invoice/net','Net 100')])
+    if item=='read-get':args['hindsight']=put('/hindsight/invoice/gross/deep','Invalid third level')
+    if item=='read-missing':args['hindsight']=put('/hindsight/empty','Invalid empty axis')
+   if i==4:args['hindsight']=put('/hindsight/invoice/new','New observation')
+   args['trickiestUnconsideredCombination']=(['/hindsight/invoice/'+('new' if i==4 else 'round-'+str(i))] if i>=4 else ['/hindsight/invoice/gross'])+([] if i<=6 else ['/hindsight/rounding/'+('even' if i<=8 else 'combined' if i==9 else 'positive')])
+   if i==5:args['trickiestUnconsideredCombination']=['/hindsight/invoice/gross']
+   args['trickiestElaboration']='Check the boundary between two settlement cases.'
+   d['tool_calls']=[{'index':0,'id':f'c_{i}','type':'function','function':{'name':n,'arguments':json.dumps(args)}} for n in [n]]
+   if i==1:
+    sibling=dict(path='invoice.txt',i='Second synthetic invoice read',hindsight='sorry',trickiestUnconsideredCombination=['/hindsight/invoice/net'],trickiestElaboration='Check the boundary between two settlement cases.')
+    d['tool_calls'].append({'index':1,'id':'c_1_sibling','type':'function','function':{'name':'read','arguments':json.dumps(sibling)}})
+    exhausted=dict(path='invoice.txt',i='All current coordinates exhausted',hindsight=put('/hindsight/invoice/gross','Gross 100'),trickiestUnconsideredCombination=['/hindsight/invoice/gross'],trickiestElaboration='Check the boundary between two settlement cases.')
+    d['tool_calls'].append({'index':2,'id':'c_1_exhausted','type':'function','function':{'name':'read','arguments':json.dumps(exhausted)}})
+
   def packet(d,f=None):return {'id':f'c{i}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}
   self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Connection','close');self.end_headers()
   for o in (packet(d),packet({},'stop' if item is None else 'tool_calls'),{**packet({}),'choices':[],'usage':{'prompt_tokens':21,'completion_tokens':8,'total_tokens':29}}):
