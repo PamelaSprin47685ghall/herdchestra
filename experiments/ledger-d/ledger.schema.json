@@ -326,7 +326,6 @@
       "required": [
         "op",
         "path",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -680,7 +679,6 @@
         "op",
         "path",
         "body",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1012,7 +1010,6 @@
       "required": [
         "op",
         "path",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1405,7 +1402,6 @@
       "required": [
         "op",
         "sub",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1798,7 +1794,6 @@
       "required": [
         "op",
         "sub",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -2191,7 +2186,6 @@
       "required": [
         "op",
         "sub",
-        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
