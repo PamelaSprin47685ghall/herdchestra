@@ -8,7 +8,7 @@ seq=[
  "read-ok","read-get","read-missing",
  put('/todo/rounding','Rounding work'),
  put('/todo/rounding/tie','Verify ties',status='open'),
- put('/hindsight/rounding/even','Rounding distinction'),
+ dict(op='DIM',sub=[put('/hindsight/rounding/even','Rounding distinction'),put('/hindsight/rounding/odd','Odd ties')]),
  put('/hindsight/rounding/even','Half ties go to even'),
  dict(op='MERGE',sub=[put('/hindsight/rounding/combined','Half ties go to even'),delete('/hindsight/rounding/even')]),
  dict(op='SPLIT',sub=[put('/hindsight/rounding/positive','Positive tie'),put('/hindsight/rounding/negative','Negative tie'),delete('/hindsight/rounding/combined')]),
@@ -30,7 +30,7 @@ class H(BaseHTTPRequestHandler):
    n='ledger'; args=dict(item,i='Ledger fixture',hindsight=put('/hindsight/invoice/round-'+str(i),'Prior observation '+str(i))) if isinstance(item,dict) else {}
    if isinstance(item,str):
     n='read';args={'path':'invoice.txt','i':'Read the synthetic invoice'}
-    if item=='read-ok':args['hindsight']=put('/hindsight/invoice/gross','Gross 100')
+    if item=='read-ok':args['hindsight']=dict(op='DIM',sub=[put('/hindsight/invoice/gross','Gross 100'),put('/hindsight/invoice/net','Net 100')])
     if item=='read-get':args['hindsight']=put('/hindsight/invoice/gross/deep','Invalid third level')
     if item=='read-missing':args['hindsight']=put('/hindsight/empty','Invalid empty axis')
    if i==4:args['hindsight']=put('/hindsight/invoice/new','New observation')

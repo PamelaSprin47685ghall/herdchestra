@@ -75,6 +75,85 @@
               "type": "object",
               "properties": {
                 "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
                   "const": "MERGE"
                 },
                 "sub": {
@@ -349,6 +428,85 @@
               "type": "object",
               "properties": {
                 "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
                   "const": "MERGE"
                 },
                 "sub": {
@@ -603,6 +761,85 @@
               "type": "object",
               "properties": {
                 "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
                   "const": "MERGE"
                 },
                 "sub": {
@@ -785,6 +1022,399 @@
       "type": "object",
       "properties": {
         "op": {
+          "const": "DIM"
+        },
+        "sub": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "PUT"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                  },
+                  "body": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "enum": [
+                          "open",
+                          "in_progress",
+                          "done"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "body"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "DELETE"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "minItems": 2
+        },
+        "hindsight": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "PUT"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                },
+                "body": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "status": {
+                      "enum": [
+                        "open",
+                        "in_progress",
+                        "done"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "op",
+                "path",
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "DELETE"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                }
+              },
+              "required": [
+                "op",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "MERGE"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "SPLIT"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "$schema": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "trickiestUnconsideredCombination": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+        }
+      },
+      "required": [
+        "op",
+        "sub",
+        "hindsight",
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
           "const": "MERGE"
         },
         "sub": {
@@ -910,6 +1540,85 @@
               "required": [
                 "op",
                 "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
               ],
               "additionalProperties": false
             },
@@ -1224,6 +1933,85 @@
               "required": [
                 "op",
                 "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "DIM"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "PUT"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          },
+                          "body": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "status": {
+                                "enum": [
+                                  "open",
+                                  "in_progress",
+                                  "done"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "op": {
+                            "const": "DELETE"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "description": "Book + at most two slugs: /todo/phase/task or /hindsight/axis/value"
+                          }
+                        },
+                        "required": [
+                          "op",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "op",
+                "sub"
               ],
               "additionalProperties": false
             },

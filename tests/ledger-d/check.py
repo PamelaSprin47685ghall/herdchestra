@@ -37,7 +37,7 @@ def views(row):
   elif isinstance(v,list):
    for x in v:yield from visit(x)
  return list(visit(row['messages']))
-assert views(rows[1])[0]=='\x00\ufeff{invoice/gross: "Gross 100"}'
+assert views(rows[1])[0]=='\x00\ufeff{invoice/gross: "Gross 100", invoice/net: "Net 100"}'
 assert 'invoice/net' in views(rows[1])[1]
 assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):

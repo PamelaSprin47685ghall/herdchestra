@@ -23,3 +23,5 @@ Correction messages use the explicit D working-ledger PANIC: convention to ident
 F is a wording-only variant of E: every PANIC states its corresponding corrective action with Please. Existing D/E runs remain pinned independently.
 
 G is exactly D (fee0a0e) with the literal prefix PANIC: added to each D correction message, with no other production wording or logic change.
+
+H adds DIM, an atomic PUT/DELETE batch with the same reducer as MERGE/SPLIT. A hindsight axis must have at least two value paths when a transaction completes; one-value or empty newly-created axes are invalid (deleting all values removes the axis). Todo remains unconstrained by this epistemic invariant. The model-facing methodology requires genuinely consequential contrasts and rejects cosmetic synonyms conceptually; path cardinality alone cannot prove semantic distinction.

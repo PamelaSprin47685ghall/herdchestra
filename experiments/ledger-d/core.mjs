@@ -34,12 +34,12 @@ export function apply(state, operation) {
     return {state, view: Object.fromEntries(Object.entries(state).filter(([k])=>inTree(k,p)))};
   }
   const next = structuredClone(state),prune=new Set();
-  if (operation.op === 'MERGE' || operation.op === 'SPLIT') {
+  if (['DIM','MERGE','SPLIT'].includes(operation.op)) {
     if (!Array.isArray(operation.sub) || operation.sub.length < 2) fail('Provide a sequence of at least two PUT/DELETE operations.');
     for (const x of operation.sub) mutate(next,x,prune);
   } else mutate(next,operation,prune);
   for(const p of prune)if(!Object.keys(next).some(k=>k.startsWith(p+'/')))delete next[p];
-  for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&!Object.keys(next).some(k=>k.startsWith(p+'/')))fail('An axis must contain at least one value: '+p);
+  for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&Object.keys(next).filter(k=>k.startsWith(p+'/')).length<2)fail('An axis must contain at least TWO distinct values: '+p+'. Use DIM to establish a genuine distinction in one transaction.');
   return {state:next, view:next};
 }
 export function schema(z, mutationOnly=false) {
@@ -50,6 +50,7 @@ export function schema(z, mutationOnly=false) {
   const mut = z.union([put,del]);
   return z.union([
     ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),put,del,
+    z.object({op:z.literal('DIM'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('MERGE'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('SPLIT'),sub:z.array(mut).min(2)}).strict()
   ]);
@@ -57,9 +58,9 @@ export function schema(z, mutationOnly=false) {
 
 // Hindsight is an ordinary working-record transaction, never a tool instruction.
 export function reflect(state, op) {
-  const members = op?.op === 'MERGE' || op?.op === 'SPLIT' ? op.sub : [op];
+  const members = ['DIM','MERGE','SPLIT'].includes(op?.op) ? op.sub : [op];
   if (!Array.isArray(members) || !members.length || members.some(x=>!['PUT','DELETE'].includes(x?.op) || !inTree(path(x.path),'/hindsight')))
-    fail('Hindsight needs a PUT, DELETE, MERGE or SPLIT within /hindsight.');
+    fail('Hindsight needs PUT, DELETE, DIM, MERGE or SPLIT within /hindsight.');
   return apply(state,op).state;
 }
 
