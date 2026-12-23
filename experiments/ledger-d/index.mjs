@@ -15,7 +15,7 @@ export function activateD(pi) {
  const h=hindsight.toJsonSchema({target:'draft-2020-12',fallback:v=>v.base});
  const combination={type:'array',items:{type:'string'},description:'The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change.'};
  const current=m=>{const sid=m.getSessionId();return m.getBranch().findLast(e=>e.type==='custom'&&e.customType===J&&e.data?.session===sid)?.data?.state??make();};
- const save=(m,s,paths)=>m.appendCustomEntry(J,{session:m.getSessionId(),state:s,...(paths===undefined?{}:{combination:paths})});
+ const save=(m,s,paths,call,combinationError)=>m.appendCustomEntry(J,{session:m.getSessionId(),state:s,...(paths===undefined?{}:{combination:paths}),...(call?{call}:{}),...(combinationError?{combinationError}:{})});
  const sessions=new WeakMap(),patched=new WeakSet(),rosters=new WeakMap(),frames=new WeakMap();
  const proto=pi?.pi?.AgentSession?.prototype,d=proto&&Object.getOwnPropertyDescriptor(proto,'extensionRunner');
  if(d?.get)Object.defineProperty(proto,'extensionRunner',{...d,get(){const out=d.get.call(this);if(this.sessionManager)sessions.set(this.sessionManager,this);return out;}});
@@ -54,7 +54,9 @@ export function activateD(pi) {
  pi.on('tool_result',(e,c)=>{
   const m=mgr(c);if(!m||!rosters.get(session(c)?.agent)?.includes(e.toolName)||!e.toolCallId)return;
   if((m.getBranch()??[]).some(x=>x.type==='custom'&&x.customType===V&&x.data?.call===e.toolCallId))return;
-  m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text:renderHindsight(current(m))});
+  const record=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===J&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
+  const warning=record?.data?.combinationError;
+  m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text:renderHindsight(current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':'' )});
  });
  // Work metadata is validated separately from native execution. Native tool
  // inputs, permissions and results are otherwise unchanged.
@@ -70,8 +72,11 @@ export function activateD(pi) {
    if(!op)throw new Error('Provide hindsight for this work call.');
    const parsed=hindsight.parse(op.hindsight);
    const next=reflect(current(m),parsed);
-   const paths=checkCombination(next,op.combination);
-   save(m,next,paths);frame.delete(e.toolCallId);
+   // A good retrospective update stands on its own. A wrong prospective
+   // coordinate is feedback, not grounds for losing that update.
+   let paths,warning;
+   try{paths=checkCombination(next,op.combination);}catch(err){warning=err.message;}
+   save(m,next,paths,e.toolCallId,warning);frame.delete(e.toolCallId);
   }catch(err){return {block:true,reason:err.message};}
  });
  pi.registerTool({

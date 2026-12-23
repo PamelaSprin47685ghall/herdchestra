@@ -49,3 +49,12 @@ print('literal control characters, unchanged original receipt, immutable snapsho
 chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]
 assert any('/hindsight/invoice/gross' in c['combination'] and '/hindsight/invoice/gross' in c['state'] for c in chosen)
 print('a value created by the current hindsight change is immediately selectable')
+
+warnings=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combinationError' in e.get('data',{})]
+assert len(warnings)==1,warnings
+assert warnings[0]['call']=='c_5'
+assert '/hindsight/round-5' in warnings[0]['state']
+assert states[-1]['/hindsight/round-5']['text']=='Prior observation 5'
+assert any('\nThat was embarrassingly careless.' in x and 'Do not let this happen again.' in x for x in views(rows[5]))
+assert all(e.get('call')!='c_5' for e in chosen)
+print('invalid prospective coordinate emits feedback after snapshot; hindsight and ordinary work survive')
