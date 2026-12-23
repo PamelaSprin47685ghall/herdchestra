@@ -35,3 +35,5 @@ N = L with single-value geometry retained and visibly corrected instead of rejec
 O = N plus the map/territory methodology paragraph. No change to ledger operations or feedback.
 
 P = O with Alfred Korzybski and Zhuangzi explicitly named. No other change.
+
+Q = P with the Ryle category-mistake sentence on correctness as verdict rather than axis.
