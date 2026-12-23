@@ -56,4 +56,6 @@ D1 = D original methodology and corrective messages plus DIM, soft singleton fee
 
 D3 = D1 with model-facing exploration number removed, internal ledger/novelty/statistics unchanged; no squeeze theorem guidance.
 
-D9 = restore mandatory Change hindsight; no sorry literal. No numerical exploration feedback; all original working ledger checks remain.
+D4 = D3 plus only the Y-family actionable Mill elaboration wording; no numerical feedback, squeeze or other philosophical additions.
+
+D10 = restore mandatory Change hindsight; no sorry literal. No numerical exploration feedback; all original working ledger checks remain.
