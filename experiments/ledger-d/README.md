@@ -39,3 +39,5 @@ P = O with Alfred Korzybski and Zhuangzi explicitly named. No other change.
 Q = P with the Ryle category-mistake sentence on correctness as verdict rather than axis.
 
 R = Q with optional hindsight only. Omitted hindsight preserves the existing state; combination and elaboration remain required and are validated/recorded normally.
+
+S = R with required hindsight accepting Change or literal sorry. Sorry retains the existing working state while the combination and explanation remain required.

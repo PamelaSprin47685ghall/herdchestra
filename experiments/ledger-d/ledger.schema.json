@@ -14,6 +14,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -326,6 +329,7 @@
       "required": [
         "op",
         "path",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -365,6 +369,9 @@
         },
         "hindsight": {
           "anyOf": [
+            {
+              "const": "sorry"
+            },
             {
               "type": "object",
               "properties": {
@@ -679,6 +686,7 @@
         "op",
         "path",
         "body",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -697,6 +705,9 @@
         },
         "hindsight": {
           "anyOf": [
+            {
+              "const": "sorry"
+            },
             {
               "type": "object",
               "properties": {
@@ -1010,6 +1021,7 @@
       "required": [
         "op",
         "path",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1090,6 +1102,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -1402,6 +1417,7 @@
       "required": [
         "op",
         "sub",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1482,6 +1498,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -1794,6 +1813,7 @@
       "required": [
         "op",
         "sub",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
@@ -1874,6 +1894,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -2186,6 +2209,7 @@
       "required": [
         "op",
         "sub",
+        "hindsight",
         "trickiestUnconsideredCombination",
         "trickiestElaboration"
       ],
