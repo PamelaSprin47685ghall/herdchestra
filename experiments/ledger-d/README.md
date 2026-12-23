@@ -55,3 +55,5 @@ Y2 retains all distinct historically accepted registrations for exploration disp
 D1 = D original methodology and corrective messages plus DIM, soft singleton feedback, explicit sorry, and cumulative registered exploration display. Original combination/elaboration and novelty checks remain. No philosophical addenda.
 
 D3 = D1 with model-facing exploration number removed, internal ledger/novelty/statistics unchanged; no squeeze theorem guidance.
+
+D4 = D3 plus only the Y-family actionable Mill elaboration wording; no numerical feedback, squeeze or other philosophical additions.
