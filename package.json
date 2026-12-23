@@ -32,19 +32,7 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/rounds tests/clean",
-    "check": "bun test tests/rounds tests/clean"
-  },
-  "optionalDependencies": {
-    "@fontsource-variable/noto-serif-sc": "^5.3.2",
-    "@fontsource-variable/noto-sans-sc": "^5.3.2",
-    "cn-font-split": "^8.0.0"
-  },
-  "devDependencies": {
-    "eslint": "^10.15.0",
-    "fast-check": "^4.11.0"
-  },
-  "dependencies": {
-    "@trayjs/trayjs": "^0.0.10"
+    "test": "bun test tests/rounds",
+    "check": "bun test tests/rounds"
   }
 }

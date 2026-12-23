@@ -1,6 +1,6 @@
 import json,os,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-root=os.environ['FIX'];arm=os.environ['HERD_ROUND_ARM'];count=0
+root=os.environ['FIX'];arm=os.getenv('HERD_ROUND_ARM','A');count=0
 def business(item,amend='metoo'):return ('fixture_business',{'item':item,**({'amend':amend} if arm=='B' else {})})
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a):pass

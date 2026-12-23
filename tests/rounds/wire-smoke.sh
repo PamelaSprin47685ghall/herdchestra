@@ -41,12 +41,12 @@ providers:
         cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
 YAML
 TOOLS=fixture_business,axis
-if [ "$HERD_ROUND_ARM" = A ]; then TOOLS="$TOOLS,amend"; fi
-TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); fi
-HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$R/tests/rounds/fixture.mjs" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print 'Run ordinary synthetic fixture only' >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
+if [ "${HERD_ROUND_ARM:-A}" = A ]; then TOOLS="$TOOLS,amend"; fi
+EXT="$R/tests/rounds/fixture.mjs"; TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); EXT="$R/src/host/main.mjs"; fi
+HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$EXT" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print 'Run ordinary synthetic fixture only' >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
 FIX="$F" python3 - <<'PY2'
 import json,pathlib,os
-r=pathlib.Path(os.environ['FIX']);arm=os.environ['HERD_ROUND_ARM']
+r=pathlib.Path(os.environ['FIX']);arm=os.getenv('HERD_ROUND_ARM','A')
 w=[json.loads(l) for l in (r/'wire.jsonl').read_text().splitlines()]
 if os.getenv('ROUND_SHELL'):
  rows=[json.loads(l) for f in (r/'sessions').glob('*.jsonl') for l in f.read_text().splitlines()]
