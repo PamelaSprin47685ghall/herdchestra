@@ -1,0 +1,9 @@
+# Herdchestra 8.6.1 — one shared hindsight timeline
+
+In 8.6.0, a native child copied its parent’s working axes and later received notices. In 8.6.1, the parent and its native children and siblings read and modify **one authoritative G2 axis set and one explored-combination history**. The future plan is still the separate, single 8.x budgeted Todo.
+
+- Normal `PUT`, `REPLACE`, and `sorry` keep their established meanings. The coordinate test and tuple registration run against the same committed tree revision as the update. A PUT by a sibling is not lost to a stale fork snapshot. REPLACE intentionally replaces the whole shared set.
+- Every committed working call receives a unique, monotonic tree revision, raw submission time in Unix milliseconds, author session, and native call ID. The revision is the order; real clocks can coincide or move backwards. Repeating the same author's call ID is not a second transaction.
+- Disk-backed sessions store the tree ledger beside the root session journal. Updates use a single SQLite write transaction to commit the new head and its event together. A purely in-memory tree remains ephemeral. Individual sessions keep their own unchanged native receipts and historical G2 views as observations, not parallel authorities.
+- On the next ordinary request, related agents see the durable update with its original identity and time. Delivery is not a second write and does not trigger a new model request. A late join or compaction starts from a real committed snapshot. Different trees stay separate.
+- Existing native execution, task roles, accounting, permissions and the concise 8.6.0 scope hint are unchanged. Historical 8.6.0 working notes remain readable in their original journals; independent old experiments are not silently merged into a retrospective chronology.

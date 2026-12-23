@@ -20,23 +20,25 @@ Ordinary native tools such as `read`, `edit`, `eval` and `bash` keep their nativ
 
 While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
 
-## Working records (8.6.0)
+## Working records (8.6.1)
 
 Two complementary records serve different purposes:
 
 - **Future plan**: use the native todo workflow. Each item is a smallest independently verifiable closed loop (“deliver X; verify Y”) with a positive integer budget. The returned `Tn` is the authoritative attribution ID: chargeable work continues to use the actual open item in `for`, starting on a later assistant beat. All participants share this budget ledger, not copies. The `/todo` projection in successful todo results is read-only; change the plan using native todo operations and exact task text/phase.
-- **Hindsight**: each session has its own persistent working-note record of meaningful problem axes and observed values. Each supported ordinary tool call carries three fields:
+- **Hindsight**: a task tree has one shared persistent working-note record of meaningful problem axes and observed values. Each supported ordinary tool call carries three fields:
   - `hindsight: {op: "PUT", path: "/hindsight/rounding/tie"}` appends one value to an axis, creating the axis if needed; an existing value is unchanged. Alternatively, `{op: "REPLACE", axes: {rounding: ["tie", "non-tie"]}}` replaces the entire current hindsight set atomically. Include every distinction you intend to retain; `{}` clears the set, empty arrays denote absent axes, and a single value is permitted. The literal string `"sorry"` is appropriate when no new learning occurred.
   - `trickiestUnconsideredCombination` selects one existing value path per populated axis from the updated record. Select a meaningful previously unconsidered tuple; the only tuple with no axes is `[]`.
   - `trickiestElaboration` describes a consequential neighboring contrast and the next concrete check or action, using Mill's method of difference. If the geometry has no meaningful new neighbor, state the distinction still to discover. Do not invent observations or fake novelty.
 
 Choose axes that explain consequential differences in the problem itself, not verdicts or the stages of an investigation. Prefer genuine MECE distinctions and sufficient variety; do not inflate the Cartesian product with cosmetic labels. Working-note feedback checks coordinates and previously selected tuples, not the truth of a claim or the quality of a solution. It is not a new native execution permission or an alternative budget system.
 
-The working-note journal and its context-boundary snapshots belong to the session. A child starts with the parent's fork-time note snapshot and then maintains its own notes; the shared future plan remains shared. On compaction, the working-note layer carries the latest snapshot into the new context window; existing messages and original tool results are not overwritten. The model-facing view follows the corresponding tool-result batch. This does not guarantee cache hits or that the native model's entire context survives compaction.
-
-Committed additions and removals are sent as short, persisted **agent notices** to other already-registered related work sessions. Notices are source-attributed, arrive on the recipient's next natural request, and do not wake it, become user instructions, or automatically mutate its independent hindsight record. Idempotent updates and `"sorry"` do not broadcast. Native point-to-point advice, asynchronous reports, and role transitions retain their own lifecycle; they are not replaced by these notices.
+Committed additions and removals are sent as short, persisted **agent notices** to other already-registered related work sessions. Notices are source-attributed, arrive on the recipient's next natural request, and do not wake it, become user instructions, or reapply a change that already exists in the common ledger. Idempotent updates and `"sorry"` do not broadcast. Native point-to-point advice, asynchronous reports, and role transitions retain their own lifecycle; they are not replaced by these notices.
 
 The old Q&A blog, its stored snapshots, and its historical notices remain archival data. Use `BlogGet` only when a necessary historical lookup is called for. The ordinary Todo interface no longer asks for or updates `blogHindsight`; no automatic conversion from old blog entries into G2 axes is implied.
+
+MAIN, children, and siblings update the same G2 axes **and** the same combination history. A child’s observation is immediately usable in the parent’s next transaction. Each committed call has one tree-wide revision, original wall-clock submission time, and author; revision, not notification delivery time, orders simultaneous updates. A full REPLACE replaces the shared set, not just the writer's view.
+
+An in-scope observer receives committed changes on its next ordinary request. The notice uses the original revision, time and author, does not initiate a turn, and is not another write. A child joins at the current tree head. Compaction and resume retain the shared state and previously explored combinations. Distinct root sessions do not share a ledger. See [8.6.1 release notes](resources/RELEASE-8.6.1.md).
 
 ## Architecture Highlights
 

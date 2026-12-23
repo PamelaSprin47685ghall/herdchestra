@@ -1,7 +1,8 @@
 // Model-facing ordinary work-note metadata. This adapter does not perform native
 // tool work; it decorates tools already supplied by the session and forwards them.
 import { record } from './diagnostics.mjs';
-import { queueWorkNoteBroadcast } from './blog-broadcast.mjs';
+import { workTreeRef } from './work-note-tree-binding.mjs';
+import { projectTreeFeed } from './work-note-tree-feed.mjs';
 import { managerOf, sessionOf, jsonSchemaOf } from './adapter.mjs';
 import { makeHindsight, reflect, renderHindsight, checkNovelCombination } from '../core/domain/work-hindsight.mjs';
 
@@ -11,7 +12,7 @@ const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep
 const hp='^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$';
 const object=(properties)=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const fields={
- hindsight:{description:'Record this call’s ordinary hindsight: append one /hindsight/<axis>/<value> with PUT, replace the whole note set with REPLACE, or use the literal "sorry" if nothing new was learned.',anyOf:[
+ hindsight:{description:'Update the single hindsight space shared by this task tree: append one /hindsight/<axis>/<value> with PUT, replace the whole tree’s note set with REPLACE, or use the literal "sorry" if nothing new was learned.',anyOf:[
   object({op:{const:'PUT'},path:{type:'string',pattern:hp,maxLength:512}}),
   object({op:{const:'REPLACE'},axes:{type:'object',additionalProperties:{type:'array',items:{type:'string',pattern:'^[a-z0-9][a-z0-9-]*$',maxLength:512}}}}),{const:'sorry'}]},
  [COMBO]:{type:'array',items:{type:'string'},description:'Choose the trickiest previously unconsidered combination: one existing value path per populated axis after the hindsight update.'},
@@ -39,47 +40,59 @@ function entries(m){
  const start=branch.findLastIndex(x=>x.type==='reset_boundary')+1;
  return branch.slice(start).filter(x=>x?.type==='custom'&&(x.customType===ENTRY||x.customType===SNAP)&&x.data?.session===sid);
 }
-const current=xs=>xs.findLast(x=>x.data?.state)?.data.state??makeHindsight();
-// The latest snapshot carrying history subsumes every earlier ordinary tuple.
-// Legacy compact snapshots without history still replay surviving entries.
-function tupleHistory(xs){
- const start=xs.findLastIndex(x=>x.customType===SNAP&&Array.isArray(x.data.history));
- const seed=start<0?[]:xs[start].data.history;
- return [...seed,...xs.slice(start+1).flatMap(x=>x.customType===ENTRY&&Array.isArray(x.data.combination)?[x.data.combination]:[])];
-}
 function append(m,type,data) {
  if(typeof m?.appendCustomEntry!=='function'||!m.getSessionId?.())return false;
  try { m.appendCustomEntry(type,{...data,session:m.getSessionId()}); return true; }
  catch(error){record('work-notes',error,{phase:'persist-work-note'});return false;}
 }
-export function recordNote(m,call,args){
- if(!m||typeof call!=='string')return;
- const xs=entries(m);if(xs.some(x=>x.customType===ENTRY&&x.data.call===call))return;
- const previous=current(xs);let state=previous,combination,error,elaboration=args?.[ELAB];
+function reduceNote(head,args) {
+ let state=head.state,combination,error;const elaboration=args?.[ELAB];
  try{state=reflect(state,args?.hindsight);}catch(e){error='Invalid hindsight: '+e.message;}
  if(!error)try{
   if(typeof elaboration!=='string')throw new Error('Provide trickiestElaboration as text.');
-  combination=checkNovelCombination(state,args?.[COMBO],tupleHistory(xs));
+  combination=checkNovelCombination(state,args?.[COMBO],head.history);
  }catch(e){error='Invalid combination: '+e.message;}
- const text=renderHindsight(state)+(error?'\n'+error:'');
- if(!append(m,ENTRY,{call,state,text,...(combination?{combination}:{}),...(error?{error}:{}),...(typeof elaboration==='string'?{elaboration}:{})}))return;
- if(state!==previous){
-  const values=s=>Object.keys(s).filter(k=>/^\/hindsight\/[^/]+\/[^/]+$/.test(k));
-  const before=values(previous),after=values(state),added=after.filter(k=>!Object.hasOwn(previous,k)),removed=before.filter(k=>!Object.hasOwn(state,k));
-  if(added.length||removed.length)return {call,op:args.hindsight.op,added,removed};
- }
+ const values=s=>Object.keys(s).filter(k=>/^\/hindsight\/[^/]+\/[^/]+$/.test(k));
+ const added=values(state).filter(k=>!Object.hasOwn(head.state,k)),removed=values(head.state).filter(k=>!Object.hasOwn(state,k));
+ return {state,history:combination?[...head.history,combination]:head.history,combination,error,elaboration,
+  notice:added.length||removed.length?{op:args.hindsight.op,added,removed}:null};
+}
+export function recordNote(m,call,args){
+ const ref=workTreeRef(m);if(!ref||typeof call!=='string'||!call)return;
+ const source=m.getSessionId();
+ let commit;
+ try{commit=ref.store.transact(source,call,head=>reduceNote(head,args));}
+ catch(error){record('work-notes',error,{phase:'tree-commit'});return;}
+ if(!commit.applied)return;
+ const {revision,submittedAt,state,combination,error,elaboration}=commit;
+ // A session receipt describes its actual committed version; it is not a
+ // writeable copy of the authority. Broadcast comes only from the commit log.
+ const text=renderHindsight(state)+'\nG2 r'+revision+' · '+source+' · '+submittedAt+(error?'\n'+error:'');
+ append(m,ENTRY,{call,source,revision,submittedAt,state,text,...(combination?{combination}:{}),...(error?{error}:{}),...(typeof elaboration==='string'?{elaboration}:{})});
+ return commit;
 }
 export function forkWorkNotes(m){
- const xs=entries(m);if(!xs.length)return null;
- return {state:structuredClone(current(xs)),history:structuredClone(tupleHistory(xs))};
+ const ref=workTreeRef(m);if(!ref)return null;
+ const head=ref.store.read();return head.revision?head:null;
 }
-export function inheritWorkNotes(m,seed){
- if(!seed?.state||entries(m).length)return;
- append(m,SNAP,{kind:'fork',state:structuredClone(seed.state),history:structuredClone(seed.history??[])});
+export function inheritWorkNotes(m){
+ const head=forkWorkNotes(m);if(!head||entries(m).length)return;
+ append(m,SNAP,{...head,kind:'fork'});
 }
 export function compactWorkNotes(m){
- const xs=entries(m);if(!xs.length||xs.at(-1).customType===SNAP)return;
- append(m,SNAP,{kind:'compact',state:structuredClone(current(xs)),history:structuredClone(tupleHistory(xs)),sourceCall:xs.at(-1).data.call});
+ const head=forkWorkNotes(m);if(!head)return;
+ const tail=entries(m).at(-1);if(tail?.customType===SNAP&&tail.data.revision===head.revision)return;
+ append(m,SNAP,{...head,kind:'compact',sourceCall:head.source===m.getSessionId()?head.call:null});
+}
+export function presentWorkNotes(m,messages){
+ const ref=workTreeRef(m);if(!ref||!Array.isArray(messages))return messages;
+ const source=projectWorkNotes(m,messages);
+ try {
+  const view=projectTreeFeed(m,source,ref.store);
+  if(view.error)record('work-notes',view.error,{phase:'tree-feed'});
+  return view.messages;
+ }catch(error){record('work-notes',error,{phase:'tree-feed'});return source;}
+
 }
 export function projectWorkNotes(m,messages){
  if(!Array.isArray(messages))return messages;
@@ -130,7 +143,6 @@ export function installWorkNotes(pi){
  });
  pi.on?.('tool_call',(e,c)=>{
   const m=managerOf(c),f=frames.get(m),args=f?.get(e.toolCallId);if(!args)return;
-  const changed=recordNote(m,e.toolCallId,args);f.delete(e.toolCallId);
-  if(changed)queueWorkNoteBroadcast(sessionOf(c),changed);
+  recordNote(m,e.toolCallId,args);f.delete(e.toolCallId);
  });
 }

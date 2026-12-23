@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "8.6.0",
+  "version": "8.6.1",
   "description": "Herdchestra: native omp wrappers for task, yield, and goal with lazy-prefix inheritance, report-only async returns, structured G2 hindsight and one shared budgeted plan, archived blogs via read-only BlogGet, and a local Web Workbench",
   "type": "module",
   "private": true,

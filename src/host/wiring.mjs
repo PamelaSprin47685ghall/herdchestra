@@ -6,7 +6,8 @@
 // Domain state transitions remain in the synchronous core stations and domain
 // modules.
 
-import { compactWorkNotes, forkWorkNotes, inheritWorkNotes, installWorkNotes, projectWorkNotes } from "./work-notes.mjs";
+import { compactWorkNotes, inheritWorkNotes, installWorkNotes, presentWorkNotes } from "./work-notes.mjs";
+import { rootWorkTree, rememberWorkTreePointer, joinWorkTree, releaseWorkTree } from "./work-note-tree-binding.mjs";
 import { createEngine } from "../core/engine.mjs";
 import {
 	agentIdOf,
@@ -136,14 +137,12 @@ function captureParentForkMeta(ctx) {
 	}
 	const frame = session ? stewardToolPrefix(session) : null;
 	const stewardToolFrame = isUnprunedToolFrame(frame) ? frame : null;
-	const workNotesSnapshot = forkWorkNotes(manager);
 	const repoRules = extractRepoRulesBlock(rawSystem ?? session?.agent?.state?.systemPrompt);
 	return {
 		modelKey: wireModelKeyOf(model),
 		systemPrompt,
 		wire,
 		promptCacheKey,
-		workNotesSnapshot,
 		persistedBlogSnapshot,
 		dateCwdReminders,
 		stewardToolFrame,
@@ -324,6 +323,7 @@ export function wireExtension(pi, env = process.env) {
 			recordForks: (ctx, forks) => {
 				const port = bindTodoRoot(ctx, engine.peekStation(ctx));
 				for (const fork of forks) {
+					rememberWorkTreePointer(managerOf(ctx),fork.pointer);
 					if (port && fork.pointer && typeof fork.pointer === "object") sharedTodoState.pointers.set(fork.pointer, port);
 				}
 				return recordOfficialForks(managerOf(ctx), forks, {
@@ -443,7 +443,7 @@ export function wireExtension(pi, env = process.env) {
 			if (fork.promptCacheKey && session.agent) {
 				session.agent.promptCacheKey = fork.promptCacheKey;
 			}
-			if (fork.workNotesSnapshot) inheritWorkNotes(manager, fork.workNotesSnapshot);
+			if (joinWorkTree(manager, fork.pointer, parentSessionFile)) inheritWorkNotes(manager);
 			if (fork.wire && fork.wire.pruned !== true) {
 				try {
 					if (typeof session.adoptWireTools === "function") {
@@ -526,6 +526,7 @@ export function wireExtension(pi, env = process.env) {
 		const station = engine.station(ctx);
 		if (!station) return null;
 		bindTodoRoot(ctx, station);
+		rootWorkTree(managerOf(ctx));
 		prepareToolWrappers(() => engine, ctx);
 		keepDescriptors(ctx, session, station);
 		if (session) {
@@ -684,7 +685,7 @@ export function wireExtension(pi, env = process.env) {
 		const presented = session ? withCriticizerCards(result, event?.messages) : result;
 		const notices = withBlogBroadcast(session, presented, event?.messages);
 		const base = notices?.messages ?? event?.messages;
-		const messages = projectWorkNotes(managerOf(ctx), base);
+		const messages = presentWorkNotes(managerOf(ctx), base);
 		return messages === base ? notices : { ...(notices ?? {}), messages };
 	});
 
@@ -754,6 +755,7 @@ export function wireExtension(pi, env = process.env) {
 	});
 
 	on("session_shutdown", (_event, ctx) => {
+		releaseWorkTree(managerOf(ctx));
 		if (!isSubagentContext(ctx)) releaseTodoRoot(ctx);
 		releaseSessionToolDescriptors(dispatchSession(ctx));
 		detachBlogBroadcast(dispatchSession(ctx));

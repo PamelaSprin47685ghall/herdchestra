@@ -2,7 +2,7 @@
 import os,json,time,threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-root=Path(os.environ['FIX']); counts={'main':0,'child':0};lock=threading.Lock()
+root=Path(os.environ['FIX']); counts={'main':0,'child':0,'followup':0,'utility':0};lock=threading.Lock()
 G='/hindsight/invoice/gross'; N='/hindsight/invoice/net'; C='/hindsight/rounding/child-amount'
 def call(name,args,h=None,c=None):
  if h is not None:args={**args,'hindsight':h,'trickiestUnconsideredCombination':c,'trickiestElaboration':'Check neighboring invoice totals.'}
@@ -20,17 +20,25 @@ child=[
  call('read',{'path':'invoice.txt','for':'T1'},{'op':'PUT','path':C},[G,C]),
  call('yield',{'data':{'gross':100}}),
  None,None]
+# The resumed MAIN must use the child-created dimension, then must recognize
+# that the child already considered the other tuple.
+followup=[
+ call('todo',{'op':'view'},'sorry',[N,C]),
+ call('todo',{'op':'view'},'sorry',[G,C]),
+ None,None]
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def do_POST(self):
   req=json.loads(self.rfile.read(int(self.headers['content-length'])))
   # Only synthetic system/user prompts label the actor; assistant task args never count.
   labels=json.dumps([m.get('content') for m in req.get('messages',[]) if m.get('role') in ('user','system','developer')],ensure_ascii=False)
-  who='child' if 'CHILD-INVOICE-FIXTURE:' in labels else 'main'
+  has_work=any(t.get('function', {}).get('name') in ('todo','read') for t in (req.get('tools') or []))
+  who=('utility' if not has_work else 'followup' if 'FOLLOWUP-INVOICE-FIXTURE:' in labels else
+       'child' if 'CHILD-INVOICE-FIXTURE:' in labels else 'main')
   with lock:
    i=counts[who];counts[who]+=1
    with (root/'wire.jsonl').open('a') as f:f.write(json.dumps({'actor':who,'i':i,'request':req})+'\n')
-  seq=child if who=='child' else main
+  seq=child if who=='child' else followup if who=='followup' else [] if who=='utility' else main
   item=seq[i] if i<len(seq) else None
   d={'role':'assistant'}
   if item is None:d['content']='Fixture completed.'
