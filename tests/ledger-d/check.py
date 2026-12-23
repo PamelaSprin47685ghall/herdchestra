@@ -17,7 +17,7 @@ sessions=list((p/'sessions').glob('*.jsonl'))
 entries=[json.loads(l) for f in sessions for l in f.open()]
 states=[e['data']['state'] for e in entries if e.get('customType')=='herd-ledger-d-v1']
 err=[e['message'].get('content') for e in entries if e.get('message',{}).get('role')=='toolResult' and e['message'].get('isError')]
-assert len(err)==2,err
+assert not err,err
 assert 'INVOICE-FIXTURE' in json.dumps(rows[1]['messages']), 'native read did not return real fixture'
 read=next(t['function'] for t in rows[0]['tools'] if t['function']['name']=='read')
 assert 'hindsight' in read['parameters']['required'],read
@@ -37,7 +37,7 @@ def views(row):
   elif isinstance(v,list):
    for x in v:yield from visit(x)
  return list(visit(row['messages']))
-assert views(rows[1])==['\x00\ufeff{invoice: no values yet}']
+assert views(rows[1])==['\x00\ufeff{invoice/gross: "Gross 100"}']
 assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):
  v=views(before); assert views(after)[:len(v)]==v
@@ -47,14 +47,24 @@ assert '\x00\ufeff' in rows[1]['messages'][receipt_i+1]['content'][0]['text']
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
 
 chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]
-assert any('/hindsight/invoice/gross' in c['combination'] and '/hindsight/invoice/gross' in c['state'] for c in chosen)
+assert any('/hindsight/invoice/new' in c['combination'] and '/hindsight/invoice/new' in c['state'] for c in chosen)
 print('a value created by the current hindsight change is immediately selectable')
 
 warnings=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combinationError' in e.get('data',{})]
 assert len(warnings)==1,warnings
 assert warnings[0]['call']=='c_5'
-assert '/hindsight/round-5' in warnings[0]['state']
-assert states[-1]['/hindsight/round-5']['text']=='Prior observation 5'
+assert '/hindsight/invoice/round-5' in warnings[0]['state']
+assert states[-1]['/hindsight/invoice/round-5']['text']=='Prior observation 5'
 assert any('\nThat was embarrassingly careless.' in x and 'Do not let this happen again.' in x for x in views(rows[5]))
 assert all(e.get('call')!='c_5' for e in chosen)
 print('invalid prospective coordinate emits feedback after snapshot; hindsight and ordinary work survive')
+
+invalid=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-invalid-hindsight-v1']
+assert len(invalid)==2,invalid
+for n in (2,3):
+ row=rows[n]
+ receipt=next(m for m in row['messages'] if m.get('role')=='tool' and m.get('tool_call_id')==f'c_{n}')
+ assert receipt['content'].startswith('INVOICE-FIXTURE: gross 100')
+ assert views(row)[-1].startswith('\x00\ufeffThat was embarrassingly careless. Your hindsight is invalid:')
+ assert ' × ' not in views(row)[-1]
+print('bad working metadata produces standalone feedback; original authorized fixture tool still executes normally')

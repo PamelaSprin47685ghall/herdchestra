@@ -15,14 +15,15 @@ function body(b) {
   if (b.status !== undefined && !['open','in_progress','done'].includes(b.status)) fail('status must be open, in_progress or done.');
   return structuredClone(b);
 }
-function mutate(s, x) {
+function mutate(s, x, prune) {
   const p = path(x.path);
   if (isRoot(p)) fail('The two book roots are fixed.');
   if (x.op === 'PUT') {
-    if (!Object.hasOwn(s, ancestors(p))) fail('Create parent first: ' + ancestors(p));
+    if (!Object.hasOwn(s, ancestors(p))) {const parent=ancestors(p);s[parent]={text:parent.slice(parent.lastIndexOf('/')+1)};}
     s[p] = body(x.body);
   } else if (x.op === 'DELETE') {
     if (!Object.hasOwn(s,p)) fail('No such node: ' + p);
+    if(/^\/hindsight\/[^/]+\/[^/]+$/.test(p))prune.add(ancestors(p));
     for (const k of Object.keys(s)) if (inTree(k,p)) delete s[k];
   } else fail('Transactions contain PUT and DELETE only.');
 }
@@ -32,11 +33,13 @@ export function apply(state, operation) {
     if (!Object.hasOwn(state,p)) fail('No such node: ' + p);
     return {state, view: Object.fromEntries(Object.entries(state).filter(([k])=>inTree(k,p)))};
   }
-  const next = structuredClone(state);
+  const next = structuredClone(state),prune=new Set();
   if (operation.op === 'MERGE' || operation.op === 'SPLIT') {
     if (!Array.isArray(operation.sub) || operation.sub.length < 2) fail('Provide a sequence of at least two PUT/DELETE operations.');
-    for (const x of operation.sub) mutate(next,x);
-  } else mutate(next,operation);
+    for (const x of operation.sub) mutate(next,x,prune);
+  } else mutate(next,operation,prune);
+  for(const p of prune)if(!Object.keys(next).some(k=>k.startsWith(p+'/')))delete next[p];
+  for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&!Object.keys(next).some(k=>k.startsWith(p+'/')))fail('An axis must contain at least one value: '+p);
   return {state:next, view:next};
 }
 export function schema(z, mutationOnly=false) {

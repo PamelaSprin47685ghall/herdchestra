@@ -1,6 +1,6 @@
 import {make,apply,reflect,schema,renderHindsight,checkCombination} from './core.mjs';
-const J='herd-ledger-d-v1', V='herd-ledger-d-snapshot-v1';
-export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Use multiple orthogonal axes to open up the problem space. Each axis is a coordinate and its values are alternatives, not sub-axes. Both books have at most two levels below the book root; split a conflated dimension into sibling axes instead of nesting it. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight. Also provide trickiestUnconsideredCombination: after the hindsight change, choose one existing value path from each populated axis which together form the trickiest combination you have not considered before. Empty only if no axis has values. Use this to test the limits of your understanding, not to re-report an already examined case.';
+const J='herd-ledger-d-v1', V='herd-ledger-d-snapshot-v1', E='herd-ledger-d-invalid-hindsight-v1';
+export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Use multiple orthogonal axes to open up the problem space. Each axis is a coordinate and its values are alternatives, not sub-axes. Both books have at most two levels below the book root. Hindsight axes must contain at least one value; deleting the last value removes its axis. A PUT to a new value path creates its missing parent from the axis slug. Split a conflated dimension into sibling axes instead of nesting it. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight. Also provide trickiestUnconsideredCombination: after the hindsight change, choose one existing value path from each populated axis which together form the trickiest combination you have not considered before. Empty only if no axis has values. Use this to test the limits of your understanding, not to re-report an already examined case.';
 const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep','find','glob','lsp','eval','task','wait','goal','debug','ledger']);
 const combinationKey="trickiestUnconsideredCombination";
 function augment(p,h,combination){
@@ -56,7 +56,9 @@ export function activateD(pi) {
   if((m.getBranch()??[]).some(x=>x.type==='custom'&&x.customType===V&&x.data?.call===e.toolCallId))return;
   const record=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===J&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
   const warning=record?.data?.combinationError;
-  m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text:renderHindsight(current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':'' )});
+  const invalid=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===E&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
+  const text=invalid?'\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: '+invalid.data.error+' Do not let this happen again.':renderHindsight(current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':'');
+  m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text});
  });
  // Work metadata is validated separately from native execution. Native tool
  // inputs, permissions and results are otherwise unchanged.
@@ -77,7 +79,12 @@ export function activateD(pi) {
    let paths,warning;
    try{paths=checkCombination(next,op.combination);}catch(err){warning=err.message;}
    save(m,next,paths,e.toolCallId,warning);frame.delete(e.toolCallId);
-  }catch(err){return {block:true,reason:err.message};}
+  }catch(err){
+   // Bad working notes are feedback only, not a native authorization decision.
+   // Preserve the actual operation and keep its own normal validation.
+   if(m)m.appendCustomEntry(E,{session:m.getSessionId(),call:e.toolCallId,error:String(err.message).slice(0,600)});
+   frame?.delete(e.toolCallId);
+  }
  });
  pi.registerTool({
   name:'ledger', label:'Todo & Hindsight',description:methodology,
