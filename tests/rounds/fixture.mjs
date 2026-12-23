@@ -9,7 +9,12 @@ function certify(m,rs){
  return rs.every(r=>!r.isError&&r.toolName==='fixture_business'&&r.content?.length===1&&r.content[0]?.type==='text'&&r.content[0]?.text===items.ticket&&r.details?.businessRecord==='ticket');
 }
 export default function(pi){
- activateRoundArm(pi,{arm:process.env.HERD_ROUND_ARM,certify});
+ if(process.env.ROUND_SHELL&&!['native','followup'].includes(process.env.ROUND_SHELL)){
+  // Exercise an older host's on-demand command path without changing user config.
+  const legacy=Object.create(pi);legacy.registerTool=tool=>pi.registerTool({...tool,loadMode:'discoverable'});
+  return activateRoundArm(legacy,{arm:process.env.HERD_ROUND_ARM??'A'});
+ }
+ activateRoundArm(pi,{arm:process.env.HERD_ROUND_ARM??'A',certify});
  pi.registerTool({name:'fixture_business',label:'Synthetic ticket',description:'Read an ordinary synthetic business ticket.',parameters:pi.zod.object({item:pi.zod.enum(Object.keys(items))}),async execute(_id,a){
   if('amend'in a)throw Error('research metadata leaked to native function');
   return {content:[{type:'text',text:items[a.item]}],details:{businessRecord:a.item}};

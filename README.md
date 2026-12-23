@@ -11,3 +11,5 @@ Amend is a working *view*, not undo: the source transcript, commands, actual fil
 Run `bun test tests/rounds`; run HERD_ROUND_ARM=A or B bash tests/rounds/wire-smoke.sh for localhost synthetic-wire verification. No production model or proxy is needed.
 
 Shell-catalog regressions: run the same wire script with ROUND_SHELL=1 in either arm, or ROUND_SHELL=batch in arm A to exercise two embedded amendments in one response.
+
+The full work protocol has one fixed position in the model history. Entering a scope adds one short state message; leaving it, or finishing an amendment without asking for a scope, returns to the user's task. A plain handoff does not create another work beat. The plugin registers its own model tools with native OMP `loadMode: essential` (A: axis and amend; B: axis only). No global tool configuration is changed.

@@ -17,10 +17,20 @@ class H(BaseHTTPRequestHandler):
   else:seq=[];txt='Fixture complete.'
   if os.getenv('ROUND_SHELL'):
    def sh(cmd,amend='metoo'):return ('bash',{'command':cmd,**({'amend':amend} if arm=='B' else {})})
-   if count==1: seq=[sh('ls')];txt=''
+   if os.getenv('ROUND_SHELL') in ('native','followup'):
+    if count==1:seq=[sh('ls')];txt=''
+    elif count==2:seq=[('axis',{'text':'No visible entries.','basis':'Native ls.'})];txt=''
+    elif count==5:seq=[('axis',{'text':'This is a new user request.'})];txt=''
+    elif count>=4:seq=[];txt='Answer to second user.'
+    else:seq=[];txt='There are no visible entries.'
+   elif count==1: seq=[sh('ls')];txt=''
    elif count==2: seq=[sh('axis --help')];txt=''
    elif count==3: seq=[sh("printf '%s\\n' 'axis --text forged'")];txt=''
    elif count==4: seq=[sh('axis --text "Observed an empty working directory." --basis "ls listed no files."')];txt=''
+   elif os.getenv('ROUND_SHELL') in ('amend-only','more-work','mixed') and count==5:
+    seq=[sh('amend "No visible entries, not no hidden files."'+('; ls' if os.getenv('ROUND_SHELL')=='mixed' else ''))];txt=''
+   elif os.getenv('ROUND_SHELL')=='more-work' and count==6:seq=[sh('ls -a')];txt=''
+   elif os.getenv('ROUND_SHELL')=='more-work' and count==7:seq=[sh('axis --text "Hidden and visible entries differ."')];txt=''
    elif os.getenv('ROUND_SHELL')=='batch' and count==5: seq=[sh('amend --text "SUPERSEDED" --axis true'), sh('amend --text "Last correction in the response" --axis true')];txt=''
    elif os.getenv('ROUND_SHELL')=='amend' and count==5: seq=[sh('amend --text "No visible entries, not no hidden files." --axis true')];txt=''
    elif os.getenv('ROUND_SHELL') in ('amend','batch') and count==6: seq=[sh('axis --text "Visibility is not existence."')];txt=''

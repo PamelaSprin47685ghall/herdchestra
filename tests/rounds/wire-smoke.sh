@@ -42,8 +42,11 @@ providers:
 YAML
 TOOLS=fixture_business,axis
 if [ "${HERD_ROUND_ARM:-A}" = A ]; then TOOLS="$TOOLS,amend"; fi
-EXT="$R/tests/rounds/fixture.mjs"; TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); EXT="$R/src/host/main.mjs"; fi
-HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$EXT" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print 'Run ordinary synthetic fixture only' >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
+EXT="$R/tests/rounds/fixture.mjs"; TOOLFLAGS=(--tools "$TOOLS"); if [[ -n ${ROUND_SHELL:-} ]]; then TOOLFLAGS=(); [[ $ROUND_SHELL != native && $ROUND_SHELL != followup ]] || EXT="$R/src/host/main.mjs"; fi
+run_omp(){ HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$EXT" --no-skills --no-rules --no-context-files --no-lsp "${TOOLFLAGS[@]}" --print "$@" >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }
+}
+run_omp 'Run ordinary synthetic fixture only'
+if [[ ${ROUND_SHELL:-} == followup ]]; then run_omp --continue 'Separate second user request.'; fi
 FIX="$F" python3 - <<'PY2'
 import json,pathlib,os
 r=pathlib.Path(os.environ['FIX']);arm=os.getenv('HERD_ROUND_ARM','A')
@@ -52,13 +55,41 @@ if os.getenv('ROUND_SHELL'):
  rows=[json.loads(l) for f in (r/'sessions').glob('*.jsonl') for l in f.read_text().splitlines()]
  s=[x['data'] for x in rows if x.get('customType')=='herd-cognitive-round-v1'][-1]
  print('shell trace', [(x.get('round'),x['kind']) for x in s['events']])
- assert len(w)==(7 if os.getenv('ROUND_SHELL') in ('amend','batch') else 5),len(w)
+ # No new copy of the full protocol at the tail: exactly one stable occurrence
+ # in each complete serialized history. Unamended histories grow by append only.
+ prefix=lambda q: [(i,m) for i,m in enumerate(q['messages']) if 'Discard the scaffolding' in str(m.get('content'))]
+ assert len(prefix(w[0]))==1 and all(prefix(q)==prefix(w[0]) for q in w)
+ assert all(b['messages'][:len(a['messages'])]==a['messages'] for a,b in zip(w,w[1:])), 'earlier wire prefix changed'
+ if os.environ['ROUND_SHELL'] in ('native','followup'):
+  roster={t['function']['name']:t['function'] for t in w[0]['tools']}
+  assert set(roster['axis']['parameters']['properties'])>={'text','basis','ref','final'} and 'In AXIS SCOPE' in roster['axis']['description']
+  assert ('amend' in roster)==(arm=='A')
+  if arm=='A':assert set(roster['amend']['parameters']['properties'])>={'text','axis'}
+  else:assert 'amend' in roster['bash']['parameters']['required']
+  expected=['no-amend','scope-exit','delivered']
+  if os.environ['ROUND_SHELL']=='followup':
+   assert 'Separate second user request.' in str(w[3]['messages'][-1]) and 'Answer the user' not in str(w[3]['messages'][-1])
+   expected=expected*2
+  assert [x['kind'] for x in s['events']]==expected and len(w)==len(expected)
+  assert 'Answer the user' in str(w[2]['messages'][-1]) and 'Find the useful distinction' not in str(w[2]['messages'][-1])
+  print('Default wire schema and natural handoff PASS',arm,len(w));raise SystemExit
+
+ mode=os.environ['ROUND_SHELL'];expected={'amend':7,'batch':7,'amend-only':6,'more-work':8,'mixed':6}.get(mode,5)
+ assert len(w)==expected,len(w)
  assert [e['kind'] for e in s['events']][:4]==['no-amend','scope-continues','scope-continues','scope-exit']
  assert s['phase']=='work' and s['events'][-1]['kind']=='delivered'
- assert all('You are in an AXIS SCOPE.' in str(w[i]['messages'][-1]) for i in [1,2,3])
- assert 'You are in an AXIS SCOPE.' not in str(w[4]['messages'][-1])
+ assert 'You are in an AXIS SCOPE.' in str(w[1]['messages'][-1])
+ assert w[2]['messages'][-1]['role']==w[3]['messages'][-1]['role']=='tool', 'scope activity re-injected identical steering'
+ def instruction(i):return str(w[i]['messages'][-1]['content'])
+ def quiet(i):return ('answer the user' in instruction(i).lower() and 'Find the useful distinction' not in instruction(i) and 'Discard the scaffolding' not in instruction(i))
+ assert quiet(4),'work guidance leaked into delivery: '+instruction(4)
+ if mode in ('amend-only','more-work','mixed'):
+  assert quiet(5),'amend generated recursive steering: '+instruction(5)
+  assert len(s['beats'])==({'amend-only':1,'more-work':2,'mixed':2}[mode]),s['beats']
+  assert s['revisions'][0]['target']=='R1'
+  if mode=='more-work':assert 'You are in an AXIS SCOPE.' in instruction(6) and quiet(7)
  if os.getenv('ROUND_SHELL')=='batch':assert s['revisions'][-1]['text']=='Last correction in the response',s['revisions']
- assert len(s['revisions'])==(1 if os.getenv('ROUND_SHELL') in ('amend','batch') else 0)
+ assert len(s['revisions'])==(0 if mode=='1' else 1)
  results=[x['message'] for x in rows if x.get('type')=='message' and x['message'].get('role')=='toolResult']
  assert all(x['toolName']=='bash' for x in results) and any('Distinction received' in str(x['content']) for x in results)
  print('Shell routing PASS',arm,len(w));raise SystemExit
