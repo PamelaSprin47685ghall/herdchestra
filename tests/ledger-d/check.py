@@ -37,9 +37,11 @@ def views(row):
   elif isinstance(v,list):
    for x in v:yield from visit(x)
  return list(visit(row['messages']))
-assert views(rows[1])[0]=='\x00\ufeff{invoice/gross: "Gross 100", invoice/net: "Net 100"}\nExploration: 1/2 (50.0%)'
-assert 'invoice/net' in views(rows[1])[1] and 'Exploration: 2/2 (100.0%)' in views(rows[1])[1]
-assert 'Exploration: 2/2 (100.0%)' in views(rows[1])[2]
+assert views(rows[1])[0]=='\x00\ufeff{invoice/gross: "Gross 100", invoice/net: "Net 100"}'
+assert 'invoice/net' in views(rows[1])[1]
+assert all('Exploration:' not in v for row in rows for v in views(row))
+assert any(e.get('data',{}).get('exploration')=='Exploration: 1/2 (50.0%)' for e in entries if e.get('customType')=='herd-ledger-d-v1')
+print('exploration is retained in working statistics but absent from model-facing snapshots')
 assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):
  v=views(before); assert views(after)[:len(v)]==v

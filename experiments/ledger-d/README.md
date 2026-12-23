@@ -53,3 +53,5 @@ Y = X with the elaboration field reframed as Mill’s method of difference, requ
 Y2 retains all distinct historically accepted registrations for exploration display, irrespective of later dimensional changes; denominator remains current cardinality, no clipping. Current-geometry validation is unchanged. No Occam sentence. Factorial arm definition.
 
 D1 = D original methodology and corrective messages plus DIM, soft singleton feedback, explicit sorry, and cumulative registered exploration display. Original combination/elaboration and novelty checks remain. No philosophical addenda.
+
+D2 = D1 with model-facing exploration number removed, internal ledger/novelty/statistics unchanged; adds squeeze theorem guidance.
