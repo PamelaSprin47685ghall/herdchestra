@@ -1,4 +1,4 @@
-# Herdchestra 9.0.0
+# Herdchestra 9.0.4
 
 Herdchestra is an OMP/pi extension for keeping a working ledger while solving software tasks. The default extension is `src/host/main.mjs`, which loads the G2 implementation from `experiments/ledger-d/`. The directory name is historical. The normal entry does not require an arm selector and does not activate the old amend/axis experiment.
 
@@ -9,7 +9,11 @@ Herdchestra is an OMP/pi extension for keeping a working ledger while solving so
 - Two further fields record a candidate combination and the concrete check it suggests. The combination is checked against the **post-update** working set. Receipts and previous records keep their original history, including after a restart. No numerical exploration score is shown to the model.
 - In an explicit tool selection, include `ledger` for the working ledger, not the stock `todo` tool. Independent native tool validation and execution stay with the host. This release adds no model calls.
 
+9.0.0 release record:
+
 The research source and schema are byte-for-byte those of **G2 `fdef5a6661833d241a1182c39020c75f99af98bf`**. The historical rounds API remains available explicitly; it is not the package default.
+
+9.0.4 starts directly from 9.0.0. It keeps the original method and field guidance verbatim before adding a worked Moon example for Ashby, MECE, discriminating tests and transfer. The schema structure, runtime and errors are unchanged.
 
 ## Verify locally
 
