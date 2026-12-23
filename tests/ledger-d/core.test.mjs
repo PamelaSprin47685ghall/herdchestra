@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {make,apply} from '../../experiments/ledger-d/core.mjs';
+import {make,apply,singletonWarning} from '../../experiments/ledger-d/core.mjs';
 const put=(path,text,status)=>({op:'PUT',path,body:{text,...(status?{status}:{})}});
 const del=path=>({op:'DELETE',path});
 const dim=(p,a='x',b='y')=>({op:'DIM',sub:[put(p+'/'+a,a.toUpperCase()),put(p+'/'+b,b.toUpperCase())]});
@@ -11,7 +11,7 @@ test('same paths and operations for both books, leaves are first class',()=>{
   s=apply(s,put(p+'/ties','Ties round even','done')).state;
   s=apply(s,put(p,'Rounding rules')).state;
   expect(apply(s,{op:'GET',path:p}).view[p+'/ties']).toEqual({text:'Ties round even',status:'done'});
-  if(book==='hindsight')expect(()=>apply(s,del(p+'/ties'))).toThrow();else expect(apply(s,del(p+'/ties')).state[p+'/ties']).toBeUndefined();
+  expect(apply(s,del(p+'/ties')).state[p+'/ties']).toBeUndefined();
   expect(apply(s,del(p)).state[p+'/ties']).toBeUndefined();
  }
 });
@@ -40,7 +40,7 @@ test('path validation and book roots; read is nonmutating',()=>{
 import {reflect} from '../../experiments/ledger-d/core.mjs';
 test('hindsight is the same mutation algebra, but cannot modify todo or merely read',()=>{
  const s=make(),p='/hindsight/rounding';
- expect(reflect(s,dim(p))[p].text).toBe('rounding');expect(()=>reflect(s,put(p+'/x','X'))).toThrow();
+ expect(reflect(s,dim(p))[p].text).toBe('rounding');expect(reflect(s,put(p+'/x','X'))[p+'/x'].text).toBe('X');
  expect(()=>reflect(s,put('/todo/other','Other'))).toThrow();
  expect(()=>reflect(s,{op:'GET',path:'/hindsight'})).toThrow();
  expect(()=>reflect(s,{op:'SPLIT',sub:[put(p,'Rounding'),put('/todo/other','Other')]})).toThrow();
@@ -117,14 +117,18 @@ test('exact exhaustion without a null escape, canonical paths, zero-axis product
  expect(checkNovelCombination(s,['/hindsight/a/x'],[x,y])).toEqual(['/hindsight/a/x']);
 });
 
-test('DIM adds a genuine binary coordinate atomically; singleton states are rejected',()=>{
+test('DIM adds a genuine binary coordinate atomically; singleton states are retained with corrective feedback',()=>{
  const s=make(),p='/hindsight/new-axis';
- expect(()=>reflect(s,put(p+'/x','X'))).toThrow(/TWO/);
- expect(()=>reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]})).toThrow(/TWO/);
+ const single=reflect(s,put(p+'/x','X'));
+ expect(single[p+'/x'].text).toBe('X');expect(singletonWarning(single)).toContain('Single-valued axes are invalid');
+ expect(checkNovelCombination(single,[p+'/x'],[])).toEqual([p+'/x']);
+ expect(singletonWarning(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]}))).toContain(p);
  expect(s).toEqual(make());
  const next=reflect(s,dim(p));
  expect(checkNovelCombination(next,[p+'/x'],[])).toEqual([p+'/x']);
  expect(checkNovelCombination(next,[p+'/y'],[[p+'/x']])).toEqual([p+'/y']);
- expect(()=>reflect(next,del(p+'/x'))).toThrow(/TWO/);
+ expect(singletonWarning(next)).toBe('');
+ expect(singletonWarning(reflect(next,del(p+'/x')))).toContain(p);
+ expect(reflect(single,del(p+'/x'))).toEqual(make());
  expect(reflect(next,{op:'MERGE',sub:[del(p+'/x'),del(p+'/y')]})).toEqual(make());
 });

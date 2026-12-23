@@ -39,7 +39,7 @@ export function apply(state, operation) {
     for (const x of operation.sub) mutate(next,x,prune);
   } else mutate(next,operation,prune);
   for(const p of prune)if(!Object.keys(next).some(k=>k.startsWith(p+'/')))delete next[p];
-  for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&Object.keys(next).filter(k=>k.startsWith(p+'/')).length<2)fail('An axis must contain at least TWO distinct values: '+p+'. Use DIM to establish a genuine distinction in one transaction.');
+  for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&Object.keys(next).filter(k=>k.startsWith(p+'/')).length===0)fail('An axis must contain at least one value: '+p+'. Use DIM to establish a genuine distinction in one transaction.');
   return {state:next, view:next};
 }
 export function schema(z, mutationOnly=false) {
@@ -62,6 +62,12 @@ export function reflect(state, op) {
   if (!Array.isArray(members) || !members.length || members.some(x=>!['PUT','DELETE'].includes(x?.op) || !inTree(path(x.path),'/hindsight')))
     fail('Hindsight needs PUT, DELETE, DIM, MERGE or SPLIT within /hindsight.');
   return apply(state,op).state;
+}
+
+export function singletonWarning(state) {
+ const keys=Object.keys(state);
+ const singles=keys.filter(p=>/^\/hindsight\/[^/]+$/.test(p)&&keys.filter(k=>k.startsWith(p+'/')).length===1);
+ return singles.length ? 'That was embarrassingly careless. Single-valued axes are invalid: '+singles.join(', ')+'. Add genuinely contrasting values or remove these axes. Do not let this happen again.' : '';
 }
 
 // Display only: no Cartesian product is enumerated and no work record is changed.
