@@ -31,3 +31,5 @@ H final arm uses the original D wording without a PANIC prefix.
 L = H + the 3+ mece and Occam/dense-probing sentences, without I's restored methodology. No PANIC prefix.
 
 N = L with single-value geometry retained and visibly corrected instead of rejected. Zero-value axes, invalid paths, and other constraints remain unchanged.
+
+O = N plus the map/territory methodology paragraph. No change to ledger operations or feedback.
