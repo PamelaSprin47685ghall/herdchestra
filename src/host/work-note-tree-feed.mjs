@@ -18,6 +18,12 @@ function decode(message, session) {
 	} catch { return null; }
 }
 
+// A partially delivered delta is not a full observed geometry.
+export function sharedSnapshotOf(message,session){
+ const data=decode(message,session);
+ return data?.sharedSnapshot?.revision;
+}
+
 const key = data => JSON.stringify([data.revision, data.source, data.call, data.part, data.op === "SNAPSHOT"]);
 
 function initialSnapshot(snapshot, recipient) {
@@ -36,8 +42,8 @@ function initialSnapshot(snapshot, recipient) {
 function split(event, recipient, snapshot = null) {
 	const { revision, submittedAt, source, call } = event;
 	const { op, added = [], removed = [] } = event.notice ?? {};
-	if (!added.length && !removed.length) return [];
-	const parts = Math.ceil(Math.max(added.length, removed.length) / PAGE);
+	if (!added.length && !removed.length && op !== 'REPLACE') return [];
+	const parts = Math.max(1,Math.ceil(Math.max(added.length, removed.length) / PAGE));
 	return Array.from({ length: parts }, (_, index) => {
 		const data = {
 			recipient, revision, submittedAt, source, call, op, part: index + 1, parts,
@@ -113,7 +119,7 @@ export function projectTreeFeed(manager, messages, store) {
 		}
 		const batch = store.since(revision).filter(event => event.revision <= snapshot.revision);
 		const lastChanged = batch.findLast(event => event.source !== session &&
-			(event.notice?.added?.length || event.notice?.removed?.length));
+			(event.notice?.op === 'REPLACE' || event.notice?.added?.length || event.notice?.removed?.length));
 		for (const event of batch) {
 			if (event.revision <= revision) continue;
 			if (event.source !== session) {

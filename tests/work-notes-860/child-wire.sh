@@ -46,4 +46,8 @@ ENTRY="$R/src/host/main.mjs"
 run_omp(){ HOME="$F/home" XDG_CONFIG_HOME="$F/xdg" PI_CODING_AGENT_DIR="$F/agent" timeout 90s omp --cwd "$F/work" --session-dir "$F/sessions" --model fixture/fixture --thinking off --no-extensions -e "$ENTRY" --no-skills --no-rules --no-context-files --no-lsp --tools "$TOOLS" --append-system-prompt "SYS-GUIDANCE-92: report invoice facts honestly." --print "$@" >"$F/omp.log" 2>&1 || { cat "$F/omp.log";exit 1; }; }
 run_omp --wait-async 'PARENT-INVOICE-FIXTURE: organize and delegate a synthetic invoice amount check.'
 run_omp --continue 'FOLLOWUP-INVOICE-FIXTURE: use the result to check the shared invoice and rounding dimensions.'
-FIX="$F" python3 "$R/tests/work-notes-860/child-check.py"
+if [[ "${INVOICE_CASE:-}" == concurrent-replace ]]; then
+ FIX="$F" python3 "$R/tests/work-notes-862/child-conflict-check.py"
+else
+ FIX="$F" python3 "$R/tests/work-notes-860/child-check.py"
+fi

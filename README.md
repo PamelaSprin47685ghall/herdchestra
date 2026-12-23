@@ -20,7 +20,9 @@ Ordinary native tools such as `read`, `edit`, `eval` and `bash` keep their nativ
 
 While Herdchestra is engaged, it keeps full tool descriptions and parameter descriptions in model requests, including worker and Advisor requests. This is a runtime override only: opening an ordinary native conversation without engaged Herdchestra leaves OMP's normal behavior alone.
 
-## Working records (8.6.1)
+## Working records (8.6.2)
+
+Concurrent additions merge. A whole-space REPLACE wins over a PUT proposed from a view that did not include that replacement, regardless of which tool call arrived first. A PUT made after observing the new view applies normally. For two REPLACEs, the last transaction wins. See [8.6.2 release notes](resources/RELEASE-8.6.2.md).
 
 Two complementary records serve different purposes:
 
@@ -32,7 +34,7 @@ Two complementary records serve different purposes:
 
 Choose axes that explain consequential differences in the problem itself, not verdicts or the stages of an investigation. Prefer genuine MECE distinctions and sufficient variety; do not inflate the Cartesian product with cosmetic labels. Working-note feedback checks coordinates and previously selected tuples, not the truth of a claim or the quality of a solution. It is not a new native execution permission or an alternative budget system.
 
-Committed additions and removals are sent as short, persisted **agent notices** to other already-registered related work sessions. Notices are source-attributed, arrive on the recipient's next natural request, and do not wake it, become user instructions, or reapply a change that already exists in the common ledger. Idempotent updates and `"sorry"` do not broadcast. Native point-to-point advice, asynchronous reports, and role transitions retain their own lifecycle; they are not replaced by these notices.
+Committed additions and removals are sent as short, persisted **agent notices** to other already-registered related work sessions. Notices are source-attributed, arrive on the recipient's next natural request, and do not wake it, become user instructions, or reapply a change that already exists in the common ledger. An unchanged PUT or `"sorry"` does not broadcast. Every accepted REPLACE sends a versioned notice, even when the axes happen to be identical; this lets other writers observe the new causal boundary. Native point-to-point advice, asynchronous reports, and role transitions retain their own lifecycle; they are not replaced by these notices.
 
 The old Q&A blog, its stored snapshots, and its historical notices remain archival data. Use `BlogGet` only when a necessary historical lookup is called for. The ordinary Todo interface no longer asks for or updates `blogHindsight`; no automatic conversion from old blog entries into G2 axes is implied.
 

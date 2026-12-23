@@ -41,12 +41,15 @@ test("new subscription starts at latest snapshot; previous members get ordered c
 	expect(result.messages[0]).toBe(message);
 	expect(result.revision).toBe(3);
 	const n = notices(f.branch);
-	expect(n.map(x => x.part)).toEqual([1, 2, 3]);
+	expect(n.map(x => x.part)).toEqual([1, 2, 3, 1]);
 	expect(n.flatMap(x => x.added)).toEqual(added);
 	expect(n.flatMap(x => x.removed)).toEqual(removed);
 	expect(n[0].sharedSnapshot).toBeUndefined();
-	expect(n[2].sharedSnapshot).toEqual({ revision: 3, text: '\u0000\uFEFF{month/day: "day"}' });
-	expect(n.every(x => x.source === "author" && x.revision === 1 && x.submittedAt === 1001)).toBe(true);
+	expect(n[2].sharedSnapshot).toBeUndefined();
+	expect(n[3]).toMatchObject({revision:2,op:"REPLACE",added:[],removed:[]}); // a no-change replacement is still a causal boundary
+	expect(n[3].sharedSnapshot).toEqual({ revision: 3, text: '\u0000\uFEFF{month/day: "day"}' });
+	expect(n.slice(0,3).every(x => x.source === "author" && x.revision === 1 && x.submittedAt === 1001)).toBe(true);
+	expect(n[3].submittedAt).toBe(1002);
 	const count = f.branch.length;
 	expect(projectTreeFeed(f.manager, result.messages, s).messages).toEqual(result.messages);
 	expect(f.branch.length).toBe(count);

@@ -12,7 +12,7 @@ const change = (op, combo) => current => ({
 	history: [...current.history, combo],
 	notice: { op: op.op, added: [combo[0]].filter(Boolean), removed: [] },
 });
-const fresh = () => ({ revision: 0, submittedAt: null, state: makeHindsight(), history: [], source: null, call: null });
+const fresh = () => ({ revision: 0, lastReplaceRevision:0, submittedAt: null, state: makeHindsight(), history: [], source: null, call: null });
 
 test("independent memory stores, idempotent source/call, opaque snapshots and physical time", () => {
 	const a = openWorkNoteTree(null), b = openWorkNoteTree(null);
@@ -27,7 +27,7 @@ test("independent memory stores, idempotent source/call, opaque snapshots and ph
 		expect(first.submittedAt).toBeGreaterThanOrEqual(before);
 		expect(first.submittedAt).toBeLessThanOrEqual(Date.now());
 		expect(a.since(0)).toEqual([{
-			revision: 1, submittedAt: first.submittedAt, source: "main", call: "c-1", notice: first.notice,
+			revision: 1, submittedAt: first.submittedAt, source: "main", call: "c-1", notice: first.notice, baseRevision:null,mutationOutcome:null,acceptedReplace:false,
 		}]);
 		first.state[value].text = "mutating returned copy cannot rewrite stored notes";
 		expect(a.read().state[value]).toEqual({ text: "tie" });
