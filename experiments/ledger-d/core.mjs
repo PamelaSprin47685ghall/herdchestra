@@ -102,7 +102,7 @@ export function checkCombination(state, paths) {
 // coordinate identities. Only previously accepted tuples that are still valid
 // in the current geometry contribute to the visited count.
 const tupleKey = paths => JSON.stringify([...paths].sort());
-export function checkNovelCombination(state, proposal, history) {
+function currentExploration(state, history) {
  const sizes=new Map();
  for(const p of Object.keys(state))if(/^\/hindsight\/[^/]+\/[^/]+$/.test(p)){
   const a=ancestors(p);sizes.set(a,(sizes.get(a)??0n)+1n);
@@ -113,6 +113,15 @@ export function checkNovelCombination(state, proposal, history) {
   if(!Array.isArray(paths))continue;
   try{checkCombination(state,paths);seen.add(tupleKey(paths));}catch{}
  }
+ return {total,seen};
+}
+export function renderExploration(state, history) {
+ const {total,seen}=currentExploration(state,history);
+ const count=BigInt(seen.size), tenths=(count*1000n+total/2n)/total;
+ return `Exploration: ${count}/${total} (${tenths/10n}.${tenths%10n}%)`;
+}
+export function checkNovelCombination(state, proposal, history) {
+ const {total,seen}=currentExploration(state,history);
  const remaining=total-BigInt(seen.size);
  if(remaining===0n)fail('Every legal combination has already been considered. Your hindsight is embarrassingly shallow! Open up the problem space: discover consequential distinctions, not empty axes. Do not excuse this failure to find a new combination.');
  checkCombination(state,proposal);

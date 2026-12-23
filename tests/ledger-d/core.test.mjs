@@ -132,3 +132,16 @@ test('DIM adds a genuine binary coordinate atomically; singleton states are reta
  expect(reflect(single,del(p+'/x'))).toEqual(make());
  expect(reflect(next,{op:'MERGE',sub:[del(p+'/x'),del(p+'/y')]})).toEqual(make());
 });
+
+import {renderExploration} from '../../experiments/ledger-d/core.mjs';
+test('exploration counts unique registered tuples in current geometry',()=>{
+ let s=make();expect(renderExploration(s,[])).toBe('Exploration: 0/1 (0.0%)');
+ expect(renderExploration(s,[[],[]])).toBe('Exploration: 1/1 (100.0%)');
+ s=apply(s,dim('/hindsight/a')).state;s=apply(s,dim('/hindsight/b')).state;
+ const t=['/hindsight/a/x','/hindsight/b/x'];
+ expect(renderExploration(s,[t,t.slice().reverse(),[],['/hindsight/a/missing','/hindsight/b/x']])).toBe('Exploration: 1/4 (25.0%)');
+ s=apply(s,put('/hindsight/b/z','Z')).state;
+ expect(renderExploration(s,[t])).toBe('Exploration: 1/6 (16.7%)');
+ s=apply(s,del('/hindsight/b')).state;
+ expect(renderExploration(s,[t])).toBe('Exploration: 0/2 (0.0%)');
+});
