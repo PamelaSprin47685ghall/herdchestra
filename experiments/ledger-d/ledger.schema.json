@@ -323,7 +323,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -679,7 +679,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -1015,7 +1015,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -1411,7 +1411,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -1807,7 +1807,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
@@ -2203,7 +2203,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
         }
       },
       "required": [
