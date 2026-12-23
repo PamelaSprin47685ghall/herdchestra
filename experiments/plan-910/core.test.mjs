@@ -1,10 +1,37 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import {emptyPlan,createItem,closeItem,recordObservation,PANHANDLE_WARNING} from './core.mjs';
-function plan(){return createItem(emptyPlan(),{id:'T1',title:'Review example',budget:5});}
-test('within plan',()=>{let {state,receipt}=recordObservation(plan(),{id:'r1',item:'T1',amount:4});assert.equal(state.items.T1.recorded,4);assert.equal(receipt.within,4);assert.equal(receipt.warning,null);assert.deepEqual(state.outside,{count:0,points:0});});
-test('outside points separate; original budget preserved',()=>{let {state}=recordObservation(plan(),{id:'r1',item:'T1',amount:4});let next=recordObservation(state,{id:'r2',item:'T1',amount:3});assert.equal(next.receipt.outside,2);assert.equal(next.receipt.warning,PANHANDLE_WARNING);assert.equal(next.state.items.T1.budget,5);assert.deepEqual(next.state.outside,{count:1,points:2});});
-test('observation without plan',()=>{let r=recordObservation(plan(),{id:'r1',amount:3});assert.equal(r.receipt.outside,3);assert.equal(r.state.items.T1.recorded,0);});
-test('duplicate IDs replay exactly and reject conflicts',()=>{let a=recordObservation(plan(),{id:'r1',item:'T1',amount:7});let b=recordObservation(a.state,{id:'r1',item:'T1',amount:7});assert.equal(b.state,a.state);assert.throws(()=>recordObservation(a.state,{id:'r1',item:'T1',amount:8}));});
-test('closed plan observation stays separate',()=>{let a=recordObservation(closeItem(plan(),'T1'),{id:'r1',item:'T1',amount:2});assert.equal(a.receipt.within,0);assert.equal(a.receipt.outside,2);});
-test('invalid inputs',()=>{assert.throws(()=>recordObservation(plan(),{id:'x',item:'unknown',amount:1}));assert.throws(()=>recordObservation(plan(),{id:'x',amount:-1}));assert.throws(()=>recordObservation(plan(),{id:'x',amount:0}));assert.throws(()=>createItem(plan(),{id:'T1',title:'dup',budget:4}));});
+import {test,expect} from 'bun:test';
+import {make,apply,reflect} from '../ledger-d/core.mjs';
+import {PANHANDLE_WARNING} from './core.mjs';
+const a='/todo/invoice/check',b='/todo/invoice/fees';
+const put=(path,body,observation)=>({op:'PUT',path,body,...(observation?{observation}:{})});
+const add=(s,e)=>apply(s,e).state,view=s=>apply(s,{op:'GET',path:'/todo'}).view['/todo'];
+const base=()=>add(make(),put(a,{text:'Check',budget:5}));
+const record=(s,id,amount,attrs={for:a})=>add(s,put(a,{text:'Check'},{id,amount,...attrs}));
+test('one additional item attribute; ordinary writes and hindsight do not charge',()=>{
+ let s=base();expect(s[a]).toEqual({text:'Check',budget:5});s=add(s,put(a,{text:'Changed',status:'in_progress'}));
+ expect(s[a]).toEqual({text:'Changed',status:'in_progress',budget:5});expect(view(s)).toEqual({text:'Todo'});
+ expect(reflect(s,{op:'REPLACE',axes:{tax:['net','gross']}})[a]).toEqual(s[a]);
+});
+test('5 estimated, 4 then 3 recorded: 2 outside, unchanged item; cumulative derived on read',()=>{
+ const s=record(record(base(),'r1',4),'r2',3);expect(s[a]).toEqual({text:'Check',budget:5});
+ expect(view(s).observations.map(r=>r.outside)).toEqual([0,2]);expect(view(s).panhandle).toEqual({count:1,points:2,warning:PANHANDLE_WARNING});
+ expect(s['/todo'].panhandle).toBeUndefined();expect(view(JSON.parse(JSON.stringify(s)))).toEqual(view(s));
+});
+test('different item attribution and unassigned observations are explicit',()=>{
+ let s=add(base(),put(b,{text:'Fees',budget:2}));s=record(s,'r1',3,{for:b});s=record(s,'r2',4,{});
+ expect(view(s).observations.map(r=>[r.for,r.outside])).toEqual([[b,1],[null,4]]);
+ expect(view(s).panhandle).toMatchObject({count:2,points:5});
+});
+test('replay idempotent, conflicting observation cannot partly change task',()=>{
+ const s=record(base(),'r1',6);expect(record(s,'r1',6)).toEqual(s);
+ expect(()=>record(s,'r1',7)).toThrow('Conflicting');expect(view(s).panhandle.points).toBe(1);
+});
+test('completed items, revisions and deletion preserve historical shortfalls',()=>{
+ let s=add(base(),put(a,{text:'Checked',status:'done'}));s=record(s,'r1',2);
+ expect(s[a].status).toBe('done');expect(view(s).panhandle.points).toBe(2);
+ s=add(s,put(a,{text:'Revised',budget:99}));s=add(s,{op:'DELETE',path:a});
+ expect(view(s).observations[0].outside).toBe(2);expect(s[a]).toBeUndefined();
+});
+test('bad input only rejects the bookkeeping edit; no partial transaction',()=>{
+ const s=base();for(const op of [put(a,{text:'X',budget:-1}),put('/hindsight/tax/net',{text:'Net',budget:3}),put('/todo/invoice',{text:'Invoice',budget:3}),put(a,{text:'X'},{id:'r',amount:3,for:b}),put(a,{text:'X'},{id:'r',amount:0})])expect(()=>add(s,op)).toThrow();
+ expect(()=>add(s,{op:'DIM',sub:[put(b,{text:'Fees',budget:2}),put(a,{text:'Bad',budget:-1})]})).toThrow();expect(s[b]).toBeUndefined();
+});

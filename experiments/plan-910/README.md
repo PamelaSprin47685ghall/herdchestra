@@ -1,7 +1,6 @@
-# 9.1.0 planning ledger prototype
-
-Base 9.0.4 (3c54741264d1223bac9b3f630e6b8e8bd658b996). This standalone pure data module models task plans and historical planning observations. The budget is an estimate, unchanged by observations. A demand outside the plan records a separately visible deficit and the Lite 2 warning. The module has no executor or integration with actual tool admission, resource limits or permissions. Hindsight remains untouched. Not a formal 9.1.0 release.
-
-Test with node --test experiments/plan-910/core.test.mjs.
-
-The 9.1.0 local candidate registers `plan_budget` independently through the existing extension entry point; original ledger and Hindsight remain unmodified. `RECORD` accepts optional `for` only for historical planning bookkeeping. The fake host roundtrip verifies registration, storage and replay; real model calls are not verified. No official benchmark launched.
+A TODO item adds one optional field: budget. A ledger PUT can also record a historical observation, outside the item body. There is no separate tool, automatic charge, or replenishment. Example:
+```json
+{"op":"PUT","path":"/todo/invoice/check","body":{"text":"Check totals","budget":5}}
+{"op":"PUT","path":"/todo/invoice/check","body":{"text":"Check totals"},"observation":{"id":"r1","amount":7,"for":"/todo/invoice/check"}}
+```
+GET /todo/invoice/check still shows budget 5; GET /todo shows the receipt and an exception for 2 points. Omit for to record unattributed work. Repeating an observation ID does not count it twice. Revising an estimate does not recompute historical shortfalls. A task path identifies its history across rename of its text or deletion/recreation; choose a different path for unrelated work.

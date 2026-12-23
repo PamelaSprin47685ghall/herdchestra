@@ -1,34 +1,40 @@
-// Pure planning ledger. No execution, authorization, network, or tool dispatch.
-export const PANHANDLE_WARNING = 'Panhandling is discredit, not rescue.';
-export const emptyPlan = () => ({items: {}, events: {}, outside: {count:0, points:0}});
-const own=(o,k)=>Object.hasOwn(o,k);
-function key(v) { if(typeof v!=='string'|| !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(v)||['constructor','prototype'].includes(v)) throw Error('Invalid identifier'); return v; }
-function points(v,positive=false) { if(!Number.isSafeInteger(v)||v<(positive?1:0)) throw Error('Invalid planning points'); return v; }
-function plus(a,b){return points(a+b);}
-export function createItem(s,{id,title,budget}) {
-  id=key(id); points(budget);
-  if(typeof title!=='string'||!title.trim()) throw Error('Title required');
-  if(own(s.items,id)) throw Error('Already exists');
-  return {...s,items:{...s.items,[id]:{title,budget,recorded:0,status:'open'}}};
+// Ordinary ledger data only. No tool dispatch or execution hooks.
+export const PANHANDLE_WARNING='Panhandling is discredit, not rescue.';
+export const taskPath=/^\/todo\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+const eventId=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const points=(n,min=0)=>{if(!Number.isSafeInteger(n)||n<min)throw Error('Invalid planning points.');return n;};
+export function observationSchema(z){
+  return z.object({id:z.string().regex(eventId),amount:z.number().int().positive(),for:z.string().regex(taskPath).optional()}).strict();
 }
-export function closeItem(s,id) {
-  id=key(id); if(!own(s.items,id)) throw Error('Unknown plan item');
-  return {...s,items:{...s.items,[id]:{...s.items[id],status:'closed'}}};
-}
-// Records a historical planning observation only. Points are bookkeeping units.
-export function recordObservation(s,{id,item=null,amount}) {
-  id=key(id); if(item!==null) item=key(item); points(amount,true);
-  if(own(s.events,id)) {
-    const old=s.events[id];
-    if(old.item!==item||old.amount!==amount) throw Error('Conflicting observation ID');
-    return {state:s,receipt:old};
+// The item has just one additional property, budget. Expenses are receipts in the same book.
+export function updateTodoData(next,path,prev,body,observation) {
+  const hasBudget=Object.hasOwn(body,'budget'), task=next[path];
+  if(!taskPath.test(path)) {
+    if(hasBudget||observation!==undefined)throw Error('Planning data belongs on /todo/<phase>/<task>.');return;
   }
-  const task=item===null?null:s.items[item];
-  if(item!==null&&!own(s.items,item)) throw Error('Unknown plan item');
-  const remaining=task&&task.status==='open'?Math.max(0,task.budget-task.recorded):0;
-  const within=Math.min(remaining,amount), outside=amount-within;
-  const recorded=task?plus(task.recorded,amount):0;
-  const total={count:plus(s.outside.count,outside>0?1:0),points:plus(s.outside.points,outside)};
-  const receipt={id,item,amount,within,outside,warning:outside>0?PANHANDLE_WARNING:null};
-  return {state:{items:task?{...s.items,[item]:{...task,recorded}}:s.items,events:{...s.events,[id]:receipt},outside:total},receipt};
+  if(hasBudget)task.budget=points(body.budget);
+  else if(prev?.budget!==undefined)task.budget=prev.budget;
+  if(observation===undefined)return;
+  if(body.status===undefined && prev?.status!==undefined)task.status=prev.status;
+  const e=observation;
+  if(!e||typeof e!=='object'||Array.isArray(e)||typeof e.id!=='string'||!eventId.test(e.id)||
+    Object.keys(e).some(k=>!['id','amount','for'].includes(k)))throw Error('Invalid historical planning observation.');
+  const amount=points(e.amount,1), target=e.for??null;
+  if(Object.hasOwn(e,'for')&&(typeof e.for!=='string'||!taskPath.test(e.for)))throw Error('Invalid planning attribution path.');
+  const root=next['/todo'], notes=root.observations??[], prior=notes.find(x=>x.id===e.id);
+  if(prior) {
+    if(prior.for!==target||prior.amount!==amount)throw Error('Conflicting historical observation ID.');
+    return;
+  }
+  const item=target===null?null:next[target];
+  if(target!==null && !item)throw Error('Unknown planning attribution path.');
+  const used=notes.filter(x=>x.for===target).reduce((sum,x)=>points(sum+x.amount),0);
+  const remaining=item && item.status!=='done'?Math.max(0,(item.budget??0)-used):0;
+  const outside=Math.max(0,amount-remaining);
+  (root.observations??=[]).push({id:e.id,for:target,amount,outside});
+}
+export function renderTodoSummary(root){
+  if(!root?.observations?.length)return root;
+  const past=root.observations.filter(r=>r.outside>0);
+  return {...root,panhandle:{count:past.length,points:past.reduce((a,r)=>points(a+r.outside),0),...(past.length?{warning:PANHANDLE_WARNING}:{})}};
 }

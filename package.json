@@ -30,14 +30,13 @@
     "NOTICE",
     "THIRD_PARTY_NOTICES",
     "README.md",
-    "experiments/plan-910/core.mjs",
-    "experiments/plan-910/host.mjs"
+    "experiments/plan-910/core.mjs"
   ],
   "engines": {
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/ledger-d tests/rounds tests/slug-c",
-    "check": "bun test tests/ledger-d tests/rounds tests/slug-c"
+    "test": "bun test tests/ledger-d tests/rounds tests/slug-c experiments/plan-910/core.test.mjs",
+    "check": "bun test tests/ledger-d tests/rounds tests/slug-c experiments/plan-910/core.test.mjs"
   }
 }
