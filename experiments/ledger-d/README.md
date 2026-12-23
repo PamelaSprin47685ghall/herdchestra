@@ -25,3 +25,5 @@ F is a wording-only variant of E: every PANIC states its corresponding correctiv
 G is exactly D (fee0a0e) with the literal prefix PANIC: added to each D correction message, with no other production wording or logic change.
 
 H adds DIM, an atomic PUT/DELETE batch with the same reducer as MERGE/SPLIT. A hindsight axis must have at least two value paths when a transaction completes; one-value or empty newly-created axes are invalid (deleting all values removes the axis). Todo remains unconstrained by this epistemic invariant. The model-facing methodology requires genuinely consequential contrasts and rejects cosmetic synonyms conceptually; path cardinality alone cannot prove semantic distinction.
+
+I restores the C-era methodological substance in concise prose: phi in axis text, separate across values, collapse within a value, actual prior observations without mandatory receipt IDs, and transfer through the fresh case and expected outcome in trickiestElaboration. No extra fields or mechanism are introduced.
