@@ -35,13 +35,13 @@ class H(BaseHTTPRequestHandler):
     if item=='read-missing':args['hindsight']=put('/hindsight/empty','Invalid empty axis')
    if i==4:args['hindsight']=put('/hindsight/invoice/new','New observation')
    args['trickiestUnconsideredCombination']=(['/hindsight/invoice/'+('new' if i==4 else 'round-'+str(i))] if i>=4 else ['/hindsight/invoice/gross'])+([] if i<=6 else ['/hindsight/rounding/'+('even' if i<=8 else 'combined' if i==9 else 'positive')])
-   if i==5:args['trickiestUnconsideredCombination']=None
+   if i==5:args['trickiestUnconsideredCombination']=['/hindsight/invoice/gross']
    args['trickiestElaboration']='Check the boundary between two settlement cases.'
    d['tool_calls']=[{'index':0,'id':f'c_{i}','type':'function','function':{'name':n,'arguments':json.dumps(args)}} for n in [n]]
    if i==1:
     sibling=dict(path='invoice.txt',i='Second synthetic invoice read',hindsight=put('/hindsight/invoice/net','Net 100'),trickiestUnconsideredCombination=['/hindsight/invoice/net'],trickiestElaboration='Check the boundary between two settlement cases.')
     d['tool_calls'].append({'index':1,'id':'c_1_sibling','type':'function','function':{'name':'read','arguments':json.dumps(sibling)}})
-    exhausted=dict(path='invoice.txt',i='All current coordinates exhausted',hindsight=put('/hindsight/invoice/gross','Gross 100'),trickiestUnconsideredCombination=None,trickiestElaboration='Check the boundary between two settlement cases.')
+    exhausted=dict(path='invoice.txt',i='All current coordinates exhausted',hindsight=put('/hindsight/invoice/gross','Gross 100'),trickiestUnconsideredCombination=['/hindsight/invoice/gross'],trickiestElaboration='Check the boundary between two settlement cases.')
     d['tool_calls'].append({'index':2,'id':'c_1_exhausted','type':'function','function':{'name':'read','arguments':json.dumps(exhausted)}})
 
   def packet(d,f=None):return {'id':f'c{i}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}

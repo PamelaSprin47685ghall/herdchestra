@@ -52,9 +52,9 @@ assert any(isinstance(c['combination'],list) and '/hindsight/invoice/new' in c['
 print('a value created by the current hindsight change is immediately selectable')
 
 warnings=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combinationError' in e.get('data',{})]
-assert len(warnings)==1,warnings
-assert warnings[0]['call']=='c_5'
-assert '/hindsight/invoice/round-5' in warnings[0]['state']
+assert len(warnings)==2,warnings
+assert any(w['call']=='c_5' for w in warnings)
+assert any('/hindsight/invoice/round-5' in w['state'] for w in warnings)
 assert states[-1]['/hindsight/invoice/round-5']['text']=='Prior observation 5'
 assert any('\nThat was embarrassingly careless.' in x and 'Do not let this happen again.' in x for x in views(rows[5]))
 assert all(e.get('call')!='c_5' for e in chosen)
@@ -73,8 +73,8 @@ print('bad working metadata produces standalone feedback; original authorized fi
 assert all(c.get('elaboration')=='Check the boundary between two settlement cases.' for c in chosen)
 print('required elaboration on the wire and in the ordinary working journal')
 
-assert any(c.get('call')=='c_1_exhausted' and c['combination'] is None for c in chosen)
-print('valid null when exhausted and invalid premature null both confirmed in actual wire fixture')
+assert all(c.get('call')!='c_1_exhausted' for c in chosen)
+assert any(w['call']=='c_1_exhausted' and 'Every legal combination' in w['combinationError'] for w in warnings)
 
-assert 'Your hindsight is embarrassingly shallow.' in views(rows[1])[2]
-print('valid exhaustion triggers direct pressure to develop better distinctions without marking it invalid')
+assert 'Your hindsight is embarrassingly shallow!' in views(rows[1])[2]
+print('exhaustion itself triggers the stronger correction')

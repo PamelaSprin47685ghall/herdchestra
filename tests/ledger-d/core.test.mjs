@@ -96,10 +96,10 @@ test('a revised axis description is visible even if its values do not change',()
 });
 
 import {checkNovelCombination} from '../../experiments/ledger-d/core.mjs';
-test('exact nullable exhaustion, canonical paths, zero-axis product and shape changes',()=>{
+test('exact exhaustion without a null escape, canonical paths, zero-axis product and shape changes',()=>{
  let s=make();expect(checkNovelCombination(s,[],[])).toEqual([]);
  expect(()=>checkNovelCombination(s,null,[])).toThrow();
- expect(checkNovelCombination(s,null,[[]])).toBeNull();
+ expect(()=>checkNovelCombination(s,null,[[]])).toThrow();
  expect(()=>checkNovelCombination(s,[],[[]])).toThrow();
  s=apply(s,put('/hindsight/a/x','X')).state;
  s=apply(s,put('/hindsight/a/y','Y')).state;
@@ -108,7 +108,7 @@ test('exact nullable exhaustion, canonical paths, zero-axis product and shape ch
  expect(()=>checkNovelCombination(s,null,[x])).toThrow();
  expect(()=>checkNovelCombination(s,[...x].reverse(),[x])).toThrow();
  expect(checkNovelCombination(s,y,[x])).toEqual(y);
- expect(checkNovelCombination(s,null,[x,y,[...x].reverse()])).toBeNull();
+ expect(()=>checkNovelCombination(s,null,[x,y,[...x].reverse()])).toThrow();
  expect(()=>checkNovelCombination(s,y,[x,y])).toThrow();
  s=apply(s,del('/hindsight/b')).state;
  expect(checkNovelCombination(s,['/hindsight/a/x'],[x,y])).toEqual(['/hindsight/a/x']);

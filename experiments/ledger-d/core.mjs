@@ -107,12 +107,8 @@ export function checkNovelCombination(state, proposal, history) {
   try{checkCombination(state,paths);seen.add(tupleKey(paths));}catch{}
  }
  const remaining=total-BigInt(seen.size);
- if(proposal===null){
-  if(remaining!==0n)fail('You claimed exhaustion but '+remaining.toString()+' unconsidered legal combination(s) remain.');
-  return null;
- }
+ if(remaining===0n)fail('Every legal combination has already been considered. Your hindsight is embarrassingly shallow! Open up the problem space: discover consequential distinctions, not empty axes. Do not excuse this failure to find a new combination.');
  checkCombination(state,proposal);
- if(remaining===0n)fail('Every legal combination has already been considered; use null.');
  if(seen.has(tupleKey(proposal)))fail('That combination was already considered; select an unconsidered one.');
  return proposal;
 }
