@@ -47,13 +47,12 @@ export function apply(state, operation) {
 export function schema(z, mutationOnly=false) {
   const path = z.string().regex(pathPattern).max(512).describe('Book + at most two slugs: /todo/phase/task or /hindsight/axis/value');
   const fields={text:z.string().min(1),status:z.enum(['open','in_progress','done']).optional()};
-  const item=z.object({op:z.literal('PUT'),path:z.string().regex(taskPath).max(512),
-    body:z.object({...fields,budget:z.number().int().nonnegative()}).strict(),observation:observationSchema(z).optional()}).strict();
-  const other=z.object({op:z.literal('PUT'),path:z.string().regex(/^\/(?:todo\/[a-z0-9][a-z0-9-]*|hindsight\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?)$/).max(512),body:z.object(fields).strict()}).strict();
+  const put=z.object({op:z.literal('PUT'),path,body:z.union([
+    z.object({...fields,budget:z.number().int().nonnegative()}).strict(),z.object(fields).strict()]),observation:observationSchema(z).optional()}).strict();
   const del = z.object({op:z.literal('DELETE'),path}).strict();
-  const mut = z.union([item,other,del]);
+  const mut = z.union([put,del]);
   return z.union([
-    ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),item,other,del,
+    ...(mutationOnly?[]:[z.object({op:z.literal('GET'),path}).strict()]),put,del,
     z.object({op:z.literal('DIM'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('MERGE'),sub:z.array(mut).min(2)}).strict(),
     z.object({op:z.literal('SPLIT'),sub:z.array(mut).min(2)}).strict()
