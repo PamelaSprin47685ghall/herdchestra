@@ -57,7 +57,7 @@ export function activateD(pi) {
   const record=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===J&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
   const warning=record?.data?.combinationError;
   const invalid=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===E&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
-  const text=invalid?'\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: '+invalid.data.error+' Do not let this happen again.':renderHindsight(record?.data?.state??current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':'');
+  const text=invalid?'\u0000\uFEFFPANIC: Hindsight invariant violated: '+invalid.data.error+' Correct it on the next call.':renderHindsight(record?.data?.state??current(m))+(warning?'\nPANIC: Combination invariant violated: '+warning+' Correct it on the next call.':'');
   m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text});
  });
  // Work metadata is validated separately from native execution. Native tool

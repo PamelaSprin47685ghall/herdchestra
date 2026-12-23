@@ -107,7 +107,7 @@ export function checkNovelCombination(state, proposal, history) {
   try{checkCombination(state,paths);seen.add(tupleKey(paths));}catch{}
  }
  const remaining=total-BigInt(seen.size);
- if(remaining===0n)fail('Every legal combination has already been considered. Your hindsight is embarrassingly shallow! Open up the problem space: discover consequential distinctions, not empty axes. Do not excuse this failure to find a new combination.');
+ if(remaining===0n)fail('Every legal combination has already been considered. PANIC: Hindsight has failed to open the problem space. Discover a consequential distinction, not an empty axis, and select a genuinely new combination.');
  checkCombination(state,proposal);
  if(seen.has(tupleKey(proposal)))fail('That combination was already considered; select an unconsidered one.');
  return proposal;

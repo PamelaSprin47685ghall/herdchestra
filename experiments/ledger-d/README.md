@@ -17,3 +17,5 @@ The same ordinary calls also require `trickiestElaboration: string`, a short exp
 The snapshot also displays a non-default axis description so revisions to axis meaning are visible. The required field is an array, never null. If every legal tuple has been examined, the call receives a stronger correction; there is no exemption from the expectation of finding consequential distinctions. The validator counts the product with BigInt and deduplicates prior accepted canonical path tuples still legal in the current space without enumerating the product. A repeated tuple is invalid; [] is the one zero-axis tuple. Domain-impossible tuples may be explained as such.
 
 Exhaustion is itself an invalid proposed combination and triggers the stronger correction after the hindsight snapshot. The underlying ordinary work proceeds under its original validation.
+
+Correction messages use the explicit D working-ledger PANIC: convention to identify the failed invariant and the next correction; they are application notes, not an OMP error or a change to the original tool receipt.
