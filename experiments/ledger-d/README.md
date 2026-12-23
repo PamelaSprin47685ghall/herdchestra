@@ -21,3 +21,5 @@ Exhaustion is itself an invalid proposed combination and triggers the stronger c
 Correction messages use the explicit D working-ledger PANIC: convention to identify the failed invariant and the next correction; they are application notes, not an OMP error or a change to the original tool receipt.
 
 F is a wording-only variant of E: every PANIC states its corresponding corrective action with Please. Existing D/E runs remain pinned independently.
+
+G is exactly D (fee0a0e) with the literal prefix PANIC: added to each D correction message, with no other production wording or logic change.
