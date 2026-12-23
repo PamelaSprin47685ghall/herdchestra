@@ -29,3 +29,5 @@ H adds DIM, an atomic PUT/DELETE batch with the same reducer as MERGE/SPLIT. A h
 H final arm uses the original D wording without a PANIC prefix.
 
 L = H + the 3+ mece and Occam/dense-probing sentences, without I's restored methodology. No PANIC prefix.
+
+M = L with only the literal PANIC: prefix added to the original correction messages.

@@ -56,7 +56,7 @@ assert len(warnings)==2,warnings
 assert any(w['call']=='c_5' for w in warnings)
 assert any('/hindsight/invoice/round-5' in w['state'] for w in warnings)
 assert states[-1]['/hindsight/invoice/round-5']['text']=='Prior observation 5'
-assert any('\nThat was embarrassingly careless.' in x and 'Do not let this happen again.' in x for x in views(rows[5]))
+assert any('\nPANIC: That was embarrassingly careless.' in x and 'Do not let this happen again.' in x for x in views(rows[5]))
 assert all(e.get('call')!='c_5' for e in chosen)
 print('invalid prospective coordinate emits feedback after snapshot; hindsight and ordinary work survive')
 
@@ -66,7 +66,7 @@ for n in (2,3):
  row=rows[n]
  receipt=next(m for m in row['messages'] if m.get('role')=='tool' and m.get('tool_call_id')==f'c_{n}')
  assert receipt['content'].startswith('INVOICE-FIXTURE: gross 100')
- assert views(row)[-1].startswith('\x00\ufeffThat was embarrassingly careless. Your hindsight is invalid:')
+ assert views(row)[-1].startswith('\x00\ufeffPANIC: That was embarrassingly careless. Your hindsight is invalid:')
  assert ' × ' not in views(row)[-1]
 print('bad working metadata produces standalone feedback; original authorized fixture tool still executes normally')
 
