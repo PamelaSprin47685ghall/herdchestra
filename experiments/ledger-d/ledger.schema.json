@@ -38,24 +38,6 @@
               "additionalProperties": false
             },
             {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
-              ],
-              "additionalProperties": false
-            },
-            {
               "const": "sorry"
             }
           ]
@@ -140,24 +122,6 @@
               "additionalProperties": false
             },
             {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
-              ],
-              "additionalProperties": false
-            },
-            {
               "const": "sorry"
             }
           ]
@@ -218,24 +182,6 @@
               "required": [
                 "op",
                 "axes"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
               ],
               "additionalProperties": false
             },
@@ -364,24 +310,6 @@
               "additionalProperties": false
             },
             {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
-              ],
-              "additionalProperties": false
-            },
-            {
               "const": "sorry"
             }
           ]
@@ -506,24 +434,6 @@
               "additionalProperties": false
             },
             {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
-              ],
-              "additionalProperties": false
-            },
-            {
               "const": "sorry"
             }
           ]
@@ -644,24 +554,6 @@
               "required": [
                 "op",
                 "axes"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "op": {
-                  "const": "PUT"
-                },
-                "path": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/hindsight/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
-                }
-              },
-              "required": [
-                "op",
-                "path"
               ],
               "additionalProperties": false
             },
