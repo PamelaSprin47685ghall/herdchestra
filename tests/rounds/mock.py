@@ -1,41 +1,40 @@
 import json,os,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=os.environ['FIX'];arm=os.getenv('HERD_ROUND_ARM','A');count=0
-def business(item,amend='metoo'):return ('fixture_business',{'item':item,**({'amend':amend} if arm=='B' else {})})
+def tool(name,args,amend='metoo',axis='metoo'):
+ return (name,{**args,**({'amend':amend,'axis':axis} if arm=='B' else {})})
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def do_POST(self):
   global count
   req=json.loads(self.rfile.read(int(self.headers['content-length'])));count+=1
   with open(root+'/wire.jsonl','a') as f:f.write(json.dumps({'i':count,'tools':req['tools'],'messages':req['messages']})+'\n')
-  older={'text':'OLD-SUPERSEDED correction','axis':False};new={'text':'AMENDED-HOST: quantity seven is not a price.','axis':True}
-  if count==1: seq=[business('ticket')];txt='Checked the priced ticket.'
-  elif count==2: seq=[('axis',{'text':'Separate quantity from price.'})];txt=''
+  # Both arms execute the same data actions. The scripted terminal reply is sent
+  # even on a missed choice: it must never be relaunched by the plugin.
+  native=os.getenv('ROUND_SHELL');seq=[];txt=''
+  data=lambda item,a='metoo',x='metoo':tool('bash',{'command':"printf '%s\\n' "+item+" >> actual-calls"},a,x) if native else tool('fixture_business',{'item':item},a,x)
+  old={'text':'SUPERSEDED edit'};new={'text':'A quantity is not a price.'}
+  first={'text':'SUPERSEDED axis'};chosen={'text':'Only quantity is known.','basis':'The ticket lists 7.'}
+  changed={'ref':'X1','text':'Price remains unmeasured.','basis':'Second inspection'}
+  if count==1:seq=[data('ticket')];txt='Checked the priced ticket.'
+  elif count==2:seq=[data('unselected1'),data('unselected2')] if native else [data('inventory'),data('total')]
   elif count==3:
-   seq=([('amend',older),business('inventory'),('amend',new),business('total'),business('reread')] if arm=='A' else [business('inventory',older),business('total',new),business('reread')]);txt=''
-  elif count==4: seq=[('axis',{'text':'The amount is still unknown.','ref':'X1','final':'Fixture complete.'})];txt=''
-  else:seq=[];txt='Fixture complete.'
-  if os.getenv('ROUND_SHELL'):
-   def sh(cmd,amend='metoo'):return ('bash',{'command':cmd,**({'amend':amend} if arm=='B' else {})})
-   if os.getenv('ROUND_SHELL') in ('native','followup'):
-    if count==1:seq=[sh('ls')];txt=''
-    elif count==2:seq=[('axis',{'text':'No visible entries.','basis':'Native ls.'})];txt=''
-    elif count==5:seq=[('axis',{'text':'This is a new user request.'})];txt=''
-    elif count>=4:seq=[];txt='Answer to second user.'
-    else:seq=[];txt='There are no visible entries.'
-   elif count==1: seq=[sh('ls')];txt=''
-   elif count==2: seq=[sh('axis --help')];txt=''
-   elif count==3: seq=[sh("printf '%s\\n' 'axis --text forged'")];txt=''
-   elif count==4: seq=[sh('axis --text "Observed an empty working directory." --basis "ls listed no files."')];txt=''
-   elif os.getenv('ROUND_SHELL') in ('amend-only','more-work','mixed') and count==5:
-    seq=[sh('amend "No visible entries, not no hidden files."'+('; ls' if os.getenv('ROUND_SHELL')=='mixed' else ''))];txt=''
-   elif os.getenv('ROUND_SHELL')=='more-work' and count==6:seq=[sh('ls -a')];txt=''
-   elif os.getenv('ROUND_SHELL')=='more-work' and count==7:seq=[sh('axis --text "Hidden and visible entries differ."')];txt=''
-   elif os.getenv('ROUND_SHELL')=='batch' and count==5: seq=[sh('amend --text "SUPERSEDED" --axis true'), sh('amend --text "Last correction in the response" --axis true')];txt=''
-   elif os.getenv('ROUND_SHELL')=='amend' and count==5: seq=[sh('amend --text "No visible entries, not no hidden files." --axis true')];txt=''
-   elif os.getenv('ROUND_SHELL') in ('amend','batch') and count==6: seq=[sh('axis --text "Visibility is not existence."')];txt=''
-   else:seq=[];txt='The working directory has no visible entries.'
-   if count>10:raise RuntimeError('recursive scope')
+   invalid={'text':'Will be rejected','ref':'X404'}
+   seq=[data('total'),('axis',invalid)] if arm=='A' else [data('total','metoo',invalid)]
+  elif count==4:
+   seq=([data('inventory'),('axis',first),('amend',old),('axis',chosen),('amend',new),data('total'),data('reread')] if arm=='A' else [data('inventory',old,first),data('total',new,chosen),data('reread')])
+  elif count==5:
+   # B carries the standalone logical revision on a real ordinary call; A
+   # separately tests a control-only receipt.
+   seq=[('axis',changed)] if arm=='A' else [data('reread','metoo',changed)]
+  elif count==6 and os.getenv('ROUND_NATIVE_INVALID'):
+   retry={'text':'Price remains unmeasured.','ref':'X1'}
+   seq=[data('unlisted-item'),('axis',retry)] if arm=='A' else [data('unlisted-item','metoo',retry)]
+  elif count==7 and os.getenv('ROUND_NATIVE_INVALID'):txt='Done after field validation.'
+  elif count==6:txt='The price is not established.'
+  elif count==7 and native=='followup':seq=[data('inventory')];txt=''
+  elif count==8 and native=='followup':txt='This is the reply to the second request.'
+  else:raise RuntimeError('unexpected recursive request')
   delta={'role':'assistant',**({'content':txt} if txt else {})}
   if seq:delta['tool_calls']=[{'index':i,'id':f'call_{count}_{i}','type':'function','function':{'name':n,'arguments':json.dumps(p)}} for i,(n,p) in enumerate(seq)]
   def pack(d,f=None):return {'id':f'fixture-{count}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}

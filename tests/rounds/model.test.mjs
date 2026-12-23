@@ -1,50 +1,49 @@
 import {test,expect} from 'bun:test';
-import {advance,fresh,project} from '../../src/rounds/model.mjs';
-const m=(...content)=>({role:'assistant',timestamp:4,content});
-const c=(id,name,args)=>({type:'toolCall',id,name,arguments:args});
-const w=(id,amend)=>c(id,'fixture_business',{item:'ticket',amend});
-const call=(s,id,msg,ok=[])=>advance(s,{id,message:msg,successfulControls:ok,ordinaryNames:['fixture_business']});
-for(const arm of ['A','B'])test(arm+': first beat, scoped reads, last actual, no replays, restoration and terminal echo',()=>{
- const s=fresh(arm);const first=m(w('ordinary1','metoo'));call(s,'r1',first);expect(s.phase).toBe('axis');expect(s.latest).toBe('R1');
- call(s,'scoped',m(w('intrinscope','metoo')));expect(s.phase).toBe('axis');expect(s.latest).toBe('R1');
- call(s,'axis1',m(c('x','axis',{text:'A document may report an amount without settling it.'})),['x']);expect(s.phase).toBe('work');
- const ob={text:'older',axis:true},nb={text:'Final scoped interpretation',axis:false};
- const msg=arm==='A'?m(c('1','amend',ob),w('2'),c('3','amend',nb),w('4')):m(w('1',ob),w('2','metoo'),w('3',nb),w('4','metoo'));
- call(s,'r2',msg,['1','3']);expect(s.revisions).toEqual([{round:'R4',target:'R1',text:nb.text}]);expect(s.phase).toBe('work');
- expect(call(s,'r2',msg,['1','3'])).toBe(false);expect(s.revisions).toHaveLength(1);
- const resumed=structuredClone(s);call(resumed,'finalDraft',m({type:'text',text:'My result'}));expect(resumed.phase).toBe('axis');
- call(resumed,'exit',m(c('axis2','axis',{text:'The same evidence remains.',ref:'X1'})),['axis2']);
- expect(Object.keys(resumed.axes)).toHaveLength(1);expect(resumed.axisEvents[1].fresh).toBe(false);
- call(resumed,'echo',m({type:'text',text:'My result'}));expect(resumed.phase).toBe('work');expect(resumed.events.at(-1).kind).toBe('delivered');
- expect(s.revisions.length).toBe(1);expect('brier' in s).toBe(false);
- const result={role:'toolResult',toolCallId:'ordinary1',content:[{type:'text',text:'public value'}]};
- const raw=[{role:'user',content:'Keep instructions.'},first,result];
- const expected=(a,r)=>a===first&&r[0]===result;
- const view=project(s,raw,expected);expect(view).toHaveLength(2);expect(view[0]).toBe(raw[0]);expect(view[1].content).toContain(nb.text);expect(raw).toHaveLength(3);
- expect(project(s,raw)).toEqual(raw);expect(project(s,[raw[0],first,{role:'user',content:'hold'},result],expected)).toHaveLength(4);
- expect(project(s,[raw[0],first,{...result,isError:true}],expected)).toHaveLength(3);
+import {advance,batchDecision,fresh,restore,project} from '../../src/rounds/model.mjs';
+const m=(...content)=>({role:'assistant',content,timestamp:1,stopReason:'toolUse'});
+const c=(id,name,a)=>({type:'toolCall',id,name,arguments:a});
+for(const arm of ['A','B'])test(arm+': peer decisions, one last each, misses, revisions and restoration',()=>{
+ const s=fresh(arm), metoo='metoo',work=(id,amend=metoo,axis=metoo)=>c(id,'fixture_business',{amend,axis});
+ const t=(id,msg,ctl=[])=>advance(s,{id,message:msg,executed:ctl,ordinaryNames:['fixture_business']});
+ t('r1',m(work('w')));expect(s.events.at(-1).kind).toBe('first-work');expect(s.latest).toBe('R1');
+ const t1={text:'older'},t2={text:'newer'},x1={text:'early'},x2={text:'useful',basis:'a ticket'};
+ const ctl=[c('a','amend',t1),c('b','axis',x1),c('z','amend',t2),c('q','axis',x2)];
+ t('r2',arm==='A'?m(...ctl,work('third')):m(work('first',t1,x1),work('second',t2,x2),work('third')),arm==='A'?ctl:[]);
+ expect(s.events.at(-1).compliant).toBe(true);expect(s.axes.X1.text).toBe('useful');expect(s.revisions.map(x=>[x.target,x.text])).toEqual([['R1','newer']]);
+ expect(t('r2',m(work('repeat')))).toBe(false);
+ const e={ref:'X1',text:'not a price'};const a=c('a','axis',e);
+ t('r3',arm==='A'?m(a):m(work('more',metoo,e)),arm==='A'?[a]:[]);
+ expect(s.axes.X1.text).toBe(e.text);expect(s.axisEvents.map(a=>a.kind)).toEqual(['recorded','revised']);
+ expect(restore(arm,s)).toEqual(s);
+ t('end',{...m({type:'text',text:'Done'}),stopReason:'stop'});expect(s.events.at(-1).kind).toBe('delivered');expect(s.events.at(-1).compliant).toBe(null);
+ expect(s).not.toHaveProperty('scope');expect(s).not.toHaveProperty('phase');
 });
-test('failed/cancelled responses cannot commit; failed controls do not amend',()=>{
- const s=fresh('A');const msg=m(w('1'));expect(call(s,'bad',{...msg,stopReason:'aborted'})).toBe(false);call(s,'ok',msg);call(s,'axis',m(c('x','axis',{text:'No amount measured.'})),['x']);
- call(s,'bad-amend',m(c('a','amend',{text:'unaccepted'})));expect(s.revisions).toHaveLength(0);expect(s.phase).toBe('axis');
+test('failed response, unknown ref and previous user message are not discoveries or amend targets',()=>{
+ const s=fresh('A');const t=(id,msg,executed)=>advance(s,{id,message:msg,executed});
+ const axis=c('x','axis',{text:'guess',ref:'X9'}),a=c('a','amend',{text:'erase previous'});t('q',m(axis,a),[axis,a]);
+ expect(s.axes).toEqual({});expect(s.revisions).toHaveLength(0);expect(s.events.at(-1).applied).toEqual([]);
+ expect(t('fail',{...m(a),stopReason:'aborted'},[a])).toBe(false);
+});
+test('legacy history stays readable without carrying an old phase or reminder',()=>{
+ const legacy={arm:'A',v:1,next:8,latest:'R1',scope:{origin:'R7'},axes:{X1:{id:'X1',text:'business rule'}},events:[{notice:'old instruction'}]};
+ const s=restore('A',legacy);expect(s.axes).toEqual(legacy.axes);expect(s.events).toEqual([]);expect(s).not.toHaveProperty('scope');expect(legacy.scope.origin).toBe('R7');
+});
+test('only trusted contiguous business batches can be projected; raw records survive',()=>{
+ const s=fresh('A'); const first=m(c('w','read',{})),r={role:'toolResult',toolCallId:'w',content:'original'};
+ advance(s,{id:'1',message:first,ordinaryNames:['read']});const a=c('a','amend',{text:'corrected account'});advance(s,{id:'2',message:m(a),executed:[a]});
+ const user={role:'user',content:'Keep original request.'};const raw=[user,first,r];
+ expect(project(s,raw)).toEqual(raw);expect(project(s,raw,()=>true)).toHaveLength(2);expect(project(s,raw,()=>true)[0]).toBe(user);expect(raw[2]).toBe(r);
+ expect(project(s,[user,first,{...r,isError:true}],()=>true)).toHaveLength(3);expect(project(s,[first,user,r],()=>true)).toHaveLength(3);
 });
 
-test('productive text is not a delivery-only echo, and first-turn amendment cannot replace user evidence',()=>{
- const s=fresh('A');call(s,'r1',m(c('a','amend',{text:'revise user'})),['a']);expect(s.events.at(-1).kind).toBe('no-previous-work');expect(s.revisions).toHaveLength(0);
- call(s,'close',m(c('ax','axis',{text:'Only the brief is available.',final:'final'})),['ax']);expect(s.sealed).toBe(true);
- call(s,'new',m({type:'text',text:'a new result'}));expect(s.events.at(-1).kind).toBe('no-amend');expect(s.phase).toBe('axis');expect(s.sealed).toBe(false);expect(s.delivery).toBe(null);
- call(s,'stale-final',m({type:'text',text:'final'}));expect(s.events.at(-1).kind).toBe('scope-continues');
-});
-
-test('one natural terminal handoff belongs to the user request whose axis just closed',()=>{
- const s=fresh('A');const t=(id,msg,key,ex=[])=>advance(s,{id,message:msg,executed:ex,userKey:key,ordinaryNames:['bash']});
- const bash=id=>c(id,'bash',{command:'ordinary work'}), ax={name:'axis',arguments:{text:'Measured once.'}};
- const text=x=>({...m({type:'text',text:x}),stopReason:'stop'});
- t('work',m(bash('1')),'user-one');t('exit',m(bash('2')),'user-one',[ax]);
- const after=structuredClone(s),separate=structuredClone(s);
- t('natural',text('The directory has no visible entries.'),'user-one');expect(s.events.at(-1).kind).toBe('delivered');expect(s.phase).toBe('work');
- t('again',text('A separate reply.'),'user-one');expect(s.phase).toBe('axis');
- advance(after,{id:'different',message:text('I handled a new task.'),userKey:'user-two'});expect(after.phase).toBe('axis');
- advance(separate,{id:'new-work',message:m(bash('3')),userKey:'user-one',ordinaryNames:['bash']});expect(separate.phase).toBe('axis');
- const first=fresh('B');advance(first,{id:'first',message:text('First answer.'),userKey:'user-one'});expect(first.phase).toBe('axis');
+for(const arm of ['A','B'])test(arm+': whole batch preflight, one exemption per session, no parent choices',()=>{
+ const s=fresh(arm),freshChild=fresh(arm),check=(z,x)=>batchDecision(z,x,['read']);
+ const work=(id,axis='metoo')=>c(id,'read',{amend:'metoo',axis});const unmarked=[work('first'),work('last')];
+ expect(check(s,unmarked).allowed).toBe(true);
+ advance(s,{id:'1',message:m(...unmarked),ordinaryNames:['read']});
+ expect(check(s,unmarked).allowed).toBe(false);const good={text:'provisional'},bad={text:'irrelevant',ref:'missing'};
+ const chosen=x=>arm==='A'?[work('earlier'),c('later','axis',x)]:[work('earlier'),work('later',x)];
+ expect(check(s,chosen(good)).allowed).toBe(true);expect(check(s,chosen(bad)).allowed).toBe(false);
+ expect(check(restore(arm,s),unmarked).first).toBe(false);expect(check(freshChild,unmarked).first).toBe(true);
+ expect(check(s,[c('f','bash',{command:'axis --text spoof'})]).allowed).toBe(false);
 });

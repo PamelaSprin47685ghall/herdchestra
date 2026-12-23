@@ -1,7 +1,7 @@
 {
   "name": "herdchestra",
   "version": "8.5.15",
-  "description": "Experimental per-response amend vs AXIS SCOPE accounting for ordinary software work",
+  "description": "Peer amend and axis choices for ordinary software work, accounted per response",
   "type": "module",
   "private": true,
   "exports": {
