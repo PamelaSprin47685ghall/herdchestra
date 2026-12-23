@@ -52,4 +52,4 @@ Y = X with the elaboration field reframed as Mill’s method of difference, requ
 
 Y1 restores the exact original Occam razor sentence; all other variant behavior is unchanged.
 
-Y2 = predecessor plus cumulative exploration display. Count distinct historically accepted registrations even when no longer valid in current coordinates; denominator remains current cardinality, no clipping. Current-geometry validation is unchanged.
+Y3 retains all distinct historically accepted registrations for exploration display, irrespective of later dimensional changes; denominator remains current cardinality, no clipping. Current-geometry validation is unchanged. Restores the original Occam sentence. Factorial arm definition.
