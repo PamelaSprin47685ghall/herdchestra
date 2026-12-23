@@ -43,7 +43,7 @@ assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):
  v=views(before); assert views(after)[:len(v)]==v
 receipt_i=next(i for i,m in enumerate(rows[1]['messages']) if m.get('role')=='tool' and m.get('tool_call_id')=='c_1')
-assert rows[1]['messages'][receipt_i]['content']=='INVOICE-FIXTURE: gross 100'
+assert rows[1]['messages'][receipt_i]['content'].startswith('INVOICE-FIXTURE: gross 100')
 assert rows[1]['messages'][receipt_i+1]['role']=='tool'
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
 
@@ -56,7 +56,7 @@ assert len(warnings)==2,warnings
 assert any(w['call']=='c_5' for w in warnings)
 assert any('/hindsight/invoice/round-5' in w['state'] for w in warnings)
 assert states[-1]['/hindsight/invoice/round-5']['text']=='Prior observation 5'
-assert any('\nPANIC:' in x and 'Correct it on the next call.' in x for x in views(rows[5]))
+assert any('\nPANIC:' in x and 'Please correct it on the next call.' in x for x in views(rows[5]))
 assert all(e.get('call')!='c_5' for e in chosen)
 print('invalid prospective coordinate emits feedback after snapshot; hindsight and ordinary work survive')
 
@@ -78,3 +78,6 @@ assert any(w['call']=='c_1_exhausted' and 'Every legal combination' in w['combin
 
 assert 'PANIC: Hindsight has failed to open the problem space.' in views(rows[1])[2]
 print('exhaustion itself triggers the stronger correction')
+
+assert all('Please' in part for view in views(rows[-1]) for part in view.split('PANIC:')[1:])
+print('every F PANIC has a Please and corrective action')

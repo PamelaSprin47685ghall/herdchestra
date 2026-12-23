@@ -19,3 +19,5 @@ The snapshot also displays a non-default axis description so revisions to axis m
 Exhaustion is itself an invalid proposed combination and triggers the stronger correction after the hindsight snapshot. The underlying ordinary work proceeds under its original validation.
 
 Correction messages use the explicit D working-ledger PANIC: convention to identify the failed invariant and the next correction; they are application notes, not an OMP error or a change to the original tool receipt.
+
+F is a wording-only variant of E: every PANIC states its corresponding corrective action with Please. Existing D/E runs remain pinned independently.
