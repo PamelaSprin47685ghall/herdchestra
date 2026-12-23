@@ -64,6 +64,12 @@ export function reflect(state, op) {
   return apply(state,op).state;
 }
 
+export function singletonWarning(state) {
+ const keys=Object.keys(state);
+ const singles=keys.filter(p=>/^\/hindsight\/[^/]+$/.test(p)&&keys.filter(k=>k.startsWith(p+'/')).length===1);
+ return singles.length ? 'That was embarrassingly careless. Single-valued axes are invalid: '+singles.join(', ')+'. Add genuinely contrasting values or remove these axes. Do not let this happen again.' : '';
+}
+
 // Display only: no Cartesian product is enumerated and no work record is changed.
 export function renderHindsight(state) {
   const root='/hindsight/';
@@ -110,9 +116,8 @@ function currentExploration(state, history) {
  return {total,seen};
 }
 export function renderExploration(state, history) {
- const {total}=currentExploration(state,history);
- // History contains only accepted registrations, even if they are no longer full coordinates.
- const count=BigInt(new Set(history.filter(Array.isArray).map(tupleKey)).size), tenths=(count*1000n+total/2n)/total;
+ const {total,seen}=currentExploration(state,history);
+ const count=BigInt(seen.size), tenths=(count*1000n+total/2n)/total;
  return `Exploration: ${count}/${total} (${tenths/10n}.${tenths%10n}%)`;
 }
 export function checkNovelCombination(state, proposal, history) {

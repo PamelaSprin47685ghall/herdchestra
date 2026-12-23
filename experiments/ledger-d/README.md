@@ -50,12 +50,4 @@ X = W plus Klein’s Erlangen Program analogy encouraging MERGE for genuine equi
 
 Y = X with the elaboration field reframed as Mill’s method of difference, requiring a neighboring contrast and its actionable consequence in prose rather than a new mechanical constraint.
 
-Y2 retains all distinct historically accepted registrations for exploration display, irrespective of later dimensional changes; denominator remains current cardinality, no clipping. Current-geometry validation is unchanged. No Occam sentence. Factorial arm definition.
-
-D1 = D original methodology and corrective messages plus DIM, soft singleton feedback, explicit sorry, and cumulative registered exploration display. Original combination/elaboration and novelty checks remain. No philosophical addenda.
-
-D3 = D1 with model-facing exploration number removed, internal ledger/novelty/statistics unchanged; no squeeze theorem guidance.
-
-D4 = D3 plus only the Y-family actionable Mill elaboration wording; no numerical feedback, squeeze or other philosophical additions.
-
-D12 = no singleton warning or discouragement; zero-value axes remain invalid and all ordinary validations unchanged.
+D13 = Y without model-visible numeric exploration feedback.

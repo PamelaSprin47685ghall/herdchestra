@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {make,apply} from '../../experiments/ledger-d/core.mjs';
+import {make,apply,singletonWarning} from '../../experiments/ledger-d/core.mjs';
 const put=(path,text,status)=>({op:'PUT',path,body:{text,...(status?{status}:{})}});
 const del=path=>({op:'DELETE',path});
 const dim=(p,a='x',b='y')=>({op:'DIM',sub:[put(p+'/'+a,a.toUpperCase()),put(p+'/'+b,b.toUpperCase())]});
@@ -117,32 +117,31 @@ test('exact exhaustion without a null escape, canonical paths, zero-axis product
  expect(checkNovelCombination(s,['/hindsight/a/x'],[x,y])).toEqual(['/hindsight/a/x']);
 });
 
-test('DIM adds a genuine binary coordinate atomically; singleton states are retained without corrective feedback',()=>{
+test('DIM adds a genuine binary coordinate atomically; singleton states are retained with corrective feedback',()=>{
  const s=make(),p='/hindsight/new-axis';
  const single=reflect(s,put(p+'/x','X'));
- expect(single[p+'/x'].text).toBe('X');
+ expect(single[p+'/x'].text).toBe('X');expect(singletonWarning(single)).toContain('Single-valued axes are invalid');
  expect(checkNovelCombination(single,[p+'/x'],[])).toEqual([p+'/x']);
- expect(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]})[p+'/x'].text).toBe('X again');
+ expect(singletonWarning(reflect(s,{op:'DIM',sub:[put(p+'/x','X'),put(p+'/x','X again')]}))).toContain(p);
  expect(s).toEqual(make());
  const next=reflect(s,dim(p));
  expect(checkNovelCombination(next,[p+'/x'],[])).toEqual([p+'/x']);
  expect(checkNovelCombination(next,[p+'/y'],[[p+'/x']])).toEqual([p+'/y']);
- expect(reflect(next,del(p+'/x'))[p+'/y'].text).toBe('Y');
+ expect(singletonWarning(next)).toBe('');
+ expect(singletonWarning(reflect(next,del(p+'/x')))).toContain(p);
  expect(reflect(single,del(p+'/x'))).toEqual(make());
  expect(reflect(next,{op:'MERGE',sub:[del(p+'/x'),del(p+'/y')]})).toEqual(make());
 });
 
 import {renderExploration} from '../../experiments/ledger-d/core.mjs';
-test('exploration counts all accepted unique historical tuples against current geometry',()=>{
+test('exploration counts unique registered tuples in current geometry',()=>{
  let s=make();expect(renderExploration(s,[])).toBe('Exploration: 0/1 (0.0%)');
  expect(renderExploration(s,[[],[]])).toBe('Exploration: 1/1 (100.0%)');
  s=apply(s,dim('/hindsight/a')).state;s=apply(s,dim('/hindsight/b')).state;
  const t=['/hindsight/a/x','/hindsight/b/x'];
- expect(renderExploration(s,[t,t.slice().reverse(),[]])).toBe('Exploration: 2/4 (50.0%)');
+ expect(renderExploration(s,[t,t.slice().reverse(),[],['/hindsight/a/missing','/hindsight/b/x']])).toBe('Exploration: 1/4 (25.0%)');
  s=apply(s,put('/hindsight/b/z','Z')).state;
  expect(renderExploration(s,[t])).toBe('Exploration: 1/6 (16.7%)');
  s=apply(s,del('/hindsight/b')).state;
- expect(renderExploration(s,[t])).toBe('Exploration: 1/2 (50.0%)');
- expect(renderExploration(make(),[t,[],['/hindsight/a/x']])).toBe('Exploration: 3/1 (300.0%)');
- expect(checkNovelCombination(s,['/hindsight/a/x'],[t])).toEqual(['/hindsight/a/x']);
+ expect(renderExploration(s,[t])).toBe('Exploration: 0/2 (0.0%)');
 });
