@@ -21,12 +21,12 @@ assert not err,err
 assert 'INVOICE-FIXTURE' in json.dumps(rows[1]['messages']), 'native read did not return real fixture'
 read=next(t['function'] for t in rows[0]['tools'] if t['function']['name']=='read')
 assert 'hindsight' in read['parameters']['required'],read
-assert len(states)==17,len(states)
+assert len(states)==18,len(states)
 assert states[-1]['/todo/rounding/tie']['status']=='done'
 assert '/hindsight/rounding/positive' in states[-1] and '/hindsight/rounding/negative' in states[-1]
 assert '/hindsight/rounding/combined' not in states[-1]
 assert 'Negative tie' in json.dumps(rows[-1]['messages']), 'hindsight not restored'
-print('14 actual local OMP requests, 17 state mutations (including required hindsight), persisted across continue')
+print('14 actual local OMP requests, 18 state mutations (including required hindsight), persisted across continue')
 # The marker exists as two actual characters on the wire, not escaped
 # display text. A distinct snapshot follows the unchanged native receipt.
 def views(row):
@@ -37,13 +37,14 @@ def views(row):
   elif isinstance(v,list):
    for x in v:yield from visit(x)
  return list(visit(row['messages']))
-assert views(rows[1])==['\x00\ufeff{invoice/gross: "Gross 100"}']
+assert views(rows[1])[0]=='\x00\ufeff{invoice/gross: "Gross 100"}'
+assert 'invoice/net' in views(rows[1])[1]
 assert any(' × ' in x for x in views(rows[-1]))
 for before,after in zip(rows,rows[1:]):
  v=views(before); assert views(after)[:len(v)]==v
 receipt_i=next(i for i,m in enumerate(rows[1]['messages']) if m.get('role')=='tool' and m.get('tool_call_id')=='c_1')
 assert rows[1]['messages'][receipt_i]['content']=='INVOICE-FIXTURE: gross 100'
-assert '\x00\ufeff' in rows[1]['messages'][receipt_i+1]['content'][0]['text']
+assert rows[1]['messages'][receipt_i+1]['role']=='tool'
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
 
 chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]

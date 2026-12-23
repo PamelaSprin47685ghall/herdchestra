@@ -71,7 +71,8 @@ export function renderHindsight(state) {
   return '\u0000\uFEFF'+(axes.map(([p,node])=>{
     const values=entries.filter(([q])=>q.startsWith(p+'/'));
     if(!values.length)return '{'+p.slice(root.length)+': no values yet}';
-    return '{'+values.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
+    const slug=p.slice(root.length),title=node.text!==slug?JSON.stringify(node.text)+': ':'';
+    return title+'{'+values.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
   }).join(' × ')||'{}');
 }
 

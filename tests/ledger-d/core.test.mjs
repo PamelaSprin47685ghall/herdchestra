@@ -87,3 +87,10 @@ test('last value removes axis; replacement within a transaction preserves axis t
  expect(empty).toEqual(make());
  expect(checkCombination(empty,[])).toEqual([]);
 });
+
+test('a revised axis description is visible even if its values do not change',()=>{
+ let s=apply(make(),put('/hindsight/rounding/tie','Half')).state;
+ const revised=apply(s,put('/hindsight/rounding','Only exactly half')).state;
+ expect(renderHindsight(revised)).toContain('"Only exactly half"');
+ expect(renderHindsight(revised)).not.toBe(renderHindsight(s));
+});
