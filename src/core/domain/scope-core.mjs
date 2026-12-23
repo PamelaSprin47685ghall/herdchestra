@@ -9,11 +9,7 @@
 
 import { injectSystemPrompt } from "../prompts.mjs";
 import { errorResult, textResult } from "../results.mjs";
-import {
-	advanceCapKeys,
-	CHINESE_REMINDER_LINE,
-	renderConsoleReceipt,
-} from "./capabilities.mjs";
+import { advanceCapKeys } from "./capabilities.mjs";
 import {
 	claimWake,
 	createFlightState,
@@ -23,8 +19,6 @@ import {
 import {
 	DIRECT_PRODUCT_HINT,
 	formatReports,
-	stewardCompactGuide,
-	stewardReceiptGuide,
 	syncEntryText,
 	workerBirthReceipt,
 } from "./guidance.mjs";
@@ -256,58 +250,19 @@ export class ScopeStation {
 		this.lastEmittedReceiptSig = null;
 	}
 
-	buildTurnReceipt(ctx, { previous = null, toolNotice = null, chinese = "on" } = {}) {
+	buildTurnReceipt(ctx, { toolNotice = null } = {}) {
+		// Maintain the native turn bookkeeping. Only a real availability event is
+		// model-facing; routine language/console/mode/compaction tails add no fact.
 		const projection = this.projectionFor(ctx);
 		this.freezeTurnProjection(projection);
-		const compactGuide =
-			this.syncCompactReminderPending && this.syncScope
-				? stewardCompactGuide(projection.mode, projection.state.stewardMode, this.syncScope, this.scopeId())
-				: "";
-		if (
-			!toolNotice &&
-			!compactGuide &&
-			previous?.herdSkill === true &&
-			typeof previous.capSig === "string" &&
-			previous.capSig === projection.signature
-		) {
-			return previous;
-		}
-		if (
-			!toolNotice &&
-			!compactGuide &&
-			typeof this.lastEmittedReceiptSig === "string" &&
-			this.lastEmittedReceiptSig === projection.signature
-		) {
-			if (chinese === "off") return null;
-			return {
-				role: "user",
-				content: [{ type: "text", text: CHINESE_REMINDER_LINE }],
-				attribution: "agent",
-				timestamp: Date.now(),
-				herdSkill: true,
-				capSig: projection.signature,
-				capKeys: [...projection.tools],
-			};
-		}
-		const removedKeys = advanceCapKeys(this.projectionState, projection.tools);
-		const baseText = renderConsoleReceipt(projection, {
-			removedKeys,
-			chinese,
-		});
-		const guide = compactGuide || stewardReceiptGuide(projection.mode, projection.state.stewardMode);
-		const parts = [baseText];
-		if (guide) parts.push(guide);
-		if (toolNotice) parts.push(toolNotice);
-		if (compactGuide) this.syncCompactReminderPending = false;
+		advanceCapKeys(this.projectionState, projection.tools);
+		this.syncCompactReminderPending = false;
 		this.lastEmittedReceiptSig = projection.signature;
+		if (!toolNotice) return null;
 		return {
-			role: "user",
-			content: [{ type: "text", text: parts.join("\n") }],
-			attribution: "agent",
-			timestamp: Date.now(),
-			herdSkill: true,
-			capSig: projection.signature,
-			capKeys: [...projection.tools],
+			role: "user", content: [{ type: "text", text: toolNotice }],
+			attribution: "agent", timestamp: Date.now(), herdSkill: true,
+			capSig: projection.signature, capKeys: [...projection.tools],
 		};
 	}
 

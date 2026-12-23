@@ -254,28 +254,25 @@ afterEach(() => {
 	}
 });
 
-describe("R1 — Frozen blog-snapshot inheritance across disk forks", () => {
+describe("R1 — Frozen historical blog snapshots remain readable across disk forks, not auto-injected", () => {
 	const snapshotCases = [
 		{
 			name: "compacted parent with non-empty entries + others survives concurrent writes",
 			entries: [{ id: 1, q: "Decision?", a: "Use Ticket Station Method." }],
 			initialOthers: 2,
 			concurrentOthers: 3,
-			expectHasBlock: true,
 		},
 		{
 			name: "uncompacted parent with entries:[] and others:4 (01a29762 regression)",
 			entries: [],
 			initialOthers: 4,
 			concurrentOthers: 4,
-			expectHasBlock: true,
 		},
 		{
 			name: "explicit empty parent snapshot (entries:[], others:[]) stays empty under concurrent writes",
 			entries: [],
 			initialOthers: 0,
 			concurrentOthers: 3,
-			expectHasBlock: false,
 		},
 	];
 
@@ -326,7 +323,6 @@ describe("R1 — Frozen blog-snapshot inheritance across disk forks", () => {
 				parent.agent.setSystemPrompt(parentStart.systemPrompt);
 			}
 			const parentSnapshot = exportBlogSnapshot(parent.session, parent.ctx);
-			const parentBlock = extractSnapshotBlock(parent.agent.state.systemPrompt);
 
 			const byteOffset = fs.statSync(parentFile).size;
 			const childScopeId = uniqueId("qa-child");
@@ -373,16 +369,13 @@ describe("R1 — Frozen blog-snapshot inheritance across disk forks", () => {
 				child.ctx,
 			);
 
+			// Historical recorded fork metadata remains readable exactly as captured.
+			const archive = readOfficialParentForkContext({ parentSessionFile: parentFile, scopeKey: childScopeId, model: SAME_MODEL });
+			expect(archive.blogSnapshot).toEqual(parentSnapshot);
+			expect(archive.blogSnapshot.others.some(entry => entry.blogId === otherAfterId)).toBe(false);
+			// But no historical Q&A block becomes a current working prompt in 8.6.0.
 			const childBlock = extractSnapshotBlock(childStart?.systemPrompt);
-			if (tc.expectHasBlock) {
-				expect(childBlock).toBe(parentBlock);
-				expect(childBlock).not.toContain(otherAfterId);
-				for (const entry of tc.entries) {
-					expect(childBlock).toContain(`#### #${entry.id} ${entry.q}`);
-				}
-			} else {
-				expect(childBlock).toBeNull();
-			}
+			expect(childBlock).toBeNull();
 			expect(blogIdFor(child.session, child.ctx)).toBe(parentId);
 			resetBlogSession(parent.session);
 			resetBlogSession(child.session);
@@ -934,8 +927,8 @@ describe("R1b — Tightened disk space complexity for fork & child blog snapshot
 		const childPi = makeFakePi();
 		wireExtension(childPi);
 		const start = await childPi.fire("before_agent_start", { systemPrompt: [...child.agent.state.systemPrompt] }, child.ctx);
-		expect(extractSnapshotBlock(start.systemPrompt)).toContain("#### #1 Big Q?");
-		expect(extractSnapshotBlock(start.systemPrompt)).not.toContain("Post-fork?");
+		expect(extractSnapshotBlock(start.systemPrompt)).toBeNull();
+		expect(readOfficialParentForkContext({ parentSessionFile: parentFile, scopeKey: scopeId, model: SAME_MODEL }).blogSnapshot).toEqual(snap);
 		expect(child.sessionManager.entries.filter((e) => e.customType === BLOG_SNAPSHOT_CUSTOM_TYPE)).toHaveLength(0);
 		expect(fs.readFileSync(childFile, "utf8")).not.toContain(BLOG_SNAPSHOT_CUSTOM_TYPE);
 		resetBlogSession(parent.session);
@@ -1012,7 +1005,7 @@ describe("R1b — Tightened disk space complexity for fork & child blog snapshot
 		expect(mismatchCtx.blogSnapshot).toEqual(liveSnap);
 	});
 
-	test("wireExtension captureParentForkMeta omits matching persisted blogSnapshot and clears it after reset_boundary", async () => {
+	test("wireExtension captureParentForkMeta does not duplicate historical blogSnapshot and preserves pre-reset archives", async () => {
 		const cwd = makeTempDir();
 		const parentId = uniqueId("parent-cap-meta");
 		const parentFile = path.join(cwd, "parent-cap-meta.jsonl");
@@ -1049,7 +1042,7 @@ describe("R1b — Tightened disk space complexity for fork & child blog snapshot
 			{ id: 1, q: "Durable?", a: "Persisted once." },
 		]);
 
-		// After reset_boundary, captureParentForkMeta clears persistedBlogSnapshot so live snapshot inlines safely.
+		// After reset_boundary, captureParentForkMeta must not re-inline the legacy blog as current work.
 		parent.sessionManager.entries.push({ type: "reset_boundary", id: "rb-cap" });
 		appendJsonl(parentFile, { type: "reset_boundary", id: "rb-cap" });
 		const offset2 = fs.statSync(parentFile).size;
@@ -1064,7 +1057,13 @@ describe("R1b — Tightened disk space complexity for fork & child blog snapshot
 			},
 		]);
 		const fork2 = parent.sessionManager.entries.find((e) => e.customType === HERD_FORK_CUSTOM_TYPE && e.data?.scopeKey === scope2);
-		expect(fork2.data.blogSnapshot?.entries).toEqual([{ id: 1, q: "Durable?", a: "Persisted once." }]);
+		expect(fork2.data.blogSnapshot).toBeUndefined();
+		expect(readOfficialParentForkContext({ parentSessionFile: parentFile, scopeKey: scope2, model: SAME_MODEL }).blogSnapshot).toBeNull();
+		// Earlier archived snapshot remains readable and its source file unmodified.
+		expect(readOfficialParentForkContext({ parentSessionFile: parentFile, scopeKey: scope1, model: SAME_MODEL }).blogSnapshot.entries).toEqual([
+			{ id: 1, q: "Durable?", a: "Persisted once." },
+		]);
+		expect(fs.readFileSync(path.join(cwd, ".agents", "blog", parentId + ".jsonl"), "utf8")).toContain("Persisted once.");
 		resetBlogSession(parent.session);
 	});
 });

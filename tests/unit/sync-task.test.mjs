@@ -357,26 +357,26 @@ describe("sync entry through the real task wrapper (same session, no fork)", () 
 		expect(station.workSummary()).toEqual({ runningCount: 0, readyCount: 0 });
 	});
 
-	test("receipt flips from engaged MAIN to the sync role immediately (no stale MAIN receipt is replayed)", () => {
+	test("sync role switches immediately without replaying a synthetic MAIN or sync receipt", () => {
 		const station = new StewardStation({ host: makeFakeHost() });
 		const ctx = { messages: [] };
 		// A fresh native station emits no MAIN receipt; engage it first with a
 		// mixed dispatch and exit sync, then enter sync from that MAIN state.
-		expect(station.prepareReceipt(ctx, null, [])?.content?.[0]?.text ?? "").not.toContain("mode: MAIN");
+		expect(station.prepareReceipt(ctx, null, [])).toBeNull();
 		const mixedVerdict = station.beginTask(mixedTaskArgs("qa", [item("qa", { task: "async first" })]), ctx);
 		expect(mixedVerdict.kind).toBe("mixed");
 		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		const before = station.prepareReceipt(ctx, null, []);
-		expect(before.content[0].text).toContain("mode: MAIN");
+		expect(before).toBeNull();
+		expect(station.projectionFor(ctx).mode).toBe("MAIN");
 
 		const syncVerdict = station.beginTask(syncTaskArgs("scout"), ctx);
 		expect(syncVerdict.kind).toBe("sync");
 		const during = station.prepareReceipt(ctx, null, []);
-		expect(during.content[0].text).toContain("mode: INVESTIGATE");
-		expect(during.content[0].text).toContain("stewardMode: sync");
-		expect(during.content[0].text).not.toContain("mode: MAIN");
-		expect(during.content[0].text).toContain("> delete tool.task");
-		expect(during.content[0].text).toContain('> eval("({ tool: Object.keys(tool), ...state })")');
+		expect(during).toBeNull();
+		expect(station.projectionFor(ctx).mode).toBe("INVESTIGATE");
+		expect(station.projectionFor(ctx).state.stewardMode).toBe("sync");
+		expect(station.projectionFor(ctx).tools).not.toContain("task");
 	});
 
 	test("sync projection keeps host tools but drops task/goal/ask; scout sync writes stay restricted", () => {
@@ -534,29 +534,19 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 		expect(station.projectionFor(ctx).state.role).toBe("scout");
 
 		const beforeCompact = station.prepareReceipt(ctx, null, []);
-		expect(beforeCompact.content[0].text).not.toContain("Compaction reminder");
+		expect(beforeCompact).toBeNull();
 
-		// Compaction must not silently drop the overlay; the next receipt explicitly
-		// reminds the LLM that it is still inside the sync scope and restates the goal.
+		// Native compaction still preserves the role; no synthetic compaction guide.
 		station.onSessionCompact(ctx);
 		expect(station.stewardMode()).toBe("sync");
 		expect(station.projectionFor(ctx).mode).toBe("INVESTIGATE");
 		const compacted = station.prepareReceipt(ctx, beforeCompact, []);
-		const text = compacted.content[0].text;
-		expect(text).toContain("Compaction reminder");
-		expect(text).toContain("INSIDE sync Scout");
-		expect(text).toContain("role: scout");
-		expect(text).toContain("scope: main");
-		expect(text).toContain("not MAIN");
-		expect(text).toContain("Current scope goal:");
-		expect(text).toContain("shared background\n\ndo scout work inline");
-		expect(text).toContain("yield({ data } | { error })");
-
-		// The reminder is one-shot; the identical receipt is reused on the next turn.
-		expect(station.prepareReceipt(ctx, compacted, [])).toBe(compacted);
+		expect(compacted).toBeNull();
+		expect(station.projectionFor(ctx).state).toMatchObject({ role: "scout", scope: "main" });
+		expect(station.prepareReceipt(ctx, compacted, [])).toBeNull();
 	});
 
-	test("compaction reminder is scoped to an open sync task and clears when sync exits or is closed", async () => {
+	test("compaction does not emit a synthetic scope reminder before or after actual sync exit", async () => {
 		const { engine, taskTool, makeCtx } = makeEngine();
 		const ctx = makeCtx();
 		await taskTool.execute("sync-in", syncTaskArgs("devops"), undefined, undefined, ctx);
@@ -564,23 +554,25 @@ describe("sync exit through yield (local, same session, non-terminal)", () => {
 
 		station.onSessionCompact(ctx);
 		const compacted = station.prepareReceipt(ctx, null, []);
-		expect(compacted.content[0].text).toContain("INSIDE sync DevOps");
-		expect(compacted.content[0].text).toContain("shared background\n\ndo devops work inline");
+		expect(compacted).toBeNull();
+		expect(station.stewardMode()).toBe("sync");
+		expect(station.projectionFor(ctx).state.role).toBe("devops");
 
 		const exited = station.commitYield({ data: { done: true } });
 		expect(exited.exitedScope).toBe(true);
 		station.onSessionCompact(ctx);
 		const afterExit = station.prepareReceipt(ctx, null, []);
-		expect(afterExit.content[0].text).toContain("mode: MAIN");
-		expect(afterExit.content[0].text).not.toContain("Compaction reminder");
+		expect(afterExit).toBeNull();
+		expect(station.stewardMode()).toBe("dispatch");
+		expect(station.projectionFor(ctx).mode).toBe("MAIN");
 
-		// Compaction with no open sync task never emits a sync reminder.
+		// Compaction with no open sync task also has no synthetic mode reminder.
 		const clean = new StewardStation({ host: makeFakeHost() });
 		clean.onOfficialGoalUpdated({ id: "g-clean", status: "active" }, { enabled: true });
 		clean.onSessionCompact(ctx);
 		const cleanReceipt = clean.prepareReceipt(ctx, null, []);
-		expect(cleanReceipt.content[0].text).toContain("mode: MAIN");
-		expect(cleanReceipt.content[0].text).not.toContain("Compaction reminder");
+		expect(cleanReceipt).toBeNull();
+		expect(clean.projectionFor(ctx).mode).toBe("MAIN");
 	});
 
 	test("abort and session switch clear the sync overlay", async () => {

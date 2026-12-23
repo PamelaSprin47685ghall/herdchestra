@@ -36,10 +36,7 @@ import {
 	planFrozenToolWindow,
 	resetToolWindowState,
 } from "../domain/tool-window.mjs";
-import {
-	nativeStewardBoundary,
-	withoutParkedGoal,
-} from "../domain/transcript.mjs";
+import { withoutParkedGoal } from "../domain/transcript.mjs";
 import { listHostToolNames, ScopeStation } from "../domain/scope-core.mjs";
 import {
 	admitToolActionOnLedger,
@@ -449,19 +446,14 @@ export class StewardStation extends ScopeStation {
 
 	// -- Receipt generation & host event gatekeepers ------------------------
 
-	prepareReceipt(ctx, previous = null, historyPrefix = null) {
+	prepareReceipt(ctx) {
 		if (this.isReadOnlySubagent(ctx)) return null;
 		if (!this.stewardEngaged() && !this.hasOpenTodoBudget()) {
 			this.resetReceiptDedup();
-			const messages = Array.isArray(historyPrefix) ? historyPrefix : [];
-			return nativeStewardBoundary(messages);
+			return null;
 		}
 		const toolNotice = consumeToolWindowNotice(this.toolWindow);
-		return this.buildTurnReceipt(ctx, {
-			previous,
-			toolNotice,
-			chinese: this.features.chinese,
-		});
+		return this.buildTurnReceipt(ctx, { toolNotice });
 	}
 
 	onContext(messages, ctx, options = null) {

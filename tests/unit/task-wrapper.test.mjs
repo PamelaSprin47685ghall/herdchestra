@@ -385,7 +385,7 @@ describe("Herdchestra host tools: `task` / `yield` / `todo` wrappers and read-on
 		).toBeNull();
 	});
 
-	test("unchanged turn receipts skip repeating the full tool probe, keeping only the Simplified Chinese reminder when enabled", () => {
+	test("ordinary task turns and compaction do not emit the retired console/language tail", () => {
 		const station = new StewardStation({ host: {} });
 		const started = station.beginTask(
 			{
@@ -398,26 +398,21 @@ describe("Herdchestra host tools: `task` / `yield` / `todo` wrappers and read-on
 		expect(started.kind).toBe("mixed");
 		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 
-		const first = station.prepareReceipt({});
-		expect(first.content[0].text).toContain("mode: MAIN");
-		expect(first.content[0].text).toContain("强制以简体中文思考");
+		expect(station.prepareReceipt({})).toBeNull();
 
-		// Next turn with identical state (previous is a non-receipt toolResult): only Chinese reminder is sent.
+		// Unchanged turn does not repeat synthetic console or language text.
 		const nextTurn = station.prepareReceipt({}, { role: "toolResult", content: [{ type: "text", text: "ok" }] });
-		expect(nextTurn.content[0].text).toBe("# System Requirement: 强制以简体中文思考，以简体中文词开头，简体中文回答。");
-		expect(nextTurn.content[0].text).not.toContain("mode: MAIN");
+		expect(nextTurn).toBeNull();
 
-		// With chinese off, unchanged turn emits null (nothing repeated).
+		// Language settings no longer generate routine working-note tails.
 		station.onHerdCommand("chinese off");
-		const fullNoCn = station.prepareReceipt({});
-		expect(fullNoCn.content[0].text).toContain("mode: MAIN");
+		expect(station.prepareReceipt({})).toBeNull();
 		const skipped = station.prepareReceipt({}, { role: "toolResult", content: [{ type: "text", text: "ok" }] });
 		expect(skipped).toBeNull();
 
-		// After compaction, full receipt is emitted again.
+		// Compaction does not restore the retired synthetic console tail.
 		station.onSessionCompact({});
-		const postCompact = station.prepareReceipt({});
-		expect(postCompact.content[0].text).toContain("mode: MAIN");
+		expect(station.prepareReceipt({})).toBeNull();
 	});
 
 	test("sanitizeNativeYieldArgs keeps only the native {data} xor {error} contract", () => {

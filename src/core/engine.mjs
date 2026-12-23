@@ -168,7 +168,6 @@ export function createEngine({
 
 	const tools = createTools({
 		stationFor,
-		blogFor: typeof host?.blog?.forCtx === "function" ? host.blog.forCtx : null,
 		beatFor: typeof host?.tools?.beatFor === "function" ? host.tools.beatFor : null,
 	});
 

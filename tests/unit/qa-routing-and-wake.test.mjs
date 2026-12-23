@@ -332,11 +332,8 @@ describe("Asynchronous worker roles", () => {
 			const worker = new WorkerStation({ scopeId: reg.scopeId, workerRole: role, host: makeFakeHost() });
 			expect(worker.role()).toBe("worker");
 			expect(worker.workerRole()).toBe(role);
-			const receipt = worker.prepareReceipt({});
-			expect(receipt.content[0].text).toContain(`mode: ${spec.mode}`);
-			expect(receipt.content[0].text).toContain(`role: ${role}`);
-			expect(receipt.content[0].text).toContain(`§Mode: ${spec.mode === "INVESTIGATE" ? "SCOUT" : spec.mode}`);
-			expect(receipt.content[0].text).toContain("强制以简体中文思考");
+			// Ordinary worker turns no longer emit a synthetic console/mode/language tail.
+			expect(worker.prepareReceipt({})).toBeNull();
 			const brk = worker.commitBreak({ data: { role } });
 			expect(brk.ok).toBe(true);
 			expect(brk.result.details.stopLoop).toBe(true);

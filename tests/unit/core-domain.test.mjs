@@ -365,7 +365,7 @@ describe("features, tool-policy, capabilities, guidance, yaml, prompts", () => {
 		expect(stewardToolPolicy("read", {}, "worker", "INVESTIGATE")).toEqual({ denied: false, warning: null });
 	});
 
-	test("projects capabilities, computes removed keys, and keeps per-turn guides as DRY pointers to system prompt", () => {
+	test("projects capabilities, computes removed keys, and formats the legacy console diagnostic helper", () => {
 		const state = createProjectionState(["read", "write", "edit", "task", "yield"]);
 		const disp = projectCapabilities({
 			stewardMode: "dispatch",

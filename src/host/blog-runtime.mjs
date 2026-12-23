@@ -289,7 +289,7 @@ function blogGetToolSpec(resolveScope) {
 		name: "BlogGet",
 		label: "BlogGet",
 		description:
-			"Read one entry's full answer from the shared SSOT blog by id. Accepts a current-session serial number (12 or #12) or a <session-id>#12 reference from the other-sessions question index. Read-only; never broadcasts.",
+			"Read one archived entry from the legacy SSOT blog by id. Do not update it as a working notebook. Accepts a current-session serial number (12 or #12) or a <session-id>#12 reference from the other-sessions question index. Read-only; never broadcasts.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: {

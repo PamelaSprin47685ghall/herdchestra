@@ -11,7 +11,7 @@ export const stewardControlSpecs = Object.freeze({
 		description: [
 			"Only MAIN can dispatch. Provide context, a required sync item (one foreground role on the critical path; keeps MAIN from idling), and a required async array of background items (pass [] only after thinking carefully about whether there truly are no independent slices to run in parallel). Use both to start them together. The whole batch is validated first.",
 			"Use scout for read-only discovery, qa for adversarial tests, devops for implementation or integration, side for independent work. Never pass model, thinking, or effort.",
-			"Background roles run on the task model. The foreground stays in this session and model, accepts steering and background reports, and returns to MAIN via yield. Neither role can dispatch more work.",
+			"Background roles run on the task model. The foreground stays in this session and model, accepts steering and background reports, and returns to MAIN via yield. Neither role can dispatch more work. In a child or foreground sync role, perform further subdivision as local synchronous substeps yourself, in the current role: do not call task or spawn grandchildren. Finish and verify your slice, then yield to MAIN with its result or blocker.",
 		].join("\n"),
 		parameters: taskParameters,
 	}),

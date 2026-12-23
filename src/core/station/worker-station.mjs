@@ -212,11 +212,8 @@ export class WorkerStation extends ScopeStation {
 
 	// -- Receipts & host event gatekeepers ----------------------------------
 
-	prepareReceipt(ctx, previous = null) {
-		return this.buildTurnReceipt(ctx, {
-			previous,
-			chinese: this.chinese,
-		});
+	prepareReceipt(ctx) {
+		return this.buildTurnReceipt(ctx);
 	}
 
 	materializeParentPrefix(materializePrefixFn = null) {

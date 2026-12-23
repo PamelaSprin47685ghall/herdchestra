@@ -136,14 +136,12 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(invalid.result.content[0].text).not.toContain(DIRECT_PRODUCT_HINT);
 	});
 
-	test("StewardStation per-turn receipts never duplicate constitution; emit only state, Chinese requirement, and one-line system-prompt pointer", () => {
-		const { steward } = loadConstitution();
+	test("StewardStation normal per-turn receipts no longer duplicate constitution or emit console/language mode tails", () => {
 		const station = new StewardStation({ host: makeFakeHost() });
 
 		// Native mode: zero engaged receipt emitted.
 		expect(station.prepareReceipt({})).toBeNull();
 
-		// Enter dispatch via a mixed batch, then yield the sync overlay -> receipt stays compact, keeps Chinese requirement, points to §Mode: STEWARD, never copies constitution.
 		const started = station.beginTask(
 			{
 				context: "",
@@ -155,19 +153,11 @@ describe("Slice 2.1 — DRY systemPrompt constitution & pointer-only per-turn re
 		expect(started.kind).toBe("mixed");
 		expect(station.commitYield({ data: {} }).exitedScope).toBe(true);
 		expect(station.stewardMode()).toBe("dispatch");
-		const first = station.prepareReceipt({});
-		const text = first.content[0].text;
-		expect(text).toContain("mode: MAIN");
-		expect(text).toContain("强制以简体中文思考");
-		expect(text).toContain("§Herdchestra Workflow & §Mode: MAIN");
-		expect(text).not.toContain(steward);
-		expect(text).not.toContain("### Verification economy");
+		expect(station.prepareReceipt({})).toBeNull();
 
-		// Turning chinese off removes only the Chinese requirement line while keeping the pointer.
+		// No synthetic receipt is generated merely by changing language preference.
 		station.onHerdCommand("chinese off");
-		const noCn = station.prepareReceipt({});
-		expect(noCn.content[0].text).not.toContain("强制以简体中文思考");
-		expect(noCn.content[0].text).toContain("§Herdchestra Workflow & §Mode: MAIN");
+		expect(station.prepareReceipt({})).toBeNull();
 	});
 });
 

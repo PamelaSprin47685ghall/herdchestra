@@ -139,122 +139,37 @@ describe("exp-A todo budget acceptance: beat isolation and attribution", () => {
 	});
 });
 
-describe("exp-A todo budget acceptance: todo ticket preflight and BlogHindsight", () => {
-	test("BlogHindsight preflight failure blocks native invocation and leaves commit/apply untouched", async () => {
-		let validateCalls = 0;
-		let applyCalls = 0;
-		let invokeCalls = 0;
-		let commitCalls = 0;
-		let validateResult = { ok: false, code: "UNKNOWN_BLOG_ID", message: "No blog entry #9." };
-		const snapshot = {
-			items: [
-				{
-					id: "T1",
-					phase: "P1",
-					content: "Fix parser guard in src/y.mjs",
-					status: "pending",
-					budget: 1,
-					spent: 0,
-					remaining: 1,
-					overdraft: 0,
-				},
-			],
-			sunk: { spent: 0, overdraft: 0 },
-		};
-		const station = {
-			prepareTodoCall(args) {
-				return {
-					ok: true,
-					prepared: {
-						op: args.op,
-						canonicalArgs: { op: "append", items: ["Fix parser guard in src/y.mjs"] },
-						additions: [{ phase: null, content: "Fix parser guard in src/y.mjs", budgetCp: 100 }],
-						blogHindsight: args.blogHindsight,
-					},
-				};
-			},
-			commitTodoCall() {
-				commitCalls += 1;
-				return { ok: true, snapshot };
-			},
-			todoBudgetSnapshot() {
-				return snapshot;
-			},
-		};
-		const blogStation = {
-			validateHindsight() {
-				validateCalls += 1;
-				return validateResult;
-			},
-			applyHindsight(hindsight, options) {
-				applyCalls += 1;
-				expect(hindsight).toEqual({ keep: [1], append: [{ q: "Q?", a: "A." }] });
-				expect(options.sourceKey).toBe("session-a");
-				return {
-					ok: true,
-					appended: [7],
-					dropped: [],
-					revived: [],
-					active: [{ id: 7, q: "Q?" }],
-				};
-			},
-		};
-		const blogFor = () => ({ station: blogStation, sourceKey: "session-a" });
-		const ctx = {
-			invokeTool: async () => {
-				invokeCalls += 1;
-				return {
-					content: [{ type: "text", text: "native todo ok" }],
-					details: {
-						op: "append",
-						phases: [{ name: "P1", tasks: [{ content: "Fix parser guard in src/y.mjs", status: "pending" }] }],
-					},
-				};
-			},
-		};
-		const args = {
-			op: "append",
-			items: [{ content: "Fix parser guard in src/y.mjs", budget: 1 }],
-			blogHindsight: { keep: [1], append: [{ q: "Q?", a: "A." }] },
-		};
-
-		const rejected = await executeTodoTicket({
-			station,
-			blogFor,
-			args,
-			ctx,
-			callId: "todo-bad",
-			beatKey: "beat-1",
-		});
+describe("8.6.0 todo budget acceptance: native preflight and single-plan display", () => {
+	test("invalid task budget still rejects, while valid todo needs no blog and returns native receipt and plan", async () => {
+		const station = makeStation();
+		const content = "Fix parser guard in src/y.mjs";
+		let legacyBlogCalls = 0;
+		const blogFor = () => { legacyBlogCalls += 1; throw new Error("Legacy blog must not be used by todo"); };
+		const opts = { station, blogFor, beatKey: "beat-1" };
+		const rejected = await executeTodoTicket({ ...opts, args: { op: "append", items: [{ content, budget: 0 }] } });
 		expect(rejected.isError).toBe(true);
-		expect(rejected.details?.code).toBe("UNKNOWN_BLOG_ID");
-		expect(validateCalls).toBe(1);
-		expect(invokeCalls).toBe(0);
-		expect(commitCalls).toBe(0);
-		expect(applyCalls).toBe(0);
+		expect(station.todoBudgetSnapshot().items).toEqual([]);
 
-		validateResult = { ok: true };
-		const ok = await executeTodoTicket({
-			station,
-			blogFor,
-			args,
-			ctx,
-			callId: "todo-good",
-			beatKey: "beat-1",
-		});
-		expect(ok.isError).not.toBe(true);
-		expect(ok.details.todoBudget).toEqual(snapshot);
-		expect(ok.content.at(-1).text).toContain("T1 pending 1/1 Fix parser guard");
-		expect(ok.details.blogHindsight).toEqual({
-			appended: [7],
-			dropped: [],
-			revived: [],
-			active: [{ id: 7, q: "Q?" }],
-		});
-		expect(validateCalls).toBe(2);
-		expect(invokeCalls).toBe(1);
-		expect(commitCalls).toBe(1);
-		expect(applyCalls).toBe(1);
+		const created = await executeTodoTicket({ ...opts, args: { op: "append", phase: "P1", items: [{ content, budget: 1 }] } });
+		expect(created.isError).not.toBe(true);
+		expect(created.content[0]).toEqual({ type: "text", text: "Updated this session's local todo list." });
+		expect(created.details.todoBudget).toEqual(station.todoBudgetSnapshot());
+		expect(JSON.parse(created.content.at(-1).text.split("\n")[1])).toEqual(created.details.planLedger);
+		const view = created.details.planLedger;
+		const key = Object.keys(view).find(path => path.endsWith("/t1"));
+		expect(view[key]).toEqual({ text: content, id: "T1", status: "pending", budget: 1, spent: 0, remaining: 1, overdraft: 0 });
+		expect(created.content.some(item => item.text?.includes("Current plan (/todo, read-only view):"))).toBe(true);
+
+		const displayed = await executeTodoTicket({ ...opts, args: { op: "view" } });
+		expect(displayed.isError).not.toBe(true);
+		expect(displayed.details.planLedger).toEqual(view);
+		expect(displayed.details.todoBudget).toEqual(created.details.todoBudget);
+
+		const legacy = await executeTodoTicket({ ...opts, args: { op: "view", blogHindsight: { keep: [999], append: [{ q: "Old note?", a: "Historical metadata." }] } } });
+		expect(legacy.isError).not.toBe(true);
+		expect(legacy.details.planLedger).toEqual(view);
+		expect(legacy.details.blogHindsight).toBeUndefined();
+		expect(legacyBlogCalls).toBe(0);
 	});
 });
 

@@ -307,6 +307,28 @@ export function normalizeBlogSnapshot(raw) {
 	});
 }
 
+// Only the fork-time ordinary hindsight geometry and tuple history travel here.
+function normalizeWorkNotesSnapshot(raw) {
+	if (!raw || typeof raw !== "object" || !raw.state || typeof raw.state !== "object" ||
+		Array.isArray(raw.state) || !Array.isArray(raw.history)) return null;
+	const state = {};
+	const pathPattern = /^\/hindsight(?:\/[a-z0-9][a-z0-9-]*){0,2}$/;
+	const valuePattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+	for (const [path, node] of Object.entries(raw.state)) {
+		if (!pathPattern.test(path) || path.length > 512 || !node || typeof node !== "object") return null;
+		const text = path === "/hindsight" ? "Hindsight" : path.slice(path.lastIndexOf("/") + 1);
+		if (node.text !== text) return null;
+		state[path] = Object.freeze({ text });
+	}
+	const history = [];
+	for (const tuple of raw.history) {
+		if (!Array.isArray(tuple) || tuple.some(path => typeof path !== "string" ||
+			path.length > 512 || !valuePattern.test(path))) return null;
+		history.push(Object.freeze([...tuple]));
+	}
+	return Object.freeze({ state: Object.freeze(state), history: Object.freeze(history) });
+}
+
 export function isUnprunedToolFrame(frame) {
 	if (!frame || !Array.isArray(frame.tools) || frame.tools.length === 0) return false;
 	return frame.tools.every((tool) => {
@@ -452,6 +474,9 @@ export function recordOfficialForks(
 		const pointer = fork.pointer;
 		const meta = fork.parentMeta ?? parentMeta ?? null;
 		const blogSnapshot = normalizeBlogSnapshot(fork.blogSnapshot ?? meta?.blogSnapshot ?? null);
+		const workNotesSnapshot = normalizeWorkNotesSnapshot(
+			fork.workNotesSnapshot === undefined ? meta?.workNotesSnapshot : fork.workNotesSnapshot,
+		);
 		const persistedBlogSnapshot =
 			meta === parentMeta
 				? sharedPersistedSnapshot
@@ -485,6 +510,7 @@ export function recordOfficialForks(
 				parentCapKeys: Array.isArray(fork.parentCapKeys) ? [...fork.parentCapKeys] : [],
 				pointer,
 				blogSnapshot,
+				...(workNotesSnapshot ? { workNotesSnapshot } : {}),
 				modelKey,
 				systemPrompt,
 				wire,
@@ -518,6 +544,7 @@ export function recordOfficialForks(
 					excludeToolCallIds: Array.isArray(pointer.excludeToolCallIds) ? [...pointer.excludeToolCallIds] : [],
 					trailingMessages: Array.isArray(pointer.trailingMessages) ? [...pointer.trailingMessages] : [],
 					...diskBlogFields,
+					...(workNotesSnapshot ? { workNotesSnapshot } : {}),
 				});
 				wrote = true;
 			} catch (error) {
@@ -543,6 +570,7 @@ export function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey, model
 		const sameModel = Boolean(targetModelKey && entry.modelKey && targetModelKey === entry.modelKey);
 		const cleanedPrompt = stripBlogSnapshotBlock(entry.systemPrompt);
 		const hasSystemPrompt = Array.isArray(cleanedPrompt) || typeof cleanedPrompt === "string";
+		const workNotesSnapshot = normalizeWorkNotesSnapshot(entry.workNotesSnapshot);
 		return {
 			scopeKey: entry.scopeKey,
 			role: entry.role ?? "qa",
@@ -551,6 +579,7 @@ export function lookupInMemoryFork(inMemoryState, inMemoryStore, scopeKey, model
 			pointer: entry.pointer,
 			dateCwdReminders: Array.isArray(entry.dateCwdReminders) ? entry.dateCwdReminders : [],
 			blogSnapshot: normalizeBlogSnapshot(entry.blogSnapshot),
+			...(workNotesSnapshot ? { workNotesSnapshot } : {}),
 			repoRules: nonEmptyString(entry.repoRules) ?? extractRepoRulesBlock(cleanedPrompt),
 			systemPrompt: sameModel && hasSystemPrompt ? injectSystemPrompt(cleanedPrompt) : null,
 			wire: sameModel ? (entry.wire ?? null) : null,
@@ -633,6 +662,7 @@ export function readOfficialParentForkContext({
 		trailingMessages: Array.isArray(fork.trailingMessages) ? fork.trailingMessages : [],
 	});
 	const sliceMeta = readPrefixSliceMetadata(pointer);
+	const workNotesSnapshot = normalizeWorkNotesSnapshot(fork.workNotesSnapshot);
 	const blogSnapshot =
 		normalizeBlogSnapshot(fork.blogSnapshot) ??
 		(fork.blogEmpty === true
@@ -670,6 +700,7 @@ export function readOfficialParentForkContext({
 		wire,
 		promptCacheKey,
 		blogSnapshot,
+		...(workNotesSnapshot ? { workNotesSnapshot } : {}),
 		repoRules,
 		stewardToolFrame,
 	};

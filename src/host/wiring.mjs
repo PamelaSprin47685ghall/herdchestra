@@ -6,6 +6,7 @@
 // Domain state transitions remain in the synchronous core stations and domain
 // modules.
 
+import { compactWorkNotes, forkWorkNotes, inheritWorkNotes, installWorkNotes, projectWorkNotes } from "./work-notes.mjs";
 import { createEngine } from "../core/engine.mjs";
 import {
 	agentIdOf,
@@ -22,20 +23,15 @@ import {
 import { releaseSessionToolDescriptors, setSessionToolDescriptors } from "./tool-descriptors.mjs";
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import {
-	applyInheritedBlogSnapshot,
 	blockRawBlogRead,
-	blogStationFor,
-	composeBlogSystemPrompt,
 	createGlobalBlogGetTool,
-	exportBlogSnapshot,
-	freezeBlogSnapshot,
 	resetBlogSession,
 } from "./blog-runtime.mjs";
 import { BLOG_SNAPSHOT_END, BLOG_SNAPSHOT_START, injectManagedBlock } from "../core/domain/blog.mjs";
 import { extractRepoRulesBlock, injectRepoRulesBlock } from "../core/prompts.mjs";
 import { withCriticizerCards } from "./criticizer-presentation.mjs";
 import { registerUserAbortListener, sessionFor } from "./capture.mjs";
-import { attachBlogBroadcast, clearBlogBroadcast, detachBlogBroadcast, withBlogBroadcast } from "./blog-broadcast.mjs";
+import { attachBlogBroadcast, detachBlogBroadcast, withBlogBroadcast } from "./blog-broadcast.mjs";
 import { formatDiagnostics, record, snapshot } from "./diagnostics.mjs";
 import {
 	activatePrintGoalFromPrompt,
@@ -140,14 +136,14 @@ function captureParentForkMeta(ctx) {
 	}
 	const frame = session ? stewardToolPrefix(session) : null;
 	const stewardToolFrame = isUnprunedToolFrame(frame) ? frame : null;
-	const blogSnapshot = session ? exportBlogSnapshot(session, ctx) : null;
+	const workNotesSnapshot = forkWorkNotes(manager);
 	const repoRules = extractRepoRulesBlock(rawSystem ?? session?.agent?.state?.systemPrompt);
 	return {
 		modelKey: wireModelKeyOf(model),
 		systemPrompt,
 		wire,
 		promptCacheKey,
-		blogSnapshot,
+		workNotesSnapshot,
 		persistedBlogSnapshot,
 		dateCwdReminders,
 		stewardToolFrame,
@@ -337,13 +333,6 @@ export function wireExtension(pi, env = process.env) {
 			},
 		},
 		tools: createToolGateway(() => engine),
-		blog: {
-			forCtx: (ctx) => {
-				const session = dispatchSession(ctx);
-				const station = blogStationFor(session, ctx);
-				return station ? { station, sourceKey: session } : null;
-			},
-		},
 		report: { record },
 	};
 
@@ -379,6 +368,7 @@ export function wireExtension(pi, env = process.env) {
 	pi.registerTool?.(createGlobalBlogGetTool());
 
 	// Install direct-call tool wrappers.
+	installWorkNotes(pi);
 	installToolGateway(pi, () => engine);
 
 	// Wire USER_ABORT capture from both AgentSession.prototype.abort and ctx.abort.
@@ -453,9 +443,7 @@ export function wireExtension(pi, env = process.env) {
 			if (fork.promptCacheKey && session.agent) {
 				session.agent.promptCacheKey = fork.promptCacheKey;
 			}
-			if (fork.blogSnapshot) {
-				applyInheritedBlogSnapshot(session, fork.blogSnapshot, { label: fork.scopeKey, persist: false });
-			}
+			if (fork.workNotesSnapshot) inheritWorkNotes(manager, fork.workNotesSnapshot);
 			if (fork.wire && fork.wire.pruned !== true) {
 				try {
 					if (typeof session.adoptWireTools === "function") {
@@ -567,19 +555,17 @@ export function wireExtension(pi, env = process.env) {
 		}
 	};
 
-	// SSOT blog: promote the native advisor to blogger and append the
-	// compaction-time blog snapshot to the system prompt (AGENTS.md appendix).
-	const withBlog = (event, ctx, result) => {
+	// Working-note notices use the established live tree; historical blog files
+	// are available by explicit archive lookup, never as a second current book.
+	const withWorkView = (_event, ctx, result) => {
 		const session = dispatchSession(ctx);
-		if (!session) return result;
-		keepDescriptors(ctx, session);
-		attachBlogBroadcast(session, isSubagentContext(ctx));
-		const base = result?.systemPrompt ?? event?.systemPrompt;
-		const prompt = composeBlogSystemPrompt(session, base);
-		if (prompt === base) return result;
-		return { ...(result ?? {}), systemPrompt: prompt };
+		if (session) {
+			keepDescriptors(ctx, session);
+			attachBlogBroadcast(session, isSubagentContext(ctx));
+		}
+		return result;
 	};
-	const touchBlogger = (ctx) => {
+	const touchWorkRecipients = (ctx) => {
 		const session = dispatchSession(ctx);
 		if (session) {
 			keepDescriptors(ctx, session);
@@ -641,7 +627,7 @@ export function wireExtension(pi, env = process.env) {
 	wireProviderObservation(pi, engine);
 
 	on("session_start", (_event, ctx) => {
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		const station = bindSession(ctx);
 		if (!station) return undefined;
 		if (!needsGoalPreload(ctx)) {
@@ -660,7 +646,7 @@ export function wireExtension(pi, env = process.env) {
 		if (isSubagentContext(ctx)) {
 			return (async () => {
 				const hydrated = await hydrateOfficialWorker(ctx, { wait: true });
-				if (!hydrated) return withBlog(event, ctx, undefined);
+				if (!hydrated) return withWorkView(event, ctx, undefined);
 				const stationResult = hydrated.station.onBeforeAgentStart(event, ctx);
 				const fallbackPrompt = stationResult?.systemPrompt ?? event?.systemPrompt;
 				const basePrompt =
@@ -671,46 +657,49 @@ export function wireExtension(pi, env = process.env) {
 				const nextResult = basePrompt
 					? { ...(stationResult ?? {}), systemPrompt: basePrompt }
 					: stationResult;
-				return withBlog(event, ctx, nextResult);
+				return withWorkView(event, ctx, nextResult);
 			})();
 		}
 		const station = ensureBound(ctx);
-		if (!station) return withBlog(event, ctx, undefined);
+		if (!station) return withWorkView(event, ctx, undefined);
 		const printGoal = shouldActivatePrintGoal(event, ctx, station);
 		if (!printGoal) {
 			syncOfficialGoal(ctx, station);
-			return withBlog(event, ctx, station.onBeforeAgentStart(event, ctx));
+			return withWorkView(event, ctx, station.onBeforeAgentStart(event, ctx));
 		}
 		return (async () => {
 			await activatePrintGoalFromPrompt(printGoal, ctx, station);
 			syncOfficialGoal(ctx, station);
-			return withBlog(event, ctx, station.onBeforeAgentStart(event, ctx));
+			return withWorkView(event, ctx, station.onBeforeAgentStart(event, ctx));
 		})();
 	});
 
 	on("context", (event, ctx) => {
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		const station = ensureBound(ctx);
 		const result = station?.onContext(event?.messages, ctx);
 		// Advisors review stored messages only: hand a worker's lazily composed
 		// inherited prefix to its blogger, attributed to the parent.
 		const session = station ? dispatchSession(ctx) : null;
 		const presented = session ? withCriticizerCards(result, event?.messages) : result;
-		return withBlogBroadcast(session, presented, event?.messages);
+		const notices = withBlogBroadcast(session, presented, event?.messages);
+		const base = notices?.messages ?? event?.messages;
+		const messages = projectWorkNotes(managerOf(ctx), base);
+		return messages === base ? notices : { ...(notices ?? {}), messages };
 	});
 
 	on("assistant_message", (event, ctx) => {
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		return ensureBound(ctx)?.onAssistantMessage(event?.message, ctx);
 	});
 
 	on("message_end", (event, ctx) => {
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		return ensureBound(ctx)?.onMessageEnd(event, ctx);
 	});
 
 	on("agent_end", (event, ctx) => {
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		const station = ensureBound(ctx);
 		const result = station?.onAgentEnd?.(ctx, event);
 		if (isSubagentContext(ctx) && station?.yieldPayload?.()) detachBlogBroadcast(dispatchSession(ctx));
@@ -752,7 +741,7 @@ export function wireExtension(pi, env = process.env) {
 		const result = engine.station(ctx)?.onSessionSwitch?.(event, ctx);
 		if (session) boundSessions.delete(session);
 		bindSession(ctx);
-		touchBlogger(ctx);
+		touchWorkRecipients(ctx);
 		return result;
 	};
 
@@ -760,10 +749,7 @@ export function wireExtension(pi, env = process.env) {
 	on("session_branch", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_clear", (event, ctx) => handleTransition(event, ctx, { alwaysReset: true }));
 	on("session_compact", (_event, ctx) => {
-		const session = dispatchSession(ctx);
-		if (session) {
-			if (freezeBlogSnapshot(session, ctx) !== null) clearBlogBroadcast(session);
-		}
+		compactWorkNotes(managerOf(ctx));
 		return engine.station(ctx)?.onSessionCompact?.(ctx);
 	});
 

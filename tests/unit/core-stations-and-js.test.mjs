@@ -58,13 +58,13 @@ describe("StewardStation lifecycle, lazy opt-in, and sync/async transitions", ()
 		// Explicit user /goal set overrides modelGoal and engages Steward.
 		station.noteUserGoalInput("/goal set finish refactoring");
 		expect(station.stewardMode()).toBe("dispatch");
-		expect(station.prepareReceipt({}, null, [])?.herdSkill).toBe(true);
+		expect(station.prepareReceipt({}, null, [])).toBeNull();
 
-		// Completing the goal returns to native and emits a single boundary receipt.
+		// Completing the goal still returns to native, without a synthetic boundary receipt.
 		station.onOfficialGoalUpdated({ id: "g1", status: "complete" }, { enabled: false });
 		expect(station.stewardMode()).toBe("native");
 		const boundary = station.prepareReceipt({}, null, [{ role: "user", herdSkill: true, capSig: "STEWARD|x" }]);
-		expect(boundary?.capSig).toBe("steward:native-boundary");
+		expect(boundary).toBeNull();
 	});
 
 	test("dispatches parallel async subscopes, captures fork pointers, and dispatches next task without draining ready reports", () => {
@@ -343,7 +343,7 @@ describe("WorkerStation and Engine integration", () => {
 		expect(worker.commitBreak({ data: { done: true }, error: null }).ok).toBe(false);
 	});
 
-	test("WorkerStation stops injecting old parent prefix after native host compaction, resets mode guide, and stays safe when parent compacted pre-fork", () => {
+	test("WorkerStation stops injecting old parent prefix after native host compaction and stays safe when parent compacted pre-fork, without a routine mode guide", () => {
 		let materializeCalls = 0;
 		const parentPrefix = [
 			{ role: "compactionSummary", summary: "Parent pre-fork summary", timestamp: 50 },
@@ -372,13 +372,11 @@ describe("WorkerStation and Engine integration", () => {
 		expect(afterOnContext1.messages).toBe(composed1);
 		expect(worker.isPrefixRetired()).toBe(false);
 
-		// Emit compact DRY receipt pointing to system prompt §Mode: QA.
+		// Ordinary turns do not emit a synthetic mode/language guide.
 		const firstReceipt = worker.prepareReceipt({});
-		expect(firstReceipt.content[0].text).toContain("§Mode: QA");
-		expect(firstReceipt.content[0].text).toContain("强制以简体中文思考");
+		expect(firstReceipt).toBeNull();
 		worker.onMessageEnd({ message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "own finding 1" }], timestamp: 61 } });
-		// Unchanged signature returns cached previous receipt reference.
-		expect(worker.prepareReceipt({}, firstReceipt)).toBe(firstReceipt);
+		expect(worker.prepareReceipt({}, firstReceipt)).toBeNull();
 
 		// Defense-in-depth BEFORE onSessionCompact: a child compactionSummary alone prevents old prefix injection.
 		const childCompactSummary = { role: "compactionSummary", summary: "Worker summary carrying parent semantics", timestamp: 100 };
@@ -396,9 +394,9 @@ describe("WorkerStation and Engine integration", () => {
 		expect(worker.onContext(plainPostCompact).messages).toBe(plainPostCompact);
 		expect(materializeCalls).toBe(callsBeforeCompact);
 
-		// Post-compaction receipt still emits the crisp pointer to §Mode: QA.
+		// Compaction also does not produce a synthetic mode pointer.
 		const postCompactReceipt = worker.prepareReceipt({});
-		expect(postCompactReceipt.content[0].text).toContain("§Mode: QA");
+		expect(postCompactReceipt).toBeNull();
 
 		// Prose collection after compaction still excludes any parent prose cleanly.
 		expect(worker.collectOwnProse([childCompactSummary, keptChildMsg])).toEqual(["own kept work"]);

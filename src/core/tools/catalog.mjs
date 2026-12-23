@@ -6,7 +6,7 @@ import { executeTodoTicket, TODO_TOOL_SPECS } from "../tickets/todo-ticket.mjs";
 
 const ESSENTIAL = "essential";
 
-export function createTools({ stationFor, blogFor = null, beatFor = null } = {}) {
+export function createTools({ stationFor, beatFor = null } = {}) {
 	const resolveStation = typeof stationFor === "function" ? stationFor : () => null;
 
 	const controlTool = (name, spec) => ({
@@ -35,7 +35,6 @@ export function createTools({ stationFor, blogFor = null, beatFor = null } = {})
 			const beatKey = typeof beat === "string" ? beat : beat?.beatKey ?? null;
 			return executeTodoTicket({
 				station: resolveStation(ctx),
-				blogFor,
 				args: params,
 				ctx,
 				callId: toolCallId,

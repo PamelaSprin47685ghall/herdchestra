@@ -615,9 +615,9 @@ describe("activate(pi) end-to-end host integration", () => {
 		const syncExit = engine.station(host.rootCtx).commitYield({ data: { done: true } });
 		expect(syncExit.exitedScope).toBe(true);
 
-		// Parent prepares next LLM call: captures the DiskPrefixPointer BEFORE committing the parent's MAIN receipt!
+		// Parent prepares next LLM call, without a synthetic mode receipt.
 		const parentStewardMessages = await host.runModelCall(host.rootSession, host.rootCtx);
-		expect(parentStewardMessages.some((m) => m.content?.[0]?.text?.includes("mode: MAIN"))).toBe(true);
+		expect(parentStewardMessages.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("mode: MAIN"))).toBe(false);
 
 		// Record root assistant usage as well.
 		await host.fire(
@@ -653,7 +653,7 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(childWireMessages).not.toBeNull();
 		const childWireTexts = childWireMessages.map((m) => m.content?.[0]?.text ?? "");
 		expect(childWireTexts[0]).toBe("PARENT-UNIQUE-SECRET-HISTORY");
-		expect(childWireTexts.some((t) => t.includes("mode: QA"))).toBe(true);
+		expect(childWireTexts.some((t) => t.includes("mode: QA"))).toBe(false);
 		expect(childWireTexts.some((t) => t.includes("Role: QA"))).toBe(true);
 		expect(childWireTexts.some((t) => t.includes("qa-adversarial"))).toBe(true);
 
@@ -871,8 +871,8 @@ describe("activate(pi) end-to-end host integration", () => {
 		expect(postCompactWire[0].summary).toContain("PARENT-PRECOMPACT-FACT semantics");
 		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-PRECOMPACT-FACT initial task")).toBe(false);
 		expect(postCompactWire.some((m) => m.content?.[0]?.text === "PARENT-OLD-ASSISTANT-REPLY")).toBe(false);
-		// Refreshed worker receipt after compaction points cleanly to system prompt §Mode: QA.
-		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("§Mode: QA"))).toBe(true);
+		// No synthetic worker mode guide is emitted merely because of compaction.
+		expect(postCompactWire.some((m) => m.herdSkill === true && m.content?.[0]?.text?.includes("§Mode: QA"))).toBe(false);
 	});
 
 	test("unregistered native subagent context (kind/depth, writable roster) can never become a dispatching root", async () => {

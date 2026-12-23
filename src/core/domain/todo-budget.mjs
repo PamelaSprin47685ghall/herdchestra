@@ -371,8 +371,12 @@ export function prepareTodoCallOnLedger(ledger, args) {
 			return { ok: false, code: "INVALID_TODO", message: `Unknown todo field: ${key}.` };
 		}
 	}
-	const blogCheck = validateBlogHindsightShape(args.blogHindsight);
-	if (!blogCheck.ok) return blogCheck;
+	// Older serialized callers may still supply BlogHindsight metadata. It is
+	// optional and never drives a new blog mutation in the todo ticket.
+	if (args.blogHindsight !== undefined) {
+		const blogCheck = validateBlogHindsightShape(args.blogHindsight);
+		if (!blogCheck.ok) return blogCheck;
+	}
 
 	const additions = [];
 	let canonicalArgs = { op };
@@ -434,7 +438,7 @@ export function prepareTodoCallOnLedger(ledger, args) {
 			op,
 			canonicalArgs,
 			additions,
-			blogHindsight: cloneJson(args.blogHindsight),
+			...(args.blogHindsight === undefined ? {} : { blogHindsight: cloneJson(args.blogHindsight) }),
 		},
 	};
 }

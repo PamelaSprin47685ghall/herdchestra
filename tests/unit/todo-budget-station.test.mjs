@@ -45,7 +45,7 @@ function startedItem({
 }
 
 describe("StewardStation todo budget ledger and attribution", () => {
-	test("prepareTodoCall validates the new todo shape, positive integer budget, O(1) impact gate, and required blogHindsight", () => {
+	test("prepareTodoCall validates the new todo shape, positive integer budget, O(1) impact gate, and optional historical blog metadata", () => {
 		const station = makeStation();
 		const prep = station.prepareTodoCall(
 			{
@@ -91,7 +91,8 @@ describe("StewardStation todo budget ledger and attribution", () => {
 			},
 			{},
 		);
-		expect(missingHindsight.ok).toBe(false);
+		expect(missingHindsight.ok).toBe(true);
+		expect(Object.hasOwn(missingHindsight.prepared, "blogHindsight")).toBe(false);
 
 		for (const blogHindsight of [
 			{ keep: [0], append: [] },
@@ -395,18 +396,12 @@ describe("StewardStation todo budget ledger and attribution", () => {
 		expect(merged.todoLedger).toEqual(next.todoLedger);
 	});
 
-	test("extension todo tool is registered with required blogHindsight and budgeted item schema", () => {
+	test("native todo spec remains budgeted but does not publish the archived blog writer", () => {
 		const engine = createEngine({ host: makeFakeHost() });
 		const todoTool = engine.tools.find((tool) => tool.name === "todo");
 		expect(todoTool).toBeTruthy();
-		expect(todoTool.parameters.required).toContain("blogHindsight");
-		const blogHindsight = todoTool.parameters.properties?.blogHindsight;
-		expect(blogHindsight).toBeTruthy();
-		const blogText = JSON.stringify(blogHindsight);
-		expect(blogText).toContain("keep");
-		expect(blogText).toContain("append");
-		expect(blogText).toContain('"q"');
-		expect(blogText).toContain('"a"');
+		expect(todoTool.parameters.required).not.toContain("blogHindsight");
+		expect(todoTool.parameters.properties.blogHindsight).toBeUndefined();
 		const itemsText = JSON.stringify(todoTool.parameters.properties?.list ?? todoTool.parameters.properties?.items ?? {});
 		expect(itemsText).toContain("content");
 		expect(itemsText).toContain("budget");
