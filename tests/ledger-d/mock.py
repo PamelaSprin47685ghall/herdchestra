@@ -36,6 +36,7 @@ class H(BaseHTTPRequestHandler):
    if i==4:args['hindsight']=put('/hindsight/invoice/new','New observation')
    args['trickiestUnconsideredCombination']=(['/hindsight/invoice/new'] if i>=4 else ['/hindsight/invoice/gross'])+([] if i<=6 else ['/hindsight/rounding/'+('even' if i<=8 else 'combined' if i==9 else 'positive')])
    if i==5:args['trickiestUnconsideredCombination']=['/hindsight/invoice/missing']
+   args['trickiestElaboration']='Check the boundary between two settlement cases.'
    d['tool_calls']=[{'index':0,'id':f'c_{i}','type':'function','function':{'name':n,'arguments':json.dumps(args)}} for n in [n]]
 
   def packet(d,f=None):return {'id':f'c{i}','object':'chat.completion.chunk','created':int(time.time()),'model':req.get('model','fixture'),'choices':[{'index':0,'delta':d,'finish_reason':f}]}

@@ -238,13 +238,18 @@
             "type": "string"
           },
           "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
         }
       },
       "required": [
         "op",
         "path",
         "hindsight",
-        "trickiestUnconsideredCombination"
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
       ],
       "additionalProperties": false
     },
@@ -507,6 +512,10 @@
             "type": "string"
           },
           "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
         }
       },
       "required": [
@@ -514,7 +523,8 @@
         "path",
         "body",
         "hindsight",
-        "trickiestUnconsideredCombination"
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
       ],
       "additionalProperties": false
     },
@@ -756,13 +766,18 @@
             "type": "string"
           },
           "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
         }
       },
       "required": [
         "op",
         "path",
         "hindsight",
-        "trickiestUnconsideredCombination"
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
       ],
       "additionalProperties": false
     },
@@ -1065,13 +1080,18 @@
             "type": "string"
           },
           "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
         }
       },
       "required": [
         "op",
         "sub",
         "hindsight",
-        "trickiestUnconsideredCombination"
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
       ],
       "additionalProperties": false
     },
@@ -1374,13 +1394,18 @@
             "type": "string"
           },
           "description": "The trickiest previously unconsidered combination: one existing hindsight value path from each populated axis after this hindsight change."
+        },
+        "trickiestElaboration": {
+          "type": "string",
+          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
         }
       },
       "required": [
         "op",
         "sub",
         "hindsight",
-        "trickiestUnconsideredCombination"
+        "trickiestUnconsideredCombination",
+        "trickiestElaboration"
       ],
       "additionalProperties": false
     }

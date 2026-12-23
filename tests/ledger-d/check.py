@@ -7,7 +7,7 @@ assert len(tools)==1,tools
 def mandatory(p):
  for k in ('oneOf','anyOf','allOf'):
   if k in p:return all(mandatory(x) for x in p[k])
- return all(x in p.get('required',[]) for x in ('hindsight','trickiestUnconsideredCombination'))
+ return all(x in p.get('required',[]) for x in ('hindsight','trickiestUnconsideredCombination','trickiestElaboration'))
 roster=[x['function'] for x in rows[0]['tools']]
 assert not any(x['name']=='todo' for x in roster), 'native todo unexpectedly present'
 assert all(mandatory(x['parameters']) for x in roster),[(x['name'],mandatory(x['parameters'])) for x in roster]
@@ -68,3 +68,6 @@ for n in (2,3):
  assert views(row)[-1].startswith('\x00\ufeffThat was embarrassingly careless. Your hindsight is invalid:')
  assert ' × ' not in views(row)[-1]
 print('bad working metadata produces standalone feedback; original authorized fixture tool still executes normally')
+
+assert all(c.get('elaboration')=='Check the boundary between two settlement cases.' for c in chosen)
+print('required elaboration on the wire and in the ordinary working journal')
