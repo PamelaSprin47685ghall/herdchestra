@@ -15,6 +15,25 @@ const RECEIPT_COMMIT_SLOT = Symbol.for("herdchestra.receipt-commit.v1");
 
 const INPUT_ROLES = new Set(["user", "developer", "custom", "fileMention", "hookMessage"]);
 
+const SCOPE_HINT = "herdchestra.work-scope-hint";
+const SCOPE_HINT_TEXT = "When no work scope is active, consider entering one before starting work.";
+
+// Append only on entry to the outside state. A previous note is historical:
+// never move it, nor repeat it inside an active sync or worker scope.
+function workScopeHint(registration, station, prefix) {
+	const mode = station?.stewardMode?.();
+	const outside = mode === "native" || mode === "dispatch";
+	const wasInside = registration.wasInside === true;
+	registration.wasInside = mode === "sync" || mode === "worker";
+	if (!outside || (!wasInside && prefix.some(x => x.role === "custom" && x.customType === SCOPE_HINT))) {
+		return null;
+	}
+	return {
+		role: "custom", customType: SCOPE_HINT, content: SCOPE_HINT_TEXT,
+		display: false, attribution: "agent", timestamp: Date.now(),
+	};
+}
+
 function sameMessage(left, right) {
 	if (left === right) return true;
 	try {
@@ -225,18 +244,18 @@ async function runPreparation(registration, signal, context) {
 	const receipt = station?.prepareReceipt?.(ctx, previous, split.prefix) ?? null;
 	let nextMessages = context.messages;
 
-	if (receipt && receipt !== previous && !sameMessage(previous, receipt)) {
+	const additions = [receipt, workScopeHint(registration, station, split.prefix)]
+		.filter(note => note && note !== previous && !sameMessage(previous, note));
+	for (const note of additions) {
 		try {
-			const persisted = appendReceiptToSession(session, receipt);
-			if (!persisted) {
+			if (!appendReceiptToSession(session, note)) {
 				record("context", "Ephemeral receipt used because sessionManager cannot append.");
 			}
-			nextMessages = [...split.prefix, receipt, ...split.pending];
 		} catch (error) {
 			record("context", error, { phase: "receipt-commit", ephemeral: true });
-			nextMessages = [...split.prefix, receipt, ...split.pending];
 		}
 	}
+	if (additions.length) nextMessages = [...split.prefix, ...additions, ...split.pending];
 
 	// For asynchronous QA sub-sessions (WorkerStation), prepend the lazily
 	// materialized parent prefix here BEFORE omp's emitContext runs so omp treats

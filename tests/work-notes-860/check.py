@@ -14,7 +14,8 @@ for row in rows:
 def output(row):return json.dumps([m.get('content') for m in row['messages'] if m.get('role')!='assistant'],ensure_ascii=False)
 assert 'T1' in output(rows[1]) and '/todo/' in output(rows[1]) and 'Todo budget targets:' not in output(rows[1]),'single-plan view'
 assert 'INVOICE-FIXTURE: gross 100' in output(rows[2]),'original read receipt'
-assert 'Avoid work outside the current scope.' in output(rows[2]),'minimal scope hint'
+assert all(output(row).count('When no work scope is active, consider entering one before starting work.')==1 for row in rows),'one persistent advisory before first scope; no repeats after resume'
+assert all('Avoid work outside the current scope.' not in output(row) for row in rows),'obsolete scope hint'
 assert 'invoice/gross' in output(rows[2]),'PUT working view'
 assert 'invoice/net' in output(rows[3]),'REPLACE working view'
 assert 'invoice/net' in output(rows[4]),'resumed working view'
