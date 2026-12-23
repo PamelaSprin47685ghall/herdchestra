@@ -15,3 +15,5 @@ Malformed calls that do not satisfy the OMP wire schema (e.g. missing a required
 The same ordinary calls also require `trickiestElaboration: string`, a short explanation of what makes the proposed combination tricky. The program stores it as ordinary work data and does not numerically score its prose.
 
 The snapshot also displays a non-default axis description so revisions to axis meaning are visible. If every legal tuple has been examined, the required field is null; if a legal unconsidered tuple remains, null is invalid. The validator counts the product with BigInt and deduplicates prior accepted canonical path tuples still legal in the current space without enumerating the product. A repeated tuple is invalid; [] is the one zero-axis tuple. Domain-impossible tuples may be explained as such.
+
+A legal null remains legal, but its snapshot adds a terse admonition to seek more consequential distinctions and avoid inventing empty axes. The underlying work proceeds normally.

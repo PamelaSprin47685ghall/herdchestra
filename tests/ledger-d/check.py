@@ -75,3 +75,6 @@ print('required elaboration on the wire and in the ordinary working journal')
 
 assert any(c.get('call')=='c_1_exhausted' and c['combination'] is None for c in chosen)
 print('valid null when exhausted and invalid premature null both confirmed in actual wire fixture')
+
+assert 'Your hindsight is embarrassingly shallow.' in views(rows[1])[2]
+print('valid exhaustion triggers direct pressure to develop better distinctions without marking it invalid')

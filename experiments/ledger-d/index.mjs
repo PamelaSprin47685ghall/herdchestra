@@ -57,7 +57,7 @@ export function activateD(pi) {
   const record=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===J&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
   const warning=record?.data?.combinationError;
   const invalid=(m.getBranch()??[]).findLast(x=>x.type==='custom'&&x.customType===E&&x.data?.session===m.getSessionId()&&x.data?.call===e.toolCallId);
-  const text=invalid?'\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: '+invalid.data.error+' Do not let this happen again.':renderHindsight(record?.data?.state??current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':'');
+  const text=invalid?'\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: '+invalid.data.error+' Do not let this happen again.':renderHindsight(record?.data?.state??current(m))+(warning?'\nThat was embarrassingly careless. Your combination is invalid: '+warning+' Do not let this happen again.':record?.data?.combination===null?'\nYour hindsight is embarrassingly shallow. Open up the problem space! Work harder at discovering consequential distinctions, rather than inventing empty axes.':'');
   m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text});
  });
  // Work metadata is validated separately from native execution. Native tool
