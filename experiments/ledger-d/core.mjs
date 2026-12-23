@@ -59,3 +59,15 @@ export function reflect(state, op) {
     fail('Hindsight needs a PUT, DELETE, MERGE or SPLIT within /hindsight.');
   return apply(state,op).state;
 }
+
+// Display only: no Cartesian product is enumerated and no work record is changed.
+export function renderHindsight(state) {
+  const root='/hindsight/';
+  const entries=Object.entries(state).filter(([p])=>p.startsWith(root));
+  const axes=entries.filter(([p])=>!p.slice(root.length).includes('/'));
+  return '\u0000\uFEFF'+(axes.map(([p,node])=>{
+    const values=entries.filter(([q])=>q.startsWith(p+'/')&&!entries.some(([r])=>r.startsWith(q+'/')));
+    const items=values.length?values:[[p,node]];
+    return '{'+items.map(([q,v])=>q.slice(root.length)+': '+JSON.stringify(v.text)).join(', ')+'}';
+  }).join(' × ')||'{}');
+}

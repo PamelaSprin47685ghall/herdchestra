@@ -1,5 +1,5 @@
-import {make,apply,reflect,schema} from './core.mjs';
-const J='herd-ledger-d-v1';
+import {make,apply,reflect,schema,renderHindsight} from './core.mjs';
+const J='herd-ledger-d-v1', V='herd-ledger-d-snapshot-v1';
 export const methodology = 'One ledger, two books. For /todo, organize future work into phases and small independently verifiable tasks; mark completed tasks done, do not delete them merely because they are finished. For /hindsight, organize past learning into axes (meaningful distinctions) and values (observed cases on that axis); state what you learned, what cases can be treated alike, and what the distinction contributes. Revisit and reorganize rather than accumulate needless distinctions. A path is a meaningful slug, not an evidence number. GET reads a subtree; PUT creates/replaces a node without changing its children; DELETE removes a subtree. MERGE and SPLIT are atomic lists of PUT/DELETE operations; explicitly retain useful content in the resulting nodes. The same operations work at all levels of either book. Every ordinary work call has a hindsight field: use these same mutations on /hindsight to record what previous work taught you. GET is for reading, not hindsight.';
 const ordinary=new Set(['read','write','edit','ast_edit','ast_grep','bash','grep','find','glob','lsp','eval','task','wait','goal','debug','ledger']);
 function augment(p,h){
@@ -36,7 +36,23 @@ export function activateD(pi) {
  }
  for(const evt of ['session_start','before_agent_start','session_switch','session_branch','session_clear'])pi.on(evt,bind);
  pi.on('context',(e,c)=>{bind(e,c);if(!Array.isArray(e.messages))return;
-  return {messages:[{role:'custom',customType:'ledger-d-methodology',display:false,content:methodology,timestamp:0},...e.messages]};
+  const m=mgr(c),snapshots=new Map((m?.getBranch?.()??[]).filter(x=>x.type==='custom'&&x.customType===V&&x.data?.session===m.getSessionId()).map(x=>[x.data.call,x.data.text]));
+  const messages=[{role:'custom',customType:'ledger-d-methodology',display:false,content:methodology,timestamp:0}];
+  let pending=[];
+  function flush(){for(const text of pending)messages.push({role:'custom',customType:'ledger-d-view',display:true,content:text,timestamp:0});pending=[];}
+  for(const msg of e.messages){
+   if(msg.role!=='toolResult')flush();
+   messages.push(msg);
+   if(msg.role==='toolResult'&&snapshots.has(msg.toolCallId))pending.push(snapshots.get(msg.toolCallId));
+  }
+  flush();return {messages};
+ });
+ // A separate immutable application record follows a complete tool-result batch.
+ // Native results remain intact, including errors and any host notices.
+ pi.on('tool_result',(e,c)=>{
+  const m=mgr(c);if(!m||!rosters.get(session(c)?.agent)?.includes(e.toolName)||!e.toolCallId)return;
+  if((m.getBranch()??[]).some(x=>x.type==='custom'&&x.customType===V&&x.data?.call===e.toolCallId))return;
+  m.appendCustomEntry(V,{session:m.getSessionId(),call:e.toolCallId,text:renderHindsight(current(m))});
  });
  // Work metadata is validated separately from native execution. Native tool
  // inputs, permissions and results are otherwise unchanged.

@@ -45,3 +45,10 @@ test('hindsight is the same mutation algebra, but cannot modify todo or merely r
  expect(()=>reflect(s,{op:'SPLIT',sub:[put(p,'Rounding'),put('/todo/other','Other')]})).toThrow();
  expect(s).toEqual(make());
 });
+
+import {renderHindsight} from '../../experiments/ledger-d/core.mjs';
+test('hindsight renderer uses literal NUL BOM and Unicode multiplication; todo content is excluded',()=>{
+ let s=make();
+ for(const [p,t] of [['/hindsight/a','Axis A'],['/hindsight/a/x','X'],['/hindsight/a/y','Y'],['/hindsight/b','Axis B'],['/hindsight/b/z','Z'],['/todo/hidden','Other book']])s=apply(s,put(p,t)).state;
+ expect(renderHindsight(s)).toBe('\u0000\uFEFF{a/x: "X", a/y: "Y"} × {b/z: "Z"}');
+});

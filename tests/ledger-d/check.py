@@ -27,3 +27,21 @@ assert '/hindsight/rounding/positive' in states[-1] and '/hindsight/rounding/neg
 assert '/hindsight/rounding/combined' not in states[-1]
 assert 'Negative tie' in json.dumps(rows[-1]['messages']), 'hindsight not restored'
 print('14 actual local OMP requests, 17 state mutations (including required hindsight), persisted across continue')
+# The marker exists as two actual characters on the wire, not escaped
+# display text. A distinct snapshot follows the unchanged native receipt.
+def views(row):
+ def visit(v):
+  if isinstance(v,str) and v.startswith('\x00\ufeff'):yield v
+  elif isinstance(v,dict):
+   for x in v.values():yield from visit(x)
+  elif isinstance(v,list):
+   for x in v:yield from visit(x)
+ return list(visit(row['messages']))
+assert views(rows[1])==['\x00\ufeff{invoice: "Read business record"}']
+assert any(' × ' in x for x in views(rows[-1]))
+for before,after in zip(rows,rows[1:]):
+ v=views(before); assert views(after)[:len(v)]==v
+receipt_i=next(i for i,m in enumerate(rows[1]['messages']) if m.get('role')=='tool' and m.get('tool_call_id')=='c_1')
+assert rows[1]['messages'][receipt_i]['content']=='INVOICE-FIXTURE: gross 100'
+assert '\x00\ufeff' in rows[1]['messages'][receipt_i+1]['content'][0]['text']
+print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
