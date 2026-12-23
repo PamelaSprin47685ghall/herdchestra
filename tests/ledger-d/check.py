@@ -7,11 +7,11 @@ assert len(tools)==1,tools
 def mandatory(p):
  for k in ('oneOf','anyOf','allOf'):
   if k in p:return all(mandatory(x) for x in p[k])
- return all(x in p.get('required',[]) for x in ('hindsight','trickiestUnconsideredCombination','trickiestElaboration'))
+ return 'hindsight' in p.get('properties',{}) and 'hindsight' in p.get('required',[]) and any(x.get('const')=='sorry' for x in p['properties']['hindsight'].get('anyOf',[])) and all(x in p.get('required',[]) for x in ('trickiestUnconsideredCombination','trickiestElaboration'))
 roster=[x['function'] for x in rows[0]['tools']]
 assert not any(x['name']=='todo' for x in roster), 'native todo unexpectedly present'
 assert all(mandatory(x['parameters']) for x in roster),[(x['name'],mandatory(x['parameters'])) for x in roster]
-print('required hindsight verified on wire for:',','.join(x['name'] for x in roster))
+print('required hindsight (including literal sorry) and required combination/elaboration verified on wire for:',','.join(x['name'] for x in roster))
 
 sessions=list((p/'sessions').glob('*.jsonl'))
 entries=[json.loads(l) for f in sessions for l in f.open()]
@@ -20,13 +20,13 @@ err=[e['message'].get('content') for e in entries if e.get('message',{}).get('ro
 assert not err,err
 assert 'INVOICE-FIXTURE' in json.dumps(rows[1]['messages']), 'native read did not return real fixture'
 read=next(t['function'] for t in rows[0]['tools'] if t['function']['name']=='read')
-assert 'hindsight' in read['parameters']['required'],read
+assert 'hindsight' in read['parameters']['required'] and 'hindsight' in read['parameters']['properties'],read
 assert len(states)==19,len(states)
 assert states[-1]['/todo/rounding/tie']['status']=='done'
 assert '/hindsight/rounding/positive' in states[-1] and '/hindsight/rounding/negative' in states[-1]
 assert '/hindsight/rounding/combined' not in states[-1]
 assert 'Negative tie' in json.dumps(rows[-1]['messages']), 'hindsight not restored'
-print('14 actual local OMP requests, 19 state mutations (including required hindsight), persisted across continue')
+print('14 actual local OMP requests, 19 state records (including sorry), persisted across continue')
 # The marker exists as two actual characters on the wire, not escaped
 # display text. A distinct snapshot follows the unchanged native receipt.
 def views(row):
@@ -49,6 +49,9 @@ assert rows[1]['messages'][receipt_i+1]['role']=='tool'
 print('literal control characters, unchanged original receipt, immutable snapshot prefix including after restart')
 
 chosen=[e['data'] for e in entries if e.get('customType')=='herd-ledger-d-v1' and 'combination' in e.get('data',{})]
+first=next(c for c in chosen if c['call']=='c_1'); sibling=next(c for c in chosen if c['call']=='c_1_sibling')
+assert first['state']==sibling['state'] and sibling['combination']==['/hindsight/invoice/net']
+print('literal sorry preserves state while validating and recording a new combination')
 assert any(isinstance(c['combination'],list) and '/hindsight/invoice/new' in c['combination'] and '/hindsight/invoice/new' in c['state'] for c in chosen)
 print('a value created by the current hindsight change is immediately selectable')
 

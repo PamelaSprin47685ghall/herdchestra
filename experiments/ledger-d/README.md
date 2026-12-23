@@ -39,3 +39,5 @@ P = O with Alfred Korzybski and Zhuangzi explicitly named. No other change.
 Q = P with the Ryle category-mistake sentence on correctness as verdict rather than axis.
 
 T = Q plus an exploration ratio after the product snapshot. The numerator is deduplicated registered combinations valid in that exact stored geometry, including the current accepted one; denominator is the Cartesian product cardinality. Neither mechanism nor tool schema changes.
+
+U = T plus S’s explicit sorry option, retaining required combination/elaboration and exploration display.

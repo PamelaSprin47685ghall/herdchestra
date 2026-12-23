@@ -14,6 +14,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -367,6 +370,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -699,6 +705,9 @@
         },
         "hindsight": {
           "anyOf": [
+            {
+              "const": "sorry"
+            },
             {
               "type": "object",
               "properties": {
@@ -1093,6 +1102,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -1486,6 +1498,9 @@
         "hindsight": {
           "anyOf": [
             {
+              "const": "sorry"
+            },
+            {
               "type": "object",
               "properties": {
                 "op": {
@@ -1878,6 +1893,9 @@
         },
         "hindsight": {
           "anyOf": [
+            {
+              "const": "sorry"
+            },
             {
               "type": "object",
               "properties": {
