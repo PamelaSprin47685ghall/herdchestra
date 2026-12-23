@@ -320,7 +320,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
@@ -673,7 +673,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
@@ -1006,7 +1006,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
@@ -1399,7 +1399,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
@@ -1792,7 +1792,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
@@ -2185,7 +2185,7 @@
         },
         "trickiestElaboration": {
           "type": "string",
-          "description": "Briefly explain why this combination is the trickiest previously unconsidered one and what blind spot it may expose."
+          "description": "Explain why this combination is tricky, identify a fresh case and predict its expected result using the axes; distinguish what is known from what you are testing."
         }
       },
       "required": [
