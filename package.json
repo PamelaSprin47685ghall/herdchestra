@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "9.0.4",
+  "version": "9.1.0",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -29,7 +29,9 @@
     "src/index.d.mts",
     "NOTICE",
     "THIRD_PARTY_NOTICES",
-    "README.md"
+    "README.md",
+    "experiments/plan-910/core.mjs",
+    "experiments/plan-910/host.mjs"
   ],
   "engines": {
     "bun": ">=1.4.4"
