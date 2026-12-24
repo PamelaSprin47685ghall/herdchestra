@@ -1,8 +1,8 @@
 // Native omp Goal adapter for Herdchestra v10-alpha:
-//   - Suppresses premature Goal continuation while async subagents are running,
-//     ready reports are pending, or a wake is in flight.
-//   - Parks cleanly when `goal({ op: "complete" })` is called with async work active.
-//   - Blocks `sync` roles from completing a Goal (they must `yield` to MAIN first).
+//   - Suppresses premature Goal continuation while async subagents are running/delegated,
+//     ready reports are pending, host awaits async work, or a wake is in flight.
+//   - Parks cleanly when goal({ op: "complete" }) is called with async work active.
+//   - Blocks sync roles from completing a Goal (they must yield to MAIN first).
 
 const GOAL_OPS = new Set(["get", "create", "complete", "pause", "resume", "drop"]);
 const CONTINUATION_GUARDS = new WeakMap();
@@ -19,14 +19,17 @@ function goalStatusOf(goal) {
 	return null;
 }
 
-export function checkGoalToolCall(op, { sync = false, runningCount = 0, readyCount = 0 } = {}) {
+export function checkGoalToolCall(
+	op,
+	{ sync = false, runningCount = 0, delegatedCount = 0, readyCount = 0, hostAwaitingAsyncWork = false } = {},
+) {
 	if (op !== "complete") {
 		return { allowed: true, park: false };
 	}
 	if (sync === true) {
 		return { allowed: false, park: false, reason: SYNC_GOAL_COMPLETE_REFUSAL };
 	}
-	if (runningCount > 0 || readyCount > 0) {
+	if (runningCount > 0 || delegatedCount > 0 || readyCount > 0 || hostAwaitingAsyncWork === true) {
 		return { allowed: false, park: true, reason: GOAL_PARK_MESSAGE };
 	}
 	return { allowed: true, park: false };
@@ -38,15 +41,15 @@ function formatGoalReceipt(state, report = null) {
 	if (!goal) {
 		lines.push("No active goal.");
 	} else {
-		lines.push(`Goal: ${typeof goal.objective === "string" ? goal.objective : "(unnamed)"}`);
-		lines.push(`Status: ${goal.status ?? "unknown"}`);
+		lines.push("Goal: " + (typeof goal.objective === "string" ? goal.objective : "(unnamed)"));
+		lines.push("Status: " + (goal.status ?? "unknown"));
 		const budget =
 			typeof goal.tokenBudget === "number" && Number.isFinite(goal.tokenBudget)
-				? ` / ${goal.tokenBudget}`
+				? " / " + goal.tokenBudget
 				: "";
-		lines.push(`Tokens: ${goal.tokensUsed ?? goal.tokenUsage?.total ?? 0}${budget}`);
+		lines.push("Tokens: " + (goal.tokensUsed ?? goal.tokenUsage?.total ?? 0) + budget);
 	}
-	if (report) lines.push(`Completion: ${report}`);
+	if (report) lines.push("Completion: " + report);
 	return lines.join("\n");
 }
 
@@ -55,7 +58,7 @@ function goalStateAfter(runtime, session, fallback) {
 }
 
 /**
- * Execute the wrapped `goal` tool while honoring Steward's stop/park gates.
+ * Execute the wrapped goal tool while honoring Steward's stop/park gates.
  */
 export async function executeWrappedGoalTool(args, ctx, hooks = {}, nativeTool = null, call = {}) {
 	const op = typeof args?.op === "string" ? args.op.trim() : "";
@@ -76,7 +79,7 @@ export async function executeWrappedGoalTool(args, ctx, hooks = {}, nativeTool =
 		}
 	}
 
-	const session = ctx?.session ?? null;
+	const session = call.session ?? ctx?.session ?? null;
 	const runtime = session?.goalRuntime ?? null;
 	if (!runtime) {
 		if (nativeTool && typeof nativeTool.execute === "function") {
@@ -161,7 +164,7 @@ export async function executeWrappedGoalTool(args, ctx, hooks = {}, nativeTool =
 }
 
 /**
- * Idempotently wrap `session.goalRuntime.buildContinuationPrompt` so native
+ * Idempotently wrap session.goalRuntime.buildContinuationPrompt so native
  * goal continuation drivers stay silent while background work is active.
  */
 export function installGoalContinuationGuard(session, shouldSuppress) {
@@ -186,8 +189,8 @@ export function installGoalContinuationGuard(session, shouldSuppress) {
 	return true;
 }
 
-export function observeOfficialGoalForStop(ctx) {
-	const session = ctx?.session ?? null;
+export function observeOfficialGoalForStop(ctx, resolvedSession = null) {
+	const session = resolvedSession ?? ctx?.session ?? null;
 	const runtime = session?.goalRuntime ?? null;
 	const modeGoal = ctx?.sessionModes?.getState?.()?.goal ?? null;
 	const state = runtime?.getState?.() ?? session?.getGoalModeState?.() ?? null;

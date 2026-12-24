@@ -4,6 +4,7 @@
 // with BEGIN IMMEDIATE serialization across sessions/processes.
 
 import { createRequire } from "node:module";
+import { isAbsolute } from "node:path";
 import { make as makeLedgerState } from "../core/ledger.mjs";
 
 const require = createRequire(import.meta.url);
@@ -293,6 +294,12 @@ export function openSharedLedger(pathOrNull = null) {
 }
 
 // Shared registry mapping parent and child session managers to one ledger tree.
+export function sidecarLedgerPath(sessionFile) {
+	if (typeof sessionFile !== "string") return null;
+	const trimmed = sessionFile.trim();
+	return trimmed && isAbsolute(trimmed) ? trimmed + ".herd-work-notes.sqlite" : null;
+}
+
 export function createTreeRegistry(openStore = openSharedLedger) {
 	const stores = new WeakMap();
 	const keys = new Map();
@@ -311,9 +318,9 @@ export function createTreeRegistry(openStore = openSharedLedger) {
 			stores.set(sessionManager, store);
 			return store;
 		},
-		bindChild(parentManager, childManager) {
+		bindChild(parentManager, childManager, pathOrNull = null) {
 			if (!parentManager || !childManager) return null;
-			const store = this.get(parentManager);
+			const store = this.get(parentManager, pathOrNull);
 			stores.set(childManager, store);
 			return store;
 		},

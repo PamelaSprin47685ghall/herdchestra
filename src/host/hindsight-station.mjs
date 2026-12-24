@@ -8,6 +8,8 @@ import {
 	renderExploration,
 } from "../core/ledger.mjs";
 import { COMBINATION_KEY, ELABORATION_KEY } from "./tool-augmentation.mjs";
+import { sidecarLedgerPath } from "./shared-ledger.mjs";
+import { parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
 
 export const ENTRY_LEDGER = "herd-ledger";
 export const ENTRY_SNAPSHOT = "herd-snapshot";
@@ -21,19 +23,11 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 	const callRecords = new Map();
 	const invalidRecords = new Map();
 	const snapshots = new Map();
-	const sharedNotesByStore = new WeakMap();
 	const seenNotesByMgr = new WeakMap();
+	const lastSeenRevisionByMgr = new WeakMap();
+	const observedBaseRevisionByMgr = new WeakMap();
 	const hydrated = new WeakSet();
 
-	const notesOf = (m) => {
-		const st = storeOf(m);
-		let list = sharedNotesByStore.get(st);
-		if (!list) {
-			list = [];
-			sharedNotesByStore.set(st, list);
-		}
-		return list;
-	};
 	const seenOf = (m) => {
 		if (!m) return new Set();
 		let set = seenNotesByMgr.get(m);
@@ -44,8 +38,17 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		return set;
 	};
 
+	function resolveTreePath(m) {
+		if (typeof treePath === "string" && treePath) return treePath;
+		const parentFile = parentSessionFileOf(m);
+		if (parentFile) return sidecarLedgerPath(parentFile);
+		const ownFile = sessionFileOf(m);
+		if (ownFile) return sidecarLedgerPath(ownFile);
+		return null;
+	}
+
 	function storeOf(m) {
-		const store = trees.get(m, treePath);
+		const store = trees.get(m, resolveTreePath(m));
 		if (m && !hydrated.has(m)) {
 			hydrated.add(m);
 			const branch = branchOf(m);
@@ -58,6 +61,13 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 			}
 		}
 		return store;
+	}
+
+	function observeBaseRevision(m) {
+		if (!m) return 0;
+		const rev = storeOf(m).read().revision;
+		observedBaseRevisionByMgr.set(m, rev);
+		return rev;
 	}
 
 	function commitCas(m, callId, reducerFn, maxRetries = 4) {
@@ -83,6 +93,7 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 	function recordAssistantFrame(m, agent, message) {
 		if (!m || message?.role !== "assistant") return;
 		const found = rosters.get(agent) ?? [];
+		const baseRevision = observedBaseRevisionByMgr.has(m) ? observedBaseRevisionByMgr.get(m) : 0;
 		const frame = new Map();
 		for (const call of message.content ?? []) {
 			if (call.type === "toolCall" && found.includes(call.name)) {
@@ -90,6 +101,7 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 					hindsight: call.arguments?.hindsight,
 					combination: call.arguments?.[COMBINATION_KEY],
 					elaboration: call.arguments?.[ELABORATION_KEY],
+					baseRevision,
 				});
 			}
 		}
@@ -103,37 +115,81 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		try {
 			if (!op) throw new Error("Work-call metadata unavailable.");
 			const parsed = hindsight.parse(op.hindsight);
-			const res = commitCas(m, `h:${toolCallId}`, (cur) => {
-				const next = reflect(cur.state, parsed);
+			const baseRevision =
+				Number.isSafeInteger(op.baseRevision) && op.baseRevision >= 0
+					? op.baseRevision
+					: (observedBaseRevisionByMgr.has(m) ? observedBaseRevisionByMgr.get(m) : 0);
+			const elabText = typeof op.elaboration === "string" ? op.elaboration.trim() : "";
+			const sid = sourceOf(m);
+
+			const res = commitCas(m, "h:" + toolCallId, (cur) => {
+				// Always validate proposed transition even if it turns out superseded.
+				const proposed = reflect(cur.state, parsed);
+				const isSuperseded = baseRevision < cur.lastReplaceRevision;
+				if (isSuperseded) {
+					return {
+						state: cur.state,
+						history: cur.history,
+						acceptedReplace: false,
+						outcome: "superseded",
+						notice: null,
+						mutationOutcome: "superseded",
+						supersededBy: cur.lastReplaceRevision,
+						supersededOp: parsed.op,
+						warning: null,
+						exploration: null,
+						paths: undefined,
+					};
+				}
 				const prior = cur.history.filter((entry) => Array.isArray(entry));
 				let paths;
 				let warning;
 				try {
-					paths = checkNovelCombination(next, op.combination, prior);
+					paths = checkNovelCombination(proposed, op.combination, prior);
 				} catch (err) {
 					warning = err.message;
 				}
 				const history = paths === undefined ? prior : [...prior, paths];
-				const exploration = renderExploration(next, history);
+				const exploration = renderExploration(proposed, history);
+				const acceptedReplace = parsed?.op === "REPLACE";
+				const noteId = sid + ":" + toolCallId;
+				const trickyNote =
+					paths !== undefined || elabText
+						? { id: noteId, session: sid, paths: paths ?? null, elaboration: elabText }
+						: null;
 				return {
-					state: next,
+					state: proposed,
 					history,
-					acceptedReplace: parsed?.op === "REPLACE",
+					acceptedReplace,
+					outcome: acceptedReplace ? "replace" : "into",
+					notice: trickyNote ? { trickyNote } : null,
+					mutationOutcome: acceptedReplace ? "replace" : "into",
+					supersededBy: null,
+					supersededOp: null,
 					warning: warning ?? null,
 					exploration,
 					paths,
 				};
 			});
-			callRecords.set(toolCallId, { state: res.state, warning: res.warning ?? null });
-			const elabText = typeof op.elaboration === "string" ? op.elaboration.trim() : "";
-			if (res.paths !== undefined || elabText) {
-				const noteId = sourceOf(m) + ":" + toolCallId;
-				notesOf(m).push({ id: noteId, session: sourceOf(m), paths: res.paths ?? null, elaboration: elabText });
-				if (m) seenOf(m).add(noteId);
+
+			if (m && Number.isSafeInteger(res.revision)) {
+				observedBaseRevisionByMgr.set(m, res.revision);
 			}
-			m?.appendCustomEntry?.(ENTRY_LEDGER, {
-				session: sourceOf(m),
+			if (m && res.notice?.trickyNote?.id) {
+				seenOf(m).add(res.notice.trickyNote.id);
+			}
+			callRecords.set(toolCallId, {
 				state: res.state,
+				warning: res.warning ?? null,
+				mutationOutcome: res.mutationOutcome ?? null,
+				supersededBy: res.supersededBy ?? null,
+				supersededOp: res.supersededOp ?? null,
+			});
+			m?.appendCustomEntry?.(ENTRY_LEDGER, {
+				session: sid,
+				state: res.state,
+				baseRevision,
+				...(res.mutationOutcome ? { mutationOutcome: res.mutationOutcome } : {}),
 				...(res.paths === undefined ? {} : { combination: res.paths }),
 				call: toolCallId,
 				...(res.warning ? { combinationError: res.warning } : {}),
@@ -153,11 +209,27 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		if (snapshots.has(toolCallId)) return null;
 		const invalid = invalidRecords.get(toolCallId);
 		const record = callRecords.get(toolCallId);
-		const state = record?.state ?? storeOf(m).read().state;
+		const store = storeOf(m);
+		const head = store.read();
+		const state = record?.state ?? head.state;
 		const warning = record?.warning;
+		const sid = sourceOf(m);
 		const seen = seenOf(m);
-		const unseenNotes = notesOf(m).filter((n) => !seen.has(n.id));
-		for (const n of unseenNotes) seen.add(n.id);
+		const lastRev = lastSeenRevisionByMgr.get(m) ?? 0;
+		const events = store.since(lastRev);
+		let maxRev = lastRev;
+		const unseenNotes = [];
+		for (const ev of events) {
+			if (ev.revision > maxRev) maxRev = ev.revision;
+			const note = ev.notice?.trickyNote;
+			if (!note || !note.id) continue;
+			if (note.session === sid || seen.has(note.id)) continue;
+			seen.add(note.id);
+			unseenNotes.push(note);
+		}
+		lastSeenRevisionByMgr.set(m, maxRev);
+		observedBaseRevisionByMgr.set(m, Math.max(observedBaseRevisionByMgr.get(m) ?? 0, head.revision, maxRev));
+
 		const sharedBlock = unseenNotes.length > 0
 			? "\nUnseen tricky notes:\n" + unseenNotes.map((n) => {
 				const parts = [];
@@ -166,12 +238,19 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 				return "- [" + n.session + "] " + parts.join(" | ");
 			}).join("\n")
 			: "";
+		const supersededNotice =
+			record?.mutationOutcome === "superseded"
+				? "\n" + (record.supersededOp ?? "Hindsight") + " not applied (superseded): a concurrent REPLACE won at r" + record.supersededBy + ". The view above is current."
+				: "";
 		const text = invalid
 			? "\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: " + invalid + " Do not let this happen again." + sharedBlock
-			: renderHindsight(state) + (warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "") + sharedBlock;
+			: renderHindsight(state) +
+				supersededNotice +
+				(warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "") +
+				sharedBlock;
 		const finalText = text + outsideScopeSuffix;
 		snapshots.set(toolCallId, finalText);
-		m?.appendCustomEntry?.(ENTRY_SNAPSHOT, { session: sourceOf(m), call: toolCallId, text: finalText });
+		m?.appendCustomEntry?.(ENTRY_SNAPSHOT, { session: sid, call: toolCallId, text: finalText });
 		return finalText;
 	}
 
@@ -183,13 +262,28 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		);
 	}
 
+	function resetSession(m) {
+		if (m) {
+			hydrated.delete(m);
+			frames.delete(m);
+			seenNotesByMgr.delete(m);
+			lastSeenRevisionByMgr.delete(m);
+			observedBaseRevisionByMgr.delete(m);
+		}
+		callRecords.clear();
+		invalidRecords.clear();
+		snapshots.clear();
+	}
+
 	return {
 		setRoster,
 		hasTool,
+		observeBaseRevision,
 		recordAssistantFrame,
 		commitToolCall,
 		buildToolResultSnapshot,
 		getSnapshot: (toolCallId) => snapshots.get(toolCallId),
 		persistedSnapshotMap,
+		resetSession,
 	};
 }

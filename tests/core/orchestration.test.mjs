@@ -218,10 +218,11 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 	test("shares one CAS ledger between parent and child and emits no #3 guidance", async () => {
 		const handlers = new Map();
 		const registeredTools = [];
+		const toolDefs = new Map();
 		const pi = {
 			zod: z,
 			on: (evt, fn) => handlers.set(evt, fn),
-			registerTool: (t) => registeredTools.push(t.name),
+			registerTool: (t) => { registeredTools.push(t.name); toolDefs.set(t.name, t); },
 		};
 		const trees = createTreeRegistry();
 		const api = activateHerd(pi, { trees });
@@ -270,7 +271,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(api.getScopeLedger()).toEqual(beforeLedger);
 		expect(api.getFlightState()).toEqual(beforeFlight);
 
-		const rootAllowed = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-root-ok", args: { async: [{ agent: "qa", slug: "root-work", task: "root work" }] } }, { sessionManager: parentMgr });
+		const rootAllowed = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-root-ok", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "qa", slug: "root-work", task: "root work" }] } }, { sessionManager: parentMgr });
 		expect(rootAllowed?.block).toBeUndefined();
 		expect(workCounts(api.getScopeLedger()).running).toBe(0);
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
@@ -279,10 +280,11 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 	test("auto-binds child sessions and drives park/drain/stop through official task and agent_end hooks", async () => {
 		const handlers = new Map();
 		const registeredTools = [];
+		const toolDefs = new Map();
 		const pi = {
 			zod: z,
 			on: (evt, fn) => handlers.set(evt, fn),
-			registerTool: (t) => registeredTools.push(t.name),
+			registerTool: (t) => { registeredTools.push(t.name); toolDefs.set(t.name, t); },
 		};
 		const api = activateHerd(pi, { trees: createTreeRegistry() });
 		const vals = new Map([["features.unexpectedStopDetection", "smart"]]);
@@ -311,7 +313,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 		// 3. Official task call from child is blocked; from parent is tracked.
 		expect(handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-sub" }, { sessionManager: childMgr })?.block).toBe(true);
-		handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-root", args: { tasks: [{ name: "Scan", agent: "scout", task: "scan files" }] } }, { sessionManager: parentMgr, settings });
+		handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-root", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ slug: "Scan", agent: "scout", task: "scan files" }] } }, { sessionManager: parentMgr, settings });
 		expect(workCounts(api.getScopeLedger()).running).toBe(0);
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
 		expect(vals.get("features.unexpectedStopDetection")).toBe("none");
@@ -320,11 +322,12 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		handlers.get("tool_result")({ toolName: "task", toolCallId: "tc-root", content: [{ type: "text", text: "spawned" }] }, { sessionManager: parentMgr, settings });
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
 		expect(workCounts(api.getScopeLedger()).ready).toBe(0);
-		handlers.get("agent_end")({}, { sessionManager: parentMgr, settings, session: { wakeSources: {} } });
+		handlers.get("session_stop")({}, { sessionManager: parentMgr, settings, session: { wakeSources: {} } });
 		expect(vals.get("features.unexpectedStopDetection")).toBe("none");
 
-		// 5. Without host wakeSources, agent_end lifts stop-detection suppression.
-		handlers.get("agent_end")({}, { sessionManager: parentMgr, settings });
+		// 5. Yield sync role; without host wakeSources, session_stop lifts stop-detection suppression and settles delegated.
+		await toolDefs.get("yield").execute("y-fg", { data: "fg done" }, null, null, { sessionManager: parentMgr });
+		handlers.get("session_stop")({}, { sessionManager: parentMgr, settings });
 		expect(vals.get("features.unexpectedStopDetection")).toBe("smart");
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(0);
 		expect(workCounts(api.getScopeLedger()).delivered).toBe(1);
@@ -486,11 +489,11 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		const pi = { zod: z, on: (evt, fn) => handlers.set(evt, fn), registerTool: () => {} };
 		const api = activateHerd(pi, { trees: createTreeRegistry() });
 		const rootMgr = { getSessionId: () => "root-move" };
-		const firstOk = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-first", args: { async: [{ agent: "scout", slug: "api-map", task: "map files" }] } }, { sessionManager: rootMgr });
+		const firstOk = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-first", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "scout", slug: "api-map", task: "map files" }] } }, { sessionManager: rootMgr });
 		expect(firstOk?.block).toBeUndefined();
-		const blocked = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-bad", args: { async: [{ agent: "qa", slug: "z", moveFrom: "ghost", task: "t" }] } }, { sessionManager: rootMgr });
+		const blocked = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-bad", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "qa", slug: "z", moveFrom: "ghost", task: "t" }] } }, { sessionManager: rootMgr });
 		expect(blocked?.block).toBe(true);
-		const okMove = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-ok", args: { async: [{ agent: "qa", slug: "api-final", moveFrom: "api-map", task: "finish" }] } }, { sessionManager: rootMgr });
+		const okMove = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-ok", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "qa", slug: "api-final", moveFrom: "api-map", task: "finish" }] } }, { sessionManager: rootMgr });
 		expect(okMove?.block).toBeUndefined();
 		expect(api.getScopeLedger().scopes["api-map"]).toBeUndefined();
 		expect(api.getScopeLedger().scopes["api-final"].role).toBe("qa");
@@ -584,15 +587,15 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		// sync-only task does NOT register a running background scope, and agent_end returns block.
 		handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-sync-only", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [] } }, { sessionManager: mgr, settings });
 		expect(workCounts(api.getScopeLedger()).running).toBe(0);
-		const blockRes = handlers.get("agent_end")({}, { sessionManager: mgr, settings });
-		expect(blockRes?.block).toBe(true);
+		const blockRes = handlers.get("session_stop")({}, { sessionManager: mgr, settings });
+		expect(blockRes?.decision).toBe("block");
 		expect(vals.get("features.unexpectedStopDetection")).toBe("smart");
 
 		// Multi-async: partial invalid moveFrom rolls back atomically.
 		const badMulti = handlers.get("tool_call")({
 			toolName: "task",
 			toolCallId: "tc-bad-multi",
-			args: { context: "", async: [{ agent: "scout", slug: "m1", task: "ok" }, { agent: "qa", slug: "m2", moveFrom: "missing", task: "bad" }] },
+			args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "scout", slug: "m1", task: "ok" }, { agent: "qa", slug: "m2", moveFrom: "missing", task: "bad" }] },
 		}, { sessionManager: mgr, settings });
 		expect(badMulti?.block).toBe(true);
 		expect(workCounts(api.getScopeLedger()).running).toBe(0);
@@ -601,7 +604,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		handlers.get("tool_call")({
 			toolName: "task",
 			toolCallId: "tc-multi",
-			args: { context: "", async: [{ agent: "scout", slug: "a1", task: "one" }, { agent: "qa", slug: "a2", task: "two" }] },
+			args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "scout", slug: "a1", task: "one" }, { agent: "qa", slug: "a2", task: "two" }] },
 		}, { sessionManager: mgr, settings });
 		expect(workCounts(api.getScopeLedger()).running).toBe(0);
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(2);
@@ -639,14 +642,14 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			toolCallId: "tc-y-sync",
 			args: { context: "", sync: { agent: "qa", slug: "fg", task: "check" }, async: [] },
 		}, { sessionManager: parentMgr });
-		expect(handlers.get("agent_end")({}, { sessionManager: parentMgr })?.block).toBe(true);
+		expect(handlers.get("session_stop")({}, { sessionManager: parentMgr })?.decision).toBe("block");
 
-		const res = await yieldTool.execute("y1", { summary: "role done" }, null, null, { sessionManager: parentMgr });
+		const res = await yieldTool.execute("y1", { data: "role done" }, null, null, { sessionManager: parentMgr });
 		expect(res.content[0].text).toBe("Yielded: role done");
-		expect(handlers.get("agent_end")({}, { sessionManager: parentMgr })?.block).toBeUndefined();
+		expect(handlers.get("session_stop")({}, { sessionManager: parentMgr })?.decision).toBeUndefined();
 
 		// Child session can also call yield and deliver its summary to parent context.
-		await yieldTool.execute("y2", { summary: "child findings" }, null, null, { sessionManager: childMgr });
+		await yieldTool.execute("y2", { data: "child findings" }, null, null, { sessionManager: childMgr });
 		const ctxRes = handlers.get("context")({ messages: [{ role: "user", timestamp: 1, content: "hi" }] }, { sessionManager: parentMgr });
 		const reports = ctxRes.messages.filter((m) => m.customType === "herd-worker-report");
 		expect(reports.length).toBe(1);
@@ -655,19 +658,20 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 	test("binds task tool schema to taskParameters (with sync/async) and translates calls to native task", async () => {
 		const handlers = new Map();
+		const tools = new Map();
 		const pi = {
 			zod: z,
 			on: (evt, fn) => handlers.set(evt, fn),
-			registerTool: () => {},
+			registerTool: (t) => tools.set(t.name, t),
 		};
 		activateHerd(pi, { trees: createTreeRegistry() });
 		const seen = [];
-		const taskTool = {
-			name: "task",
-			parameters: { type: "object", properties: { context: { type: "string" }, tasks: { type: "array" } }, required: ["context", "tasks"] },
-			execute: (_id, args) => { seen.push(args); return { content: [{ type: "text", text: "spawned" }] }; },
-		};
+		const taskTool = tools.get("task");
 		const mgr = { getSessionId: () => "task-schema-root" };
+		const toolCtx = {
+			sessionManager: mgr,
+			invokeTool: (params) => { seen.push(params); return { content: [{ type: "text", text: "spawned" }] }; },
+		};
 		handlers.get("session_start")({}, { sessionManager: mgr, session: { agent: { state: { tools: [taskTool] } } } });
 
 		expect(taskTool.parameters.properties.sync).toBeDefined();
@@ -683,7 +687,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			hindsight: { op: "INTO", axes: {} },
 			trickiestUnconsideredCombination: [],
 			trickiestElaboration: "none",
-		});
+		}, null, null, toolCtx);
 		expect(bad.isError).toBe(true);
 		expect(bad.details.code).toBe("MODEL_OVERRIDE_FORBIDDEN");
 		expect(seen.length).toBe(0);
@@ -695,7 +699,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			hindsight: { op: "INTO", axes: {} },
 			trickiestUnconsideredCombination: [],
 			trickiestElaboration: "none",
-		});
+		}, null, null, toolCtx);
 		expect(syncOnly.content[0].text).toContain("fg");
 		expect(seen.length).toBe(0);
 
@@ -706,9 +710,10 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			hindsight: { op: "INTO", axes: {} },
 			trickiestUnconsideredCombination: [],
 			trickiestElaboration: "none",
-		});
+		}, null, null, toolCtx);
 		expect(seen.length).toBe(1);
 		expect(seen[0].context).toBe("shared");
-		expect(seen[0].tasks).toEqual([{ agent: "scout", name: "map", solutionSpace: "map", task: "shared\n\nmap files" }]);
+		expect(seen[0].wake).toBe("all");
+		expect(seen[0].tasks).toEqual([{ agent: "task", name: "map", solutionSpace: "standard", outputSchema: {}, task: "shared\n\nmap files" }]);
 	});
 });

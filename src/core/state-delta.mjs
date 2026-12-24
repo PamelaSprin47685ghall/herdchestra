@@ -85,6 +85,9 @@ export function diffStateSnapshot(prev, next) {
 	const scopeLedgerChanged = !sameContent(prevLedger, nextLedger);
 	const ledgerPatch = scopeLedgerChanged ? diffScopeLedger(prevLedger, nextLedger) : undefined;
 	const flightChanged = !sameContent(prev?.flight ?? null, next?.flight ?? null);
+	const prevSync = prev?.syncActive === true;
+	const nextSync = next?.syncActive === true;
+	const syncChanged = prevSync !== nextSync;
 
 	return {
 		...(ledgerPatch !== undefined
@@ -95,6 +98,7 @@ export function diffStateSnapshot(prev, next) {
 		...(flightChanged
 			? { flight: next?.flight == null ? null : structuredClone(next.flight) }
 			: {}),
+		...(syncChanged ? { syncActive: nextSync } : {}),
 	};
 }
 
@@ -107,6 +111,7 @@ export function applyStateDelta(base, delta) {
 		version: STATE_FORMAT_VERSION,
 		scopeLedger: base?.scopeLedger == null ? null : structuredClone(base.scopeLedger),
 		flight: base?.flight == null ? null : structuredClone(base.flight),
+		syncActive: base?.syncActive === true,
 	};
 	if (!isPlainObject(delta)) return out;
 	if (Object.hasOwn(delta, "scopeLedgerPatch")) {
@@ -116,6 +121,9 @@ export function applyStateDelta(base, delta) {
 	}
 	if (Object.hasOwn(delta, "flight")) {
 		out.flight = delta.flight == null ? null : structuredClone(delta.flight);
+	}
+	if (Object.hasOwn(delta, "syncActive")) {
+		out.syncActive = delta.syncActive === true;
 	}
 	return out;
 }
@@ -132,21 +140,27 @@ export function mergePersistedStateRecords(records) {
 			current = applyStateDelta(null, {
 				scopeLedger: record.scopeLedger ?? null,
 				flight: record.flight ?? null,
+				syncActive: record.syncActive === true,
 			});
 		}
 	}
 	return current;
 }
 
-// Prune delivered/aborted scopes to compact tombstones on checkpoints.
+// Prune delivered scopes (and already-drained aborted scopes) to compact tombstones on checkpoints.
+// Never prune an aborted scope whose report is still pending in readyQueue before drainReadyReports.
 function pruneLedgerForCheckpoint(ledger) {
 	if (!isPlainObject(ledger) || !isPlainObject(ledger.scopes)) {
 		return ledger == null ? null : structuredClone(ledger);
 	}
+	const pendingReady = new Set(Array.isArray(ledger.readyQueue) ? ledger.readyQueue : []);
 	const scopes = {};
 	for (const id of Object.keys(ledger.scopes)) {
 		const rec = ledger.scopes[id];
-		if (isPlainObject(rec) && (rec.status === "delivered" || rec.status === "aborted")) {
+		const canPrune =
+			isPlainObject(rec) &&
+			(rec.status === "delivered" || (rec.status === "aborted" && !pendingReady.has(id)));
+		if (canPrune) {
 			scopes[id] = {
 				id: rec.id ?? id,
 				role: rec.role,
@@ -170,6 +184,7 @@ export function checkpointSnapshot(snapshot) {
 		version: STATE_FORMAT_VERSION,
 		scopeLedger: pruneLedgerForCheckpoint(snapshot?.scopeLedger ?? null),
 		flight: snapshot?.flight == null ? null : structuredClone(snapshot.flight),
+		syncActive: snapshot?.syncActive === true,
 	};
 }
 

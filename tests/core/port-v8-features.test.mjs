@@ -288,7 +288,7 @@ describe("activateHerd v8 ports integration", () => {
 		expect(idleSnap.endsWith("No work scope is currently active in MAIN. Consider dispatching a scoped task (sync or async) before starting substantive work.")).toBe(true);
 
 		// 3. Dispatch async scope -> suppresses goal continuation, hides outside-scope hint, persists checkpoint.
-		await pi.emit("tool_call", { toolName: "task", toolCallId: "tc-checks", args: { context: "", async: [{ agent: "qa", slug: "checks", task: "run checks" }] } }, ctx);
+		await pi.emit("tool_call", { toolName: "task", toolCallId: "tc-checks", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [{ agent: "qa", slug: "checks", task: "run checks" }] } }, ctx);
 		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
 		const busyCtx = await pi.emit("context", { messages: [{ role: "user", content: "status?" }] }, ctx);
 		expect(busyCtx.messages.some((m) => m.customType === "herd-outside-scope-hint")).toBe(false);
@@ -426,7 +426,7 @@ describe("sole-wait afterToolCall", () => {
 
 		// Sole wait, clean result, no queue -> aborts turn cleanly.
 		agent.afterToolCall(soleCtx);
-		expect(aborts).toEqual(["herd-sole-wait"]);
+		expect(aborts).toEqual([Symbol.for("pi-agent-core.terminal-tool-result")]);
 	});
 });
 

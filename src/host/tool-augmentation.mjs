@@ -1,4 +1,4 @@
-// Tool schema augmentation & sole-wait abort hook for Herdchestra host wiring.
+// Tool schema augmentation & terminal/sole-wait abort hook for Herdchestra host wiring.
 
 export const COMBINATION_KEY = "trickiestUnconsideredCombination";
 export const ELABORATION_KEY = "trickiestElaboration";
@@ -9,8 +9,9 @@ export const WAIT_TOOL_DESCRIPTION =
 	"No-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
 export const YIELD_TOOL_LABEL = "Yield";
 export const YIELD_TOOL_DESCRIPTION =
-	"Yield control from the current scope or role back to MAIN (or parent), optionally with a concise summary.";
-export const TERMINAL_WAIT_ABORT = "herd-sole-wait";
+	"In async, put only the new findings, changes, or blockers that MAIN needs for its next step in data (or error on failure). In sync, return to MAIN without repeating what is already in the session.";
+export const TERMINAL_RESULT = Symbol.for("pi-agent-core.terminal-tool-result");
+export const TERMINAL_WAIT_ABORT = TERMINAL_RESULT;
 
 export function isSoleWaitToolCall({ assistantMessage, toolCall } = {}) {
 	if (toolCall?.name !== "wait" || typeof toolCall.id !== "string" || !toolCall.id) return false;
@@ -86,13 +87,15 @@ export function createSoleWaitInstaller() {
 				const details = override?.details ?? ctx?.result?.details;
 				const isError = override?.isError ?? ctx?.isError ?? ctx?.result?.isError;
 				if (agent.isAborting || signal?.aborted || isError) return override;
-				if (
+				if (details?.stopLoop === true) {
+					agent.abort(TERMINAL_RESULT);
+				} else if (
 					details?.noOp === true &&
 					details.tool === "wait" &&
 					isSoleWaitToolCall(ctx) &&
 					!agent.hasQueuedMessages?.()
 				) {
-					agent.abort(TERMINAL_WAIT_ABORT);
+					agent.abort(TERMINAL_RESULT);
 				}
 				return override;
 			};

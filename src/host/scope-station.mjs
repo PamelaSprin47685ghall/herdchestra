@@ -15,12 +15,15 @@ import {
 	restoreScopeLedger,
 } from "../core/scope-ledger.mjs";
 import { createFlightState, resumeDispatch, decideStop } from "../core/flight.mjs";
-import { planStateRecord, mergePersistedStateRecords } from "../core/state-delta.mjs";
-import { composeChildContextMessages, hasCompactionBoundary } from "../core/prefix-pointer.mjs";
-import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
+import { hasCompactionBoundary, composeChildContextMessages } from "../core/prefix-pointer.mjs";
 import { composeWorkerReport } from "../core/worker-report.mjs";
 import { classifyTaskCall, formatSubscopeMovePrompt } from "../core/task-dispatch.mjs";
+import { planStateRecord, mergePersistedStateRecords } from "../core/state-delta.mjs";
+import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { checkGoalToolCall } from "./goal-adapter.mjs";
+import { stripLedgerMetadata } from "./tool-augmentation.mjs";
+import { sidecarLedgerPath } from "./shared-ledger.mjs";
+import { parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
 
 export const ENTRY_STATE = "herd-state";
 export const ENTRY_REPORT = "herd-report";
@@ -30,7 +33,13 @@ export const NESTED_ASYNC_REFUSAL =
 const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
 
-export function createScopeStation({ trees } = {}) {
+export function createScopeStation({
+	trees,
+	treePath = null,
+	registry = null,
+	parseSessionContent,
+	buildSessionContext,
+} = {}) {
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
 	let rootManager = null;
@@ -39,42 +48,97 @@ export function createScopeStation({ trees } = {}) {
 	let sinceCheckpoint = 0;
 
 	const stateHydrated = new WeakSet();
+	const childManagers = new WeakSet();
 	const childPrefixes = new WeakMap();
+	const retiredChildPrefixes = new WeakSet();
 	const pendingReports = [];
 	const deliveredReportsByMgr = new WeakMap();
 	const parentMessagesByMgr = new WeakMap();
 	const syncActiveByMgr = new WeakMap();
-	const nativeYieldByMgr = new WeakMap();
-	const nativeTaskByMgr = new WeakMap();
-	const materializer = createPrefixMaterializer();
+	const materializer = createPrefixMaterializer({ parseSessionContent, buildSessionContext });
 
-	function stateSnapshot() {
+	function stateSnapshot(m = null) {
+		const target = m ?? rootManager;
 		return {
 			scopeLedger: serializeScopeLedger(scopeLedger),
 			flight: { phase: flightState.phase, wakePending: flightState.wakePending },
+			syncActive: Boolean(target && syncActiveByMgr.get(target)),
 		};
 	}
 
+	function resolveTreePathFor(parentManager, childManager = null) {
+		if (typeof treePath === "string" && treePath) return treePath;
+		const fromParent = sessionFileOf(parentManager);
+		if (fromParent) return sidecarLedgerPath(fromParent);
+		const fromChildHeader = parentSessionFileOf(childManager);
+		if (fromChildHeader) return sidecarLedgerPath(fromChildHeader);
+		return null;
+	}
+
 	function bindChildSession(parentManager, childManager, parentMessages = [], birthReceipt = "") {
-		trees?.bindChild?.(parentManager, childManager);
+		const resolvedPath = resolveTreePathFor(parentManager, childManager);
+		trees?.bindChild?.(parentManager, childManager, resolvedPath);
+		childManagers.add(childManager);
 		const ptr = capturePrefixPointer(parentManager, parentMessages);
 		childPrefixes.set(childManager, ptr);
 		return { pointer: ptr, birthReceipt };
 	}
 
-	function registerSession(manager, { parentManager = null, isSubagent = false } = {}) {
-		if (!manager) return;
-		if (parentManager && parentManager !== manager && !childPrefixes.has(manager)) {
-			bindChildSession(parentManager, manager, parentMessagesByMgr.get(parentManager) ?? []);
-		} else if (isSubagent && rootManager && manager !== rootManager && !childPrefixes.has(manager)) {
-			bindChildSession(rootManager, manager, parentMessagesByMgr.get(rootManager) ?? []);
-		} else if (!isSubagent && !childPrefixes.has(manager) && !rootManager) {
+	function registerSession(manager, { parentManager = null, isSubagent = false, session = null } = {}) {
+		if (!manager) return { parentSession: null, parentEntry: null };
+		const parentFile = parentSessionFileOf(manager);
+		const parentEntry = parentFile && registry?.sessionsByFile ? registry.sessionsByFile.get(parentFile) ?? null : null;
+		const resolvedParentMgr =
+			parentManager ??
+			parentEntry?.manager ??
+			(isSubagent && rootManager && manager !== rootManager ? rootManager : null);
+
+		if (resolvedParentMgr && resolvedParentMgr !== manager) {
+			childManagers.add(manager);
+			if (!childPrefixes.has(manager) && !retiredChildPrefixes.has(manager)) {
+				const parentMsgs = parentMessagesByMgr.get(resolvedParentMgr) ?? parentEntry?.messages ?? [];
+				bindChildSession(resolvedParentMgr, manager, parentMsgs);
+			}
+			const parentSession = parentEntry?.session ?? registry?.sessions?.get(resolvedParentMgr) ?? null;
+			return { parentSession, parentEntry };
+		}
+
+		if (isSubagent || parentFile) {
+			childManagers.add(manager);
+			if (parentFile && !childPrefixes.has(manager) && !retiredChildPrefixes.has(manager)) {
+				const syntheticParent = { getSessionFile: () => parentFile };
+				const ptr = capturePrefixPointer(syntheticParent, []);
+				if (ptr.kind === "disk") childPrefixes.set(manager, ptr);
+			}
+			const sidecar = treePath ?? sidecarLedgerPath(parentFile);
+			if (sidecar) trees?.get?.(manager, sidecar);
+			return { parentSession: parentEntry?.session ?? null, parentEntry };
+		}
+
+		if (!childManagers.has(manager) && !rootManager) {
 			rootManager = manager;
 		}
+		const ownFile = sessionFileOf(manager);
+		if (ownFile && registry?.sessionsByFile) {
+			const existing = registry.sessionsByFile.get(ownFile) ?? {};
+			const promptCacheKey =
+				(typeof session?.agent?.promptCacheKey === "string" && session.agent.promptCacheKey.trim()) ||
+				(typeof session?.promptCacheKey === "string" && session.promptCacheKey.trim()) ||
+				existing.promptCacheKey ||
+				null;
+			registry.sessionsByFile.set(ownFile, {
+				...existing,
+				manager,
+				session: session ?? existing.session ?? null,
+				promptCacheKey,
+				treePath: treePath ?? sidecarLedgerPath(ownFile),
+			});
+		}
+		return { parentSession: null, parentEntry: null };
 	}
 
 	function hydrateState(m) {
-		if (!m || childPrefixes.has(m) || stateHydrated.has(m)) return;
+		if (!m || isChild(m) || stateHydrated.has(m)) return;
 		stateHydrated.add(m);
 		const sid = sourceOf(m);
 		const entries = branchOf(m).filter((x) => x.type === "custom" && x.customType === ENTRY_STATE && x.data?.session === sid);
@@ -90,7 +154,12 @@ export function createScopeStation({ trees } = {}) {
 				wakePending: merged.flight.wakePending === true,
 			});
 		}
-		lastPersistedSnapshot = stateSnapshot();
+		if (merged.syncActive === true) {
+			syncActiveByMgr.set(m, true);
+		} else {
+			syncActiveByMgr.delete(m);
+		}
+		lastPersistedSnapshot = stateSnapshot(m);
 		let count = 0;
 		for (let i = entries.length - 1; i >= 0; i -= 1) {
 			if (entries[i].data?.format === "checkpoint") break;
@@ -102,8 +171,8 @@ export function createScopeStation({ trees } = {}) {
 
 	function persistState(m) {
 		const target = m ?? rootManager;
-		if (!target || childPrefixes.has(target) || typeof target.appendCustomEntry !== "function") return null;
-		const next = stateSnapshot();
+		if (!target || isChild(target) || typeof target.appendCustomEntry !== "function") return null;
+		const next = stateSnapshot(target);
 		const planned = planStateRecord(lastPersistedSnapshot, next, {
 			seq: stateSeq,
 			sinceCheckpoint,
@@ -118,46 +187,61 @@ export function createScopeStation({ trees } = {}) {
 	}
 
 	function isChild(m) {
-		return Boolean(m && childPrefixes.has(m));
+		return Boolean(m && (childManagers.has(m) || childPrefixes.has(m) || Boolean(parentSessionFileOf(m))));
 	}
 
 	function isSyncActive(m) {
 		return Boolean(m && syncActiveByMgr.get(m));
 	}
 
-	function shouldSuppressGoalContinuation() {
+	function shouldSuppressGoalContinuation(session = null) {
 		const counts = workCounts(scopeLedger);
-		return counts.running > 0 || counts.ready > 0 || flightState.wakePending === true;
+		return (
+			counts.running > 0 ||
+			counts.delegated > 0 ||
+			counts.ready > 0 ||
+			flightState.wakePending === true ||
+			session?.wakeSources != null
+		);
 	}
 
-	function gateGoalOp(op, m) {
+	function gateGoalOp(op, m, session = null) {
 		const counts = workCounts(scopeLedger);
 		return checkGoalToolCall(op, {
 			sync: isSyncActive(m),
 			runningCount: counts.running,
+			delegatedCount: counts.delegated,
 			readyCount: counts.ready,
+			hostAwaitingAsyncWork: session?.wakeSources != null,
 		});
 	}
 
-	function parkForGoal(m) {
+	function parkForGoal(m, session = null) {
 		const counts = workCounts(scopeLedger);
 		flightState = decideStop(flightState, {
 			completeGoal: true,
-			runningCount: counts.running,
+			runningCount: counts.running + counts.delegated,
 			readyCount: counts.ready,
+			hostAwaitingAsyncWork: session?.wakeSources != null,
 		}).state;
 		persistState(m);
 	}
 
 	function resolveContextMessages(m, messages) {
 		const inherited = m ? childPrefixes.get(m) : null;
-		if (m && !inherited) {
+		if (m && !inherited && !isChild(m)) {
 			parentMessagesByMgr.set(m, messages);
+			const ownFile = sessionFileOf(m);
+			if (ownFile && registry?.sessionsByFile) {
+				const existing = registry.sessionsByFile.get(ownFile) ?? { manager: m };
+				registry.sessionsByFile.set(ownFile, { ...existing, manager: m, messages });
+			}
 		}
 		let sourceMessages = messages;
 		if (inherited) {
 			if (hasCompactionBoundary(messages)) {
 				childPrefixes.delete(m);
+				retiredChildPrefixes.add(m);
 			} else {
 				const prefixMessages = materializer.materialize(inherited);
 				if (prefixMessages.length > 0) {
@@ -170,7 +254,7 @@ export function createScopeStation({ trees } = {}) {
 
 	function drainDeliveredReports(m, inherited, messageCount) {
 		const reports = [];
-		if (!inherited) {
+		if (!inherited && !isChild(m)) {
 			const sid = sourceOf(m);
 			if (m) {
 				let list = deliveredReportsByMgr.get(m);
@@ -210,6 +294,16 @@ export function createScopeStation({ trees } = {}) {
 	}
 
 	function prepareTaskDispatch(nativeArgs, m) {
+		if (isChild(m)) {
+			return {
+				kind: "invalid",
+				response: {
+					content: [{ type: "text", text: NESTED_ASYNC_REFUSAL }],
+					isError: true,
+					details: { code: "NESTED_ASYNC_FORBIDDEN" },
+				},
+			};
+		}
 		const classified = classifyTaskCall(nativeArgs);
 		if (classified.kind === "invalid") {
 			return {
@@ -222,11 +316,14 @@ export function createScopeStation({ trees } = {}) {
 			};
 		}
 		if (classified.async.length === 0) {
-			if (m) syncActiveByMgr.set(m, true);
+			if (m) {
+				syncActiveByMgr.set(m, true);
+				persistState(m);
+			}
 			return {
 				kind: "sync-only",
 				response: {
-					content: [{ type: "text", text: `Sync scope active: ${classified.sync.slug} (${classified.sync.role}).` }],
+					content: [{ type: "text", text: "Sync scope active: " + classified.sync.slug + " (" + classified.sync.role + ")." }],
 					details: { sync: classified.sync, async: [] },
 				},
 			};
@@ -235,10 +332,12 @@ export function createScopeStation({ trees } = {}) {
 			kind: "dispatch",
 			translated: {
 				context: nativeArgs.context,
+				wake: "all",
 				tasks: classified.async.map((item) => ({
-					agent: item.role,
+					agent: "task",
 					name: item.slug,
-					solutionSpace: item.slug,
+					solutionSpace: item.solutionSpace ?? "standard",
+					outputSchema: {},
 					task: item.moveFrom
 						? formatSubscopeMovePrompt({ fromSlug: item.moveFrom, toSlug: item.slug, role: item.role, task: item.task })
 						: item.task,
@@ -251,55 +350,54 @@ export function createScopeStation({ trees } = {}) {
 		if (isChild(m)) {
 			return { block: true, reason: NESTED_ASYNC_REFUSAL, trackedAsync: false };
 		}
+		const nativeArgs = stripLedgerMetadata(taskArgs);
+		const classified = classifyTaskCall(nativeArgs);
+		if (classified.kind === "invalid") {
+			return { block: true, reason: classified.message, trackedAsync: false };
+		}
 		let trackedAsync = false;
 		if (toolCallId) {
-			const asyncItems = Array.isArray(taskArgs?.async)
-				? taskArgs.async
-				: Array.isArray(taskArgs?.tasks)
-					? taskArgs.tasks
-					: [];
-			if (asyncItems.length > 0) {
-				let nextLedger = scopeLedger;
-				const scopeIds = [];
+			let nextLedger = scopeLedger;
+			const scopeIds = [];
+			if (classified.async.length > 0) {
 				const ptr = capturePrefixPointer(m, parentMessagesByMgr.get(m) ?? []);
-				for (const item of asyncItems) {
-					const label = item?.slug ?? item?.name ?? null;
-					const moveFrom = typeof item?.moveFrom === "string" ? item.moveFrom.trim() : "";
-					const role = item?.agent ?? "qa";
-					const taskText = item?.task ?? taskArgs?.context ?? "task";
-					if (moveFrom) {
-						const renamed = renameScope(nextLedger, { fromSlug: moveFrom, toSlug: label ?? moveFrom, task: String(taskText), role });
+				for (const item of classified.async) {
+					if (item.moveFrom) {
+						const renamed = renameScope(nextLedger, {
+							fromSlug: item.moveFrom,
+							toSlug: item.slug,
+							task: item.task,
+							role: item.role,
+						});
 						if (!renamed.ok) return { block: true, reason: renamed.error, trackedAsync: false };
 						nextLedger = renamed.ledger;
 						scopeIds.push(renamed.scopeId);
 					} else {
-						const reg = registerScope(nextLedger, { task: String(taskText), name: label, role });
+						const reg = registerScope(nextLedger, { task: item.task, name: item.slug, role: item.role });
 						nextLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
 						scopeIds.push(reg.scopeId);
 					}
 				}
-				// Commit only after every item in the batch succeeds (atomic multi-async).
-				// Align with v8: official async TaskTool scopes are immediately delegated;
-				// hostAwaitingAsyncWork drives parking and native yield settles completion.
+			}
+			// Atomic commit: only after full classifyTaskCall + all moveFrom checks pass.
+			if (scopeIds.length > 0) {
 				scopeLedger = markScopesDelegated(nextLedger, scopeIds);
 				flightState = resumeDispatch().state;
-				persistState(m);
 				trackedAsync = true;
 			}
-			if (m && taskArgs?.sync && typeof taskArgs.sync === "object") {
-				const syncItem = taskArgs.sync;
-				const hasOverride = "model" in syncItem || "thinking" in syncItem || "effort" in syncItem;
-				const hasRequired = typeof syncItem.slug === "string" && syncItem.slug.trim() !== "" && typeof syncItem.task === "string" && syncItem.task.trim() !== "";
-				if (!hasOverride && hasRequired) syncActiveByMgr.set(m, true);
+			if (m && classified.sync) {
+				syncActiveByMgr.set(m, true);
 			}
+			persistState(m);
 		}
 		return { block: false, trackedAsync };
 	}
 
 	function handleYieldSideEffects(m, summary) {
 		if (!m) return;
-		syncActiveByMgr.delete(m);
-		if (childPrefixes.has(m) && summary) {
+		const hadSync = syncActiveByMgr.delete(m);
+		if (hadSync) persistState(m);
+		if (isChild(m) && summary) {
 			const report = composeWorkerReport({ prose: [summary] });
 			if (report) pendingReports.push(report);
 		}
@@ -325,16 +423,45 @@ export function createScopeStation({ trees } = {}) {
 	}
 
 	function retireChildPrefix(m) {
-		if (m) childPrefixes.delete(m);
+		if (m) {
+			childPrefixes.delete(m);
+			retiredChildPrefixes.add(m);
+		}
 	}
 
 	function shutdownSession(m) {
 		if (!m) return;
 		childPrefixes.delete(m);
+		childManagers.delete(m);
 		parentMessagesByMgr.delete(m);
+		const ownFile = sessionFileOf(m);
+		if (ownFile && registry?.sessionsByFile?.get(ownFile)?.manager === m) {
+			registry.sessionsByFile.delete(ownFile);
+		}
 	}
 
-	function handleAgentEnd(m, goalObs) {
+	function resetSession(m, { skipHydrate = false } = {}) {
+		scopeLedger = createScopeLedger();
+		flightState = createFlightState();
+		lastPersistedSnapshot = null;
+		stateSeq = 0;
+		sinceCheckpoint = 0;
+		pendingReports.length = 0;
+		if (m) {
+			if (skipHydrate) stateHydrated.add(m); else stateHydrated.delete(m);
+			childPrefixes.delete(m);
+			retiredChildPrefixes.delete(m);
+			childManagers.delete(m);
+			deliveredReportsByMgr.delete(m);
+			parentMessagesByMgr.delete(m);
+			syncActiveByMgr.delete(m);
+			if (rootManager === m) rootManager = null;
+		} else {
+			rootManager = null;
+		}
+	}
+
+	function handleSessionStop(m, goalObs) {
 		if (isChild(m)) return { ignore: true };
 		const counts = workCounts(scopeLedger);
 		const sync = isSyncActive(m);
@@ -350,13 +477,23 @@ export function createScopeStation({ trees } = {}) {
 			const drained = drainReadyReports(scopeLedger);
 			scopeLedger = drained.ledger;
 			flightState = resumeDispatch().state;
+			const drainedTexts = [];
 			for (const report of drained.reports) {
 				const prose = Array.isArray(report?.report?.prose) ? report.report.prose : [];
 				const text = composeWorkerReport({ prose });
-				if (text) pendingReports.push(text);
+				if (text) {
+					pendingReports.push(text);
+					drainedTexts.push(text);
+				}
 			}
 			persistState(m);
-			return { ignore: false, action: "drain", suppressStopDetection: workCounts(scopeLedger).running > 0 };
+			const after = workCounts(scopeLedger);
+			return {
+				ignore: false,
+				action: "drain",
+				drainedText: drainedTexts.join("\n\n"),
+				suppressStopDetection: after.running > 0 || after.delegated > 0,
+			};
 		}
 		if (decision.action === "park") {
 			persistState(m);
@@ -367,6 +504,9 @@ export function createScopeStation({ trees } = {}) {
 		}
 		if (decision.action === "block") {
 			return { ignore: false, action: "block", reason: decision.reason, suppressStopDetection: false };
+		}
+		if (decision.action === "nudge") {
+			return { ignore: false, action: "nudge", reason: decision.reason, suppressStopDetection: false };
 		}
 		if (!goalObs.hostAwaitingAsyncWork && counts.delegated > 0) {
 			scopeLedger = settleDelegatedScopes(scopeLedger);
@@ -404,12 +544,10 @@ export function createScopeStation({ trees } = {}) {
 		getCompactPreparation,
 		retireChildPrefix,
 		shutdownSession,
-		handleAgentEnd,
+		resetSession,
+		handleSessionStop,
+		handleAgentEnd: handleSessionStop,
 		isOutsideScope,
-		setNativeYield: (m, fn) => { if (m) nativeYieldByMgr.set(m, fn); },
-		getNativeYield: (m) => (m ? nativeYieldByMgr.get(m) ?? null : null),
-		setNativeTask: (m, fn) => { if (m) nativeTaskByMgr.set(m, fn); },
-		getNativeTask: (m) => (m ? nativeTaskByMgr.get(m) ?? null : null),
 		getScopeLedger: () => scopeLedger,
 		getFlightState: () => flightState,
 	};

@@ -3,6 +3,7 @@
 // v8's tool-window.mjs framework.
 
 import { isDeepStrictEqual } from "node:util";
+import { getProcessRegistry } from "./process-registry.mjs";
 
 const SUPPORTED_APIS = new Set([
 	"openai-completions",
@@ -11,8 +12,13 @@ const SUPPORTED_APIS = new Set([
 	"openai-codex-responses",
 ]);
 
-const parentFrames = new WeakMap();
-const childFrames = new WeakMap();
+function parentFrames() {
+	return getProcessRegistry().wireParentFrames;
+}
+
+function childFrames() {
+	return getProcessRegistry().wireChildFrames;
+}
 
 function hasPayloadMessages(payload, api) {
 	if (api === "openai-responses" || api === "openai-codex-responses") {
@@ -70,21 +76,21 @@ export function observeParentWireTools(session, payload, model) {
 	const key = wireRouteKey(payload, model);
 	const tools = key ? indexTools(payload.tools) : null;
 	if (!tools?.has("task") || !tools.has("yield")) return;
-	parentFrames.set(session, { key, tools: structuredClone(payload.tools) });
+	parentFrames().set(session, { key, tools: structuredClone(payload.tools) });
 }
 
 export function parentWireToolPrefix(parent) {
-	return parent && typeof parent === "object" ? (parentFrames.get(parent) ?? null) : null;
+	return parent && typeof parent === "object" ? (parentFrames().get(parent) ?? null) : null;
 }
 
 export function pinChildWireTools(session, frame) {
 	if (session && typeof session === "object" && frame) {
-		childFrames.set(session, frame);
+		childFrames().set(session, frame);
 	}
 }
 
 export function applyChildWireTools(session, payload, model) {
-	const frame = session && typeof session === "object" ? childFrames.get(session) : null;
+	const frame = session && typeof session === "object" ? childFrames().get(session) : null;
 	if (!frame || wireRouteKey(payload, model) !== frame.key) return undefined;
 	const worker = indexTools(payload.tools);
 	if (!worker) return undefined;
