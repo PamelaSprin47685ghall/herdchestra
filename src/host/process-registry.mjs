@@ -17,6 +17,7 @@ export function getProcessRegistry() {
 			wireParentFrames: new WeakMap(),
 			wireChildFrames: new WeakMap(),
 			repoRulesByManager: new WeakMap(),
+			broadcastListeners: new Set(),
 		};
 		Object.defineProperty(globalThis, REGISTRY_KEY, {
 			value: registry,
@@ -25,6 +26,7 @@ export function getProcessRegistry() {
 		});
 	}
 	if (!registry.repoRulesByManager) registry.repoRulesByManager = new WeakMap();
+	if (!registry.broadcastListeners) registry.broadcastListeners = new Set();
 	return registry;
 }
 

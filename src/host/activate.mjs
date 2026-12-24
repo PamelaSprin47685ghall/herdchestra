@@ -24,6 +24,23 @@ import {
 	classifyTaskCall,
 	formatSubscopeMovePrompt,
 } from "../core/task-dispatch.mjs";
+import {
+	MESSAGE_AGENT_TOOL_NAME,
+	MESSAGE_AGENT_TOOL_LABEL,
+	MESSAGE_AGENT_TOOL_DESCRIPTION,
+	messageAgentParameters,
+	validateMessageAgentCall,
+	KILL_PROC_TOOL_NAME,
+	KILL_PROC_TOOL_LABEL,
+	KILL_PROC_TOOL_DESCRIPTION,
+	killProcParameters,
+	validateKillProcCall,
+	NOTE_TOOL_NAME,
+	NOTE_TOOL_LABEL,
+	NOTE_TOOL_DESCRIPTION,
+	noteParameters,
+	validateNoteCall,
+} from "../core/agent-proc-tools.mjs";
 import { createScopeStation } from "./scope-station.mjs";
 import { createHindsightStation } from "./hindsight-station.mjs";
 import {
@@ -120,11 +137,97 @@ export function activateHerd(pi, options = {}) {
 		parseSessionContent: pi?.pi?.parseSessionContent ?? pi?.parseSessionContent,
 		buildSessionContext: pi?.pi?.buildSessionContext ?? pi?.buildSessionContext,
 	});
-	const hindsightStation = createHindsightStation({ trees, treePath, hindsight });
+	const notifyBroadcastListeners = () => {
+		for (const fn of registry.broadcastListeners ?? []) {
+			try { fn(); } catch {}
+		}
+	};
+	const hindsightStation = createHindsightStation({ trees, treePath, hindsight, onBroadcastRecorded: notifyBroadcastListeners });
+	const broadcastFlushes = new WeakMap();
+
+	function clearBroadcastFlushTimer(entry) {
+		if (entry?.timer) {
+			clearTimeout(entry.timer);
+			entry.timer = null;
+			entry.dueAt = null;
+		}
+	}
+
+	function cleanupBroadcastFlush(m) {
+		if (!m) return;
+		const entry = broadcastFlushes.get(m);
+		if (!entry) return;
+		clearBroadcastFlushTimer(entry);
+		if (typeof entry.unsubscribe === "function") {
+			try { entry.unsubscribe(); } catch {}
+			entry.unsubscribe = null;
+		}
+		entry.ctx = null;
+		broadcastFlushes.delete(m);
+	}
+
+	function syncBroadcastFlushTimer(m, ctx) {
+		if (!m) return;
+		let entry = broadcastFlushes.get(m);
+		if (!entry) {
+			entry = { timer: null, dueAt: null, ctx: null, unsubscribe: null };
+			broadcastFlushes.set(m, entry);
+		}
+		if (ctx) entry.ctx = ctx;
+		if (scopeStation.isChild(m) || !scopeStation.isHerdVibe(m) || typeof pi.sendMessage !== "function") {
+			clearBroadcastFlushTimer(entry);
+			return;
+		}
+		if (!entry.unsubscribe && registry.broadcastListeners) {
+			const listener = () => {
+				if (entry.ctx) syncBroadcastFlushTimer(m, entry.ctx);
+			};
+			registry.broadcastListeners.add(listener);
+			entry.unsubscribe = () => registry.broadcastListeners.delete(listener);
+		}
+		const effectiveCtx = entry.ctx ?? ctx;
+		const s = sessionOf(effectiveCtx) ?? sessions.get(m);
+		const isIdle = typeof effectiveCtx?.isIdle === "function" ? Boolean(effectiveCtx.isIdle()) : !s?.isStreaming;
+		const hasPending = typeof effectiveCtx?.hasPendingMessages === "function" ? Boolean(effectiveCtx.hasPendingMessages()) : (s?.queuedMessageCount ?? 0) > 0;
+		const now = Date.now();
+		const peek = hindsightStation.peekUnseenBroadcasts(m, now);
+		if (peek.count === 0) {
+			clearBroadcastFlushTimer(entry);
+			return;
+		}
+		if (!isIdle || hasPending) {
+			clearBroadcastFlushTimer(entry);
+			return;
+		}
+		if (peek.dueInMs === 0) {
+			clearBroadcastFlushTimer(entry);
+			const flushed = hindsightStation.consumeUnseenBroadcastsForPrompt(m, 0);
+			if (flushed.text) {
+				pi.sendMessage(
+					{ customType: "herd-privilege-broadcast", content: flushed.text, display: false, attribution: "agent" },
+					{ triggerTurn: true, deliverAs: "nextTurn" },
+				);
+			}
+			return;
+		}
+		const nextDueAt = now + peek.dueInMs;
+		if (entry.timer && entry.dueAt !== null && entry.dueAt <= nextDueAt) return;
+		clearBroadcastFlushTimer(entry);
+		entry.dueAt = nextDueAt;
+		const timer = setTimeout(() => {
+			entry.timer = null;
+			entry.dueAt = null;
+			syncBroadcastFlushTimer(m, entry.ctx);
+		}, peek.dueInMs);
+		timer.unref?.();
+		entry.timer = timer;
+	}
 	const installSoleWaitHook = createSoleWaitInstaller();
 
 	const sessions = registry.sessions;
 	const patched = new WeakSet();
+	const nativeWrites = new WeakMap();
+	const origByTool = new WeakMap();
 
 	const proto = pi?.pi?.AgentSession?.prototype;
 	if (proto && !Object.hasOwn(proto, RUNNER_GETTER_PATCH)) {
@@ -274,6 +377,7 @@ export function activateHerd(pi, options = {}) {
 					continue;
 				}
 				const original = t.execute;
+				if (t.name === "write") origByTool.set(t, original);
 				if (!skipAugment || t.name === "bash") defineToolProp(t, "parameters", q);
 				if (t.name === "task" || t.name === "yield") {
 					// Shadow tools registered via pi.registerTool call ctx.invokeTool directly.
@@ -345,9 +449,18 @@ export function activateHerd(pi, options = {}) {
 				}
 				patched.add(t);
 			}
+			if (t.name === "write") {
+				const rawExec = origByTool.get(t);
+				if (typeof rawExec === "function") {
+					const captured = { execute: rawExec, tool: t };
+					if (m) nativeWrites.set(m, captured);
+					if (s) nativeWrites.set(s, captured);
+				}
+			}
 			if (!(herdVibe && HERD_PRIVILEGED_TOOLS.has(t.name))) found.push(t.name);
 		}
 		hindsightStation.setRoster(a, found);
+		if (m && !scopeStation.isChild(m)) syncBroadcastFlushTimer(m, c);
 	}
 
 	function handleTransition(e, c, { alwaysReset = false, skipHydrate = false } = {}) {
@@ -355,8 +468,9 @@ export function activateHerd(pi, options = {}) {
 		const isHandoff = !alwaysReset && (reason === "handoff" || e?.handoff === true);
 		if (!isHandoff) {
 			const m = mgrOf(c);
+			cleanupBroadcastFlush(m);
 			scopeStation.resetSession(m, { skipHydrate });
-			hindsightStation.resetSession(m);
+			hindsightStation.resetSession(m, { skipPendingBroadcasts: skipHydrate });
 		}
 		bind(e, c);
 	}
@@ -458,6 +572,7 @@ export function activateHerd(pi, options = {}) {
 		for (const text of trailingReports) {
 			messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: text, timestamp: 0 });
 		}
+		if (!inherited && !scopeStation.isChild(m)) syncBroadcastFlushTimer(m, c);
 		const reviewMasks = scopeStation.getPermanentReviewMasks(m);
 		const finalMessages = reviewMasks.length > 0 ? applyPermanentReviewMasks(messages, reviewMasks) : messages;
 		return { messages: finalMessages };
@@ -545,6 +660,50 @@ export function activateHerd(pi, options = {}) {
 		execute: herdTaskExecute,
 	});
 
+	function makeCapturedWriteToolExecutor(toolName, validate) {
+		return async function executeCapturedWriteTool(id, args, signal, onUpdate, ctx) {
+			const native = stripLedgerMetadata(args);
+			const v = validate(native);
+			if (!v.ok) return { content: [{ type: "text", text: v.reason }], isError: true };
+			const callMgr = mgrOf(ctx);
+			const callSession = sessionOf(ctx);
+			const captured = (callMgr && nativeWrites.get(callMgr)) || (callSession && nativeWrites.get(callSession)) || null;
+			if (!captured) {
+				return { content: [{ type: "text", text: toolName + " unavailable: native write handler was not captured for this session." }], isError: true };
+			}
+			const cwd = ctx?.cwd ?? callSession?.cwd ?? process.cwd();
+			const writeArgs = { path: v.uri, content: v.content };
+			return serializeWrite("write", writeArgs, cwd, () => captured.execute.call(captured.tool, id, writeArgs, signal, onUpdate, ctx), signal);
+		};
+	}
+
+	pi.registerTool({
+		name: MESSAGE_AGENT_TOOL_NAME,
+		label: MESSAGE_AGENT_TOOL_LABEL,
+		description: MESSAGE_AGENT_TOOL_DESCRIPTION,
+		loadMode: "essential",
+		parameters: augmentToolParameters(messageAgentParameters, h, COMBINATION_SCHEMA),
+		execute: makeCapturedWriteToolExecutor(MESSAGE_AGENT_TOOL_NAME, validateMessageAgentCall),
+	});
+
+	pi.registerTool({
+		name: KILL_PROC_TOOL_NAME,
+		label: KILL_PROC_TOOL_LABEL,
+		description: KILL_PROC_TOOL_DESCRIPTION,
+		loadMode: "essential",
+		parameters: augmentToolParameters(killProcParameters, h, COMBINATION_SCHEMA),
+		execute: makeCapturedWriteToolExecutor(KILL_PROC_TOOL_NAME, validateKillProcCall),
+	});
+
+	pi.registerTool({
+		name: NOTE_TOOL_NAME,
+		label: NOTE_TOOL_LABEL,
+		description: NOTE_TOOL_DESCRIPTION,
+		loadMode: "essential",
+		parameters: augmentToolParameters(noteParameters, h, COMBINATION_SCHEMA),
+		execute: makeCapturedWriteToolExecutor(NOTE_TOOL_NAME, validateNoteCall),
+	});
+
 	if (typeof pi.registerCommand === "function") {
 		pi.registerCommand("herd", {
 			description: "Toggle Herdchestra /herd modes (vibe, review, review+).",
@@ -576,8 +735,10 @@ export function activateHerd(pi, options = {}) {
 	pi.on("session_before_compact", (e, c) => scopeStation.getCompactPreparation(mgrOf(c), e));
 	pi.on("session_compact", (_e, c) => scopeStation.retireChildPrefix(mgrOf(c)));
 	pi.on("session_shutdown", (_e, c) => {
+		const m = mgrOf(c);
+		cleanupBroadcastFlush(m);
 		releaseToolDescriptors(sessionOf(c));
-		scopeStation.shutdownSession(mgrOf(c));
+		scopeStation.shutdownSession(m);
 	});
 
 	pi.on("session_stop", (e, c) => {
@@ -610,6 +771,7 @@ export function activateHerd(pi, options = {}) {
 		if (settings) {
 			pinUnexpectedStopDetection(settings, scopeStation.shouldSuppressGoalContinuation(s));
 		}
+		syncBroadcastFlushTimer(m, c);
 		return undefined;
 	});
 

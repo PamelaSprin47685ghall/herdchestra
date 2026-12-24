@@ -15,11 +15,12 @@ import { renderPrivilegedBroadcastBlock } from "../core/herd-mode.mjs";
 export const ENTRY_LEDGER = "herd-ledger";
 export const ENTRY_SNAPSHOT = "herd-snapshot";
 export const ENTRY_PRIVILEGE_VIEW = "herd-privilege-view";
+export const BROADCAST_MAX_BACKLOG_MS = 30_000;
 
 const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
 
-export function createHindsightStation({ trees, treePath = null, hindsight }) {
+export function createHindsightStation({ trees, treePath = null, hindsight, onBroadcastRecorded = null }) {
 	const rosters = new WeakMap();
 	const frames = new WeakMap();
 	const callRecords = new Map();
@@ -306,6 +307,9 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		if (Number.isSafeInteger(res.revision)) {
 			observedBaseRevisionByMgr.set(m, Math.max(observedBaseRevisionByMgr.get(m) ?? 0, res.revision));
 		}
+		if (res.applied && typeof onBroadcastRecorded === "function") {
+			onBroadcastRecorded(res);
+		}
 		return res;
 	}
 
@@ -338,44 +342,94 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		return recorded;
 	}
 
-	function drainPrivilegedBroadcasts(m, messageCount) {
-		const broadcastsByIndex = new Map();
-		const trailingBroadcasts = [];
-		if (!m) return { broadcastsByIndex, trailingBroadcasts };
+	function ensureBroadcastState(m) {
 		const sid = sourceOf(m);
 		let list = deliveredBroadcastsByMgr.get(m);
 		if (!list) {
-			list = branchOf(m)
-				.filter((x) => x.type === "custom" && x.customType === ENTRY_PRIVILEGE_VIEW && x.data?.session === sid && typeof x.data?.text === "string")
-				.map((x) => ({
-					at: Number.isSafeInteger(x.data.at) && x.data.at >= 0 ? x.data.at : 0,
-					text: x.data.text,
-					throughRev: Number.isSafeInteger(x.data.throughRev) ? x.data.throughRev : 0,
-				}));
+			const entries = branchOf(m).filter(
+				(x) => x.type === "custom" && x.customType === ENTRY_PRIVILEGE_VIEW && x.data?.session === sid,
+			);
+			list = [];
+			let maxPersisted = 0;
+			for (const x of entries) {
+				const throughRev = Number.isSafeInteger(x.data?.throughRev) ? x.data.throughRev : 0;
+				if (throughRev > maxPersisted) maxPersisted = throughRev;
+				if (typeof x.data?.text === "string") {
+					list.push({
+						at: Number.isSafeInteger(x.data.at) && x.data.at >= 0 ? x.data.at : 0,
+						text: x.data.text,
+						throughRev,
+					});
+				}
+			}
 			deliveredBroadcastsByMgr.set(m, list);
-			if (list.length > 0 && !lastBroadcastRevisionByMgr.has(m)) {
-				const maxPersisted = Math.max(...list.map((item) => item.throughRev ?? 0));
+			if (entries.length > 0 && !lastBroadcastRevisionByMgr.has(m)) {
 				lastBroadcastRevisionByMgr.set(m, maxPersisted);
 			}
 		}
 		const store = storeOf(m);
 		const lastRev = lastBroadcastRevisionByMgr.get(m) ?? 0;
+		return { sid, list, store, lastRev };
+	}
+
+	function peekUnseenBroadcasts(m, now = Date.now()) {
+		if (!m) return { count: 0, oldestSubmittedAt: null, dueInMs: null, maxRev: 0, unseenCalls: [] };
+		const { sid, store, lastRev } = ensureBroadcastState(m);
 		const events = store.since(lastRev);
 		let maxRev = lastRev;
+		let oldestSubmittedAt = null;
 		const unseenCalls = [];
 		for (const ev of events) {
 			if (ev.revision > maxRev) maxRev = ev.revision;
 			const call = ev.notice?.privilegedCall;
 			if (!call || call.session === sid) continue;
 			unseenCalls.push(call);
+			const ts = Number.isFinite(ev.submittedAt) ? ev.submittedAt : now;
+			if (oldestSubmittedAt === null || ts < oldestSubmittedAt) {
+				oldestSubmittedAt = ts;
+			}
 		}
-		lastBroadcastRevisionByMgr.set(m, maxRev);
-		if (unseenCalls.length > 0) {
-			const text = renderPrivilegedBroadcastBlock(unseenCalls);
+		if (unseenCalls.length === 0) {
+			return { count: 0, oldestSubmittedAt: null, dueInMs: null, maxRev, unseenCalls: [] };
+		}
+		const dueInMs = Math.max(0, oldestSubmittedAt + BROADCAST_MAX_BACKLOG_MS - now);
+		return { count: unseenCalls.length, oldestSubmittedAt, dueInMs, maxRev, unseenCalls };
+	}
+
+	function consumeUnseenBroadcastsForPrompt(m, messageCount = 0) {
+		if (!m) return { text: "", count: 0, throughRev: 0 };
+		const { sid } = ensureBroadcastState(m);
+		const peek = peekUnseenBroadcasts(m);
+		lastBroadcastRevisionByMgr.set(m, peek.maxRev);
+		if (peek.count === 0) {
+			return { text: "", count: 0, throughRev: peek.maxRev };
+		}
+		const text = renderPrivilegedBroadcastBlock(peek.unseenCalls);
+		if (text) {
+			m?.appendCustomEntry?.(ENTRY_PRIVILEGE_VIEW, {
+				session: sid,
+				at: messageCount,
+				text: null,
+				throughRev: peek.maxRev,
+				deliveredByPrompt: true,
+			});
+		}
+		return { text, count: peek.count, throughRev: peek.maxRev };
+	}
+
+	function drainPrivilegedBroadcasts(m, messageCount) {
+		const broadcastsByIndex = new Map();
+		const trailingBroadcasts = [];
+		if (!m) return { broadcastsByIndex, trailingBroadcasts };
+		const { sid, list } = ensureBroadcastState(m);
+		const peek = peekUnseenBroadcasts(m);
+		lastBroadcastRevisionByMgr.set(m, peek.maxRev);
+		if (peek.count > 0) {
+			const text = renderPrivilegedBroadcastBlock(peek.unseenCalls);
 			if (text) {
 				const at = messageCount;
-				list.push({ at, text, throughRev: maxRev });
-				m?.appendCustomEntry?.(ENTRY_PRIVILEGE_VIEW, { session: sid, at, text, throughRev: maxRev });
+				list.push({ at, text, throughRev: peek.maxRev });
+				m?.appendCustomEntry?.(ENTRY_PRIVILEGE_VIEW, { session: sid, at, text, throughRev: peek.maxRev });
 			}
 		}
 		for (const entry of list) {
@@ -390,7 +444,7 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		return { broadcastsByIndex, trailingBroadcasts };
 	}
 
-	function resetSession(m) {
+	function resetSession(m, { skipPendingBroadcasts = false } = {}) {
 		if (m) {
 			hydrated.delete(m);
 			frames.delete(m);
@@ -399,6 +453,16 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 			observedBaseRevisionByMgr.delete(m);
 			lastBroadcastRevisionByMgr.delete(m);
 			deliveredBroadcastsByMgr.delete(m);
+			if (skipPendingBroadcasts) {
+				try {
+					const rev = storeOf(m)?.read?.()?.revision;
+					if (Number.isSafeInteger(rev) && rev >= 0) {
+						lastBroadcastRevisionByMgr.set(m, rev);
+					}
+				} catch {
+					// Ignore unavailable store during reset.
+				}
+			}
 		}
 		callRecords.clear();
 		invalidRecords.clear();
@@ -414,6 +478,8 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		buildToolResultSnapshot,
 		recordPrivilegedCall,
 		recordEvalPreludeBypass,
+		peekUnseenBroadcasts,
+		consumeUnseenBroadcastsForPrompt,
 		drainPrivilegedBroadcasts,
 		getSnapshot: (toolCallId) => snapshots.get(toolCallId),
 		persistedSnapshotMap,

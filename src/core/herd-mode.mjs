@@ -12,6 +12,9 @@ export const HERD_WIRE_WHITELIST = Object.freeze(new Set([
 	"wait",
 	"task",
 	"yield",
+	"message_agent",
+	"kill_proc",
+	"note",
 	"eval",
 ]));
 
