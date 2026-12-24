@@ -133,8 +133,8 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 						arguments: {
 							path: "a.js",
 							hindsight: { op: "INTO", axes: { mode: ["disk", "mem"] } },
-							trickiestUnconsideredCombination: ["/mode/disk"],
-							trickiestElaboration: "parent disk edge case",
+							canonicalLinchpinCombination: ["/mode/disk"],
+							linchpinElaboration: "parent disk edge case",
 						},
 					}],
 				},
@@ -219,8 +219,8 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 						arguments: {
 							path: "b.js",
 							hindsight: { op: "INTO", axes: { mode: ["sqlite"] } },
-							trickiestUnconsideredCombination: ["/mode/sqlite"],
-							trickiestElaboration: "child sqlite finding",
+							canonicalLinchpinCombination: ["/mode/sqlite"],
+							linchpinElaboration: "child sqlite finding",
 						},
 					}],
 				},
@@ -245,8 +245,8 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 						arguments: {
 							path: "c.js",
 							hindsight: { op: "INTO", axes: {} },
-							trickiestUnconsideredCombination: ["/mode/mem"],
-							trickiestElaboration: "parent follow-up",
+							canonicalLinchpinCombination: ["/mode/mem"],
+							linchpinElaboration: "parent follow-up",
 						},
 					}],
 				},
@@ -262,7 +262,7 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 			const yieldCalls = [];
 			const yieldRes = await piChild.tools.get("yield").execute(
 				"c-y-1",
-				{ data: { findings: 42 }, hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "done" },
+				{ data: { findings: 42 }, hindsight: { op: "INTO", axes: {} }, canonicalLinchpinCombination: [], linchpinElaboration: "done" },
 				null,
 				null,
 				{ ...childCtx, invokeTool: (params, opts) => { yieldCalls.push({ params, opts }); return { content: [{ type: "text", text: "native yield ok" }] }; } },
@@ -314,8 +314,8 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 				sync: { agent: "qa", slug: "fg", task: "fg work" },
 				async: [{ agent: "scout", slug: "audit", task: "audit repo" }],
 				hindsight: { op: "INTO", axes: {} },
-				trickiestUnconsideredCombination: [],
-				trickiestElaboration: "none",
+				canonicalLinchpinCombination: [],
+				linchpinElaboration: "none",
 			},
 			signal,
 			onUpdate,
@@ -341,7 +341,7 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		const childYieldCalls = [];
 		await wrappedYield.execute(
 			"y-err",
-			{ error: "blocked by missing dep", hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "err" },
+			{ error: "blocked by missing dep", hindsight: { op: "INTO", axes: {} }, canonicalLinchpinCombination: [], linchpinElaboration: "err" },
 			signal,
 			onUpdate,
 			{
@@ -515,7 +515,7 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 						type: "toolCall",
 						id,
 						name: "read",
-						arguments: { path: "x", hindsight, trickiestUnconsideredCombination: combo, trickiestElaboration: elab },
+						arguments: { path: "x", hindsight, canonicalLinchpinCombination: combo, linchpinElaboration: elab },
 					}],
 				},
 			}, sess.ctx);

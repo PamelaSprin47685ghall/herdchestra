@@ -386,24 +386,24 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 		for (const tool of [todoTool, unknownTool]) {
 			expect(tool.parameters.properties.hindsight).toBeDefined();
-			expect(tool.parameters.properties.trickiestUnconsideredCombination).toBeDefined();
-			expect(tool.parameters.properties.trickiestElaboration).toBeDefined();
+			expect(tool.parameters.properties.canonicalLinchpinCombination).toBeDefined();
+			expect(tool.parameters.properties.linchpinElaboration).toBeDefined();
 			expect(tool.parameters.required).toContain("hindsight");
-			expect(tool.parameters.required).toContain("trickiestUnconsideredCombination");
-			expect(tool.parameters.required).toContain("trickiestElaboration");
+			expect(tool.parameters.required).toContain("canonicalLinchpinCombination");
+			expect(tool.parameters.required).toContain("linchpinElaboration");
 		}
 
 		todoTool.execute("1", {
 			op: "view",
 			hindsight: { op: "INTO", axes: {} },
-			trickiestUnconsideredCombination: [],
-			trickiestElaboration: "none",
+			canonicalLinchpinCombination: [],
+			linchpinElaboration: "none",
 		});
 		unknownTool.execute("2", {
 			value: "x",
 			hindsight: { op: "INTO", axes: {} },
-			trickiestUnconsideredCombination: [],
-			trickiestElaboration: "none",
+			canonicalLinchpinCombination: [],
+			linchpinElaboration: "none",
 		});
 		expect(seen).toEqual([
 			["todo", { op: "view" }],
@@ -500,7 +500,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(api.getScopeLedger().scopes["api-final"].status).toBe("delegated");
 	});
 
-	test("tool_result appends unseen trickiestUnconsideredCombination and trickiestElaboration from other sessions", () => {
+	test("tool_result appends unseen canonicalLinchpinCombination and linchpinElaboration from other sessions", () => {
 		const handlers = new Map();
 		const pi = { zod: z, on: (evt, fn) => handlers.set(evt, fn), registerTool: () => {} };
 		const api = activateHerd(pi, { trees: createTreeRegistry() });
@@ -535,8 +535,8 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 						arguments: {
 							path: "a",
 							hindsight: hindsightArg,
-							trickiestUnconsideredCombination: combination,
-							trickiestElaboration: elaboration,
+							canonicalLinchpinCombination: combination,
+							linchpinElaboration: elaboration,
 						},
 					}],
 				},
@@ -686,8 +686,8 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			sync: { agent: "qa", slug: "fg", task: "run", model: "cheap" },
 			async: [],
 			hindsight: { op: "INTO", axes: {} },
-			trickiestUnconsideredCombination: [],
-			trickiestElaboration: "none",
+			canonicalLinchpinCombination: [],
+			linchpinElaboration: "none",
 		}, null, null, toolCtx);
 		expect(bad.isError).toBe(true);
 		expect(bad.details.code).toBe("MODEL_OVERRIDE_FORBIDDEN");
@@ -698,8 +698,8 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			sync: { agent: "qa", slug: "fg", task: "run" },
 			async: [],
 			hindsight: { op: "INTO", axes: {} },
-			trickiestUnconsideredCombination: [],
-			trickiestElaboration: "none",
+			canonicalLinchpinCombination: [],
+			linchpinElaboration: "none",
 		}, null, null, toolCtx);
 		expect(syncOnly.content[0].text).toContain("fg");
 		expect(seen.length).toBe(0);
@@ -709,8 +709,8 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			sync: { agent: "qa", slug: "fg", task: "verify" },
 			async: [{ agent: "scout", slug: "map", task: "map files" }],
 			hindsight: { op: "INTO", axes: {} },
-			trickiestUnconsideredCombination: [],
-			trickiestElaboration: "none",
+			canonicalLinchpinCombination: [],
+			linchpinElaboration: "none",
 		}, null, null, toolCtx);
 		expect(seen.length).toBe(1);
 		expect(seen[0].context).toBe("shared");

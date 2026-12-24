@@ -277,7 +277,7 @@ describe("activateHerd v8 ports integration", () => {
 					type: "toolCall",
 					id: "idle-tc-1",
 					name: "wait",
-					arguments: { hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "idle" },
+					arguments: { hindsight: { op: "INTO", axes: {} }, canonicalLinchpinCombination: [], linchpinElaboration: "idle" },
 				}],
 			},
 		}, ctx);
@@ -299,7 +299,7 @@ describe("activateHerd v8 ports integration", () => {
 					type: "toolCall",
 					id: "busy-tc-1",
 					name: "wait",
-					arguments: { hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "busy" },
+					arguments: { hindsight: { op: "INTO", axes: {} }, canonicalLinchpinCombination: [], linchpinElaboration: "busy" },
 				}],
 			},
 		}, ctx);
