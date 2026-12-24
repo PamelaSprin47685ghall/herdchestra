@@ -1,0 +1,114 @@
+// Flat-object task dispatch schema and runtime validator (#1).
+// Top-level schema is always a strict object (no top-level anyOf/oneOf/allOf).
+
+import { ROLES } from "./roles.mjs";
+
+const itemSchema = {
+	type: "object",
+	additionalProperties: false,
+	required: ["agent", "task", "solutionSpace"],
+	properties: {
+		agent: { type: "string", enum: ROLES },
+		name: { type: "string", description: "Optional short CamelCase label." },
+		task: { type: "string", minLength: 1, description: "Self-contained instructions for this role." },
+		solutionSpace: { type: "string", description: "How open-ended the problem is." },
+	},
+};
+
+export const taskParameters = {
+	type: "object",
+	additionalProperties: false,
+	required: ["context", "sync", "async"],
+	properties: {
+		context: { type: "string", description: "Shared incremental constraints for this batch. Do not paste conversation history." },
+		sync: {
+			...itemSchema,
+			description: "Required foreground role in this session; keeps the main session on the critical path.",
+		},
+		async: {
+			type: "array",
+			items: itemSchema,
+			description: "Required array of independent background roles (one session each).",
+		},
+	},
+};
+
+const invalid = (message, code = "INVALID_TASK") => ({ kind: "invalid", code, message });
+const FORBIDDEN_MODEL_FIELDS = new Set(["model", "thinking", "effort"]);
+
+function findModelOverride(value, where, ancestors = new Set(), depth = 0) {
+	if (!value || typeof value !== "object") return null;
+	if (depth > 32) return invalid(`${where} is nested too deeply.`);
+	if (ancestors.has(value)) return invalid(`${where} must not contain a cycle.`);
+	ancestors.add(value);
+	try {
+		if (Array.isArray(value)) {
+			for (const [index, item] of value.entries()) {
+				const found = findModelOverride(item, `${where}[${index}]`, ancestors, depth + 1);
+				if (found) return found;
+			}
+			return null;
+		}
+		for (const key of Object.keys(value)) {
+			if (FORBIDDEN_MODEL_FIELDS.has(key)) {
+				return invalid(`${where} may not specify ${key}.`, "MODEL_OVERRIDE_FORBIDDEN");
+			}
+			const found = findModelOverride(value[key], `${where}.${key}`, ancestors, depth + 1);
+			if (found) return found;
+		}
+		return null;
+	} finally {
+		ancestors.delete(value);
+	}
+}
+
+function checkFields(value, schema, where) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return invalid(`${where} must be an object.`);
+	for (const key of Object.keys(value)) {
+		if (!Object.hasOwn(schema.properties, key)) {
+			return invalid(`Unknown field ${where}.${key}. Use task({ context, sync, async }).`);
+		}
+	}
+	for (const [key, field] of Object.entries(schema.properties)) {
+		if (!Object.hasOwn(value, key)) {
+			if (schema.required.includes(key)) return invalid(`${where}.${key} is required.`);
+			continue;
+		}
+		const item = value[key];
+		if (field.type === "string" && typeof item !== "string") return invalid(`${where}.${key} must be a string.`);
+		if (field.enum && !field.enum.includes(item)) return invalid(`${where}.${key} must be one of ${field.enum.join(", ")}.`);
+		if (field.type === "object" && (!item || typeof item !== "object" || Array.isArray(item))) return invalid(`${where}.${key} must be an object.`);
+		if (field.type === "array" && !Array.isArray(item)) return invalid(`${where}.${key} must be an array.`);
+	}
+	return null;
+}
+
+function normalizeItem(item, context, where) {
+	const error = checkFields(item, itemSchema, where);
+	if (error) return error;
+	const task = item.task.trim();
+	if (!task) return invalid(`${where}.task must be non-empty.`);
+	return Object.freeze({
+		role: item.agent,
+		name: item.name?.trim() || null,
+		task: context ? `${context}\n\n${task}` : task,
+		solutionSpace: item.solutionSpace,
+	});
+}
+
+export function classifyTaskCall(args) {
+	const override = findModelOverride(args, "task");
+	if (override) return override;
+	const error = checkFields(args, taskParameters, "task");
+	if (error) return error;
+	const context = args.context.trim();
+	const sync = normalizeItem(args.sync, context, "sync");
+	if (sync.kind === "invalid") return sync;
+	const background = [];
+	for (const [index, item] of args.async.entries()) {
+		const normalized = normalizeItem(item, context, `async[${index}]`);
+		if (normalized.kind === "invalid") return normalized;
+		background.push(normalized);
+	}
+	return { kind: "herd", sync, async: background };
+}

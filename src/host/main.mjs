@@ -1,1 +1,1 @@
-export {activateD as activate, activateD as default} from '../../experiments/ledger-d/index.mjs';
+export { activateHerd as activate, activateHerd as default } from './activate.mjs';

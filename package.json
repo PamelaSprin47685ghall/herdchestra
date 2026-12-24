@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "9.1.4",
+  "version": "10.0.0-alpha.1",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -20,11 +20,9 @@
     ]
   },
   "files": [
-    "experiments/ledger-d/core.mjs",
-    "experiments/ledger-d/index.mjs",
-    "experiments/ledger-d/ledger.schema.json",
     "src/rounds/",
-    "src/host/main.mjs",
+    "src/core/",
+    "src/host/",
     "src/index.mjs",
     "src/index.d.mts",
     "NOTICE",
@@ -35,7 +33,7 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/ledger-d tests/rounds tests/slug-c",
-    "check": "bun test tests/ledger-d tests/rounds tests/slug-c"
+    "test": "bun test tests/core tests/rounds",
+    "check": "bun test tests/core tests/rounds"
   }
 }
