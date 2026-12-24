@@ -12,12 +12,6 @@ import {
 	applyPermanentReviewMasks,
 } from "../core/herd-mode.mjs";
 import {
-	preloadPrompts,
-	injectSystemPrompt,
-	extractRepoRulesBlock,
-	injectRepoRulesBlock,
-} from "../core/prompts.mjs";
-import {
 	taskParameters,
 	TASK_TOOL_LABEL,
 	TASK_TOOL_DESCRIPTION,
@@ -121,7 +115,6 @@ function summarizeYieldArgs(args) {
 }
 
 export function activateHerd(pi, options = {}) {
-	preloadPrompts();
 	const hindsight = hindsightSchema(pi.zod);
 	const h = buildHindsightJsonSchema(hindsight);
 
@@ -481,23 +474,15 @@ export function activateHerd(pi, options = {}) {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
 		const rawPrompt = e?.systemPrompt;
-		let prompt = injectSystemPrompt(rawPrompt);
+		let prompt = rawPrompt;
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
 		if (!isChild) {
-			const repoRules = extractRepoRulesBlock(rawPrompt ?? s?.agent?.state?.systemPrompt);
 			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
 			if (m && typeof prompt === "string") registry.systemPromptByManager.set(m, prompt);
 			const ownFile = sessionFileOf(m);
 			if (ownFile && typeof prompt === "string") {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
 				registry.sessionsByFile.set(ownFile, { ...existing, renderedSystemPrompt: prompt });
-			}
-			if (repoRules) {
-				if (m) registry.repoRulesByManager.set(m, repoRules);
-				if (ownFile) {
-					const existing = registry.sessionsByFile.get(ownFile) ?? {};
-					registry.sessionsByFile.set(ownFile, { ...existing, repoRules });
-				}
 			}
 		} else if (prompt !== undefined && prompt !== null) {
 			const parentFile = parentSessionFileOf(m);
@@ -508,13 +493,6 @@ export function activateHerd(pi, options = {}) {
 				null;
 			if (parentSystemPrompt) {
 				prompt = parentSystemPrompt;
-			}
-			const parentRepoRules =
-				parentEntry?.repoRules ??
-				(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
-				null;
-			if (parentRepoRules) {
-				prompt = injectRepoRulesBlock(prompt, parentRepoRules);
 			}
 		}
 		return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
