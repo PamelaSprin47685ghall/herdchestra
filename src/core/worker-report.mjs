@@ -28,8 +28,8 @@ function userMessageText(message) {
 
 function isBirthReceiptMessage(message, normalizedBirth, scopeMarker) {
 	if (!message || (message.role !== "user" && message.role !== "developer")) return false;
-	if (fullText(message) === "") return false;
-	const text = fullText(message);
+	const text = userMessageText(message);
+	if (text === "") return false;
 	if (normalizedBirth !== "" && (text === normalizedBirth || text.includes(normalizedBirth))) return true;
 	if (scopeMarker !== "" && text.startsWith(scopeMarker)) return true;
 	if (scopeMarker !== "" && Array.isArray(message.content)) {
@@ -41,8 +41,6 @@ function isBirthReceiptMessage(message, normalizedBirth, scopeMarker) {
 	}
 	return false;
 }
-
-const fullText = userMessageText;
 
 function matchesLeadingPrefix(messages, parentPrefix) {
 	if (!Array.isArray(parentPrefix) || parentPrefix.length === 0) return false;

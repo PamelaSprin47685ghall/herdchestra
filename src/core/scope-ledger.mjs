@@ -26,7 +26,7 @@ export function createScopeLedger() {
 
 export function registerScope(ledger, { task, name = null, role = "qa", now = Date.now() } = {}) {
 	const normalizedRole = normalizeRole(role);
-	const scopeId = allocateScopeId(ledger.scopes, name, ledger.seq, normalizedRole);
+	const scopeId = allocateScopeId(ledger.scopes, name, ledger.seq);
 	const record = freezeRecord({
 		id: scopeId,
 		role: normalizedRole,
@@ -82,7 +82,7 @@ export function renameScope(ledger, { fromSlug, toSlug, task = null, role = null
 	const normalizedRole = role ? normalizeRole(role) : old.role;
 	const otherScopes = { ...ledger.scopes };
 	delete otherScopes[oldId];
-	const scopeId = allocateScopeId(otherScopes, to, ledger.seq, normalizedRole);
+	const scopeId = allocateScopeId(otherScopes, to, ledger.seq);
 	const record = freezeRecord({
 		...old,
 		id: scopeId,

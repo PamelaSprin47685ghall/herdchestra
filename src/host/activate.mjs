@@ -99,7 +99,20 @@ function augment(p, h, combination) {
 export function activateHerd(pi, options = {}) {
 	const z = pi.zod;
 	const hindsight = hindsightSchema(z);
-	const h = hindsight.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
+	const rawH = hindsight.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
+	const h = rawH && typeof rawH === "object" && rawH.properties?.axes
+		? {
+			...rawH,
+			description: "Working distinctions: INTO merges axes ({op:'INTO',axes:{}} when unchanged); REPLACE replaces the entire hindsight set.",
+			properties: {
+				...rawH.properties,
+				axes: {
+					...rawH.properties.axes,
+					propertyNames: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
+				},
+			},
+		}
+		: rawH;
 	const combination = {
 		type: "array",
 		items: { type: "string" },
@@ -136,6 +149,16 @@ export function activateHerd(pi, options = {}) {
 	const deliveredReportsByMgr = new WeakMap();
 	const parentMessagesByMgr = new WeakMap();
 	const syncActiveByMgr = new WeakMap();
+	const nativeYieldByMgr = new WeakMap();
+
+	function handleYieldSideEffects(m, summary) {
+		if (!m) return;
+		syncActiveByMgr.delete(m);
+		if (childPrefixes.has(m) && summary) {
+			const report = composeWorkerReport({ prose: [summary] });
+			if (report) pendingReports.push(report);
+		}
+	}
 
 	function bindChildSession(parentManager, childManager, parentMessages = [], birthReceipt = "") {
 		trees.bindChild(parentManager, childManager);
@@ -320,7 +343,15 @@ export function activateHerd(pi, options = {}) {
 				if (!q || typeof t.execute !== "function") continue;
 				const original = t.execute;
 				Object.defineProperty(t, "parameters", { value: q, configurable: true, enumerable: true, writable: true });
-				if (t.name === "wait") {
+				if (t.name === "yield" && original !== herdYieldExecute) {
+					if (m) nativeYieldByMgr.set(m, original);
+					t.execute = function (id, args, signal, onUpdate, ctx) {
+						const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
+						const summary = typeof native?.summary === "string" ? native.summary.trim() : "";
+						handleYieldSideEffects(mgrOf(ctx) ?? m, summary);
+						return original.call(this, id, native, signal, onUpdate, ctx);
+					};
+				} else if (t.name === "wait") {
 					t.execute = async function () {
 						return {
 							content: [{ type: "text", text: WAIT_NOOP_TEXT }],
@@ -643,6 +674,19 @@ export function activateHerd(pi, options = {}) {
 	});
 
 	// Register `yield` so it is always available to every session (outer, sync, and child scopes).
+	async function herdYieldExecute(callId, args, signal, onUpdate, ctx) {
+		const m = mgrOf(ctx);
+		const summary = typeof args?.summary === "string" ? args.summary.trim() : "";
+		handleYieldSideEffects(m, summary);
+		const nativeYield = m ? nativeYieldByMgr.get(m) : null;
+		if (typeof nativeYield === "function") {
+			return nativeYield.call(this, callId, args, signal, onUpdate, ctx);
+		}
+		return {
+			content: [{ type: "text", text: summary ? `Yielded: ${summary}` : "Yielded." }],
+		};
+	}
+
 	pi.registerTool({
 		name: "yield",
 		label: "Yield",
@@ -658,20 +702,7 @@ export function activateHerd(pi, options = {}) {
 				},
 			},
 		},
-		async execute(_callId, args, _signal, _update, ctx) {
-			const m = mgrOf(ctx);
-			const summary = typeof args?.summary === "string" ? args.summary.trim() : "";
-			if (m) {
-				syncActiveByMgr.delete(m);
-				if (childPrefixes.has(m) && summary) {
-					const report = composeWorkerReport({ prose: [summary] });
-					if (report) pendingReports.push(report);
-				}
-			}
-			return {
-				content: [{ type: "text", text: summary ? `Yielded: ${summary}` : "Yielded." }],
-			};
-		},
+		execute: herdYieldExecute,
 	});
 
 	// Attach projected parent prefix only during child compaction, then retire it.
