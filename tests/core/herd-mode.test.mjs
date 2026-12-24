@@ -401,12 +401,13 @@ describe("herd-mode host integration", () => {
 		expect(receivedBashArgs).toEqual({ command: "echo edit" });
 
 		const parentPrompt = await pi.emit("before_agent_start", { systemPrompt: "BASE PARENT" }, { session: mainSession, sessionManager: mainMgr });
-		expect(parentPrompt).toBeUndefined();
+		expect(parentPrompt?.systemPrompt).toContain("BASE PARENT");
 
 		herd.bindChildSession(mainMgr, childMgr, []);
 		const childPrompt = await pi.emit("before_agent_start", { systemPrompt: "BASE CHILD DIFFERENT" }, { session: childSession, sessionManager: childMgr, parentSessionManager: mainMgr });
-		// Without shared rules the host keeps its child-specific prompt.
-		expect(childPrompt).toBeUndefined();
+		// With constitution restored and no shared rules, child gets constitution + its own prompt.
+		expect(childPrompt?.systemPrompt).toContain("BASE CHILD DIFFERENT");
+		expect(childPrompt?.systemPrompt).not.toContain("BASE PARENT");
 
 		expect(maskMessagesForReview([{ role: "user", content: "task" }]).at(-1)?.customType).toBe("herd-review-gate");
 	});

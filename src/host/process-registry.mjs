@@ -17,6 +17,7 @@ export function getProcessRegistry() {
 			trees: createTreeRegistry(),
 			wireParentFrames: new WeakMap(),
 			wireChildFrames: new WeakMap(),
+			repoRulesByManager: new WeakMap(),
 			broadcastListeners: new Set(),
 			restrictedWriteBypass: new AsyncLocalStorage(),
 		};
@@ -26,6 +27,7 @@ export function getProcessRegistry() {
 			configurable: true,
 		});
 	}
+	if (!registry.repoRulesByManager) registry.repoRulesByManager = new WeakMap();
 	if (!registry.broadcastListeners) registry.broadcastListeners = new Set();
 	if (!registry.restrictedWriteBypass) registry.restrictedWriteBypass = new AsyncLocalStorage();
 	return registry;

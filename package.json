@@ -22,6 +22,7 @@
   "files": [
     "src/core/",
     "src/host/",
+    "resources/",
     "src/index.mjs",
     "src/index.d.mts",
     "NOTICE",

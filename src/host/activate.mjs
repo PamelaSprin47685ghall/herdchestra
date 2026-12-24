@@ -13,6 +13,12 @@ import {
 	applyPermanentReviewMasks,
 } from "../core/herd-mode.mjs";
 import {
+	preloadPrompts,
+	injectSystemPrompt,
+	extractRepoRulesBlock,
+	injectRepoRulesBlock,
+} from "../core/prompts.mjs";
+import {
 	taskParameters,
 	TASK_TOOL_LABEL,
 	TASK_TOOL_DESCRIPTION,
@@ -123,6 +129,7 @@ function summarizeYieldArgs(args) {
 }
 
 export function activateHerd(pi, options = {}) {
+	preloadPrompts();
 	const hindsight = hindsightSchema(pi.zod);
 	const h = buildHindsightJsonSchema(hindsight);
 
@@ -487,17 +494,32 @@ export function activateHerd(pi, options = {}) {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
 		const rawPrompt = e?.systemPrompt;
+		let prompt = injectSystemPrompt(rawPrompt);
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
 		if (!isChild) {
 			const snapshot = sharedRules(rawPrompt);
 			if (!registry.sharedRulesByManager) registry.sharedRulesByManager = new WeakMap();
 			if (m) registry.sharedRulesByManager.set(m, snapshot);
+			const repoRules = extractRepoRulesBlock(rawPrompt ?? s?.agent?.state?.systemPrompt);
+			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
+			if (m && typeof prompt === "string") registry.systemPromptByManager.set(m, prompt);
 			const ownFile = sessionFileOf(m);
 			if (ownFile) {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
-				registry.sessionsByFile.set(ownFile, { ...existing, sharedPromptRules: snapshot });
+				const next = {
+					...existing,
+					sharedPromptRules: snapshot,
+					renderedSystemPrompt: prompt,
+				};
+				if (repoRules) next.repoRules = repoRules;
+				else delete next.repoRules;
+				registry.sessionsByFile.set(ownFile, next);
 			}
-			return;
+			if (m) {
+				if (repoRules) registry.repoRulesByManager.set(m, repoRules);
+				else registry.repoRulesByManager.delete(m);
+			}
+			return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
 		}
 		if (rawPrompt == null) return;
 		const parentFile = parentSessionFileOf(m);
@@ -505,8 +527,15 @@ export function activateHerd(pi, options = {}) {
 		const inherited =
 			parentEntry?.sharedPromptRules ??
 			(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
-		const merged = addMissingRules(rawPrompt, inherited);
-		return merged === rawPrompt ? undefined : { systemPrompt: merged };
+		prompt = addMissingRules(prompt, inherited);
+		const parentRepoRules =
+			parentEntry?.repoRules ??
+			(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
+			null;
+		if (parentRepoRules) {
+			prompt = injectRepoRulesBlock(prompt, parentRepoRules);
+		}
+		return prompt === rawPrompt ? undefined : { systemPrompt: prompt };
 	});
 	pi.on("session_switch", (e, c) => handleTransition(e, c, { alwaysReset: false }));
 	pi.on("session_branch", (e, c) => handleTransition(e, c, { alwaysReset: true }));
