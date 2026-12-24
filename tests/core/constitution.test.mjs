@@ -68,7 +68,7 @@ describe("V8 Constitution ported to v10-alpha0", () => {
 		expect(a.preamble).toContain("Tsinghua University");
 		expect(a.core).toContain("Chesterton's fence");
 		expect(a.core).toContain("Anti-Goodhart");
-		expect(a.core).toContain("Algorithm G");
+		expect(a.core).toContain("Constrained Combinatorial Testing");
 		expect(a.steward).toContain("Herdchestra Workflow");
 		expect(a.steward).toContain("Verification economy");
 		expect(stewardConstitutionBlock()).toBe(a.steward);
@@ -130,23 +130,37 @@ describe("V8 Constitution ported to v10-alpha0", () => {
 			/\{op:"PUT",path:"\/hindsight/,
 			/\bDIM, MERGE and SPLIT\b/,
 			/literal string "sorry"/,
+			/Direct-Product Problem Spaces/i,
+			/Algorithm G/i,
+			/G1\. Start with instances/,
+			/Finger Pointing at the Moon/i,
+			/\bMoon\b/,
+			/Mill[’']s method/i,
+			/Pólya|Polya/i,
+			/Korzybski/i,
+			/Zhuangzi/i,
+			/Ryle[’']s category mistake/i,
+			/Ashby[’']s Law/i,
+			/trickiestUnconsideredCombination/,
+			/trickiestElaboration/,
+			/Use the official `todo` tool to organize future work/,
 		];
 		for (const re of forbiddenPatterns) {
 			expect(block).not.toMatch(re);
 		}
 
-		// V10 mechanics & preserved V8 Constitution pillars
-		expect(block).toContain('official `todo` tool');
-		expect(block).toContain('{op:"INTO",axes:');
-		expect(block).toContain('{op:"REPLACE",axes:');
-		expect(block).toContain("trickiestUnconsideredCombination");
-		expect(block).toContain("trickiestElaboration");
+		// V10 mechanics & preserved V8 Constitution pillars (CCT + Wittgenstein kept, no methodology.mjs duplication)
+		expect(block).toContain("Constrained Combinatorial Testing");
+		expect(block).toContain("RED: portal closed before request was seen");
+		expect(block).toContain("Wittgenstein’s ladder");
+		expect(block).toContain("INTO merges into the latest shared state");
+		expect(block).toContain("REPLACE changes the entire tree");
+		expect(block).toContain("O(1) closed loop");
 		expect(block).toContain("scout");
 		expect(block).toContain("qa");
 		expect(block).toContain("devops");
 		expect(block).toContain("side");
 		expect(block).toContain("Mise en place");
-		expect(block).toContain("Direct-Product Problem Spaces");
 	});
 
 	test("before_agent_start injects identical Constitution prefix for parent and child and forwards <repo-rules>", () => {
