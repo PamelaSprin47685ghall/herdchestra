@@ -492,20 +492,34 @@ export function activateHerd(pi, options = {}) {
 			const snapshot = sharedRules(rawPrompt);
 			if (!registry.sharedRulesByManager) registry.sharedRulesByManager = new WeakMap();
 			if (m) registry.sharedRulesByManager.set(m, snapshot);
+			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
+			if (m && typeof rawPrompt === "string") registry.systemPromptByManager.set(m, rawPrompt);
 			const ownFile = sessionFileOf(m);
 			if (ownFile) {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
-				registry.sessionsByFile.set(ownFile, { ...existing, sharedPromptRules: snapshot });
+				registry.sessionsByFile.set(ownFile, {
+					...existing,
+					sharedPromptRules: snapshot,
+					renderedSystemPrompt: rawPrompt,
+				});
 			}
 			return;
 		}
 		if (rawPrompt == null) return;
 		const parentFile = parentSessionFileOf(m);
 		const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
-		const inherited =
-			parentEntry?.sharedPromptRules ??
-			(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
-		const merged = addMissingRules(rawPrompt, inherited);
+		const parentSystemPrompt =
+			parentEntry?.renderedSystemPrompt ??
+			(c?.parentSessionManager ? registry.systemPromptByManager?.get(c.parentSessionManager) : null) ??
+			null;
+		const merged =
+			typeof rawPrompt === "string" && typeof parentSystemPrompt === "string"
+				? parentSystemPrompt
+				: addMissingRules(
+						rawPrompt,
+						parentEntry?.sharedPromptRules ??
+							(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null),
+					);
 		return merged === rawPrompt ? undefined : { systemPrompt: merged };
 	});
 	pi.on("session_switch", (e, c) => handleTransition(e, c, { alwaysReset: false }));

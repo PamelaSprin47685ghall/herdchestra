@@ -405,8 +405,7 @@ describe("herd-mode host integration", () => {
 
 		herd.bindChildSession(mainMgr, childMgr, []);
 		const childPrompt = await pi.emit("before_agent_start", { systemPrompt: "BASE CHILD DIFFERENT" }, { session: childSession, sessionManager: childMgr, parentSessionManager: mainMgr });
-		// Without shared rules the host keeps its child-specific prompt.
-		expect(childPrompt).toBeUndefined();
+		expect(childPrompt?.systemPrompt).toBe("BASE PARENT");
 
 		expect(maskMessagesForReview([{ role: "user", content: "task" }]).at(-1)?.customType).toBe("herd-review-gate");
 	});
