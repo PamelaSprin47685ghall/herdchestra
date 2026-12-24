@@ -1,16 +1,16 @@
 import {test,expect} from 'bun:test';
 import {make,apply} from '../../experiments/ledger-d/core.mjs';
-const put=(path,text,status,budget)=>({op:'PUT',path,body:{text,...(status?{status}:{}),...(budget===undefined?{}:{budget})}});
+const put=(path,text,status)=>({op:'PUT',path,body:{text,...(status?{status}:{})}});
 const del=path=>({op:'DELETE',path});
 const dim=(p,a='x',b='y')=>({op:'DIM',sub:[put(p+'/'+a,a.toUpperCase()),put(p+'/'+b,b.toUpperCase())]});
 test('same paths and operations for both books, leaves are first class',()=>{
  for (const book of ['todo','hindsight']) {
   let s=make(),p='/'+book+'/rounding';
-  s=apply(s,book==='hindsight'?dim(p,'ties','non-ties'):put(p+'/ties','Check ties',undefined,3)).state;
+  s=apply(s,book==='hindsight'?dim(p,'ties','non-ties'):put(p+'/ties','Check ties')).state;
   s=apply(s,put(p,'Rounding')).state;
-  s=apply(s,put(p+'/ties','Ties round even','done',book==='todo'?3:undefined)).state;
+  s=apply(s,put(p+'/ties','Ties round even','done')).state;
   s=apply(s,put(p,'Rounding rules')).state;
-  expect(apply(s,{op:'GET',path:p}).view[p+'/ties']).toEqual({text:'Ties round even',status:'done',...(book==='todo'?{budget:3}:{})});
+  expect(apply(s,{op:'GET',path:p}).view[p+'/ties']).toEqual({text:'Ties round even',status:'done'});
   expect(apply(s,del(p+'/ties')).state[p+'/ties']).toBeUndefined();
   expect(apply(s,del(p)).state[p+'/ties']).toBeUndefined();
  }
@@ -43,7 +43,7 @@ const aPut=path=>({op:'PUT',path});
 const replace=axes=>({op:'REPLACE',axes});
 const note=(axis,values)=>hindsightMode==='replace'?replace({[axis]:values}):aPut('/hindsight/'+axis+'/'+values[0]);
 test('hindsight is a note set and leaves todo untouched',()=>{
- const s=apply(make(),put('/todo/rounding/task','Work',undefined,3)).state, p='/hindsight/rounding/x';
+ const s=apply(make(),put('/todo/rounding/task','Work')).state, p='/hindsight/rounding/x';
  const next=reflect(s,note('rounding',['x']));
  expect(next[p]).toEqual({text:'x'});
  expect(next['/todo/rounding/task']).toEqual(s['/todo/rounding/task']);
@@ -163,11 +163,11 @@ test('exploration counts unique registered tuples in current geometry',()=>{
 });
 
 test('per-op field boundaries are enforced on flat object operations',()=>{
- const s=apply(make(),put('/todo/a/t','Task',undefined,2)).state;
+ const s=apply(make(),put('/todo/a/t','Task')).state;
  expect(()=>apply(s,{op:'GET',path:'/todo',body:{text:'bad'}})).toThrow();
  expect(()=>apply(s,{op:'GET',path:'/todo',sub:[]})).toThrow();
  expect(()=>apply(s,{op:'DELETE',path:'/todo/a/t',body:{text:'bad'}})).toThrow();
- expect(()=>apply(s,{op:'PUT',path:'/todo/a/t',body:{text:'Task',budget:2},sub:[]})).toThrow();
+ expect(()=>apply(s,{op:'PUT',path:'/todo/a/t',body:{text:'Task'},sub:[]})).toThrow();
  expect(()=>apply(s,{op:'DIM',path:'/hindsight/a',sub:[put('/hindsight/a/x','X'),put('/hindsight/a/y','Y')]})).toThrow();
  expect(()=>apply(s,{op:'GET'})).toThrow();
  expect(()=>apply(s,{op:'PUT',path:'/todo/a/t'})).toThrow();

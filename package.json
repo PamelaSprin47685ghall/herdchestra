@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "9.1.3",
+  "version": "9.1.4",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -29,14 +29,13 @@
     "src/index.d.mts",
     "NOTICE",
     "THIRD_PARTY_NOTICES",
-    "README.md",
-    "experiments/plan-910/core.mjs"
+    "README.md"
   ],
   "engines": {
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/ledger-d tests/rounds tests/slug-c experiments/plan-910/core.test.mjs",
-    "check": "bun test tests/ledger-d tests/rounds tests/slug-c experiments/plan-910/core.test.mjs"
+    "test": "bun test tests/ledger-d tests/rounds tests/slug-c",
+    "check": "bun test tests/ledger-d tests/rounds tests/slug-c"
   }
 }

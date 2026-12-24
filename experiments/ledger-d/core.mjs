@@ -1,4 +1,3 @@
-import {taskPath,observationSchema,updateTodoData,renderTodoSummary} from '../plan-910/core.mjs';
 // Both books are ordinary working records. The reducer never touches tool
 // results, session messages, permissions or files outside its own state.
 const pathPattern = /^\/(todo|hindsight)(\/[a-z0-9][a-z0-9-]*){0,2}$/;
@@ -12,9 +11,9 @@ function path(p) {
   return p;
 }
 function body(b) {
-  if (!b || typeof b.text !== 'string' || !b.text.trim() || Object.keys(b).some(k=>!['text','status','budget'].includes(k))) fail('Body needs nonempty text and may include status.');
+  if (!b || typeof b.text !== 'string' || !b.text.trim() || Object.keys(b).some(k=>!['text','status'].includes(k))) fail('Body needs nonempty text and may include status.');
   if (b.status !== undefined && !['open','in_progress','done'].includes(b.status)) fail('status must be open, in_progress or done.');
-  return {text:b.text,...(b.status!==undefined?{status:b.status}:{})};
+  return structuredClone(b);
 }
 function mutate(s, x, prune) {
   const p = path(x.path);
@@ -22,10 +21,9 @@ function mutate(s, x, prune) {
   if (x.op === 'PUT') {
     if (x.sub !== undefined) fail('PUT does not accept sub.');
     if (!Object.hasOwn(s, ancestors(p))) {const parent=ancestors(p);s[parent]={text:parent.slice(parent.lastIndexOf('/')+1)};}
-    const prev=s[p];s[p] = body(x.body);
-    updateTodoData(s,p,prev,x.body,x.observation);
+    s[p] = body(x.body);
   } else if (x.op === 'DELETE') {
-    if (x.body !== undefined || x.observation !== undefined || x.sub !== undefined) fail('DELETE accepts only op and path.');
+    if (x.body !== undefined || x.sub !== undefined) fail('DELETE accepts only op and path.');
     if (!Object.hasOwn(s,p)) fail('No such node: ' + p);
     if(/^\/hindsight\/[^/]+\/[^/]+$/.test(p))prune.add(ancestors(p));
     for (const k of Object.keys(s)) if (inTree(k,p)) delete s[k];
@@ -33,39 +31,36 @@ function mutate(s, x, prune) {
 }
 export function apply(state, operation) {
   if (operation.op === 'GET') {
-    if (operation.body !== undefined || operation.observation !== undefined || operation.sub !== undefined) fail('GET accepts only op and path.');
+    if (operation.body !== undefined || operation.sub !== undefined) fail('GET accepts only op and path.');
     const p = path(operation.path);
     if (!Object.hasOwn(state,p)) fail('No such node: ' + p);
-    return {state, view: Object.fromEntries(Object.entries(state).filter(([k])=>inTree(k,p)).map(([k,v])=>[k,k==='/todo'?renderTodoSummary(v):v]))};
+    return {state, view: Object.fromEntries(Object.entries(state).filter(([k])=>inTree(k,p)))};
   }
   const next = structuredClone(state),prune=new Set();
   if (['DIM','MERGE','SPLIT'].includes(operation.op)) {
-    if (operation.path !== undefined || operation.body !== undefined || operation.observation !== undefined) fail(operation.op + ' accepts only op and sub.');
+    if (operation.path !== undefined || operation.body !== undefined) fail(operation.op + ' accepts only op and sub.');
     if (!Array.isArray(operation.sub) || operation.sub.length < 2) fail('Provide a sequence of at least two PUT/DELETE operations.');
     for (const x of operation.sub) mutate(next,x,prune);
   } else mutate(next,operation,prune);
   for(const p of prune)if(!Object.keys(next).some(k=>k.startsWith(p+'/')))delete next[p];
   for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&Object.keys(next).filter(k=>k.startsWith(p+'/')).length===0)fail('An axis must contain at least one value: '+p+'. Use DIM to establish a genuine distinction in one transaction.');
-  return {state:next, view:next['/todo'].observations?{...next,'/todo':renderTodoSummary(next['/todo'])}:next};
+  return {state:next, view:next};
 }
 export function schema(z, mutationOnly=false) {
   const path = z.string().regex(pathPattern).max(512).describe('Book + at most two slugs: /todo/phase/task or /hindsight/axis/value');
   const bodySchema = z.object({
     text: z.string().min(1),
-    status: z.enum(['open','in_progress','done']).optional(),
-    budget: z.number().int().nonnegative().optional()
+    status: z.enum(['open','in_progress','done']).optional()
   }).strict();
   const mut = z.object({
     op: z.enum(['PUT','DELETE']),
     path,
-    body: bodySchema.optional(),
-    observation: observationSchema(z).optional()
+    body: bodySchema.optional()
   }).strict();
   return z.object({
     op: z.enum(mutationOnly ? ['PUT','DELETE','DIM','MERGE','SPLIT'] : ['GET','PUT','DELETE','DIM','MERGE','SPLIT']),
     path: path.optional(),
     body: bodySchema.optional(),
-    observation: observationSchema(z).optional(),
     sub: z.array(mut).min(2).optional()
   }).strict();
 }

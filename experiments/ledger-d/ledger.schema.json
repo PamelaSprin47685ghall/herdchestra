@@ -31,34 +31,10 @@
             "done"
           ],
           "type": "string"
-        },
-        "budget": {
-          "type": "integer",
-          "minimum": 0
         }
       },
       "required": [
         "text"
-      ],
-      "additionalProperties": false
-    },
-    "observation": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "amount": {
-          "type": "integer",
-          "exclusiveMinimum": 0
-        },
-        "for": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "amount"
       ],
       "additionalProperties": false
     },
@@ -93,34 +69,10 @@
                   "done"
                 ],
                 "type": "string"
-              },
-              "budget": {
-                "type": "integer",
-                "minimum": 0
               }
             },
             "required": [
               "text"
-            ],
-            "additionalProperties": false
-          },
-          "observation": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "amount": {
-                "type": "integer",
-                "exclusiveMinimum": 0
-              },
-              "for": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "amount"
             ],
             "additionalProperties": false
           }
@@ -191,7 +143,7 @@
     },
     "trickiestElaboration": {
       "type": "string",
-      "description": "Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts. As in Pólya’s lunar parallelogram, name the actual task observation that would distinguish the neighboring cases."
+      "description": "Use Mill\u2019s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts."
     }
   },
   "required": [
