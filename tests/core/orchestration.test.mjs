@@ -218,11 +218,11 @@ describe("lazy prefix inheritance & cache policy (#2)", () => {
 describe("activateHerd integration (#1 + #2 + #7)", () => {
 	test("shares one CAS ledger between parent and child and emits no #3 guidance", async () => {
 		const handlers = new Map();
-		let ledgerTool = null;
+		const registeredTools = [];
 		const pi = {
 			zod: z,
 			on: (evt, fn) => handlers.set(evt, fn),
-			registerTool: (t) => { if (t.name === "ledger") ledgerTool = t; },
+			registerTool: (t) => registeredTools.push(t.name),
 		};
 		const trees = createTreeRegistry();
 		const api = activateHerd(pi, { trees });
@@ -232,10 +232,15 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		const parentMsgs = [{ role: "user", timestamp: 1, content: "root task" }];
 		api.bindChildSession(parentMgr, childMgr, parentMsgs, "You are now in the scope qa-1,");
 
-		// Parent writes /todo/p/a; child immediately sees it via shared tree.
-		await ledgerTool.execute("c1", { op: "PUT", path: "/todo/p/a", body: { text: "from parent" } }, null, null, { sessionManager: parentMgr });
-		const view = await ledgerTool.execute("c2", { op: "GET", path: "/todo" }, null, null, { sessionManager: childMgr });
-		expect(JSON.parse(view.content[0].text)["/todo/p/a"].text).toBe("from parent");
+		// Custom ledger tool is removed so official todo stays unshadowed.
+		expect(registeredTools).toEqual([]);
+
+		// Parent writes via shared CAS tree; child immediately sees it.
+		api.trees.get(parentMgr).compareAndSwap(0, "parent", "c1", (cur) => ({
+			state: apply(cur.state, { op: "PUT", path: "/todo/p/a", body: { text: "from parent" } }).state,
+			history: cur.history,
+		}));
+		expect(api.trees.get(childMgr).read().state["/todo/p/a"].text).toBe("from parent");
 
 		// Child inherits parent prefix lazily in context hook without duplicating.
 		const ctxRes = handlers.get("context")({ messages: [{ role: "user", timestamp: 2, content: "child turn" }] }, { sessionManager: childMgr });
@@ -243,10 +248,6 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(userTexts).toEqual(["root task", "child turn"]);
 		// No #3 guidance / DIRECT_PRODUCT_HINT messages injected.
 		expect(ctxRes.messages.some((m) => String(m.customType ?? "").includes("guidance"))).toBe(false);
-		// Flat-object ledger schema preserved.
-		const jsonSchema = ledgerTool.parameters.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
-		expect(jsonSchema.type).toBe("object");
-		expect("anyOf" in jsonSchema).toBe(false);
 	});
 
 	test("rejects nested async dispatch and task tool calls from bound child sessions", () => {
@@ -288,5 +289,91 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(rootAllowed.taskResult).toEqual({ dispatched: true, role: "qa" });
 		expect(typeof rootAllowed.scopeId).toBe("string");
 		expect(workCounts(api.getScopeLedger()).running).toBe(1);
+	});
+
+	test("auto-binds child sessions and drives park/drain/stop through official task and agent_end hooks", async () => {
+		const handlers = new Map();
+		const registeredTools = [];
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: (t) => registeredTools.push(t.name),
+		};
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const vals = new Map([["features.unexpectedStopDetection", "smart"]]);
+		const settings = {
+			rawValue: (s) => vals.get(s.id),
+			writeValue: (s, v) => vals.set(s.id, v),
+		};
+		const parentMgr = { getSessionId: () => "root-s" };
+		const childMgr = { getSessionId: () => "sub-s" };
+
+		// 1. Parent starts and establishes root prefix.
+		handlers.get("session_start")({}, { sessionManager: parentMgr, settings, session: { agent: { state: { tools: [] } } } });
+		handlers.get("context")({ messages: [{ role: "user", timestamp: 1, content: "parent root" }] }, { sessionManager: parentMgr, settings });
+
+		// 2. Child starts with parentSessionManager -> auto-binds #2 prefix & #7 shared CAS tree.
+		handlers.get("session_start")({}, { sessionManager: childMgr, parentSessionManager: parentMgr, agent: { kind: "subagent" }, settings, session: { agent: { kind: "subagent", state: { tools: [] } } } });
+		expect(registeredTools).toEqual([]);
+		api.trees.get(childMgr).compareAndSwap(0, "sub-s", "w1", (cur) => ({
+			state: apply(cur.state, { op: "PUT", path: "/todo/p/sub", body: { text: "from auto-bound child" } }).state,
+			history: cur.history,
+		}));
+		expect(api.trees.get(parentMgr).read().state["/todo/p/sub"].text).toBe("from auto-bound child");
+
+		const childCtx = handlers.get("context")({ messages: [{ role: "user", timestamp: 2, content: "child turn" }] }, { sessionManager: childMgr });
+		expect(childCtx.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["parent root", "child turn"]);
+
+		// 3. Official task call from child is blocked; from parent is tracked.
+		expect(handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-sub" }, { sessionManager: childMgr })?.block).toBe(true);
+		handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-root", args: { tasks: [{ name: "Scan", agent: "scout", task: "scan files" }] } }, { sessionManager: parentMgr, settings });
+		expect(workCounts(api.getScopeLedger()).running).toBe(1);
+		expect(vals.get("features.unexpectedStopDetection")).toBe("none");
+
+		// 4. Async pending result -> agent_end parks and keeps unexpectedStopDetection suppressed.
+		handlers.get("tool_result")({ toolName: "task", toolCallId: "tc-root-pending", isPending: true }, { sessionManager: parentMgr, settings });
+		handlers.get("agent_end")({}, { sessionManager: parentMgr, settings });
+		expect(api.getFlightState().phase).toBe("parked");
+		expect(vals.get("features.unexpectedStopDetection")).toBe("none");
+
+		// 5. Official task result arrives -> agent_end drains report and context delivers it to parent.
+		handlers.get("tool_result")({ toolName: "task", toolCallId: "tc-root", content: [{ type: "text", text: "All checks passed." }] }, { sessionManager: parentMgr, settings });
+		handlers.get("agent_end")({}, { sessionManager: parentMgr, settings });
+		expect(workCounts(api.getScopeLedger()).delivered).toBe(1);
+		expect(vals.get("features.unexpectedStopDetection")).toBe("smart");
+
+		const wakeCtx = handlers.get("context")({ messages: [{ role: "user", timestamp: 3, content: "continue" }] }, { sessionManager: parentMgr });
+		const delivered = wakeCtx.messages.filter((m) => m.customType === "herd-worker-report");
+		expect(delivered.length).toBe(1);
+		expect(delivered[0].content).toContain("All checks passed.");
+	});
+
+	test("attaches projected prefix during child compaction and retires it permanently afterward", () => {
+		const handlers = new Map();
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: () => {},
+		};
+		activateHerd(pi, { trees: createTreeRegistry() });
+		const parentMgr = { getSessionId: () => "p-compact" };
+		const childMgr = { getSessionId: () => "c-compact" };
+
+		handlers.get("session_start")({}, { sessionManager: parentMgr, session: { agent: { state: { tools: [] } } } });
+		handlers.get("context")({ messages: [{ role: "user", timestamp: 1, content: "parent context" }] }, { sessionManager: parentMgr });
+		handlers.get("session_start")({}, { sessionManager: childMgr, parentSessionManager: parentMgr, agent: { kind: "subagent" }, session: { agent: { kind: "subagent", state: { tools: [] } } } });
+
+		// Before compaction: prefix is projected lazily.
+		const preCtx = handlers.get("context")({ messages: [{ role: "user", timestamp: 2, content: "child turn" }] }, { sessionManager: childMgr });
+		expect(preCtx.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["parent context", "child turn"]);
+
+		// During compaction: projected prefix is attached to messagesToSummarize.
+		const compactPrep = handlers.get("session_before_compact")({ preparation: { messagesToSummarize: [{ role: "user", timestamp: 2, content: "child turn" }] } }, { sessionManager: childMgr });
+		expect(compactPrep.preparation.messagesToSummarize.map((m) => m.content)).toEqual(["parent context", "child turn"]);
+
+		// After compaction completes: prefix pointer is retired and no longer mechanically attached.
+		handlers.get("session_compact")({}, { sessionManager: childMgr });
+		const postCtx = handlers.get("context")({ messages: [{ role: "user", timestamp: 3, content: "after compact" }] }, { sessionManager: childMgr });
+		expect(postCtx.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["after compact"]);
 	});
 });

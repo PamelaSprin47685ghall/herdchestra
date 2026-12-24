@@ -139,7 +139,7 @@
       "items": {
         "type": "string"
       },
-      "description": "The trickiest previously unconsidered combination, one existing value path per axis after hindsight."
+      "description": "The trickiest previously unconsidered combination, one existing /<axis>/<value> path per axis."
     },
     "trickiestElaboration": {
       "type": "string",

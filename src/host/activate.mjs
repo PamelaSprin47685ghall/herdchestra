@@ -5,9 +5,7 @@
 //   - Shared revisioned ledger tree with optimistic CAS across parent/child sessions
 
 import {
-	apply,
 	reflect,
-	schema,
 	hindsightSchema,
 	renderHindsight,
 	checkNovelCombination,
@@ -26,8 +24,8 @@ import {
 	drainReadyReports,
 	workCounts,
 } from "../core/scope-ledger.mjs";
-import { createMemoryPointer, composeChildContextMessages } from "../core/prefix-pointer.mjs";
-import { pinAppendOnlyHistory, pinTaskStructured } from "./cache-policy.mjs";
+import { createMemoryPointer, composeChildContextMessages, hasCompactionBoundary } from "../core/prefix-pointer.mjs";
+import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 
 export { methodology };
 
@@ -37,7 +35,7 @@ const E = "herd-ledger-d-invalid-hindsight-v1";
 
 const ORDINARY = new Set([
 	"read", "write", "edit", "ast_edit", "ast_grep", "bash", "grep", "find", "glob",
-	"lsp", "eval", "task", "wait", "goal", "debug", "ledger",
+	"lsp", "eval", "task", "wait", "goal", "debug",
 ]);
 const COMBINATION_KEY = "trickiestUnconsideredCombination";
 const ELABORATION_KEY = "trickiestElaboration";
@@ -73,13 +71,12 @@ function augment(p, h, combination) {
 
 export function activateHerd(pi, options = {}) {
 	const z = pi.zod;
-	const parameters = schema(z);
 	const hindsight = hindsightSchema(z);
 	const h = hindsight.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
 	const combination = {
 		type: "array",
 		items: { type: "string" },
-		description: "The trickiest previously unconsidered combination, one existing value path per axis after hindsight.",
+		description: "The trickiest previously unconsidered combination, one existing /<axis>/<value> path per axis.",
 	};
 
 	const treePath = typeof options.treePath === "string" && options.treePath ? options.treePath : null;
@@ -96,6 +93,17 @@ export function activateHerd(pi, options = {}) {
 
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
+	let rootManager = null;
+	const pendingTaskCalls = new Map();
+	const pendingReports = [];
+	const parentMessagesByMgr = new WeakMap();
+
+	function bindChildSession(parentManager, childManager, parentMessages = [], birthReceipt = "") {
+		trees.bindChild(parentManager, childManager);
+		const ptr = createMemoryPointer({ messages: parentMessages });
+		childPrefixes.set(childManager, ptr);
+		return { pointer: ptr, birthReceipt };
+	}
 
 	const proto = pi?.pi?.AgentSession?.prototype;
 	const desc = proto && Object.getOwnPropertyDescriptor(proto, "extensionRunner");
@@ -148,6 +156,18 @@ export function activateHerd(pi, options = {}) {
 	function bind(_e, c) {
 		const s = sessionOf(c);
 		const a = s?.agent;
+		const m = mgrOf(c);
+		const isSubagent = c?.agent?.kind === "sub" || c?.agent?.kind === "subagent" || a?.kind === "sub" || a?.kind === "subagent";
+		if (m) {
+			const explicitParent = c?.parentSessionManager;
+			if (explicitParent && explicitParent !== m && !childPrefixes.has(m)) {
+				bindChildSession(explicitParent, m, parentMessagesByMgr.get(explicitParent) ?? []);
+			} else if (isSubagent && rootManager && m !== rootManager && !childPrefixes.has(m)) {
+				bindChildSession(rootManager, m, parentMessagesByMgr.get(rootManager) ?? []);
+			} else if (!isSubagent && !childPrefixes.has(m) && !rootManager) {
+				rootManager = m;
+			}
+		}
 		if (!a) return;
 		const settings = c?.settings ?? s?.settings;
 		if (settings) {
@@ -186,11 +206,25 @@ export function activateHerd(pi, options = {}) {
 		if (!Array.isArray(e.messages)) return;
 		const m = mgrOf(c);
 		const inherited = childPrefixes.get(m);
-		const sourceMessages = inherited?.messages?.length
-			? composeChildContextMessages(inherited.messages, e.messages)
-			: e.messages;
+		if (m && !inherited) {
+			parentMessagesByMgr.set(m, e.messages);
+		}
+		let sourceMessages = e.messages;
+		if (inherited) {
+			if (hasCompactionBoundary(e.messages)) {
+				// Natural expiry after child compaction: retire pointer and stop attaching.
+				childPrefixes.delete(m);
+			} else if (inherited.messages?.length) {
+				sourceMessages = composeChildContextMessages(inherited.messages, e.messages);
+			}
+		}
 
 		const messages = [{ role: "custom", customType: "ledger-v10-methodology", display: false, content: methodology, timestamp: 0 }];
+		if (!inherited && pendingReports.length > 0) {
+			while (pendingReports.length > 0) {
+				messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: pendingReports.shift(), timestamp: 0 });
+			}
+		}
 		let pending = [];
 		const flush = () => {
 			for (const text of pending) {
@@ -236,6 +270,19 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		if (e.toolName === "task" && m && childPrefixes.has(m)) {
 			return { block: true, reason: NESTED_ASYNC_REFUSAL };
+		}
+		if (e.toolName === "task" && e.toolCallId) {
+			const taskArgs = e.args ?? e.input ?? {};
+			const label = taskArgs.tasks?.[0]?.name ?? taskArgs.sync?.name ?? null;
+			const role = taskArgs.tasks?.[0]?.agent ?? taskArgs.sync?.agent ?? "qa";
+			const taskText = taskArgs.tasks?.[0]?.task ?? taskArgs.sync?.task ?? taskArgs.context ?? "task";
+			const reg = registerScope(scopeLedger, { task: String(taskText), name: label, role });
+			const ptr = createMemoryPointer({ messages: parentMessagesByMgr.get(m) ?? [] });
+			scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
+			flightState = resumeDispatch().state;
+			pendingTaskCalls.set(e.toolCallId, { scopeId: reg.scopeId, manager: m });
+			const settings = c?.settings ?? sessionOf(c)?.settings;
+			if (settings) pinUnexpectedStopDetection(settings, true);
 		}
 		if (!rosters.get(sessionOf(c)?.agent)?.includes(e.toolName)) return;
 		const frame = frames.get(m);
@@ -285,6 +332,21 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_result", (e, c) => {
 		const m = mgrOf(c);
+		if (e.toolName === "task" && e.toolCallId && pendingTaskCalls.has(e.toolCallId)) {
+			const tracked = pendingTaskCalls.get(e.toolCallId);
+			pendingTaskCalls.delete(e.toolCallId);
+			const textBlocks = Array.isArray(e.content)
+				? e.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text)
+				: typeof e.result === "string" ? [e.result] : [];
+			if (!e.isPending && textBlocks.length > 0) {
+				scopeLedger = markScopeReady(scopeLedger, tracked.scopeId, { prose: textBlocks });
+				const wake = claimWake(flightState, true);
+				flightState = wake.state;
+			}
+			const counts = workCounts(scopeLedger);
+			const settings = c?.settings ?? sessionOf(c)?.settings;
+			if (settings) pinUnexpectedStopDetection(settings, counts.running > 0);
+		}
 		if (!m || !rosters.get(sessionOf(c)?.agent)?.includes(e.toolName) || !e.toolCallId) return;
 		if (snapshots.has(e.toolCallId)) return;
 		const invalid = invalidRecords.get(e.toolCallId);
@@ -298,36 +360,59 @@ export function activateHerd(pi, options = {}) {
 		m?.appendCustomEntry?.(V, { session: sourceOf(m), call: e.toolCallId, text });
 	});
 
-	// Register the flat-object v9 ledger tool backed by the shared CAS tree (#7).
-	pi.registerTool({
-		name: "ledger",
-		label: "Todo & Hindsight",
-		description: methodology,
-		parameters,
-		loadMode: "essential",
-		async execute(callId, args, _signal, _update, ctx) {
-			const result = (text, err = false) => ({ ...(err ? { isError: true } : {}), content: [{ type: "text", text }] });
-			try {
-				const { i: _note, ...data } = args;
-				const op = parameters.parse(data);
-				const m = ctx.sessionManager;
-				if (op.op === "GET") {
-					const out = apply(currentState(m), op);
-					return result(JSON.stringify(out.view));
-				}
-				if ((op.sub ?? [op]).some((x) => !x.path.startsWith("/todo/"))) {
-					throw new Error("Use hindsight metadata to update hindsight; ledger mutations address /todo only.");
-				}
-				const res = commitCas(m, `l:${callId ?? Date.now()}`, (cur) => {
-					const out = apply(cur.state, op);
-					return { state: out.state, history: cur.history, view: out.view };
-				});
-				m?.appendCustomEntry?.(J, { session: sourceOf(m), state: res.state });
-				return result(JSON.stringify(res.view ?? res.state));
-			} catch (err) {
-				return result(err.message, true);
+	// Attach projected parent prefix only during child compaction, then retire it.
+	pi.on("session_before_compact", (e, c) => {
+		const m = mgrOf(c);
+		const inherited = m ? childPrefixes.get(m) : null;
+		if (!inherited?.messages?.length) return;
+		if (Array.isArray(e?.preparation?.messagesToSummarize)) {
+			return {
+				preparation: {
+					...e.preparation,
+					messagesToSummarize: composeChildContextMessages(inherited.messages, e.preparation.messagesToSummarize),
+				},
+			};
+		}
+		if (Array.isArray(e?.messages)) {
+			return { messages: composeChildContextMessages(inherited.messages, e.messages) };
+		}
+	});
+
+	pi.on("session_compact", (_e, c) => {
+		const m = mgrOf(c);
+		if (m) childPrefixes.delete(m);
+	});
+
+	pi.on("session_shutdown", (_e, c) => {
+		const m = mgrOf(c);
+		if (m) {
+			childPrefixes.delete(m);
+			parentMessagesByMgr.delete(m);
+		}
+	});
+
+	pi.on("agent_end", (_e, c) => {
+		const m = mgrOf(c);
+		if (m && childPrefixes.has(m)) return;
+		const counts = workCounts(scopeLedger);
+		const decision = decideStop(flightState, { readyCount: counts.ready, runningCount: counts.running });
+		flightState = decision.state;
+		const settings = c?.settings ?? sessionOf(c)?.settings;
+		if (decision.action === "drain") {
+			const drained = drainReadyReports(scopeLedger);
+			scopeLedger = drained.ledger;
+			flightState = resumeDispatch().state;
+			for (const report of drained.reports) {
+				const prose = Array.isArray(report?.report?.prose) ? report.report.prose : [];
+				const text = composeWorkerReport({ prose });
+				if (text) pendingReports.push(text);
 			}
-		},
+			if (settings) pinUnexpectedStopDetection(settings, workCounts(scopeLedger).running > 0);
+		} else if (decision.action === "park") {
+			if (settings) pinUnexpectedStopDetection(settings, true);
+		} else if (settings) {
+			pinUnexpectedStopDetection(settings, false);
+		}
 	});
 
 	// Lightweight orchestration surface exposed for host/tests integrating #1 + #2 + #7.
@@ -335,12 +420,7 @@ export function activateHerd(pi, options = {}) {
 		trees,
 		taskParameters,
 		classifyTaskCall,
-		bindChildSession(parentManager, childManager, parentMessages = [], birthReceipt = "") {
-			trees.bindChild(parentManager, childManager);
-			const ptr = createMemoryPointer({ messages: parentMessages });
-			childPrefixes.set(childManager, ptr);
-			return { pointer: ptr, birthReceipt };
-		},
+		bindChildSession,
 		// Scope-tracking helper that strictly delegates creation to the official task callback.
 		dispatchAsync(task, { name = null, role = "qa", parentMessages = [], callerManager = null, executeTask = defaultExecuteTask } = {}) {
 			if (callerManager && childPrefixes.has(callerManager)) {

@@ -67,8 +67,15 @@ export function schema(z, mutationOnly=false) {
 
 // The hindsight metadata is a working note set, independent of the todo book.
 export const hindsightMode = 'both';
-const valuePathPattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+const valuePathPattern = /^\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+const fullValuePathPattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 const slugPattern = /^[a-z0-9][a-z0-9-]*$/;
+function toHindsightKey(p) {
+  if (typeof p !== 'string' || p.length > 512) fail('Use /<axis>/<value> with meaningful slugs.');
+  if (valuePathPattern.test(p)) return '/hindsight' + p;
+  if (fullValuePathPattern.test(p)) return p;
+  fail('Use /<axis>/<value> with meaningful slugs.');
+}
 export function hindsightSchema(z) {
   const put = z.object({op:z.literal('PUT'),path:z.string().regex(valuePathPattern).max(512)}).strict();
   const slug=z.string().regex(slugPattern).max(512);
@@ -79,11 +86,11 @@ export function hindsightSchema(z) {
   return z.union(variants);
 }
 function appendValue(state,p) {
-  if(typeof p!=='string'||p.length>512||!valuePathPattern.test(p))fail('Use /hindsight/<axis>/<value> with meaningful slugs.');
-  if(Object.hasOwn(state,p))return;
-  const a=ancestors(p);
+  const key=toHindsightKey(p);
+  if(Object.hasOwn(state,key))return;
+  const a=ancestors(key);
   if(!Object.hasOwn(state,a))state[a]={text:a.slice(a.lastIndexOf('/')+1)};
-  state[p]={text:p.slice(p.lastIndexOf('/')+1)};
+  state[key]={text:key.slice(key.lastIndexOf('/')+1)};
 }
 export function reflect(state, op) {
   if(op==='sorry')return state;
@@ -125,12 +132,13 @@ export function checkCombination(state, paths) {
   const populated=new Set(Object.keys(state).filter(p=>/^\/hindsight\/[^/]+\/[^/]+$/.test(p)).map(ancestors));
   const axes=new Set();
   for(const p of paths){
-    if(!/^\/hindsight\/[^/]+\/[^/]+$/.test(path(p))||!Object.hasOwn(state,p))fail('Choose an existing hindsight value: '+p);
-    const a=ancestors(p);if(axes.has(a))fail('Choose only one value per axis: '+a);
+    const key=toHindsightKey(p);
+    if(!Object.hasOwn(state,key))fail('Choose an existing hindsight value: '+p);
+    const a=ancestors(key);if(axes.has(a))fail('Choose only one value per axis: '+a);
     axes.add(a);
   }
   if(axes.size!==populated.size)fail('Choose one value from every populated axis.');
-  return paths;
+  return paths.map(toHindsightKey);
 }
 
 // The Cartesian product is counted, never enumerated. Path slugs are the
