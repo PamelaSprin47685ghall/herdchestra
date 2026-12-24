@@ -53,6 +53,67 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 	};
 }
 
+export function renameScope(ledger, { fromSlug, toSlug, task = null, role = null, now = Date.now() } = {}) {
+	const from = typeof fromSlug === "string" ? fromSlug.trim() : "";
+	const to = typeof toSlug === "string" ? toSlug.trim() : "";
+	if (!from) return { ok: false, error: "moveFrom must be non-empty.", ledger };
+	if (!to) return { ok: false, error: "Target slug must be non-empty.", ledger };
+
+	let oldId = null;
+	for (let i = ledger.order.length - 1; i >= 0; i -= 1) {
+		const id = ledger.order[i];
+		const rec = ledger.scopes[id];
+		if (rec && (rec.name === from || rec.id === from)) {
+			oldId = id;
+			break;
+		}
+	}
+	if (!oldId) return { ok: false, error: `Unknown prior subscope "${from}".`, ledger };
+
+	for (const id of ledger.order) {
+		if (id === oldId) continue;
+		const rec = ledger.scopes[id];
+		if (rec && (rec.name === to || rec.id === to)) {
+			return { ok: false, error: `Target slug "${to}" already exists.`, ledger };
+		}
+	}
+
+	const old = ledger.scopes[oldId];
+	const normalizedRole = role ? normalizeRole(role) : old.role;
+	const otherScopes = { ...ledger.scopes };
+	delete otherScopes[oldId];
+	const scopeId = allocateScopeId(otherScopes, to, ledger.seq, normalizedRole);
+	const record = freezeRecord({
+		...old,
+		id: scopeId,
+		role: normalizedRole,
+		name: to,
+		movedFrom: oldId,
+		task: typeof task === "string" ? task : old.task,
+		status: "running",
+		report: null,
+		error: null,
+		updatedAt: now,
+		readyOrder: null,
+	});
+	const nextScopes = { ...otherScopes, [scopeId]: record };
+	const nextOrder = ledger.order.map((id) => (id === oldId ? scopeId : id));
+	const nextReadyQueue = ledger.readyQueue.filter((id) => id !== oldId);
+	return {
+		ok: true,
+		oldScopeId: oldId,
+		scopeId,
+		record,
+		ledger: build({
+			seq: ledger.seq,
+			readySeq: ledger.readySeq,
+			order: nextOrder,
+			scopes: nextScopes,
+			readyQueue: nextReadyQueue,
+		}),
+	};
+}
+
 export function attachPrefixPointer(ledger, scopeIds, pointer) {
 	if (!isValidPrefixPointer(pointer)) throw new TypeError("Invalid prefix pointer.");
 	const ids = Array.isArray(scopeIds) ? scopeIds : [scopeIds];

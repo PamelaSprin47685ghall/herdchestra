@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskParameters, classifyTaskCall } from "../../src/core/task-dispatch.mjs";
+import { taskParameters, classifyTaskCall, formatSubscopeMovePrompt } from "../../src/core/task-dispatch.mjs";
 
 // Minimal zero-dependency zod stub matching the subset used by schema(z) and hindsightSchema(z).
 function stubSchema(jsonSchema = { type: "object" }) {
@@ -32,6 +32,7 @@ import { createFlightState, claimWake, resumeDispatch, decideStop } from "../../
 import {
 	createScopeLedger,
 	registerScope,
+	renameScope,
 	attachPrefixPointer,
 	markScopeReady,
 	drainReadyReports,
@@ -48,22 +49,21 @@ import {
 import { openSharedLedger, createTreeRegistry } from "../../src/host/shared-ledger.mjs";
 import { pinAppendOnlyHistory, pinUnexpectedStopDetection } from "../../src/host/cache-policy.mjs";
 import { activateHerd } from "../../src/host/activate.mjs";
-import { apply } from "../../src/core/ledger.mjs";
+import { checkNovelCombination } from "../../src/core/ledger.mjs";
+import { make, reflect, hindsightSchema } from "../../src/core/ledger.mjs";
 
 describe("shared ledger tree & CAS (#7)", () => {
 	test("detects stale revision conflicts and deduplicates (source, call)", () => {
 		const store = openSharedLedger(null);
 		const r1 = store.compareAndSwap(0, "parent", "c1", (cur) => {
-			const out = apply(cur.state, { op: "PUT", path: "/todo/build/init", body: { text: "init" } });
-			return { state: out.state, history: cur.history };
+			return { state: { ...cur.state, "/todo/build/init": { text: "init" } }, history: cur.history };
 		});
 		expect(r1.applied).toBe(true);
 		expect(r1.revision).toBe(1);
 
 		// Stale writer sees revision 0 while head is 1 -> conflict, no overwrite.
 		const stale = store.compareAndSwap(0, "child", "c2", (cur) => {
-			const out = apply(cur.state, { op: "PUT", path: "/todo/build/qa", body: { text: "qa" } });
-			return { state: out.state, history: cur.history };
+			return { state: { ...cur.state, "/todo/build/qa": { text: "qa" } }, history: cur.history };
 		});
 		expect(stale.applied).toBe(false);
 		expect(stale.conflict).toBe(true);
@@ -71,8 +71,7 @@ describe("shared ledger tree & CAS (#7)", () => {
 
 		// Retry on current revision 1 succeeds and preserves parent's write.
 		const retried = store.compareAndSwap(1, "child", "c2", (cur) => {
-			const out = apply(cur.state, { op: "PUT", path: "/todo/build/qa", body: { text: "qa" } });
-			return { state: out.state, history: cur.history };
+			return { state: { ...cur.state, "/todo/build/qa": { text: "qa" } }, history: cur.history };
 		});
 		expect(retried.applied).toBe(true);
 		expect(retried.revision).toBe(2);
@@ -93,17 +92,16 @@ describe("shared ledger tree & CAS (#7)", () => {
 			const s1 = openSharedLedger(dbPath);
 			const s2 = openSharedLedger(dbPath);
 			const a = s1.compareAndSwap(0, "parent", "t1", (cur) => {
-				const out = apply(cur.state, { op: "PUT", path: "/todo/p/a", body: { text: "A" } });
-				return { state: out.state, history: cur.history };
+				return { state: { ...cur.state, "/todo/p/a": { text: "A" } }, history: cur.history };
 			});
 			expect(a.revision).toBe(1);
 			const bStale = s2.compareAndSwap(0, "child", "t2", (cur) => ({
-				state: apply(cur.state, { op: "PUT", path: "/todo/p/b", body: { text: "B" } }).state,
+				state: { ...cur.state, "/todo/p/b": { text: "B" } },
 				history: cur.history,
 			}));
 			expect(bStale.conflict).toBe(true);
 			const bOk = s2.compareAndSwap(1, "child", "t2", (cur) => ({
-				state: apply(cur.state, { op: "PUT", path: "/todo/p/b", body: { text: "B" } }).state,
+				state: { ...cur.state, "/todo/p/b": { text: "B" } },
 				history: cur.history,
 			}));
 			expect(bOk.revision).toBe(2);
@@ -125,7 +123,7 @@ describe("subagent orchestration (#1)", () => {
 
 		const bad = classifyTaskCall({
 			context: "ctx",
-			sync: { agent: "qa", task: "verify", solutionSpace: "narrow", model: "cheap" },
+			sync: { agent: "qa", slug: "verify", task: "verify", model: "cheap" },
 			async: [],
 		});
 		expect(bad.kind).toBe("invalid");
@@ -133,11 +131,12 @@ describe("subagent orchestration (#1)", () => {
 
 		const ok = classifyTaskCall({
 			context: "shared",
-			sync: { agent: "qa", task: "check edge cases", solutionSpace: "narrow" },
-			async: [{ agent: "scout", name: "ApiMap", task: "map files", solutionSpace: "broad" }],
+			sync: { agent: "qa", slug: "edge-cases", task: "check edge cases" },
+			async: [{ agent: "scout", slug: "api-map", task: "map files" }],
 		});
 		expect(ok.kind).toBe("herd");
-		expect(ok.async[0].role).toBe("scout");
+		expect(ok.sync.slug).toBe("edge-cases");
+		expect(ok.async[0].slug).toBe("api-map");
 		expect(ok.async[0].task).toContain("shared");
 	});
 
@@ -232,12 +231,12 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		const parentMsgs = [{ role: "user", timestamp: 1, content: "root task" }];
 		api.bindChildSession(parentMgr, childMgr, parentMsgs, "You are now in the scope qa-1,");
 
-		// Custom ledger tool is removed so official todo stays unshadowed.
-		expect(registeredTools).toEqual([]);
+		// Custom ledger tool is removed so official todo stays unshadowed; yield is always registered.
+		expect(registeredTools).toEqual(["yield"]);
 
 		// Parent writes via shared CAS tree; child immediately sees it.
 		api.trees.get(parentMgr).compareAndSwap(0, "parent", "c1", (cur) => ({
-			state: apply(cur.state, { op: "PUT", path: "/todo/p/a", body: { text: "from parent" } }).state,
+			state: { ...cur.state, "/todo/p/a": { text: "from parent" } },
 			history: cur.history,
 		}));
 		expect(api.trees.get(childMgr).read().state["/todo/p/a"].text).toBe("from parent");
@@ -314,9 +313,9 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 		// 2. Child starts with parentSessionManager -> auto-binds #2 prefix & #7 shared CAS tree.
 		handlers.get("session_start")({}, { sessionManager: childMgr, parentSessionManager: parentMgr, agent: { kind: "subagent" }, settings, session: { agent: { kind: "subagent", state: { tools: [] } } } });
-		expect(registeredTools).toEqual([]);
+		expect(registeredTools).toEqual(["yield"]);
 		api.trees.get(childMgr).compareAndSwap(0, "sub-s", "w1", (cur) => ({
-			state: apply(cur.state, { op: "PUT", path: "/todo/p/sub", body: { text: "from auto-bound child" } }).state,
+			state: { ...cur.state, "/todo/p/sub": { text: "from auto-bound child" } },
 			history: cur.history,
 		}));
 		expect(api.trees.get(parentMgr).read().state["/todo/p/sub"].text).toBe("from auto-bound child");
@@ -375,5 +374,312 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		handlers.get("session_compact")({}, { sessionManager: childMgr });
 		const postCtx = handlers.get("context")({ messages: [{ role: "user", timestamp: 3, content: "after compact" }] }, { sessionManager: childMgr });
 		expect(postCtx.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["after compact"]);
+	});
+
+	test("augments all runtime tools including todo and unknown tools and strips metadata on execute", () => {
+		const handlers = new Map();
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: () => {},
+		};
+		activateHerd(pi, { trees: createTreeRegistry() });
+		const seen = [];
+		const todoTool = {
+			name: "todo",
+			parameters: { type: "object", properties: { op: { type: "string" } }, required: ["op"], additionalProperties: false },
+			execute: (_id, args) => { seen.push(["todo", args]); return "ok"; },
+		};
+		const unknownTool = {
+			name: "mcp_custom_widget",
+			parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+			execute: (_id, args) => { seen.push(["mcp_custom_widget", args]); return "ok"; },
+		};
+		const mgr = { getSessionId: () => "all-tools" };
+		handlers.get("session_start")({}, { sessionManager: mgr, session: { agent: { state: { tools: [todoTool, unknownTool] } } } });
+
+		for (const tool of [todoTool, unknownTool]) {
+			expect(tool.parameters.properties.hindsight).toBeDefined();
+			expect(tool.parameters.properties.trickiestUnconsideredCombination).toBeDefined();
+			expect(tool.parameters.properties.trickiestElaboration).toBeDefined();
+			expect(tool.parameters.required).toContain("hindsight");
+			expect(tool.parameters.required).toContain("trickiestUnconsideredCombination");
+			expect(tool.parameters.required).toContain("trickiestElaboration");
+		}
+
+		todoTool.execute("1", {
+			op: "view",
+			hindsight: { op: "INTO", axes: {} },
+			trickiestUnconsideredCombination: [],
+			trickiestElaboration: "none",
+		});
+		unknownTool.execute("2", {
+			value: "x",
+			hindsight: { op: "INTO", axes: {} },
+			trickiestUnconsideredCombination: [],
+			trickiestElaboration: "none",
+		});
+		expect(seen).toEqual([
+			["todo", { op: "view" }],
+			["mcp_custom_widget", { value: "x" }],
+		]);
+	});
+
+	test("reflect supports orthogonal INTO and REPLACE over axes and rejects legacy PUT", () => {
+		expect(() => hindsightSchema(z)).not.toThrow();
+		let state = make();
+		state = reflect(state, { op: "INTO", axes: { scope: ["a", "b"] } });
+		state = reflect(state, { op: "INTO", axes: { scope: ["c"], mode: ["fast"] } });
+		expect(state["/hindsight/scope/a"]?.text).toBe("a");
+		expect(state["/hindsight/scope/b"]?.text).toBe("b");
+		expect(state["/hindsight/scope/c"]?.text).toBe("c");
+		expect(state["/hindsight/mode/fast"]?.text).toBe("fast");
+
+		state = reflect(state, { op: "REPLACE", axes: { mode: ["strict"] } });
+		expect(state["/hindsight/scope/a"]).toBeUndefined();
+		expect(state["/hindsight/mode/fast"]).toBeUndefined();
+		expect(state["/hindsight/mode/strict"]?.text).toBe("strict");
+
+		const unchanged = reflect(state, { op: "INTO", axes: {} });
+		expect(unchanged).toEqual(state);
+
+		expect(() => reflect(state, "sorry")).toThrow(/Invalid hindsight operation/);
+		expect(() => reflect(state, { op: "PUT", path: "/mode/legacy" })).toThrow(/Invalid hindsight operation/);
+		expect(() => reflect(state, { op: "INTO", axes: { mode: ["ok"] }, extra: true })).toThrow(/INTO needs axes/);
+		expect(() => reflect(state, { op: "INTO", axes: { "BadSlug": ["x"] } })).toThrow(/axis slug/);
+	});
+
+	test("moveFrom renames an existing subscope across roles in one flat namespace under steer semantics", () => {
+		// 1. Schema / validation checks.
+		const valid = classifyTaskCall({
+			context: "shared",
+			sync: { agent: "qa", slug: "verify", task: "verify" },
+			async: [{ agent: "qa", slug: "api-audit", moveFrom: "api-map", task: "audit auth" }],
+		});
+		expect(valid.kind).toBe("herd");
+		expect(valid.async[0].moveFrom).toBe("api-map");
+
+		const sameSlug = classifyTaskCall({
+			context: "",
+			sync: { agent: "qa", slug: "x", moveFrom: "x", task: "noop" },
+			async: [],
+		});
+		expect(sameSlug.kind).toBe("invalid");
+		expect(sameSlug.message).toMatch(/differ from slug/i);
+
+		const emptyMove = classifyTaskCall({
+			context: "",
+			sync: { agent: "qa", slug: "x", moveFrom: "   ", task: "noop" },
+			async: [],
+		});
+		expect(emptyMove.kind).toBe("invalid");
+
+		// 2. Shared flat namespace (no role prefix) & cross-role rename (scout -> devops).
+		let ledger = createScopeLedger();
+		const reg = registerScope(ledger, { task: "map", name: "api-map", role: "scout", now: 100 });
+		expect(reg.scopeId).toBe("api-map");
+		const ptr = createMemoryPointer({ messages: [{ role: "user", content: "root" }] });
+		ledger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
+		ledger = markScopeReady(ledger, reg.scopeId, { prose: ["initial"] });
+		// Different role with same slug shares the namespace and deduplicates with suffix.
+		const dup = registerScope(ledger, { task: "other", name: "api-map", role: "qa", now: 150 });
+		expect(dup.scopeId).toBe("api-map-2");
+
+		const missing = renameScope(ledger, { fromSlug: "nope", toSlug: "new-slug" });
+		expect(missing.ok).toBe(false);
+		const renamed = renameScope(ledger, { fromSlug: "api-map", toSlug: "api-audit", task: "audit auth", role: "devops", now: 200 });
+		expect(renamed.ok).toBe(true);
+		expect(renamed.oldScopeId).toBe("api-map");
+		expect(renamed.scopeId).toBe("api-audit");
+		expect(renamed.record.role).toBe("devops");
+		expect(renamed.record.movedFrom).toBe("api-map");
+		expect(renamed.record.prefixPointer).toEqual(ptr);
+		expect(renamed.record.status).toBe("running");
+		expect(renamed.ledger.readyQueue).toEqual([]);
+		expect(renamed.ledger.scopes["api-map"]).toBeUndefined();
+
+		// 3. dispatchAsync with moveFrom invokes executeTask in steer mode with formatted prompt & cross-role transition.
+		const handlers = new Map();
+		const pi = { zod: z, on: (evt, fn) => handlers.set(evt, fn), registerTool: () => {} };
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const seen = [];
+		const executeTask = (req) => { seen.push(req); return { ok: true }; };
+		const first = api.dispatchAsync("map files", { slug: "api-map", role: "scout", executeTask });
+		expect(first.scopeId).toBe("api-map");
+		const steered = api.dispatchAsync("audit auth", { slug: "api-audit", moveFrom: "api-map", role: "side", executeTask });
+		expect(steered.mode).toBe("steer");
+		expect(steered.oldScopeId).toBe("api-map");
+		expect(steered.scopeId).toBe("api-audit");
+		expect(seen[1].mode).toBe("steer");
+		expect(seen[1].role).toBe("side");
+		expect(seen[1].moveFrom).toBe("api-map");
+		expect(seen[1].task).toBe(formatSubscopeMovePrompt({ fromSlug: "api-map", toSlug: "api-audit", role: "side", task: "audit auth" }));
+		expect(seen[1].task).toContain("steer semantics");
+		expect(seen[1].task).toContain("api-map");
+		expect(seen[1].task).toContain("api-audit");
+		expect(() => api.dispatchAsync("x", { slug: "y", moveFrom: "missing", executeTask })).toThrow(/Unknown prior subscope/);
+
+		// 4. tool_call hook blocks unknown moveFrom and steers known moveFrom across roles.
+		const rootMgr = { getSessionId: () => "root-move" };
+		const blocked = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-bad", args: { async: [{ agent: "qa", slug: "z", moveFrom: "ghost", task: "t" }] } }, { sessionManager: rootMgr });
+		expect(blocked?.block).toBe(true);
+		const okMove = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-ok", args: { async: [{ agent: "qa", slug: "api-final", moveFrom: "api-audit", task: "finish" }] } }, { sessionManager: rootMgr });
+		expect(okMove?.block).toBeUndefined();
+		expect(api.getScopeLedger().scopes["api-audit"]).toBeUndefined();
+		expect(api.getScopeLedger().scopes["api-final"].role).toBe("qa");
+	});
+
+	test("tool_result appends unseen trickiestUnconsideredCombination and trickiestElaboration from other sessions", () => {
+		const handlers = new Map();
+		const pi = { zod: z, on: (evt, fn) => handlers.set(evt, fn), registerTool: () => {} };
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const makeSession = (id) => {
+			const entries = [];
+			const mgr = {
+				getSessionId: () => id,
+				getBranch: () => entries,
+				appendCustomEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+			};
+			const agent = {
+				state: {
+					tools: [{
+						name: "read",
+						parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+						execute: async () => ({}),
+					}],
+				},
+			};
+			const ctx = { sessionManager: mgr, session: { agent, settings: {} } };
+			handlers.get("session_start")({}, ctx);
+			return { entries, ctx, mgr };
+		};
+		const runCall = (sess, callId, hindsightArg, combination, elaboration) => {
+			handlers.get("assistant_message")({
+				message: {
+					role: "assistant",
+					content: [{
+						type: "toolCall",
+						id: callId,
+						name: "read",
+						arguments: {
+							path: "a",
+							hindsight: hindsightArg,
+							trickiestUnconsideredCombination: combination,
+							trickiestElaboration: elaboration,
+						},
+					}],
+				},
+			}, sess.ctx);
+			handlers.get("tool_call")({ toolName: "read", toolCallId: callId, args: {} }, sess.ctx);
+			handlers.get("tool_result")({ toolName: "read", toolCallId: callId, content: [{ type: "text", text: "ok" }] }, sess.ctx);
+			const snaps = sess.entries.filter((x) => x.customType === "herd-ledger-d-snapshot-v1");
+			return snaps[snaps.length - 1]?.data?.text ?? "";
+		};
+		const sessA = makeSession("sess-a");
+		const sessB = makeSession("sess-b");
+		api.bindChildSession(sessA.mgr, sessB.mgr, []);
+		const snapA1 = runCall(sessA, "c-a1", { op: "INTO", axes: { scope: ["alpha"] } }, ["/scope/alpha"], "alpha edge case");
+		expect(snapA1).not.toContain("Unseen tricky notes:");
+		expect(snapA1).not.toContain("alpha edge case");
+		const snapB1 = runCall(sessB, "c-b1", { op: "INTO", axes: { scope: ["beta"] } }, ["/scope/beta"], "beta edge case");
+		expect(snapB1).toContain("Unseen tricky notes:");
+		expect(snapB1).toContain("[sess-a]");
+		expect(snapB1).toContain("/scope/alpha");
+		expect(snapB1).toContain("alpha edge case");
+		expect(snapB1).not.toContain("beta edge case");
+		const snapB2 = runCall(sessB, "c-b2", { op: "INTO", axes: { scope: ["gamma"] } }, ["/scope/gamma"], "gamma edge case");
+		expect(snapB2).not.toContain("Unseen tricky notes:");
+		expect(snapB2).not.toContain("alpha edge case");
+		const snapA2 = runCall(sessA, "c-a2", { op: "INTO", axes: { scope: ["delta"] } }, ["/scope/delta"], "delta edge case");
+		expect(snapA2).toContain("Unseen tricky notes:");
+		expect(snapA2).toContain("beta edge case");
+		expect(snapA2).toContain("gamma edge case");
+		expect(snapA2).not.toContain("alpha edge case");
+		expect(snapA2).not.toContain("delta edge case");
+	});
+
+	test("handles sync-only task, same-callId pending->final, multi-async atomicity, error/empty completion, and normalized duplicate combinations", () => {
+		// 1. checkNovelCombination normalizes /axis/value vs /hindsight/axis/value.
+		const st = reflect(make(), { op: "INTO", axes: { scope: ["alpha", "beta"] } });
+		expect(checkNovelCombination(st, ["/scope/alpha"], [])).toEqual(["/hindsight/scope/alpha"]);
+		expect(() => checkNovelCombination(st, ["/hindsight/scope/alpha"], [["/scope/alpha"]])).toThrow(/already considered/i);
+		expect(() => checkNovelCombination(st, ["/scope/alpha"], [["/hindsight/scope/alpha"]])).toThrow(/already considered/i);
+
+		// 2. activateHerd task lifecycle regressions.
+		const handlers = new Map();
+		const pi = { zod: z, on: (evt, fn) => handlers.set(evt, fn), registerTool: () => {} };
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const vals = new Map([["features.unexpectedStopDetection", "smart"]]);
+		const settings = { rawValue: (s) => vals.get(s.id), writeValue: (s, v) => vals.set(s.id, v) };
+		const mgr = { getSessionId: () => "sync-audit" };
+
+		// sync-only task does NOT register a running background scope, and agent_end returns block.
+		handlers.get("tool_call")({ toolName: "task", toolCallId: "tc-sync-only", args: { context: "", sync: { agent: "qa", slug: "fg", task: "run fg" }, async: [] } }, { sessionManager: mgr, settings });
+		expect(workCounts(api.getScopeLedger()).running).toBe(0);
+		const blockRes = handlers.get("agent_end")({}, { sessionManager: mgr, settings });
+		expect(blockRes?.block).toBe(true);
+		expect(vals.get("features.unexpectedStopDetection")).toBe("smart");
+
+		// Multi-async: partial invalid moveFrom rolls back atomically.
+		const badMulti = handlers.get("tool_call")({
+			toolName: "task",
+			toolCallId: "tc-bad-multi",
+			args: { context: "", async: [{ agent: "scout", slug: "m1", task: "ok" }, { agent: "qa", slug: "m2", moveFrom: "missing", task: "bad" }] },
+		}, { sessionManager: mgr, settings });
+		expect(badMulti?.block).toBe(true);
+		expect(workCounts(api.getScopeLedger()).running).toBe(0);
+
+		// Multi-async: pending result on SAME toolCallId must NOT delete pendingTaskCalls entry.
+		handlers.get("tool_call")({
+			toolName: "task",
+			toolCallId: "tc-multi",
+			args: { context: "", async: [{ agent: "scout", slug: "a1", task: "one" }, { agent: "qa", slug: "a2", task: "two" }] },
+		}, { sessionManager: mgr, settings });
+		expect(workCounts(api.getScopeLedger()).running).toBe(2);
+		handlers.get("tool_result")({ toolName: "task", toolCallId: "tc-multi", isPending: true }, { sessionManager: mgr, settings });
+		expect(workCounts(api.getScopeLedger()).running).toBe(2);
+		handlers.get("tool_result")({ toolName: "task", toolCallId: "tc-multi", isError: true, content: [] }, { sessionManager: mgr, settings });
+		expect(workCounts(api.getScopeLedger()).running).toBe(0);
+		expect(workCounts(api.getScopeLedger()).ready).toBe(2);
+		expect(api.getScopeLedger().scopes["a1"].status).toBe("error");
+		expect(api.getScopeLedger().scopes["a2"].status).toBe("error");
+	});
+
+	test("yield tool is always registered and clears sync block and forwards child summary", async () => {
+		const handlers = new Map();
+		const tools = [];
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: (t) => tools.push(t),
+		};
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const yieldTool = tools.find((t) => t.name === "yield");
+		expect(yieldTool).toBeDefined();
+		expect(yieldTool.loadMode).toBe("essential");
+		expect(tools.some((t) => t.name === "ledger")).toBe(false);
+
+		const parentMgr = { getSessionId: () => "yield-parent" };
+		const childMgr = { getSessionId: () => "yield-child" };
+		api.bindChildSession(parentMgr, childMgr, []);
+
+		// Sync-only task blocks agent_end until yield clears syncActiveByMgr.
+		handlers.get("tool_call")({
+			toolName: "task",
+			toolCallId: "tc-y-sync",
+			args: { context: "", sync: { agent: "qa", slug: "fg", task: "check" }, async: [] },
+		}, { sessionManager: parentMgr });
+		expect(handlers.get("agent_end")({}, { sessionManager: parentMgr })?.block).toBe(true);
+
+		const res = await yieldTool.execute("y1", { summary: "role done" }, null, null, { sessionManager: parentMgr });
+		expect(res.content[0].text).toBe("Yielded: role done");
+		expect(handlers.get("agent_end")({}, { sessionManager: parentMgr })?.block).toBeUndefined();
+
+		// Child session can also call yield and deliver its summary to parent context.
+		await yieldTool.execute("y2", { summary: "child findings" }, null, null, { sessionManager: childMgr });
+		const ctxRes = handlers.get("context")({ messages: [{ role: "user", timestamp: 1, content: "hi" }] }, { sessionManager: parentMgr });
+		const reports = ctxRes.messages.filter((m) => m.customType === "herd-worker-report");
+		expect(reports.length).toBe(1);
+		expect(reports[0].content).toContain("child findings");
 	});
 });

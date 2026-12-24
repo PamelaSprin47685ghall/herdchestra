@@ -1,7 +1,6 @@
 // Flat, path-free scope identifiers for asynchronous worker sub-sessions.
+// All roles share one flat namespace with no role prefix.
 // Pure total functions: any input yields a safe, unique, lowercase identifier.
-
-import { roleSpec } from "./roles.mjs";
 
 const MAX_SLUG_LENGTH = 40;
 
@@ -26,17 +25,11 @@ function toIdSet(existingIds) {
 	return new Set();
 }
 
-export function allocateScopeId(existingIds, rawName, nextSeq = 1, role = "qa") {
+export function allocateScopeId(existingIds, rawName, nextSeq = 1) {
 	const taken = toIdSet(existingIds);
 	const seq = Number.isInteger(nextSeq) && nextSeq > 0 ? nextSeq : 1;
-	const prefix = roleSpec(role).scopePrefix;
 	const slug = normalizeScopeName(rawName);
-	const base =
-		slug === null
-			? `${prefix}-${seq}`
-			: slug.startsWith(`${prefix}-`)
-				? slug
-				: `${prefix}-${slug}`;
+	const base = slug === null ? `scope-${seq}` : slug;
 
 	if (!taken.has(base)) return base;
 

@@ -6,12 +6,16 @@ import { ROLES } from "./roles.mjs";
 const itemSchema = {
 	type: "object",
 	additionalProperties: false,
-	required: ["agent", "task", "solutionSpace"],
+	required: ["agent", "slug", "task"],
 	properties: {
 		agent: { type: "string", enum: ROLES },
-		name: { type: "string", description: "Optional short CamelCase label." },
+		slug: { type: "string", minLength: 1, description: "Short unique slug naming this item." },
+		moveFrom: {
+			type: "string",
+			minLength: 1,
+			description: "Optional old slug of a prior subscope to rename and continue under this slug (steer semantics).",
+		},
 		task: { type: "string", minLength: 1, description: "Self-contained instructions for this role." },
-		solutionSpace: { type: "string", description: "How open-ended the problem is." },
 	},
 };
 
@@ -86,14 +90,29 @@ function checkFields(value, schema, where) {
 function normalizeItem(item, context, where) {
 	const error = checkFields(item, itemSchema, where);
 	if (error) return error;
+	const slug = item.slug.trim();
+	if (!slug) return invalid(`${where}.slug must be non-empty.`);
+	let moveFrom = null;
+	if (Object.hasOwn(item, "moveFrom")) {
+		moveFrom = item.moveFrom.trim();
+		if (!moveFrom) return invalid(`${where}.moveFrom must be non-empty.`);
+		if (moveFrom === slug) return invalid(`${where}.moveFrom must differ from slug.`);
+	}
 	const task = item.task.trim();
 	if (!task) return invalid(`${where}.task must be non-empty.`);
 	return Object.freeze({
 		role: item.agent,
-		name: item.name?.trim() || null,
+		slug,
+		...(moveFrom ? { moveFrom } : {}),
 		task: context ? `${context}\n\n${task}` : task,
-		solutionSpace: item.solutionSpace,
 	});
+}
+
+export function formatSubscopeMovePrompt({ fromSlug, toSlug, role = "qa", task = "" } = {}) {
+	const header = `You are continuing the prior scope ${fromSlug}, now renamed to ${toSlug} (role: ${role}).`;
+	const guidance = "Stay in this scope under steer semantics: reuse your existing context and verified findings instead of restarting, and treat the instructions below as your updated directive.";
+	const body = typeof task === "string" ? task.trim() : "";
+	return body ? `${header}\n${guidance}\n\n${body}` : `${header}\n${guidance}`;
 }
 
 export function classifyTaskCall(args) {

@@ -5,7 +5,7 @@ Herdchestra is an OMP/pi extension (`src/host/main.mjs`) for orchestrating async
 ## Design
 
 - **Official `todo` preserved**: no custom `ledger` tool shadows the host `todo` tool.
-- **Short `hindsight` paths**: `hindsight` accepts `{op:"PUT",path:"/<axis>/<value>"}`, `{op:"REPLACE",axes:{"axis":["value"]}}`, or `"sorry"` (normalized internally under `/hindsight/<axis>/<value>`). `trickiestUnconsideredCombination` takes one existing `/<axis>/<value>` path per axis.
+- **Orthogonal `hindsight` ops**: `hindsight` accepts `{op:"INTO"|"REPLACE",axes:{"axis":["value"]}}` (use `{op:"INTO",axes:{}}` when nothing changed; normalized internally under `/hindsight/<axis>/<value>`). `trickiestUnconsideredCombination` takes one existing `/<axis>/<value>` path per axis.
 - **Lifecycle (#1 + #2 + #7)**:
   - Outer `task` calls are tracked in the scope ledger; nested async `task` calls from bound child sessions are refused.
   - `dispatchAsync` delegates strictly through the official `task` callback.

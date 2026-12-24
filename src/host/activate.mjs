@@ -13,12 +13,13 @@ import {
 } from "../core/ledger.mjs";
 import { methodology } from "../core/methodology.mjs";
 import { createTreeRegistry } from "./shared-ledger.mjs";
-import { taskParameters, classifyTaskCall } from "../core/task-dispatch.mjs";
+import { taskParameters, classifyTaskCall, formatSubscopeMovePrompt } from "../core/task-dispatch.mjs";
 import { extractWorkerProseList, composeWorkerReport } from "../core/worker-report.mjs";
 import { createFlightState, claimWake, resumeDispatch, decideStop } from "../core/flight.mjs";
 import {
 	createScopeLedger,
 	registerScope,
+	renameScope,
 	attachPrefixPointer,
 	markScopeReady,
 	drainReadyReports,
@@ -33,10 +34,6 @@ const J = "herd-ledger-d-v1";
 const V = "herd-ledger-d-snapshot-v1";
 const E = "herd-ledger-d-invalid-hindsight-v1";
 
-const ORDINARY = new Set([
-	"read", "write", "edit", "ast_edit", "ast_grep", "bash", "grep", "find", "glob",
-	"lsp", "eval", "task", "wait", "goal", "debug",
-]);
 const COMBINATION_KEY = "trickiestUnconsideredCombination";
 const ELABORATION_KEY = "trickiestElaboration";
 const NESTED_ASYNC_REFUSAL =
@@ -90,6 +87,10 @@ export function activateHerd(pi, options = {}) {
 	const invalidRecords = new Map();
 	const snapshots = new Map();
 	const childPrefixes = new WeakMap();
+	const sharedNotesByStore = new WeakMap();
+	const seenNotesByMgr = new WeakMap();
+	const notesOf = (m) => { const st = storeOf(m); let list = sharedNotesByStore.get(st); if (!list) { list = []; sharedNotesByStore.set(st, list); } return list; };
+	const seenOf = (m) => { if (!m) return new Set(); let set = seenNotesByMgr.get(m); if (!set) { set = new Set(); seenNotesByMgr.set(m, set); } return set; };
 
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
@@ -97,6 +98,7 @@ export function activateHerd(pi, options = {}) {
 	const pendingTaskCalls = new Map();
 	const pendingReports = [];
 	const parentMessagesByMgr = new WeakMap();
+	const syncActiveByMgr = new WeakMap();
 
 	function bindChildSession(parentManager, childManager, parentMessages = [], birthReceipt = "") {
 		trees.bindChild(parentManager, childManager);
@@ -176,7 +178,6 @@ export function activateHerd(pi, options = {}) {
 		}
 		const found = [];
 		for (const t of a.state?.tools ?? []) {
-			if (!ORDINARY.has(t.name)) continue;
 			if (!patched.has(t)) {
 				let p = t.parameters;
 				if (typeof p === "function" && typeof p.toJsonSchema === "function") {
@@ -187,7 +188,7 @@ export function activateHerd(pi, options = {}) {
 				const original = t.execute;
 				Object.defineProperty(t, "parameters", { value: q, configurable: true, enumerable: true, writable: true });
 				t.execute = function (id, args, ...rest) {
-					const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args;
+					const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
 					return original.call(this, id, native, ...rest);
 				};
 				patched.add(t);
@@ -273,16 +274,40 @@ export function activateHerd(pi, options = {}) {
 		}
 		if (e.toolName === "task" && e.toolCallId) {
 			const taskArgs = e.args ?? e.input ?? {};
-			const label = taskArgs.tasks?.[0]?.name ?? taskArgs.sync?.name ?? null;
-			const role = taskArgs.tasks?.[0]?.agent ?? taskArgs.sync?.agent ?? "qa";
-			const taskText = taskArgs.tasks?.[0]?.task ?? taskArgs.sync?.task ?? taskArgs.context ?? "task";
-			const reg = registerScope(scopeLedger, { task: String(taskText), name: label, role });
-			const ptr = createMemoryPointer({ messages: parentMessagesByMgr.get(m) ?? [] });
-			scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
-			flightState = resumeDispatch().state;
-			pendingTaskCalls.set(e.toolCallId, { scopeId: reg.scopeId, manager: m });
-			const settings = c?.settings ?? sessionOf(c)?.settings;
-			if (settings) pinUnexpectedStopDetection(settings, true);
+			const asyncItems = Array.isArray(taskArgs.async)
+				? taskArgs.async
+				: Array.isArray(taskArgs.tasks)
+					? taskArgs.tasks
+					: [];
+			if (asyncItems.length > 0) {
+				let nextLedger = scopeLedger;
+				const scopeIds = [];
+				const ptr = createMemoryPointer({ messages: parentMessagesByMgr.get(m) ?? [] });
+				for (const item of asyncItems) {
+					const label = item?.slug ?? item?.name ?? null;
+					const moveFrom = typeof item?.moveFrom === "string" ? item.moveFrom.trim() : "";
+					const role = item?.agent ?? "qa";
+					const taskText = item?.task ?? taskArgs.context ?? "task";
+					if (moveFrom) {
+						const renamed = renameScope(nextLedger, { fromSlug: moveFrom, toSlug: label ?? moveFrom, task: String(taskText), role });
+						if (!renamed.ok) return { block: true, reason: renamed.error };
+						nextLedger = renamed.ledger;
+						scopeIds.push(renamed.scopeId);
+					} else {
+						const reg = registerScope(nextLedger, { task: String(taskText), name: label, role });
+						nextLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
+						scopeIds.push(reg.scopeId);
+					}
+				}
+				scopeLedger = nextLedger;
+				flightState = resumeDispatch().state;
+				pendingTaskCalls.set(e.toolCallId, { scopeIds, manager: m });
+				const settings = c?.settings ?? sessionOf(c)?.settings;
+				if (settings) pinUnexpectedStopDetection(settings, true);
+			}
+			if (m && taskArgs.sync && typeof taskArgs.sync === "object") {
+				syncActiveByMgr.set(m, true);
+			}
 		}
 		if (!rosters.get(sessionOf(c)?.agent)?.includes(e.toolName)) return;
 		const frame = frames.get(m);
@@ -291,7 +316,7 @@ export function activateHerd(pi, options = {}) {
 			if (!op) throw new Error("Work-call metadata unavailable.");
 			const parsed = hindsight.parse(op.hindsight);
 			const res = commitCas(m, `h:${e.toolCallId}`, (cur) => {
-				const next = parsed === "sorry" ? cur.state : reflect(cur.state, parsed);
+				const next = reflect(cur.state, parsed);
 				const prior = cur.history.filter((entry) => Array.isArray(entry));
 				let paths;
 				let warning;
@@ -305,13 +330,19 @@ export function activateHerd(pi, options = {}) {
 				return {
 					state: next,
 					history,
-					acceptedReplace: parsed !== "sorry" && parsed?.op === "REPLACE",
+					acceptedReplace: parsed?.op === "REPLACE",
 					warning: warning ?? null,
 					exploration,
 					paths,
 				};
 			});
 			callRecords.set(e.toolCallId, { state: res.state, warning: res.warning ?? null });
+			const elabText = typeof op.elaboration === "string" ? op.elaboration.trim() : "";
+			if (res.paths !== undefined || elabText) {
+				const noteId = sourceOf(m) + ":" + e.toolCallId;
+				notesOf(m).push({ id: noteId, session: sourceOf(m), paths: res.paths ?? null, elaboration: elabText });
+				if (m) seenOf(m).add(noteId);
+			}
 			m?.appendCustomEntry?.(J, {
 				session: sourceOf(m),
 				state: res.state,
@@ -334,12 +365,16 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		if (e.toolName === "task" && e.toolCallId && pendingTaskCalls.has(e.toolCallId)) {
 			const tracked = pendingTaskCalls.get(e.toolCallId);
-			pendingTaskCalls.delete(e.toolCallId);
 			const textBlocks = Array.isArray(e.content)
 				? e.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text)
 				: typeof e.result === "string" ? [e.result] : [];
-			if (!e.isPending && textBlocks.length > 0) {
-				scopeLedger = markScopeReady(scopeLedger, tracked.scopeId, { prose: textBlocks });
+			if (!e.isPending) {
+				pendingTaskCalls.delete(e.toolCallId);
+				const status = e.isError === true ? "error" : "ready";
+				const error = e.isError === true ? (textBlocks.join("\n") || "Task failed") : null;
+				for (const id of tracked.scopeIds) {
+					scopeLedger = markScopeReady(scopeLedger, id, { prose: textBlocks, status, error });
+				}
 				const wake = claimWake(flightState, true);
 				flightState = wake.state;
 			}
@@ -353,11 +388,54 @@ export function activateHerd(pi, options = {}) {
 		const record = callRecords.get(e.toolCallId);
 		const state = record?.state ?? currentState(m);
 		const warning = record?.warning;
+		const seen = seenOf(m);
+		const unseenNotes = notesOf(m).filter((n) => !seen.has(n.id));
+		for (const n of unseenNotes) seen.add(n.id);
+		const sharedBlock = unseenNotes.length > 0
+			? "\nUnseen tricky notes:\n" + unseenNotes.map((n) => {
+				const parts = [];
+				if (Array.isArray(n.paths)) parts.push("combination: " + JSON.stringify(n.paths));
+				if (n.elaboration) parts.push("elaboration: " + n.elaboration);
+				return "- [" + n.session + "] " + parts.join(" | ");
+			}).join("\n")
+			: "";
 		const text = invalid
-			? "\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: " + invalid + " Do not let this happen again."
-			: renderHindsight(state) + (warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "");
+			? "\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: " + invalid + " Do not let this happen again." + sharedBlock
+			: renderHindsight(state) + (warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "") + sharedBlock;
 		snapshots.set(e.toolCallId, text);
 		m?.appendCustomEntry?.(V, { session: sourceOf(m), call: e.toolCallId, text });
+	});
+
+	// Register `yield` so it is always available to every session (outer, sync, and child scopes).
+	pi.registerTool({
+		name: "yield",
+		label: "Yield",
+		description: "Yield control from the current scope or role back to MAIN (or parent), optionally with a concise summary.",
+		loadMode: "essential",
+		parameters: {
+			type: "object",
+			additionalProperties: false,
+			properties: {
+				summary: {
+					type: "string",
+					description: "Optional concise summary to hand back when yielding.",
+				},
+			},
+		},
+		async execute(_callId, args, _signal, _update, ctx) {
+			const m = mgrOf(ctx);
+			const summary = typeof args?.summary === "string" ? args.summary.trim() : "";
+			if (m) {
+				syncActiveByMgr.delete(m);
+				if (childPrefixes.has(m) && summary) {
+					const report = composeWorkerReport({ prose: [summary] });
+					if (report) pendingReports.push(report);
+				}
+			}
+			return {
+				content: [{ type: "text", text: summary ? `Yielded: ${summary}` : "Yielded." }],
+			};
+		},
 	});
 
 	// Attach projected parent prefix only during child compaction, then retire it.
@@ -395,7 +473,8 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		if (m && childPrefixes.has(m)) return;
 		const counts = workCounts(scopeLedger);
-		const decision = decideStop(flightState, { readyCount: counts.ready, runningCount: counts.running });
+		const sync = Boolean(m && syncActiveByMgr.get(m));
+		const decision = decideStop(flightState, { readyCount: counts.ready, runningCount: counts.running, sync });
 		flightState = decision.state;
 		const settings = c?.settings ?? sessionOf(c)?.settings;
 		if (decision.action === "drain") {
@@ -410,6 +489,9 @@ export function activateHerd(pi, options = {}) {
 			if (settings) pinUnexpectedStopDetection(settings, workCounts(scopeLedger).running > 0);
 		} else if (decision.action === "park") {
 			if (settings) pinUnexpectedStopDetection(settings, true);
+		} else if (decision.action === "block") {
+			if (settings) pinUnexpectedStopDetection(settings, false);
+			return { block: true, reason: decision.reason };
 		} else if (settings) {
 			pinUnexpectedStopDetection(settings, false);
 		}
@@ -420,17 +502,42 @@ export function activateHerd(pi, options = {}) {
 		trees,
 		taskParameters,
 		classifyTaskCall,
+		formatSubscopeMovePrompt,
 		bindChildSession,
 		// Scope-tracking helper that strictly delegates creation to the official task callback.
-		dispatchAsync(task, { name = null, role = "qa", parentMessages = [], callerManager = null, executeTask = defaultExecuteTask } = {}) {
+		dispatchAsync(task, { slug = null, name = null, moveFrom = null, role = "qa", parentMessages = [], callerManager = null, executeTask = defaultExecuteTask } = {}) {
 			if (callerManager && childPrefixes.has(callerManager)) {
 				throw new Error(NESTED_ASYNC_REFUSAL);
 			}
 			if (typeof executeTask !== "function") {
 				throw new Error("Direct low-level subscope creation is disabled. Pass the official task tool callback (executeTask) so scheduling goes through the official task tool.");
 			}
-			const taskResult = executeTask({ task, name, role, callerManager });
-			const reg = registerScope(scopeLedger, { task, name, role });
+			const label = slug ?? name ?? null;
+			if (typeof moveFrom === "string" && moveFrom.trim()) {
+				const renamed = renameScope(scopeLedger, { fromSlug: moveFrom, toSlug: label ?? moveFrom, task, role });
+				if (!renamed.ok) throw new Error(renamed.error);
+				const prompt = formatSubscopeMovePrompt({
+					fromSlug: renamed.oldScopeId,
+					toSlug: renamed.scopeId,
+					role: renamed.record.role,
+					task,
+				});
+				const taskResult = executeTask({
+					task: prompt,
+					slug: label,
+					moveFrom: moveFrom.trim(),
+					oldScopeId: renamed.oldScopeId,
+					scopeId: renamed.scopeId,
+					mode: "steer",
+					role: renamed.record.role,
+					callerManager,
+				});
+				scopeLedger = renamed.ledger;
+				flightState = resumeDispatch().state;
+				return { scopeId: renamed.scopeId, oldScopeId: renamed.oldScopeId, mode: "steer", prompt, pointer: renamed.record.prefixPointer, taskResult };
+			}
+			const taskResult = executeTask({ task, slug: label, name: label, role, callerManager });
+			const reg = registerScope(scopeLedger, { task, name: label, role });
 			const ptr = createMemoryPointer({ messages: parentMessages });
 			scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
 			flightState = resumeDispatch().state;
