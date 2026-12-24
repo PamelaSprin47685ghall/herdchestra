@@ -3,6 +3,7 @@
 // Zero domain state or business branching lives here.
 
 import { hindsightSchema } from "../core/ledger.mjs";
+import { sharedRules, addMissingRules } from "../core/shared-rules.mjs";
 import { methodology } from "../core/methodology.mjs";
 import {
 	HERD_PRIVILEGED_TOOLS,
@@ -486,28 +487,26 @@ export function activateHerd(pi, options = {}) {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
 		const rawPrompt = e?.systemPrompt;
-		let prompt = rawPrompt;
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
 		if (!isChild) {
-			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
-			if (m && typeof prompt === "string") registry.systemPromptByManager.set(m, prompt);
+			const snapshot = sharedRules(rawPrompt);
+			if (!registry.sharedRulesByManager) registry.sharedRulesByManager = new WeakMap();
+			if (m) registry.sharedRulesByManager.set(m, snapshot);
 			const ownFile = sessionFileOf(m);
-			if (ownFile && typeof prompt === "string") {
+			if (ownFile) {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
-				registry.sessionsByFile.set(ownFile, { ...existing, renderedSystemPrompt: prompt });
+				registry.sessionsByFile.set(ownFile, { ...existing, sharedPromptRules: snapshot });
 			}
-		} else if (prompt !== undefined && prompt !== null) {
-			const parentFile = parentSessionFileOf(m);
-			const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
-			const parentSystemPrompt =
-				parentEntry?.renderedSystemPrompt ??
-				(c?.parentSessionManager ? registry.systemPromptByManager?.get(c.parentSessionManager) : null) ??
-				null;
-			if (parentSystemPrompt) {
-				prompt = parentSystemPrompt;
-			}
+			return;
 		}
-		return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
+		if (rawPrompt == null) return;
+		const parentFile = parentSessionFileOf(m);
+		const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
+		const inherited =
+			parentEntry?.sharedPromptRules ??
+			(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
+		const merged = addMissingRules(rawPrompt, inherited);
+		return merged === rawPrompt ? undefined : { systemPrompt: merged };
 	});
 	pi.on("session_switch", (e, c) => handleTransition(e, c, { alwaysReset: false }));
 	pi.on("session_branch", (e, c) => handleTransition(e, c, { alwaysReset: true }));
