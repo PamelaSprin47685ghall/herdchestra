@@ -524,10 +524,18 @@ export function activateHerd(pi, options = {}) {
 		if (rawPrompt == null) return;
 		const parentFile = parentSessionFileOf(m);
 		const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
-		const inherited =
-			parentEntry?.sharedPromptRules ??
-			(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
-		prompt = addMissingRules(prompt, inherited);
+		const parentSystemPrompt =
+			parentEntry?.renderedSystemPrompt ??
+			(c?.parentSessionManager ? registry.systemPromptByManager?.get(c.parentSessionManager) : null) ??
+			null;
+		if (typeof prompt === "string" && typeof parentSystemPrompt === "string") {
+			prompt = parentSystemPrompt;
+		} else {
+			const inherited =
+				parentEntry?.sharedPromptRules ??
+				(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
+			prompt = addMissingRules(prompt, inherited);
+		}
 		const parentRepoRules =
 			parentEntry?.repoRules ??
 			(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
