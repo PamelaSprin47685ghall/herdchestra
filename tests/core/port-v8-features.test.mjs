@@ -265,15 +265,46 @@ describe("activateHerd v8 ports integration", () => {
 		expect(waitCalled).toBe(0);
 		expect(waitRes.details).toEqual({ noOp: true, tool: "wait" });
 
-		// 2. Outside-scope hint shown in MAIN when idle.
+		// 2. Outside-scope hint never breaks head prefix; appended after NUL BOM in tool_result when idle in MAIN.
 		const idleCtx = await pi.emit("context", { messages: [{ role: "user", content: "hi" }] }, ctx);
-		expect(idleCtx.messages.some((m) => m.customType === "herd-outside-scope-hint")).toBe(true);
+		expect(idleCtx.messages.some((m) => m.customType === "herd-outside-scope-hint")).toBe(false);
+		await pi.emit("assistant_message", {
+			message: {
+				role: "assistant",
+				content: [{
+					type: "toolCall",
+					id: "idle-tc-1",
+					name: "wait",
+					arguments: { hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "idle" },
+				}],
+			},
+		}, ctx);
+		await pi.emit("tool_call", { toolName: "wait", toolCallId: "idle-tc-1", args: {} }, ctx);
+		await pi.emit("tool_result", { toolName: "wait", toolCallId: "idle-tc-1", content: [{ type: "text", text: "ok" }] }, ctx);
+		const idleSnap = rootMgr.branch.filter((e) => e.customType === "herd-snapshot").at(-1)?.data?.text ?? "";
+		expect(idleSnap.startsWith("\u0000\uFEFF")).toBe(true);
+		expect(idleSnap.endsWith("No work scope is currently active in MAIN. Consider dispatching a scoped task (sync or async) before starting substantive work.")).toBe(true);
 
 		// 3. Dispatch async scope -> suppresses goal continuation, hides outside-scope hint, persists checkpoint.
 		api.dispatchAsync("run checks", { slug: "checks", role: "qa", callerManager: rootMgr, executeTask: () => ({ ok: true }) });
 		expect(rootSession.goalRuntime.buildContinuationPrompt()).toBeUndefined();
 		const busyCtx = await pi.emit("context", { messages: [{ role: "user", content: "status?" }] }, ctx);
 		expect(busyCtx.messages.some((m) => m.customType === "herd-outside-scope-hint")).toBe(false);
+		await pi.emit("assistant_message", {
+			message: {
+				role: "assistant",
+				content: [{
+					type: "toolCall",
+					id: "busy-tc-1",
+					name: "wait",
+					arguments: { hindsight: { op: "INTO", axes: {} }, trickiestUnconsideredCombination: [], trickiestElaboration: "busy" },
+				}],
+			},
+		}, ctx);
+		await pi.emit("tool_call", { toolName: "wait", toolCallId: "busy-tc-1", args: {} }, ctx);
+		await pi.emit("tool_result", { toolName: "wait", toolCallId: "busy-tc-1", content: [{ type: "text", text: "ok" }] }, ctx);
+		const busySnap = rootMgr.branch.filter((e) => e.customType === "herd-snapshot").at(-1)?.data?.text ?? "";
+		expect(busySnap).not.toContain("No work scope is currently active in MAIN");
 
 		// goal({ op: "complete" }) parks via tool_call while async scope runs.
 		const goalBlock = await pi.emit("tool_call", { toolName: "goal", toolCallId: "g1", args: { op: "complete" } }, ctx);
@@ -297,6 +328,35 @@ describe("activateHerd v8 ports integration", () => {
 		expect(api2.getFlightState().phase).toBe("parked");
 		expect(rootMgr.branch.some((e) => e.customType === "herd-state" && e.data?.format === "checkpoint")).toBe(true);
 		expect(rootMgr.branch.some((e) => e.customType === "herd-state" && e.data?.format === "delta")).toBe(true);
+
+		// 6. Persisted worker reports stay anchored at their original insertion index across turns and reloads.
+		api.completeAsync("checks", [{ role: "assistant", content: [{ type: "text", text: "checks green" }] }]);
+		await pi.emit("agent_end", {}, ctx);
+		const turn1 = await pi.emit("context", { messages: [{ role: "user", content: "u1" }] }, ctx);
+		const r1Index = turn1.messages.findIndex((m) => m.customType === "herd-worker-report");
+		expect(r1Index).toBe(2);
+		const turn2 = await pi.emit("context", {
+			messages: [
+				{ role: "user", content: "u1" },
+				{ role: "assistant", content: "a1" },
+				{ role: "user", content: "u2" },
+			],
+		}, ctx);
+		expect(turn2.messages.findIndex((m) => m.customType === "herd-worker-report")).toBe(r1Index);
+		expect(rootMgr.branch.some((e) => e.customType === "herd-report" && e.data?.at === 1)).toBe(true);
+		const pi3 = makePiMock();
+		const rootMgr3 = makeManager("root", rootMgr.branch);
+		const rootSession3 = { agent: { state: { tools: [] } }, sessionManager: rootMgr3 };
+		activateHerd(pi3);
+		await pi3.emit("session_start", {}, { session: rootSession3, sessionManager: rootMgr3 });
+		const reloadTurn = await pi3.emit("context", {
+			messages: [
+				{ role: "user", content: "u1" },
+				{ role: "assistant", content: "a1" },
+				{ role: "user", content: "u2" },
+			],
+		}, { session: rootSession3, sessionManager: rootMgr3 });
+		expect(reloadTurn.messages.findIndex((m) => m.customType === "herd-worker-report")).toBe(r1Index);
 	});
 });
 

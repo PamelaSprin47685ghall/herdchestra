@@ -44,6 +44,7 @@ export { methodology };
 const ENTRY_LEDGER = "herd-ledger";
 const ENTRY_SNAPSHOT = "herd-snapshot";
 const ENTRY_STATE = "herd-state";
+const ENTRY_REPORT = "herd-report";
 
 const WAIT_NOOP_TEXT =
 	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
@@ -132,6 +133,7 @@ export function activateHerd(pi, options = {}) {
 	const soleWaitHooks = new WeakMap();
 	const pendingTaskCalls = new Map();
 	const pendingReports = [];
+	const deliveredReportsByMgr = new WeakMap();
 	const parentMessagesByMgr = new WeakMap();
 	const syncActiveByMgr = new WeakMap();
 
@@ -388,23 +390,6 @@ export function activateHerd(pi, options = {}) {
 		}
 
 		const messages = [{ role: "custom", customType: "herd-methodology", display: false, content: methodology, timestamp: 0 }];
-		if (!inherited && !syncActiveByMgr.get(m)) {
-			const counts = workCounts(scopeLedger);
-			if (counts.running === 0 && counts.ready === 0) {
-				messages.push({
-					role: "custom",
-					customType: "herd-outside-scope-hint",
-					display: false,
-					content: MAIN_OUTSIDE_SCOPE_HINT,
-					timestamp: 0,
-				});
-			}
-		}
-		if (!inherited && pendingReports.length > 0) {
-			while (pendingReports.length > 0) {
-				messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: pendingReports.shift(), timestamp: 0 });
-			}
-		}
 		let pending = [];
 		const flush = () => {
 			for (const text of pending) {
@@ -417,8 +402,53 @@ export function activateHerd(pi, options = {}) {
 				.filter((x) => x.type === "custom" && x.customType === ENTRY_SNAPSHOT && x.data?.session === sourceOf(m))
 				.map((x) => [x.data.call, x.data.text]),
 		);
-		for (const msg of sourceMessages) {
-			if (msg.role !== "toolResult") flush();
+		const reports = [];
+		if (!inherited) {
+			const sid = sourceOf(m);
+			if (m) {
+				let list = deliveredReportsByMgr.get(m);
+				if (!list) {
+					list = branchOf(m)
+						.filter((x) => x.type === "custom" && x.customType === ENTRY_REPORT && x.data?.session === sid && typeof x.data?.text === "string")
+						.map((x) => ({ at: Number.isSafeInteger(x.data.at) && x.data.at >= 0 ? x.data.at : 0, text: x.data.text }));
+					deliveredReportsByMgr.set(m, list);
+				}
+				if (pendingReports.length > 0) {
+					const at = sourceMessages.length;
+					for (const text of pendingReports.splice(0)) {
+						list.push({ at, text });
+						m?.appendCustomEntry?.(ENTRY_REPORT, { session: sid, at, text });
+					}
+				}
+				reports.length = 0;
+				reports.push(...list);
+			} else if (pendingReports.length > 0) {
+				const at = sourceMessages.length;
+				for (const text of pendingReports.splice(0)) {
+					reports.push({ at, text });
+				}
+			}
+		}
+		const reportsByIndex = new Map();
+		const trailingReports = [];
+		for (const r of reports) {
+			if (r.at < sourceMessages.length) {
+				let bucket = reportsByIndex.get(r.at);
+				if (!bucket) { bucket = []; reportsByIndex.set(r.at, bucket); }
+				bucket.push(r.text);
+			} else {
+				trailingReports.push(r.text);
+			}
+		}
+		for (let i = 0; i < sourceMessages.length; i += 1) {
+			const msg = sourceMessages[i];
+			const atReports = reportsByIndex.get(i);
+			if (msg.role !== "toolResult" || atReports) flush();
+			if (atReports) {
+				for (const text of atReports) {
+					messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: text, timestamp: 0 });
+				}
+			}
 			messages.push(msg);
 			if (msg.role === "toolResult") {
 				const snap = snapshots.get(msg.toolCallId) ?? persistedSnapshots.get(msg.toolCallId);
@@ -426,6 +456,9 @@ export function activateHerd(pi, options = {}) {
 			}
 		}
 		flush();
+		for (const text of trailingReports) {
+			messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: text, timestamp: 0 });
+		}
 		return { messages };
 	});
 
@@ -599,8 +632,14 @@ export function activateHerd(pi, options = {}) {
 		const text = invalid
 			? "\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: " + invalid + " Do not let this happen again." + sharedBlock
 			: renderHindsight(state) + (warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "") + sharedBlock;
-		snapshots.set(e.toolCallId, text);
-		m?.appendCustomEntry?.(ENTRY_SNAPSHOT, { session: sourceOf(m), call: e.toolCallId, text });
+		const outsideCounts = workCounts(scopeLedger);
+		const outsideScopeSuffix =
+			!childPrefixes.has(m) && !syncActiveByMgr.get(m) && outsideCounts.running === 0 && outsideCounts.ready === 0
+				? "\n" + MAIN_OUTSIDE_SCOPE_HINT
+				: "";
+		const finalText = text + outsideScopeSuffix;
+		snapshots.set(e.toolCallId, finalText);
+		m?.appendCustomEntry?.(ENTRY_SNAPSHOT, { session: sourceOf(m), call: e.toolCallId, text: finalText });
 	});
 
 	// Register `yield` so it is always available to every session (outer, sync, and child scopes).
