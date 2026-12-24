@@ -16,6 +16,7 @@ export function getProcessRegistry() {
 			trees: createTreeRegistry(),
 			wireParentFrames: new WeakMap(),
 			wireChildFrames: new WeakMap(),
+			repoRulesByManager: new WeakMap(),
 		};
 		Object.defineProperty(globalThis, REGISTRY_KEY, {
 			value: registry,
@@ -23,6 +24,7 @@ export function getProcessRegistry() {
 			configurable: true,
 		});
 	}
+	if (!registry.repoRulesByManager) registry.repoRulesByManager = new WeakMap();
 	return registry;
 }
 

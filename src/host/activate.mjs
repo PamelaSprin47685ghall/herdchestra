@@ -5,6 +5,12 @@
 import { hindsightSchema } from "../core/ledger.mjs";
 import { methodology } from "../core/methodology.mjs";
 import {
+	preloadPrompts,
+	injectSystemPrompt,
+	extractRepoRulesBlock,
+	injectRepoRulesBlock,
+} from "../core/prompts.mjs";
+import {
 	taskParameters,
 	TASK_TOOL_LABEL,
 	TASK_TOOL_DESCRIPTION,
@@ -41,7 +47,7 @@ import {
 } from "./goal-adapter.mjs";
 import { isWriteTool, serializeWrite } from "./write-serialization.mjs";
 import { installStatus } from "./status.mjs";
-import { getProcessRegistry, isSubagentContext, sessionFileOf } from "./process-registry.mjs";
+import { getProcessRegistry, isSubagentContext, parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
 
 export { methodology };
 
@@ -89,6 +95,7 @@ function summarizeYieldArgs(args) {
 }
 
 export function activateHerd(pi, options = {}) {
+	preloadPrompts();
 	const hindsight = hindsightSchema(pi.zod);
 	const h = buildHindsightJsonSchema(hindsight);
 
@@ -302,9 +309,37 @@ export function activateHerd(pi, options = {}) {
 		bind(e, c);
 	}
 
-	for (const evt of ["session_start", "before_agent_start"]) {
-		pi.on(evt, bind);
-	}
+	pi.on("session_start", bind);
+	pi.on("before_agent_start", (e, c) => {
+		bind(e, c);
+		const s = sessionOf(c);
+		const m = mgrOf(c);
+		const rawPrompt = e?.systemPrompt;
+		let prompt = injectSystemPrompt(rawPrompt);
+		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
+		if (!isChild) {
+			const repoRules = extractRepoRulesBlock(rawPrompt ?? s?.agent?.state?.systemPrompt);
+			if (repoRules) {
+				if (m) registry.repoRulesByManager.set(m, repoRules);
+				const ownFile = sessionFileOf(m);
+				if (ownFile) {
+					const existing = registry.sessionsByFile.get(ownFile) ?? {};
+					registry.sessionsByFile.set(ownFile, { ...existing, repoRules });
+				}
+			}
+		} else if (prompt !== undefined && prompt !== null) {
+			const parentFile = parentSessionFileOf(m);
+			const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
+			const parentRepoRules =
+				parentEntry?.repoRules ??
+				(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
+				null;
+			if (parentRepoRules) {
+				prompt = injectRepoRulesBlock(prompt, parentRepoRules);
+			}
+		}
+		return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
+	});
 	pi.on("session_switch", (e, c) => handleTransition(e, c, { alwaysReset: false }));
 	pi.on("session_branch", (e, c) => handleTransition(e, c, { alwaysReset: true }));
 	pi.on("session_clear", (e, c) => handleTransition(e, c, { alwaysReset: true, skipHydrate: true }));
