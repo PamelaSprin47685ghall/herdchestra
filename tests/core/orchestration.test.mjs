@@ -572,7 +572,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 			}, sess.ctx);
 			handlers.get("tool_call")({ toolName: "read", toolCallId: callId, args: {} }, sess.ctx);
 			handlers.get("tool_result")({ toolName: "read", toolCallId: callId, content: [{ type: "text", text: "ok" }] }, sess.ctx);
-			const snaps = sess.entries.filter((x) => x.customType === "herd-ledger-d-snapshot-v1");
+			const snaps = sess.entries.filter((x) => x.customType === "herd-snapshot");
 			return snaps[snaps.length - 1]?.data?.text ?? "";
 		};
 		const sessA = makeSession("sess-a");

@@ -24,15 +24,44 @@ import {
 	markScopeReady,
 	drainReadyReports,
 	workCounts,
+	serializeScopeLedger,
+	restoreScopeLedger,
 } from "../core/scope-ledger.mjs";
+import { planStateRecord, mergePersistedStateRecords } from "../core/state-delta.mjs";
 import { createMemoryPointer, composeChildContextMessages, hasCompactionBoundary } from "../core/prefix-pointer.mjs";
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
+import {
+	checkGoalToolCall,
+	executeWrappedGoalTool,
+	installGoalContinuationGuard,
+	observeOfficialGoalForStop,
+} from "./goal-adapter.mjs";
+import { isWriteTool, serializeWrite } from "./write-serialization.mjs";
+import { installStatus } from "./status.mjs";
 
 export { methodology };
 
-const J = "herd-ledger-d-v1";
-const V = "herd-ledger-d-snapshot-v1";
-const E = "herd-ledger-d-invalid-hindsight-v1";
+const ENTRY_LEDGER = "herd-ledger";
+const ENTRY_SNAPSHOT = "herd-snapshot";
+const ENTRY_STATE = "herd-state";
+
+const WAIT_NOOP_TEXT =
+	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+const MAIN_OUTSIDE_SCOPE_HINT =
+	"No work scope is currently active in MAIN. Consider dispatching a scoped task (sync or async) before starting substantive work.";
+const TERMINAL_WAIT_ABORT = "herd-sole-wait";
+
+function isSoleWaitToolCall({ assistantMessage, toolCall } = {}) {
+	if (toolCall?.name !== "wait" || typeof toolCall.id !== "string" || !toolCall.id) return false;
+	if (!Array.isArray(assistantMessage?.content)) return false;
+	let matched = false;
+	for (const part of assistantMessage.content) {
+		if (part?.type !== "toolCall") continue;
+		if (matched || part.name !== "wait" || part.id !== toolCall.id) return false;
+		matched = true;
+	}
+	return matched;
+}
 
 const COMBINATION_KEY = "trickiestUnconsideredCombination";
 const ELABORATION_KEY = "trickiestElaboration";
@@ -78,6 +107,7 @@ export function activateHerd(pi, options = {}) {
 
 	const treePath = typeof options.treePath === "string" && options.treePath ? options.treePath : null;
 	const trees = options.trees ?? createTreeRegistry();
+	const status = options.status === false ? null : installStatus(pi, options.status ?? {});
 	const defaultExecuteTask = typeof options.executeTask === "function" ? options.executeTask : null;
 	const sessions = new WeakMap();
 	const patched = new WeakSet();
@@ -95,6 +125,11 @@ export function activateHerd(pi, options = {}) {
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
 	let rootManager = null;
+	let lastPersistedSnapshot = null;
+	let stateSeq = 0;
+	let sinceCheckpoint = 0;
+	const stateHydrated = new WeakSet();
+	const soleWaitHooks = new WeakMap();
 	const pendingTaskCalls = new Map();
 	const pendingReports = [];
 	const parentMessagesByMgr = new WeakMap();
@@ -125,13 +160,104 @@ export function activateHerd(pi, options = {}) {
 	const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 	const hydrated = new WeakSet();
 	const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
+	function stateSnapshot() {
+		return {
+			scopeLedger: serializeScopeLedger(scopeLedger),
+			flight: { phase: flightState.phase, wakePending: flightState.wakePending },
+		};
+	}
+
+	function hydrateState(m) {
+		if (!m || childPrefixes.has(m) || stateHydrated.has(m)) return;
+		stateHydrated.add(m);
+		const sid = sourceOf(m);
+		const entries = branchOf(m).filter((x) => x.type === "custom" && x.customType === ENTRY_STATE && x.data?.session === sid);
+		if (entries.length === 0) return;
+		const merged = mergePersistedStateRecords(entries.map((x) => x.data));
+		if (!merged) return;
+		if (merged.scopeLedger && workCounts(scopeLedger).total === 0) {
+			scopeLedger = restoreScopeLedger(merged.scopeLedger);
+		}
+		if (merged.flight && typeof merged.flight === "object") {
+			flightState = Object.freeze({
+				phase: merged.flight.phase === "parked" ? "parked" : "dispatch",
+				wakePending: merged.flight.wakePending === true,
+			});
+		}
+		lastPersistedSnapshot = stateSnapshot();
+		let count = 0;
+		for (let i = entries.length - 1; i >= 0; i -= 1) {
+			if (entries[i].data?.format === "checkpoint") break;
+			count += 1;
+		}
+		sinceCheckpoint = count;
+		stateSeq = entries.length;
+	}
+
+	function persistState(m) {
+		const target = m ?? rootManager;
+		if (!target || childPrefixes.has(target) || typeof target.appendCustomEntry !== "function") return null;
+		const next = stateSnapshot();
+		const planned = planStateRecord(lastPersistedSnapshot, next, {
+			seq: stateSeq,
+			sinceCheckpoint,
+			hasBase: lastPersistedSnapshot !== null,
+		});
+		if (!planned.record) return null;
+		lastPersistedSnapshot = next;
+		stateSeq += 1;
+		sinceCheckpoint = planned.checkpoint ? 0 : sinceCheckpoint + 1;
+		target.appendCustomEntry(ENTRY_STATE, { session: sourceOf(target), ...planned.record });
+		return planned.record;
+	}
+
+	function shouldSuppressGoalContinuation() {
+		const counts = workCounts(scopeLedger);
+		return counts.running > 0 || counts.ready > 0 || flightState.wakePending === true;
+	}
+
+	function installSoleWaitHook(agent) {
+		if (!agent || typeof agent.abort !== "function" || soleWaitHooks.has(agent)) return;
+		const original = agent.afterToolCall;
+		const hook = function afterToolCall(ctx, signal) {
+			const res = original?.call(this, ctx, signal);
+			const finish = (override) => {
+				const details = override?.details ?? ctx?.result?.details;
+				const isError = override?.isError ?? ctx?.isError ?? ctx?.result?.isError;
+				if (agent.isAborting || signal?.aborted || isError) return override;
+				if (
+					details?.noOp === true &&
+					details.tool === "wait" &&
+					isSoleWaitToolCall(ctx) &&
+					!agent.hasQueuedMessages?.()
+				) {
+					agent.abort(TERMINAL_WAIT_ABORT);
+				}
+				return override;
+			};
+			return typeof res?.then === "function" ? res.then(finish) : finish(res);
+		};
+		agent.afterToolCall = hook;
+		soleWaitHooks.set(agent, hook);
+	}
+
+	function gateGoalOp(op, ctx) {
+		const m = mgrOf(ctx);
+		const counts = workCounts(scopeLedger);
+		return checkGoalToolCall(op, {
+			sync: Boolean(m && syncActiveByMgr.get(m)),
+			runningCount: counts.running,
+			readyCount: counts.ready,
+		});
+	}
+
 	function storeOf(m) {
 		const store = trees.get(m, treePath);
 		if (m && !hydrated.has(m)) {
 			hydrated.add(m);
 			const branch = branchOf(m);
 			const sid = sourceOf(m);
-			const entries = branch.filter((x) => x.type === "custom" && x.customType === J && x.data?.session === sid);
+			const entries = branch.filter((x) => x.type === "custom" && x.customType === ENTRY_LEDGER && x.data?.session === sid);
 			const last = entries.at(-1)?.data;
 			if (last?.state && store.read().revision === 0) {
 				const prior = entries.filter((x) => Array.isArray(x.data?.combination)).map((x) => x.data.combination);
@@ -176,6 +302,11 @@ export function activateHerd(pi, options = {}) {
 			pinAppendOnlyHistory(settings);
 			pinTaskStructured(settings, true);
 		}
+		if (!isSubagent && !childPrefixes.has(m)) {
+			hydrateState(m);
+			installGoalContinuationGuard(s, shouldSuppressGoalContinuation);
+		}
+		installSoleWaitHook(a);
 		const found = [];
 		for (const t of a.state?.tools ?? []) {
 			if (!patched.has(t)) {
@@ -187,10 +318,46 @@ export function activateHerd(pi, options = {}) {
 				if (!q || typeof t.execute !== "function") continue;
 				const original = t.execute;
 				Object.defineProperty(t, "parameters", { value: q, configurable: true, enumerable: true, writable: true });
-				t.execute = function (id, args, ...rest) {
-					const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
-					return original.call(this, id, native, ...rest);
-				};
+				if (t.name === "wait") {
+					t.execute = async function () {
+						return {
+							content: [{ type: "text", text: WAIT_NOOP_TEXT }],
+							details: { noOp: true, tool: "wait" },
+						};
+					};
+				} else if (t.name === "goal") {
+					t.execute = function (id, args, signal, onUpdate, ctx) {
+						const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
+						const nativeTool = { execute: (...nativeArgs) => original.apply(this, nativeArgs) };
+						return executeWrappedGoalTool(
+							native,
+							ctx ?? c,
+							{
+								checkGoalToolCall: gateGoalOp,
+								onPark: () => {
+									const counts = workCounts(scopeLedger);
+									flightState = decideStop(flightState, {
+										completeGoal: true,
+										runningCount: counts.running,
+										readyCount: counts.ready,
+									}).state;
+									persistState(mgrOf(ctx ?? c));
+								},
+							},
+							nativeTool,
+							{ callId: id, signal, onUpdate },
+						);
+					};
+				} else {
+					t.execute = function (id, args, signal, onUpdate, ctx) {
+						const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
+						if (isWriteTool(t.name)) {
+							const cwd = ctx?.cwd ?? c?.cwd ?? s?.cwd ?? process.cwd();
+							return serializeWrite(t.name, native, cwd, () => original.call(this, id, native, signal, onUpdate, ctx), signal);
+						}
+						return original.call(this, id, native, signal, onUpdate, ctx);
+					};
+				}
 				patched.add(t);
 			}
 			found.push(t.name);
@@ -220,7 +387,19 @@ export function activateHerd(pi, options = {}) {
 			}
 		}
 
-		const messages = [{ role: "custom", customType: "ledger-v10-methodology", display: false, content: methodology, timestamp: 0 }];
+		const messages = [{ role: "custom", customType: "herd-methodology", display: false, content: methodology, timestamp: 0 }];
+		if (!inherited && !syncActiveByMgr.get(m)) {
+			const counts = workCounts(scopeLedger);
+			if (counts.running === 0 && counts.ready === 0) {
+				messages.push({
+					role: "custom",
+					customType: "herd-outside-scope-hint",
+					display: false,
+					content: MAIN_OUTSIDE_SCOPE_HINT,
+					timestamp: 0,
+				});
+			}
+		}
 		if (!inherited && pendingReports.length > 0) {
 			while (pendingReports.length > 0) {
 				messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: pendingReports.shift(), timestamp: 0 });
@@ -229,13 +408,13 @@ export function activateHerd(pi, options = {}) {
 		let pending = [];
 		const flush = () => {
 			for (const text of pending) {
-				messages.push({ role: "custom", customType: "ledger-v10-view", display: true, content: text, timestamp: 0 });
+				messages.push({ role: "custom", customType: "herd-view", display: true, content: text, timestamp: 0 });
 			}
 			pending = [];
 		};
 		const persistedSnapshots = new Map(
 			branchOf(m)
-				.filter((x) => x.type === "custom" && x.customType === V && x.data?.session === sourceOf(m))
+				.filter((x) => x.type === "custom" && x.customType === ENTRY_SNAPSHOT && x.data?.session === sourceOf(m))
 				.map((x) => [x.data.call, x.data.text]),
 		);
 		for (const msg of sourceMessages) {
@@ -269,6 +448,23 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_call", (e, c) => {
 		const m = mgrOf(c);
+		if (e.toolName === "goal") {
+			const goalArgs = e.args ?? e.input ?? {};
+			const op = typeof goalArgs.op === "string" ? goalArgs.op.trim() : "";
+			const gate = gateGoalOp(op, c);
+			if (!gate.allowed) {
+				if (gate.park) {
+					const counts = workCounts(scopeLedger);
+					flightState = decideStop(flightState, {
+						completeGoal: true,
+						runningCount: counts.running,
+						readyCount: counts.ready,
+					}).state;
+					persistState(m);
+				}
+				return { block: true, reason: gate.reason };
+			}
+		}
 		if (e.toolName === "task" && m && childPrefixes.has(m)) {
 			return { block: true, reason: NESTED_ASYNC_REFUSAL };
 		}
@@ -301,6 +497,7 @@ export function activateHerd(pi, options = {}) {
 				}
 				scopeLedger = nextLedger;
 				flightState = resumeDispatch().state;
+				persistState(m);
 				pendingTaskCalls.set(e.toolCallId, { scopeIds, manager: m });
 				const settings = c?.settings ?? sessionOf(c)?.settings;
 				if (settings) pinUnexpectedStopDetection(settings, true);
@@ -343,7 +540,7 @@ export function activateHerd(pi, options = {}) {
 				notesOf(m).push({ id: noteId, session: sourceOf(m), paths: res.paths ?? null, elaboration: elabText });
 				if (m) seenOf(m).add(noteId);
 			}
-			m?.appendCustomEntry?.(J, {
+			m?.appendCustomEntry?.(ENTRY_LEDGER, {
 				session: sourceOf(m),
 				state: res.state,
 				...(res.paths === undefined ? {} : { combination: res.paths }),
@@ -356,7 +553,6 @@ export function activateHerd(pi, options = {}) {
 		} catch (err) {
 			const error = String(err.message).slice(0, 600);
 			invalidRecords.set(e.toolCallId, error);
-			m?.appendCustomEntry?.(E, { session: sourceOf(m), call: e.toolCallId, error });
 			frame?.delete(e.toolCallId);
 		}
 	});
@@ -377,6 +573,7 @@ export function activateHerd(pi, options = {}) {
 				}
 				const wake = claimWake(flightState, true);
 				flightState = wake.state;
+				persistState(m);
 			}
 			const counts = workCounts(scopeLedger);
 			const settings = c?.settings ?? sessionOf(c)?.settings;
@@ -403,7 +600,7 @@ export function activateHerd(pi, options = {}) {
 			? "\u0000\uFEFFThat was embarrassingly careless. Your hindsight is invalid: " + invalid + " Do not let this happen again." + sharedBlock
 			: renderHindsight(state) + (warning ? "\nThat was embarrassingly careless. Your combination is invalid: " + warning + " Do not let this happen again." : "") + sharedBlock;
 		snapshots.set(e.toolCallId, text);
-		m?.appendCustomEntry?.(V, { session: sourceOf(m), call: e.toolCallId, text });
+		m?.appendCustomEntry?.(ENTRY_SNAPSHOT, { session: sourceOf(m), call: e.toolCallId, text });
 	});
 
 	// Register `yield` so it is always available to every session (outer, sync, and child scopes).
@@ -474,7 +671,14 @@ export function activateHerd(pi, options = {}) {
 		if (m && childPrefixes.has(m)) return;
 		const counts = workCounts(scopeLedger);
 		const sync = Boolean(m && syncActiveByMgr.get(m));
-		const decision = decideStop(flightState, { readyCount: counts.ready, runningCount: counts.running, sync });
+		const goalObs = observeOfficialGoalForStop(c);
+		const decision = decideStop(flightState, {
+			readyCount: counts.ready,
+			runningCount: counts.running,
+			sync,
+			goalActive: goalObs.goalActive,
+			hostAwaitingAsyncWork: goalObs.hostAwaitingAsyncWork,
+		});
 		flightState = decision.state;
 		const settings = c?.settings ?? sessionOf(c)?.settings;
 		if (decision.action === "drain") {
@@ -486,8 +690,10 @@ export function activateHerd(pi, options = {}) {
 				const text = composeWorkerReport({ prose });
 				if (text) pendingReports.push(text);
 			}
+			persistState(m);
 			if (settings) pinUnexpectedStopDetection(settings, workCounts(scopeLedger).running > 0);
 		} else if (decision.action === "park") {
+			persistState(m);
 			if (settings) pinUnexpectedStopDetection(settings, true);
 		} else if (decision.action === "block") {
 			if (settings) pinUnexpectedStopDetection(settings, false);
@@ -541,6 +747,7 @@ export function activateHerd(pi, options = {}) {
 			const ptr = createMemoryPointer({ messages: parentMessages });
 			scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
 			flightState = resumeDispatch().state;
+			persistState(callerManager);
 			return { scopeId: reg.scopeId, pointer: ptr, taskResult };
 		},
 		completeAsync(scopeId, childMessages, options = {}) {
@@ -548,12 +755,14 @@ export function activateHerd(pi, options = {}) {
 			scopeLedger = markScopeReady(scopeLedger, scopeId, { prose });
 			const wake = claimWake(flightState, true);
 			flightState = wake.state;
+			persistState(rootManager);
 			return { wake: wake.ok, report: composeWorkerReport({ prose }) };
 		},
 		drainReports() {
 			const drained = drainReadyReports(scopeLedger);
 			scopeLedger = drained.ledger;
 			flightState = resumeDispatch().state;
+			persistState(rootManager);
 			return drained.reports;
 		},
 		decideStop(opts = {}) {
@@ -564,6 +773,9 @@ export function activateHerd(pi, options = {}) {
 		},
 		getScopeLedger: () => scopeLedger,
 		getFlightState: () => flightState,
+		checkGoalToolCall: gateGoalOp,
+		persistState,
+		status: status?.runtime ?? null,
 	};
 }
 
