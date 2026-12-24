@@ -248,4 +248,45 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(jsonSchema.type).toBe("object");
 		expect("anyOf" in jsonSchema).toBe(false);
 	});
+
+	test("rejects nested async dispatch and task tool calls from bound child sessions", () => {
+		const handlers = new Map();
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: () => {},
+		};
+		const api = activateHerd(pi, { trees: createTreeRegistry() });
+		const parentMgr = { getSessionId: () => "parent" };
+		const childMgr = { getSessionId: () => "child" };
+		api.bindChildSession(parentMgr, childMgr, [{ role: "user", timestamp: 1, content: "root" }]);
+
+		const beforeLedger = api.getScopeLedger();
+		const beforeFlight = api.getFlightState();
+		let taskCalls = 0;
+		const executeTask = (req) => {
+			taskCalls += 1;
+			return { dispatched: true, role: req.role };
+		};
+
+		expect(() => api.dispatchAsync("nested work", { callerManager: childMgr, executeTask })).toThrow(/outer layer/i);
+		expect(taskCalls).toBe(0);
+		expect(api.getScopeLedger()).toEqual(beforeLedger);
+		expect(api.getFlightState()).toEqual(beforeFlight);
+
+		expect(() => api.dispatchAsync("root work without callback", { callerManager: parentMgr })).toThrow(/executeTask/i);
+		expect(taskCalls).toBe(0);
+		expect(api.getScopeLedger()).toEqual(beforeLedger);
+		expect(api.getFlightState()).toEqual(beforeFlight);
+
+		const blocked = handlers.get("tool_call")({ toolName: "task", toolCallId: "tc1" }, { sessionManager: childMgr });
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toMatch(/official task tool/i);
+
+		const rootAllowed = api.dispatchAsync("root work", { callerManager: parentMgr, executeTask });
+		expect(taskCalls).toBe(1);
+		expect(rootAllowed.taskResult).toEqual({ dispatched: true, role: "qa" });
+		expect(typeof rootAllowed.scopeId).toBe("string");
+		expect(workCounts(api.getScopeLedger()).running).toBe(1);
+	});
 });

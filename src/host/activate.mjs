@@ -41,6 +41,8 @@ const ORDINARY = new Set([
 ]);
 const COMBINATION_KEY = "trickiestUnconsideredCombination";
 const ELABORATION_KEY = "trickiestElaboration";
+const NESTED_ASYNC_REFUSAL =
+	"Nested async dispatch is not allowed inside an async worker scope. Do the needed work directly in the current scope; if background/async work is genuinely needed, message the outer layer directly so it can schedule it via the official task tool.";
 
 function augment(p, h, combination) {
 	if (!p || typeof p !== "object" || p.properties?.hindsight) return null;
@@ -82,6 +84,7 @@ export function activateHerd(pi, options = {}) {
 
 	const treePath = typeof options.treePath === "string" && options.treePath ? options.treePath : null;
 	const trees = options.trees ?? createTreeRegistry();
+	const defaultExecuteTask = typeof options.executeTask === "function" ? options.executeTask : null;
 	const sessions = new WeakMap();
 	const patched = new WeakSet();
 	const rosters = new WeakMap();
@@ -230,8 +233,11 @@ export function activateHerd(pi, options = {}) {
 	});
 
 	pi.on("tool_call", (e, c) => {
-		if (!rosters.get(sessionOf(c)?.agent)?.includes(e.toolName)) return;
 		const m = mgrOf(c);
+		if (e.toolName === "task" && m && childPrefixes.has(m)) {
+			return { block: true, reason: NESTED_ASYNC_REFUSAL };
+		}
+		if (!rosters.get(sessionOf(c)?.agent)?.includes(e.toolName)) return;
 		const frame = frames.get(m);
 		const op = frame?.get(e.toolCallId);
 		try {
@@ -335,12 +341,20 @@ export function activateHerd(pi, options = {}) {
 			childPrefixes.set(childManager, ptr);
 			return { pointer: ptr, birthReceipt };
 		},
-		dispatchAsync(task, { name = null, role = "qa", parentMessages = [] } = {}) {
+		// Scope-tracking helper that strictly delegates creation to the official task callback.
+		dispatchAsync(task, { name = null, role = "qa", parentMessages = [], callerManager = null, executeTask = defaultExecuteTask } = {}) {
+			if (callerManager && childPrefixes.has(callerManager)) {
+				throw new Error(NESTED_ASYNC_REFUSAL);
+			}
+			if (typeof executeTask !== "function") {
+				throw new Error("Direct low-level subscope creation is disabled. Pass the official task tool callback (executeTask) so scheduling goes through the official task tool.");
+			}
+			const taskResult = executeTask({ task, name, role, callerManager });
 			const reg = registerScope(scopeLedger, { task, name, role });
 			const ptr = createMemoryPointer({ messages: parentMessages });
 			scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
 			flightState = resumeDispatch().state;
-			return { scopeId: reg.scopeId, pointer: ptr };
+			return { scopeId: reg.scopeId, pointer: ptr, taskResult };
 		},
 		completeAsync(scopeId, childMessages, options = {}) {
 			const prose = extractWorkerProseList(childMessages, { ...options, scopeId });
