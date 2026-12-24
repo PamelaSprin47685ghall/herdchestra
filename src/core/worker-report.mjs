@@ -53,7 +53,7 @@ function matchesLeadingPrefix(messages, parentPrefix) {
 	return true;
 }
 
-export function stripInheritedWorkerPrefix(messages, { parentPrefix = [], birthReceipt = "", scopeId = "" } = {}) {
+function stripInheritedWorkerPrefix(messages, { parentPrefix = [], birthReceipt = "", scopeId = "" } = {}) {
 	const list = Array.isArray(messages) ? messages : [];
 	if (list.length === 0) return [];
 
@@ -75,7 +75,7 @@ export function stripInheritedWorkerPrefix(messages, { parentPrefix = [], birthR
 	return slice;
 }
 
-export function extractAssistantProse(message) {
+function extractAssistantProse(message) {
 	if (!message || message.role !== "assistant" || message.stopReason === "error") return "";
 	if (typeof message.content === "string") return message.content.trim();
 	if (!Array.isArray(message.content)) return "";

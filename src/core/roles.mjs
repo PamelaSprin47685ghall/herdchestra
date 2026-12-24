@@ -1,7 +1,7 @@
 // Single table-driven source of truth for execution roles.
 // Pure synchronous constants and total lookup helpers (zero I/O).
 
-export const ROLE_SPECS = Object.freeze({
+const ROLE_SPECS = Object.freeze({
 	scout: Object.freeze({
 		role: "scout",
 		label: "Scout",
@@ -33,10 +33,6 @@ export const ROLE_SPECS = Object.freeze({
 });
 
 export const ROLES = Object.freeze(Object.keys(ROLE_SPECS));
-
-export function isValidRole(value) {
-	return typeof value === "string" && Object.hasOwn(ROLE_SPECS, value);
-}
 
 export function normalizeRole(value, fallback = "qa") {
 	if (typeof value === "string") {

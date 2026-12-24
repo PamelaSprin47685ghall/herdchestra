@@ -20,7 +20,6 @@
     ]
   },
   "files": [
-    "src/rounds/",
     "src/core/",
     "src/host/",
     "src/index.mjs",
@@ -33,7 +32,7 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
-    "test": "bun test tests/core tests/rounds",
-    "check": "bun test tests/core tests/rounds"
+    "test": "bun test tests/core",
+    "check": "bun test tests/core"
   }
 }

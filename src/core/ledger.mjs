@@ -46,27 +46,9 @@ export function apply(state, operation) {
   for(const p of Object.keys(next))if(/^\/hindsight\/[^/]+$/.test(p)&&Object.keys(next).filter(k=>k.startsWith(p+'/')).length===0)fail('An axis must contain at least one value: '+p+'. Use DIM to establish a genuine distinction in one transaction.');
   return {state:next, view:next};
 }
-export function schema(z, mutationOnly=false) {
-  const path = z.string().regex(pathPattern).max(512).describe('Book + at most two slugs: /todo/phase/task or /hindsight/axis/value');
-  const bodySchema = z.object({
-    text: z.string().min(1),
-    status: z.enum(['open','in_progress','done']).optional()
-  }).strict();
-  const mut = z.object({
-    op: z.enum(['PUT','DELETE']),
-    path,
-    body: bodySchema.optional()
-  }).strict();
-  return z.object({
-    op: z.enum(mutationOnly ? ['PUT','DELETE','DIM','MERGE','SPLIT'] : ['GET','PUT','DELETE','DIM','MERGE','SPLIT']),
-    path: path.optional(),
-    body: bodySchema.optional(),
-    sub: z.array(mut).min(2).optional()
-  }).strict();
-}
 
 // The hindsight metadata is a working note set, independent of the todo book.
-export const hindsightMode = 'both';
+const hindsightMode = 'both';
 const valuePathPattern = /^\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 const fullValuePathPattern = /^\/hindsight\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 const slugPattern = /^[a-z0-9][a-z0-9-]*$/;
@@ -127,7 +109,7 @@ export function renderHindsight(state) {
 
 // Validate only coordinates. Whether a combination is genuinely new and
 // informative is a reasoning judgment, not something a path comparison proves.
-export function checkCombination(state, paths) {
+function checkCombination(state, paths) {
   if(!Array.isArray(paths))fail('Choose a combination as a path array.');
   const populated=new Set(Object.keys(state).filter(p=>/^\/hindsight\/[^/]+\/[^/]+$/.test(p)).map(ancestors));
   const axes=new Set();

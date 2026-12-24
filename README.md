@@ -1,18 +1,17 @@
-# Herdchestra 9.1.4
+# Herdchestra
 
-Herdchestra is an OMP/pi extension for keeping a working ledger while solving software tasks. The default extension is `src/host/main.mjs`, which loads the G2 implementation from `experiments/ledger-d/`. The directory name is historical. The normal entry does not require an arm selector and does not activate the old amend/axis experiment.
+Herdchestra is an OMP/pi extension (`src/host/main.mjs`) for orchestrating async sub-tasks via the official `task` tool while tracking working distinctions via `hindsight`.
 
-## How G2 works
+## Design
 
-- `/todo` holds phases and their tasks. Use the `ledger` tool for ordinary task bookkeeping. GET can read either book.
-- `/hindsight` holds observed distinctions as axes and values. The `hindsight` field on a supported ordinary tool call takes `{op:"PUT",path:"/hindsight/<axis>/<value>"}` to append a value, `{op:"REPLACE",axes:{"axis":["value"]}}` to replace the entire working distinction set atomically, or the literal `"sorry"` to leave it unchanged. An existing value is not overwritten by PUT. A single value is valid, and REPLACE with an empty map clears only the working hindsight set.
-- Two further fields record a candidate combination and the concrete check it suggests. The combination is checked against the **post-update** working set. Receipts and previous records keep their original history, including after a restart. No numerical exploration score is shown to the model.
-- In an explicit tool selection, include `ledger` for the working ledger, not the stock `todo` tool. Independent native tool validation and execution stay with the host. This release adds no model calls.
+- **Official `todo` preserved**: no custom `ledger` tool shadows the host `todo` tool.
+- **Short `hindsight` paths**: `hindsight` accepts `{op:"PUT",path:"/<axis>/<value>"}`, `{op:"REPLACE",axes:{"axis":["value"]}}`, or `"sorry"` (normalized internally under `/hindsight/<axis>/<value>`). `trickiestUnconsideredCombination` takes one existing `/<axis>/<value>` path per axis.
+- **Lifecycle (#1 + #2 + #7)**:
+  - Outer `task` calls are tracked in the scope ledger; nested async `task` calls from bound child sessions are refused.
+  - `dispatchAsync` delegates strictly through the official `task` callback.
+  - Projected parent prefixes are attached lazily in memory and during child compaction (`session_before_compact`), then retired after compaction (`session_compact`) or shutdown (`session_shutdown`).
+  - Parent and child sessions share one CAS ledger tree.
 
-The research source is **G2 `fdef5a6661833d241a1182c39020c75f99af98bf`**. The historical rounds API remains available explicitly; it is not the package default.
+## Verification
 
-9.1.4 starts from 9.0.0 (non-panhandle, non-lunar wording) and keeps only the 9.1.2/9.1.3 schema fixes: a single strict top-level object schema for `ledger` and per-operation field boundary checks in `apply()`/`mutate()`.
-
-## Verify locally
-
-Run `bun run test` and `TMPDIR=/var/tmp bash tests/ledger-d/wire.sh`. The latter runs the normal extension entry with a local fake provider, checks the exposed schemas and actual tool receipts, and verifies the ledger after reopening the session. No paid model is needed.
+Run `bun run test` (runs `bun test tests/core`).

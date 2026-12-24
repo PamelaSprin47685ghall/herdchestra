@@ -5,7 +5,7 @@ import { roleSpec } from "./roles.mjs";
 
 const MAX_SLUG_LENGTH = 40;
 
-export function normalizeScopeName(raw) {
+function normalizeScopeName(raw) {
 	if (typeof raw !== "string") return null;
 	const stripped = raw
 		.trim()

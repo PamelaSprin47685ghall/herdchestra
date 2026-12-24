@@ -89,7 +89,7 @@ function sameBoundaryMessage(left, right) {
 	}
 }
 
-export function startsWithPrefix(messages, prefix) {
+function startsWithPrefix(messages, prefix) {
 	if (!Array.isArray(prefix) || prefix.length === 0) return true;
 	if (!Array.isArray(messages) || messages.length < prefix.length) return false;
 	return (

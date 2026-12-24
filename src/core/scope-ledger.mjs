@@ -53,10 +53,6 @@ export function registerScope(ledger, { task, name = null, role = "qa", now = Da
 	};
 }
 
-export function pendingPrefixScopeIds(ledger) {
-	return ledger.order.filter((id) => ledger.scopes[id]?.status === "running" && !ledger.scopes[id]?.prefixPointer);
-}
-
 export function attachPrefixPointer(ledger, scopeIds, pointer) {
 	if (!isValidPrefixPointer(pointer)) throw new TypeError("Invalid prefix pointer.");
 	const ids = Array.isArray(scopeIds) ? scopeIds : [scopeIds];
@@ -91,10 +87,6 @@ export function markScopeReady(ledger, scopeId, { prose = [], status = "ready", 
 	});
 }
 
-export function peekReadyReports(ledger) {
-	return ledger.readyQueue.map((id) => ledger.scopes[id]).filter(Boolean);
-}
-
 export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 	if (ledger.readyQueue.length === 0) return { reports: [], ledger };
 	const scopes = { ...ledger.scopes };
@@ -115,27 +107,6 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 			readyQueue: [],
 		}),
 	};
-}
-
-export function abortAllRunning(ledger, reason = "aborted by user", { now = Date.now() } = {}) {
-	const scopes = { ...ledger.scopes };
-	const readyQueue = [...ledger.readyQueue];
-	let readySeq = ledger.readySeq;
-	let changed = false;
-	for (const id of ledger.order) {
-		const cur = scopes[id];
-		if (cur?.status !== "running") continue;
-		scopes[id] = freezeRecord({
-			...cur,
-			status: "aborted",
-			error: String(reason),
-			updatedAt: now,
-			readyOrder: readySeq++,
-		});
-		readyQueue.push(id);
-		changed = true;
-	}
-	return changed ? build({ seq: ledger.seq, readySeq, order: ledger.order, scopes, readyQueue }) : ledger;
 }
 
 export function workCounts(ledger) {

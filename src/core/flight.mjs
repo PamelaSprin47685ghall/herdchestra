@@ -25,10 +25,6 @@ export function resumeDispatch() {
 	};
 }
 
-export function resetFlight() {
-	return createFlightState();
-}
-
 export function decideStop(
 	state,
 	{
