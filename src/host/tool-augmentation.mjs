@@ -51,7 +51,7 @@ export function buildHindsightJsonSchema(hindsight) {
 export const COMBINATION_SCHEMA = {
 	type: "array",
 	items: { type: "string" },
-	description: "The canonical linchpin previously unconsidered combination—a classic counterexample that rules out a whole class of wrong hypotheses rather than an obscure edge case—one existing /<axis>/<value> path per axis.",
+	description: "The canonical linchpin previously unconsidered combination—a classic counterexample that rules out a whole class of wrong hypotheses—one existing /<axis>/<value> path per axis.",
 };
 
 export function augmentToolParameters(p, h, combination = COMBINATION_SCHEMA) {
@@ -74,7 +74,7 @@ export function augmentToolParameters(p, h, combination = COMBINATION_SCHEMA) {
 			[ELABORATION_KEY]: {
 				type: "string",
 				description:
-					"Use Mill’s method of difference on this linchpin case: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. Prefer a canonical falsifier over an obscure edge case; if no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts.",
+					"Use Mill’s method of difference on this linchpin case: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts.",
 			},
 		};
 		n.required = [...(p.required ?? []), "hindsight", COMBINATION_KEY, ELABORATION_KEY];
