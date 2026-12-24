@@ -646,6 +646,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 		const res = await yieldTool.execute("y1", { data: "role done" }, null, null, { sessionManager: parentMgr });
 		expect(res.content[0].text).toBe("Yielded: role done");
+		expect(res.details).toEqual({ status: "success", type: ["sync-scope"] });
 		expect(handlers.get("session_stop")({}, { sessionManager: parentMgr })?.decision).toBeUndefined();
 
 		// Child session can also call yield and deliver its summary to parent context.

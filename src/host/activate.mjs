@@ -161,9 +161,12 @@ export function activateHerd(pi, options = {}) {
 		scopeStation.handleYieldSideEffects(m, summary);
 
 		// Sync-scope exit in MAIN stays in this session; never forward to native YieldTool.
+		// OMP's AgentSession.#Al treats any non-error `yield` without incremental details
+		// (status: "success" + non-empty string[] `type`) as terminal and aborts the loop.
 		if (wasSync) {
 			return {
 				content: [{ type: "text", text: summary ? "Yielded: " + summary : "Yielded." }],
+				details: { status: "success", type: ["sync-scope"] },
 			};
 		}
 
