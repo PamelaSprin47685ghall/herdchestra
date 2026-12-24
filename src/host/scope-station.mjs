@@ -505,12 +505,12 @@ export function createScopeStation({
 		if (decision.action === "block") {
 			return { ignore: false, action: "block", reason: decision.reason, suppressStopDetection: false };
 		}
-		if (decision.action === "nudge") {
-			return { ignore: false, action: "nudge", reason: decision.reason, suppressStopDetection: false };
-		}
 		if (!goalObs.hostAwaitingAsyncWork && counts.delegated > 0) {
 			scopeLedger = settleDelegatedScopes(scopeLedger);
 			persistState(m);
+		}
+		if (decision.action === "nudge") {
+			return { ignore: false, action: "nudge", reason: decision.reason, suppressStopDetection: false };
 		}
 		return { ignore: false, action: decision.action, suppressStopDetection: false };
 	}

@@ -472,6 +472,7 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		const nudgeRes = pi.emit("session_stop", {}, { sessionManager: mgr, settings });
 		expect(nudgeRes?.continue).toBe(true);
 		expect(nudgeRes?.additionalContext).toMatch(/Keep working or complete the Goal/i);
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(0);
 
 		// 4. Aborted stopReason returns undefined
 		expect(pi.emit("session_stop", { last_assistant_message: { stopReason: "aborted" } }, { sessionManager: mgr, settings })).toBeUndefined();
