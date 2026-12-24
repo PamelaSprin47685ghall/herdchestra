@@ -160,6 +160,8 @@ function entryToMessage(entry) {
 			role: "custom",
 			customType: entry.customType,
 			content: entry.content,
+			...(entry.display !== undefined ? { display: entry.display } : {}),
+			...(entry.details !== undefined ? { details: entry.details } : {}),
 			attribution: entry.attribution,
 			synthetic: entry.synthetic,
 			excludeFromContext: entry.excludeFromContext,

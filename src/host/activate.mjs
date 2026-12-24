@@ -5,6 +5,13 @@
 import { hindsightSchema } from "../core/ledger.mjs";
 import { methodology } from "../core/methodology.mjs";
 import {
+	HERD_PRIVILEGED_TOOLS,
+	parseHerdCommandArgs,
+	formatHerdModeStatus,
+	filterWireToolsForHerd,
+	applyPermanentReviewMasks,
+} from "../core/herd-mode.mjs";
+import {
 	preloadPrompts,
 	injectSystemPrompt,
 	extractRepoRulesBlock,
@@ -23,6 +30,8 @@ import {
 	buildHindsightJsonSchema,
 	COMBINATION_SCHEMA,
 	augmentToolParameters,
+	augmentBashForEditParameter,
+	stripBashForEdit,
 	createSoleWaitInstaller,
 	stripLedgerMetadata,
 	WAIT_NOOP_TEXT,
@@ -139,7 +148,7 @@ export function activateHerd(pi, options = {}) {
 		c?.settings ?? sessionOf(c)?.settings ?? sessionOf(c)?.extensionRunner?.sessionSettings;
 	const gateGoalOp = (op, ctx) => scopeStation.gateGoalOp(op, mgrOf(ctx), sessionOf(ctx));
 
-	async function herdYieldExecute(_callId, args, signal, onUpdate, ctx) {
+	async function herdYieldExecute(callId, args, signal, onUpdate, ctx) {
 		const s = sessionOf(ctx);
 		const m = mgrOf(ctx);
 		const native = stripLedgerMetadata(args);
@@ -156,6 +165,17 @@ export function activateHerd(pi, options = {}) {
 			};
 		}
 		const isWorker = scopeStation.isChild(m) || isSubagentContext(ctx, s);
+		const reviewGate = scopeStation.interceptYieldForReview(m, callId, { isWorker });
+		if (reviewGate.intercept) {
+			const text =
+				reviewGate.reason === "dirty-review"
+					? "Review gate engaged. Working process permanently masked; perform a rigorous code review of the current state, fix any issues found, and call yield when done."
+					: "Review gate engaged. Working process permanently masked; perform a rigorous code review, fix any issues, and call yield again.";
+			return {
+				content: [{ type: "text", text }],
+				details: { status: "success", type: ["review-gate"] },
+			};
+		}
 		const wasSync = !isWorker && scopeStation.isSyncActive(m);
 		const summary = summarizeYieldArgs(native);
 		scopeStation.handleYieldSideEffects(m, summary);
@@ -236,19 +256,25 @@ export function activateHerd(pi, options = {}) {
 			Object.defineProperty(tool, key, { value, configurable: true, enumerable: true, writable: true });
 		};
 		const found = [];
+		const herdVibe = scopeStation.isHerdVibe(m);
 		for (const t of a.state?.tools ?? []) {
 			if (!patched.has(t)) {
+				const isPriv = HERD_PRIVILEGED_TOOLS.has(t.name);
+				const skipAugment = herdVibe && isPriv;
 				let p = t.name === "task" ? taskParameters : t.name === "yield" ? yieldParameters : t.parameters;
 				if (typeof p === "function" && typeof p.toJsonSchema === "function") {
 					p = p.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
 				}
-				const q = augmentToolParameters(p, h, COMBINATION_SCHEMA);
-				if (!q || typeof t.execute !== "function") {
+				if (t.name === "bash") {
+					p = augmentBashForEditParameter(p);
+				}
+				const q = skipAugment ? p : augmentToolParameters(p, h, COMBINATION_SCHEMA);
+				if ((!skipAugment && !q) || typeof t.execute !== "function") {
 					found.push(t.name);
 					continue;
 				}
 				const original = t.execute;
-				defineToolProp(t, "parameters", q);
+				if (!skipAugment || t.name === "bash") defineToolProp(t, "parameters", q);
 				if (t.name === "task" || t.name === "yield") {
 					// Shadow tools registered via pi.registerTool call ctx.invokeTool directly.
 					// Never scan/capture original from a.state.tools (causes missing-native or recursion).
@@ -285,18 +311,41 @@ export function activateHerd(pi, options = {}) {
 						);
 					};
 				} else {
-					t.execute = function (id, args, signal, onUpdate, ctx) {
-						const native = stripLedgerMetadata(args);
-						if (isWriteTool(t.name)) {
-							const cwd = ctx?.cwd ?? c?.cwd ?? s?.cwd ?? process.cwd();
-							return serializeWrite(t.name, native, cwd, () => original.call(this, id, native, signal, onUpdate, ctx), signal);
+					t.execute = async function (id, args, signal, onUpdate, ctx) {
+						const effectiveCtx = ctx ?? c;
+						const callMgr = mgrOf(effectiveCtx);
+						const programmatic = Boolean(effectiveCtx?.programmatic);
+						const gate = scopeStation.gateToolExecution(callMgr, t.name, { programmatic });
+						if (gate.block) {
+							return { content: [{ type: "text", text: gate.reason }], isError: true };
 						}
-						return original.call(this, id, native, signal, onUpdate, ctx);
+						const native = stripLedgerMetadata(args);
+						scopeStation.recordEditActivity(callMgr, t.name, native);
+						const execArgs = t.name === "bash" ? stripBashForEdit(native) : native;
+						const run = () => {
+							if (isWriteTool(t.name)) {
+								const cwd = effectiveCtx?.cwd ?? s?.cwd ?? process.cwd();
+								return serializeWrite(t.name, execArgs, cwd, () => original.call(this, id, execArgs, signal, onUpdate, effectiveCtx), signal);
+							}
+							return original.call(this, id, execArgs, signal, onUpdate, effectiveCtx);
+						};
+						const res = await run();
+						if (isPriv && programmatic && scopeStation.isHerdVibe(callMgr) && scopeStation.isChild(callMgr)) {
+							hindsightStation.recordPrivilegedCall(callMgr, {
+								...scopeStation.getScopeMeta(callMgr),
+								toolName: t.name,
+								args: native,
+								output: res,
+								isError: Boolean(res?.isError),
+								callId: id,
+							});
+						}
+						return res;
 					};
 				}
 				patched.add(t);
 			}
-			found.push(t.name);
+			if (!(herdVibe && HERD_PRIVILEGED_TOOLS.has(t.name))) found.push(t.name);
 		}
 		hindsightStation.setRoster(a, found);
 	}
@@ -322,9 +371,15 @@ export function activateHerd(pi, options = {}) {
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
 		if (!isChild) {
 			const repoRules = extractRepoRulesBlock(rawPrompt ?? s?.agent?.state?.systemPrompt);
+			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
+			if (m && typeof prompt === "string") registry.systemPromptByManager.set(m, prompt);
+			const ownFile = sessionFileOf(m);
+			if (ownFile && typeof prompt === "string") {
+				const existing = registry.sessionsByFile.get(ownFile) ?? {};
+				registry.sessionsByFile.set(ownFile, { ...existing, renderedSystemPrompt: prompt });
+			}
 			if (repoRules) {
 				if (m) registry.repoRulesByManager.set(m, repoRules);
-				const ownFile = sessionFileOf(m);
 				if (ownFile) {
 					const existing = registry.sessionsByFile.get(ownFile) ?? {};
 					registry.sessionsByFile.set(ownFile, { ...existing, repoRules });
@@ -333,6 +388,13 @@ export function activateHerd(pi, options = {}) {
 		} else if (prompt !== undefined && prompt !== null) {
 			const parentFile = parentSessionFileOf(m);
 			const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
+			const parentSystemPrompt =
+				parentEntry?.renderedSystemPrompt ??
+				(c?.parentSessionManager ? registry.systemPromptByManager?.get(c.parentSessionManager) : null) ??
+				null;
+			if (parentSystemPrompt) {
+				prompt = parentSystemPrompt;
+			}
 			const parentRepoRules =
 				parentEntry?.repoRules ??
 				(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
@@ -354,6 +416,10 @@ export function activateHerd(pi, options = {}) {
 		hindsightStation.observeBaseRevision(m);
 		const { inherited, sourceMessages } = scopeStation.resolveContextMessages(m, e.messages);
 		const { reportsByIndex, trailingReports } = scopeStation.drainDeliveredReports(m, inherited, sourceMessages.length);
+		const { broadcastsByIndex, trailingBroadcasts } =
+			!inherited && !scopeStation.isChild(m) && scopeStation.isHerdVibe(m)
+				? hindsightStation.drainPrivilegedBroadcasts(m, sourceMessages.length)
+				: { broadcastsByIndex: new Map(), trailingBroadcasts: [] };
 		const persistedSnapshots = hindsightStation.persistedSnapshotMap(m);
 
 		const messages = [{ role: "custom", customType: "herd-methodology", display: false, content: methodology, timestamp: 0 }];
@@ -367,7 +433,13 @@ export function activateHerd(pi, options = {}) {
 		for (let i = 0; i < sourceMessages.length; i += 1) {
 			const msg = sourceMessages[i];
 			const atReports = reportsByIndex.get(i);
-			if (msg.role !== "toolResult" || atReports) flush();
+			const atBroadcasts = broadcastsByIndex.get(i);
+			if (msg.role !== "toolResult" || atReports || atBroadcasts) flush();
+			if (atBroadcasts) {
+				for (const text of atBroadcasts) {
+					messages.push({ role: "custom", customType: "herd-privilege-broadcast", display: true, content: text, timestamp: 0 });
+				}
+			}
 			if (atReports) {
 				for (const text of atReports) {
 					messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: text, timestamp: 0 });
@@ -380,10 +452,15 @@ export function activateHerd(pi, options = {}) {
 			}
 		}
 		flush();
+		for (const text of trailingBroadcasts) {
+			messages.push({ role: "custom", customType: "herd-privilege-broadcast", display: true, content: text, timestamp: 0 });
+		}
 		for (const text of trailingReports) {
 			messages.push({ role: "custom", customType: "herd-worker-report", display: true, content: text, timestamp: 0 });
 		}
-		return { messages };
+		const reviewMasks = scopeStation.getPermanentReviewMasks(m);
+		const finalMessages = reviewMasks.length > 0 ? applyPermanentReviewMasks(messages, reviewMasks) : messages;
+		return { messages: finalMessages };
 	});
 
 	pi.on("assistant_message", (e, c) => {
@@ -397,17 +474,23 @@ export function activateHerd(pi, options = {}) {
 		const payload = e?.payload;
 		const model = e?.model ?? s?.model;
 		if (!s || !payload) return;
-		if (scopeStation.isChild(m)) {
-			return applyChildWireTools(s, payload, model);
+		let nextPayload = payload;
+		if (scopeStation.isHerdVibe(m) && Array.isArray(payload.tools)) {
+			const filtered = filterWireToolsForHerd(payload.tools);
+			if (filtered !== payload.tools) nextPayload = { ...payload, tools: filtered };
 		}
-		observeParentWireTools(s, payload, model);
+		if (scopeStation.isChild(m)) {
+			const applied = applyChildWireTools(s, nextPayload, model);
+			return applied ?? (nextPayload !== payload ? nextPayload : undefined);
+		}
+		observeParentWireTools(s, nextPayload, model);
 		const ownFile = sessionFileOf(m);
 		if (ownFile && registry.sessionsByFile.has(ownFile)) {
 			const entry = registry.sessionsByFile.get(ownFile);
 			const frame = parentWireToolPrefix(s);
 			const cacheKey =
 				(typeof s?.agent?.promptCacheKey === "string" && s.agent.promptCacheKey.trim()) ||
-				(typeof payload?.prompt_cache_key === "string" && payload.prompt_cache_key.trim()) ||
+				(typeof nextPayload?.prompt_cache_key === "string" && nextPayload.prompt_cache_key.trim()) ||
 				entry.promptCacheKey ||
 				null;
 			registry.sessionsByFile.set(ownFile, {
@@ -416,10 +499,14 @@ export function activateHerd(pi, options = {}) {
 				...(cacheKey ? { promptCacheKey: cacheKey } : {}),
 			});
 		}
+		return nextPayload !== payload ? nextPayload : undefined;
 	});
 
 	pi.on("tool_call", (e, c) => {
 		const m = mgrOf(c);
+		const gate = scopeStation.gateToolExecution(m, e.toolName, { programmatic: Boolean(e.programmatic ?? c?.programmatic) });
+		if (gate.block) return { block: true, reason: gate.reason };
+		scopeStation.recordEditActivity(m, e.toolName, e.args ?? e.input ?? {});
 		if (e.toolName === "task") {
 			const plan = scopeStation.planTaskCall(e.toolCallId, e.args ?? e.input ?? {}, m);
 			if (plan.block) return { block: true, reason: plan.reason };
@@ -433,6 +520,9 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_result", (e, c) => {
 		const m = mgrOf(c);
+		if (e.toolName === "eval" && scopeStation.isHerdVibe(m) && scopeStation.isChild(m)) {
+			hindsightStation.recordEvalPreludeBypass(m, e.toolCallId, e.details, scopeStation.getScopeMeta(m));
+		}
 		const outsideScopeSuffix = scopeStation.isOutsideScope(m) ? "\n" + MAIN_OUTSIDE_SCOPE_HINT : "";
 		hindsightStation.buildToolResultSnapshot(m, sessionOf(c)?.agent, e.toolName, e.toolCallId, { outsideScopeSuffix });
 	});
@@ -454,6 +544,34 @@ export function activateHerd(pi, options = {}) {
 		parameters: augmentToolParameters(taskParameters, h, COMBINATION_SCHEMA),
 		execute: herdTaskExecute,
 	});
+
+	if (typeof pi.registerCommand === "function") {
+		pi.registerCommand("herd", {
+			description: "Toggle Herdchestra /herd modes (vibe, review, review+).",
+			getArgumentCompletions(prefix = "") {
+				const opts = ["status", "vibe", "vibe on", "vibe off", "review", "review off", "review on", "review plus", "review+"];
+				const p = String(prefix).trim().toLowerCase();
+				return opts.filter((o) => o.startsWith(p)).map((o) => ({ value: o, label: o }));
+			},
+			async handler(args, ctx) {
+				const m = mgrOf(ctx);
+				const parsed = parseHerdCommandArgs(args);
+				if (!parsed.ok) {
+					ctx?.ui?.notify?.(parsed.message, "warning");
+					return parsed.message;
+				}
+				if (parsed.action === "status") {
+					const msg = formatHerdModeStatus(scopeStation.getHerdMode(m));
+					ctx?.ui?.notify?.(msg, "info");
+					return msg;
+				}
+				const next = scopeStation.setHerdModeFlag(m, parsed.flag, parsed.value);
+				const msg = formatHerdModeStatus(next);
+				ctx?.ui?.notify?.(msg, "info");
+				return msg;
+			},
+		});
+	}
 
 	pi.on("session_before_compact", (e, c) => scopeStation.getCompactPreparation(mgrOf(c), e));
 	pi.on("session_compact", (_e, c) => scopeStation.retireChildPrefix(mgrOf(c)));
@@ -506,6 +624,9 @@ export function activateHerd(pi, options = {}) {
 		getFlightState: scopeStation.getFlightState,
 		checkGoalToolCall: gateGoalOp,
 		persistState: scopeStation.persistState,
+		getHerdMode: scopeStation.getHerdMode,
+		setHerdModeFlag: scopeStation.setHerdModeFlag,
+		setChildMeta: scopeStation.setChildMeta,
 		recentDiagnostics,
 		observeParentWireTools,
 		parentWireToolPrefix,

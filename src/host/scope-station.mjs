@@ -19,6 +19,16 @@ import { hasCompactionBoundary, composeChildContextMessages } from "../core/pref
 import { composeWorkerReport } from "../core/worker-report.mjs";
 import { classifyTaskCall, formatSubscopeMovePrompt } from "../core/task-dispatch.mjs";
 import { planStateRecord, mergePersistedStateRecords } from "../core/state-delta.mjs";
+import {
+	HERD_PRIVILEGED_TOOLS,
+	HERD_REVIEW_PROMPT,
+	HERD_REVIEW_PLUS_PROMPT,
+	isEditSemanticCall,
+	defaultHerdMode,
+	normalizeHerdMode,
+	toggleHerdMode,
+	formatHerdSubscopeInitPrompt,
+} from "../core/herd-mode.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
 import { checkGoalToolCall } from "./goal-adapter.mjs";
 import { stripLedgerMetadata } from "./tool-augmentation.mjs";
@@ -42,6 +52,7 @@ export function createScopeStation({
 } = {}) {
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
+	let herdMode = defaultHerdMode();
 	let rootManager = null;
 	let lastPersistedSnapshot = null;
 	let stateSeq = 0;
@@ -55,14 +66,23 @@ export function createScopeStation({
 	const deliveredReportsByMgr = new WeakMap();
 	const parentMessagesByMgr = new WeakMap();
 	const syncActiveByMgr = new WeakMap();
+	const syncMetaByMgr = new WeakMap();
+	const childMetaByMgr = new WeakMap();
+	const reviewStateByMgr = new WeakMap();
 	const materializer = createPrefixMaterializer({ parseSessionContent, buildSessionContext });
 
 	function stateSnapshot(m = null) {
 		const target = m ?? rootManager;
+		const rev = target ? reviewStateByMgr.get(target) : null;
 		return {
 			scopeLedger: serializeScopeLedger(scopeLedger),
 			flight: { phase: flightState.phase, wakePending: flightState.wakePending },
 			syncActive: Boolean(target && syncActiveByMgr.get(target)),
+			herdMode: { vibe: herdMode.vibe, review: herdMode.review },
+			syncMeta: target ? (syncMetaByMgr.get(target) ?? null) : null,
+			reviewMasks: rev?.masks ? rev.masks.map((x) => ({ ...x })) : [],
+			reviewPhase: rev?.phase ?? "working",
+			editedSinceYield: Boolean(rev?.editedSinceYield),
 		};
 	}
 
@@ -131,6 +151,7 @@ export function createScopeStation({
 				manager,
 				session: session ?? existing.session ?? null,
 				promptCacheKey,
+				herdMode,
 				treePath: treePath ?? sidecarLedgerPath(ownFile),
 			});
 		}
@@ -158,6 +179,19 @@ export function createScopeStation({
 			syncActiveByMgr.set(m, true);
 		} else {
 			syncActiveByMgr.delete(m);
+		}
+		if (merged.herdMode && typeof merged.herdMode === "object") {
+			herdMode = normalizeHerdMode(merged.herdMode);
+		}
+		if (merged.syncMeta && typeof merged.syncMeta === "object") {
+			syncMetaByMgr.set(m, merged.syncMeta);
+		}
+		if (Array.isArray(merged.reviewMasks)) {
+			reviewStateByMgr.set(m, {
+				phase: merged.reviewPhase === "reviewing" ? "reviewing" : merged.reviewMasks.length > 0 ? "done" : "working",
+				masks: merged.reviewMasks.map((x) => ({ ...x })),
+				editedSinceYield: merged.editedSinceYield === true,
+			});
 		}
 		lastPersistedSnapshot = stateSnapshot(m);
 		let count = 0;
@@ -192,6 +226,135 @@ export function createScopeStation({
 
 	function isSyncActive(m) {
 		return Boolean(m && syncActiveByMgr.get(m));
+	}
+
+	function getHerdMode(m = null) {
+		if (m && isChild(m)) {
+			const parentFile = parentSessionFileOf(m);
+			const parentEntry = parentFile && registry?.sessionsByFile ? registry.sessionsByFile.get(parentFile) : null;
+			if (parentEntry?.herdMode) return normalizeHerdMode(parentEntry.herdMode);
+		}
+		return herdMode;
+	}
+
+	function isHerdVibe(m = null) {
+		return getHerdMode(m).vibe === true;
+	}
+
+	function getHerdReviewMode(m = null) {
+		return getHerdMode(m).review;
+	}
+
+	function isHerdReview(m = null) {
+		return getHerdMode(m).review !== "off";
+	}
+
+	function setHerdModeFlag(m, flag, value = undefined) {
+		herdMode = toggleHerdMode(herdMode, flag, value);
+		const target = m ?? rootManager;
+		const ownFile = sessionFileOf(target);
+		if (ownFile && registry?.sessionsByFile) {
+			const existing = registry.sessionsByFile.get(ownFile) ?? {};
+			registry.sessionsByFile.set(ownFile, { ...existing, herdMode });
+		}
+		persistState(target);
+		return herdMode;
+	}
+
+	function setChildMeta(m, meta) {
+		if (m && meta && typeof meta === "object") {
+			childMetaByMgr.set(m, { ...(childMetaByMgr.get(m) ?? {}), ...meta });
+		}
+	}
+
+	function getScopeMeta(m) {
+		if (!m) return { slug: null, role: null, origin: null };
+		if (isChild(m)) {
+			const meta = childMetaByMgr.get(m);
+			return {
+				slug: meta?.slug ?? null,
+				role: meta?.role ?? null,
+				origin: meta?.origin ?? "async",
+			};
+		}
+		const syncMeta = syncMetaByMgr.get(m);
+		if (isSyncActive(m) && syncMeta) {
+			return { slug: syncMeta.slug ?? null, role: syncMeta.role ?? null, origin: "sync" };
+		}
+		return { slug: null, role: null, origin: "main" };
+	}
+
+	function gateToolExecution(m, toolName, { programmatic = false } = {}) {
+		if (!isHerdVibe(m)) return { block: false };
+		if (!isChild(m)) {
+			if (toolName === "eval" || HERD_PRIVILEGED_TOOLS.has(toolName)) {
+				return {
+					block: true,
+					reason: `Tool "${toolName}" is disabled in MAIN while /herd vibe is on. Dispatch a sub-scope via task() instead.`,
+				};
+			}
+			return { block: false };
+		}
+		// Sub-scopes: no role differentiation (scout, qa, devops, side share identical access via eval).
+		if (HERD_PRIVILEGED_TOOLS.has(toolName) && !programmatic) {
+			return {
+				block: true,
+				reason: `Tool "${toolName}" must be called inside eval (e.g. await tool.${toolName}(...)) while /herd vibe is on.`,
+			};
+		}
+		return { block: false };
+	}
+
+	function recordEditActivity(m, toolName, args = {}) {
+		if (!m || !isEditSemanticCall(toolName, args)) return false;
+		const cur = reviewStateByMgr.get(m) ?? { phase: "working", masks: [], editedSinceYield: false };
+		if (cur.editedSinceYield) return true;
+		reviewStateByMgr.set(m, { ...cur, editedSinceYield: true });
+		if (!isChild(m) && isSyncActive(m)) persistState(m);
+		return true;
+	}
+
+	function interceptYieldForReview(m, yieldCallId = null, { isWorker = false } = {}) {
+		const reviewMode = getHerdReviewMode(m);
+		if (!m || reviewMode === "off") return { intercept: false };
+		const worker = isWorker || isChild(m);
+		if (!worker && !isSyncActive(m)) return { intercept: false };
+		const meta = worker ? childMetaByMgr.get(m) : syncMetaByMgr.get(m);
+		const role = meta?.role ?? null;
+		if (role === "scout") return { intercept: false };
+		const cur = reviewStateByMgr.get(m) ?? { phase: "working", masks: [], editedSinceYield: false };
+		if (cur.phase === "reviewing") {
+			if (reviewMode === "plus" && cur.editedSinceYield) {
+				const mask = {
+					yieldCallId: yieldCallId ?? null,
+					taskCallId: worker ? null : (meta?.taskCallId ?? null),
+					anchorMode: worker ? "async" : "sync",
+					reviewPrompt: HERD_REVIEW_PLUS_PROMPT,
+				};
+				const next = { phase: "reviewing", masks: [...cur.masks, mask], editedSinceYield: false };
+				reviewStateByMgr.set(m, next);
+				if (!worker) persistState(m);
+				return { intercept: true, reason: "dirty-review", mask };
+			}
+			const next = { phase: "done", masks: cur.masks, editedSinceYield: false };
+			reviewStateByMgr.set(m, next);
+			if (!worker) persistState(m);
+			return { intercept: false };
+		}
+		const mask = {
+			yieldCallId: yieldCallId ?? null,
+			taskCallId: worker ? null : (meta?.taskCallId ?? null),
+			anchorMode: worker ? "async" : "sync",
+			reviewPrompt: reviewMode === "plus" ? HERD_REVIEW_PLUS_PROMPT : HERD_REVIEW_PROMPT,
+		};
+		const next = { phase: "reviewing", masks: [...cur.masks, mask], editedSinceYield: false };
+		reviewStateByMgr.set(m, next);
+		if (!worker) persistState(m);
+		return { intercept: true, reason: "first-yield", mask };
+	}
+
+	function getPermanentReviewMasks(m) {
+		return m ? (reviewStateByMgr.get(m)?.masks ?? []) : [];
 	}
 
 	function shouldSuppressGoalContinuation(session = null) {
@@ -315,9 +478,37 @@ export function createScopeStation({
 				},
 			};
 		}
+		if (isHerdVibe(m)) {
+			const promoted = [{ ...classified.sync, origin: "sync-promoted" }, ...classified.async.map((item) => ({ ...item, origin: "async" }))];
+			return {
+				kind: "dispatch",
+				translated: {
+					context: nativeArgs.context,
+					wake: "all",
+					tasks: promoted.map((item) => ({
+						agent: "task",
+						name: item.slug,
+						solutionSpace: item.solutionSpace ?? "standard",
+						outputSchema: {},
+						task: formatHerdSubscopeInitPrompt({
+							slug: item.slug,
+							role: item.role,
+							origin: item.origin,
+							task: item.moveFrom
+								? formatSubscopeMovePrompt({ fromSlug: item.moveFrom, toSlug: item.slug, role: item.role, task: item.task })
+								: item.task,
+						}),
+					})),
+				},
+			};
+		}
 		if (classified.async.length === 0) {
 			if (m) {
 				syncActiveByMgr.set(m, true);
+				const existingMeta = syncMetaByMgr.get(m);
+				if (!existingMeta || existingMeta.slug !== classified.sync.slug) {
+					syncMetaByMgr.set(m, { slug: classified.sync.slug, role: classified.sync.role, taskCallId: null });
+				}
 				persistState(m);
 			}
 			return {
@@ -359,9 +550,10 @@ export function createScopeStation({
 		if (toolCallId) {
 			let nextLedger = scopeLedger;
 			const scopeIds = [];
-			if (classified.async.length > 0) {
+			const dispatchItems = isHerdVibe(m) ? [classified.sync, ...classified.async] : classified.async;
+			if (dispatchItems.length > 0) {
 				const ptr = capturePrefixPointer(m, parentMessagesByMgr.get(m) ?? []);
-				for (const item of classified.async) {
+				for (const item of dispatchItems) {
 					if (item.moveFrom) {
 						const renamed = renameScope(nextLedger, {
 							fromSlug: item.moveFrom,
@@ -385,8 +577,13 @@ export function createScopeStation({
 				flightState = resumeDispatch().state;
 				trackedAsync = true;
 			}
-			if (m && classified.sync) {
+			if (m && classified.sync && !isHerdVibe(m)) {
 				syncActiveByMgr.set(m, true);
+				syncMetaByMgr.set(m, { slug: classified.sync.slug, role: classified.sync.role, taskCallId: toolCallId });
+				const prevRev = reviewStateByMgr.get(m);
+				if (prevRev) {
+					reviewStateByMgr.set(m, { phase: "working", masks: prevRev.masks, editedSinceYield: false });
+				}
 			}
 			persistState(m);
 		}
@@ -396,7 +593,10 @@ export function createScopeStation({
 	function handleYieldSideEffects(m, summary) {
 		if (!m) return;
 		const hadSync = syncActiveByMgr.delete(m);
-		if (hadSync) persistState(m);
+		if (hadSync) {
+			syncMetaByMgr.delete(m);
+			persistState(m);
+		}
 		if (isChild(m) && summary) {
 			const report = composeWorkerReport({ prose: [summary] });
 			if (report) pendingReports.push(report);
@@ -516,6 +716,7 @@ export function createScopeStation({
 	}
 
 	function isOutsideScope(m) {
+		if (isHerdVibe(m)) return false;
 		const counts = workCounts(scopeLedger);
 		return !isChild(m) && !isSyncActive(m) && counts.running === 0 && counts.delegated === 0 && counts.ready === 0;
 	}
@@ -527,6 +728,17 @@ export function createScopeStation({
 		persistState,
 		isChild,
 		isSyncActive,
+		getHerdMode,
+		isHerdVibe,
+		getHerdReviewMode,
+		isHerdReview,
+		recordEditActivity,
+		setHerdModeFlag,
+		setChildMeta,
+		getScopeMeta,
+		gateToolExecution,
+		interceptYieldForReview,
+		getPermanentReviewMasks,
 		shouldSuppressGoalContinuation,
 		gateGoalOp,
 		parkForGoal,

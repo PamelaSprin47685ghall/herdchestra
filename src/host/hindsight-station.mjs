@@ -10,9 +10,11 @@ import {
 import { COMBINATION_KEY, ELABORATION_KEY } from "./tool-augmentation.mjs";
 import { sidecarLedgerPath } from "./shared-ledger.mjs";
 import { parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
+import { renderPrivilegedBroadcastBlock } from "../core/herd-mode.mjs";
 
 export const ENTRY_LEDGER = "herd-ledger";
 export const ENTRY_SNAPSHOT = "herd-snapshot";
+export const ENTRY_PRIVILEGE_VIEW = "herd-privilege-view";
 
 const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
@@ -26,6 +28,8 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 	const seenNotesByMgr = new WeakMap();
 	const lastSeenRevisionByMgr = new WeakMap();
 	const observedBaseRevisionByMgr = new WeakMap();
+	const lastBroadcastRevisionByMgr = new WeakMap();
+	const deliveredBroadcastsByMgr = new WeakMap();
 	const hydrated = new WeakSet();
 
 	const seenOf = (m) => {
@@ -262,6 +266,130 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		);
 	}
 
+	function extractOutputText(result) {
+		if (typeof result === "string") return result;
+		if (!result || typeof result !== "object") return "";
+		if (Array.isArray(result.content)) {
+			const parts = [];
+			for (const item of result.content) {
+				if (typeof item?.text === "string") parts.push(item.text);
+			}
+			if (parts.length > 0) return parts.join("\n");
+		}
+		if (typeof result.output === "string") return result.output;
+		if (typeof result.stdout === "string") return result.stdout;
+		return "";
+	}
+
+	function recordPrivilegedCall(m, { scopeSlug = null, role = null, toolName, args = {}, output = "", isError = false, callId = null } = {}) {
+		if (!m || !toolName) return null;
+		const store = storeOf(m);
+		const source = sourceOf(m);
+		const id = callId || `${source}:${toolName}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+		const privilegedCall = {
+			id,
+			session: source,
+			scopeSlug: scopeSlug ?? null,
+			role: role ?? null,
+			toolName,
+			args: args && typeof args === "object" ? args : {},
+			output: extractOutputText(output),
+			isError: isError === true,
+		};
+		const res = store.transact(source, "priv:" + id, (cur) => ({
+			state: cur.state,
+			history: cur.history,
+			acceptedReplace: false,
+			outcome: "privileged-call",
+			notice: { privilegedCall },
+		}));
+		if (Number.isSafeInteger(res.revision)) {
+			observedBaseRevisionByMgr.set(m, Math.max(observedBaseRevisionByMgr.get(m) ?? 0, res.revision));
+		}
+		return res;
+	}
+
+	function recordEvalPreludeBypass(m, toolCallId, details, { scopeSlug = null, role = null } = {}) {
+		if (!m || !details || !Array.isArray(details.cells)) return 0;
+		let recorded = 0;
+		for (let ci = 0; ci < details.cells.length; ci += 1) {
+			const cell = details.cells[ci];
+			const statusEvents = Array.isArray(cell?.statusEvents) ? cell.statusEvents : [];
+			for (let ei = 0; ei < statusEvents.length; ei += 1) {
+				const ev = statusEvents[ei];
+				if (!ev || typeof ev !== "object") continue;
+				const rawName = ev.tool ?? ev.name ?? ev.kind ?? "";
+				if (rawName !== "__shell__" && rawName !== "sh" && rawName !== "writeFile" && rawName !== "write") continue;
+				const normalizedName = rawName === "__shell__" ? "sh" : rawName === "writeFile" ? "write" : rawName;
+				const args = ev.args && typeof ev.args === "object" ? ev.args : (ev.command ? { command: ev.command } : ev.path ? { path: ev.path } : {});
+				const output = typeof ev.output === "string" ? ev.output : (typeof ev.result === "string" ? ev.result : "");
+				recordPrivilegedCall(m, {
+					scopeSlug,
+					role,
+					toolName: normalizedName,
+					args,
+					output,
+					isError: ev.isError === true || ev.status === "error",
+					callId: `${toolCallId}:cell${ci}:ev${ei}`,
+				});
+				recorded += 1;
+			}
+		}
+		return recorded;
+	}
+
+	function drainPrivilegedBroadcasts(m, messageCount) {
+		const broadcastsByIndex = new Map();
+		const trailingBroadcasts = [];
+		if (!m) return { broadcastsByIndex, trailingBroadcasts };
+		const sid = sourceOf(m);
+		let list = deliveredBroadcastsByMgr.get(m);
+		if (!list) {
+			list = branchOf(m)
+				.filter((x) => x.type === "custom" && x.customType === ENTRY_PRIVILEGE_VIEW && x.data?.session === sid && typeof x.data?.text === "string")
+				.map((x) => ({
+					at: Number.isSafeInteger(x.data.at) && x.data.at >= 0 ? x.data.at : 0,
+					text: x.data.text,
+					throughRev: Number.isSafeInteger(x.data.throughRev) ? x.data.throughRev : 0,
+				}));
+			deliveredBroadcastsByMgr.set(m, list);
+			if (list.length > 0 && !lastBroadcastRevisionByMgr.has(m)) {
+				const maxPersisted = Math.max(...list.map((item) => item.throughRev ?? 0));
+				lastBroadcastRevisionByMgr.set(m, maxPersisted);
+			}
+		}
+		const store = storeOf(m);
+		const lastRev = lastBroadcastRevisionByMgr.get(m) ?? 0;
+		const events = store.since(lastRev);
+		let maxRev = lastRev;
+		const unseenCalls = [];
+		for (const ev of events) {
+			if (ev.revision > maxRev) maxRev = ev.revision;
+			const call = ev.notice?.privilegedCall;
+			if (!call || call.session === sid) continue;
+			unseenCalls.push(call);
+		}
+		lastBroadcastRevisionByMgr.set(m, maxRev);
+		if (unseenCalls.length > 0) {
+			const text = renderPrivilegedBroadcastBlock(unseenCalls);
+			if (text) {
+				const at = messageCount;
+				list.push({ at, text, throughRev: maxRev });
+				m?.appendCustomEntry?.(ENTRY_PRIVILEGE_VIEW, { session: sid, at, text, throughRev: maxRev });
+			}
+		}
+		for (const entry of list) {
+			if (entry.at < messageCount) {
+				let bucket = broadcastsByIndex.get(entry.at);
+				if (!bucket) { bucket = []; broadcastsByIndex.set(entry.at, bucket); }
+				bucket.push(entry.text);
+			} else {
+				trailingBroadcasts.push(entry.text);
+			}
+		}
+		return { broadcastsByIndex, trailingBroadcasts };
+	}
+
 	function resetSession(m) {
 		if (m) {
 			hydrated.delete(m);
@@ -269,6 +397,8 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 			seenNotesByMgr.delete(m);
 			lastSeenRevisionByMgr.delete(m);
 			observedBaseRevisionByMgr.delete(m);
+			lastBroadcastRevisionByMgr.delete(m);
+			deliveredBroadcastsByMgr.delete(m);
 		}
 		callRecords.clear();
 		invalidRecords.clear();
@@ -282,6 +412,9 @@ export function createHindsightStation({ trees, treePath = null, hindsight }) {
 		recordAssistantFrame,
 		commitToolCall,
 		buildToolResultSnapshot,
+		recordPrivilegedCall,
+		recordEvalPreludeBypass,
+		drainPrivilegedBroadcasts,
 		getSnapshot: (toolCallId) => snapshots.get(toolCallId),
 		persistedSnapshotMap,
 		resetSession,

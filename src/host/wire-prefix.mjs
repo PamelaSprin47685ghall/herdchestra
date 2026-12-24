@@ -57,7 +57,6 @@ export function wireRouteKey(payload, model) {
 		model.baseUrl ?? null,
 		payload.model,
 		payload.prompt_cache_key ?? null,
-		payload.session_id ?? null,
 	]);
 }
 

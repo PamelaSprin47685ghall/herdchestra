@@ -2,6 +2,12 @@
 
 export const COMBINATION_KEY = "trickiestUnconsideredCombination";
 export const ELABORATION_KEY = "trickiestElaboration";
+export const FOR_EDIT_KEY = "forEdit";
+export const FOR_EDIT_SCHEMA = {
+	type: "boolean",
+	const: true,
+	description: "Optional: set to true when using bash as a file-edit substitute (file editing semantics).",
+};
 export const WAIT_NOOP_TEXT =
 	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
 export const WAIT_TOOL_LABEL = "Wait";
@@ -104,6 +110,23 @@ export function createSoleWaitInstaller() {
 		agent.afterToolCall = hook;
 		soleWaitHooks.set(agent, hook);
 	};
+}
+
+export function augmentBashForEditParameter(p) {
+	if (!p || typeof p !== "object") return p;
+	if (p.properties?.[FOR_EDIT_KEY]) return p;
+	return {
+		...p,
+		properties: {
+			...(p.properties ?? {}),
+			[FOR_EDIT_KEY]: FOR_EDIT_SCHEMA,
+		},
+	};
+}
+
+export function stripBashForEdit(args) {
+	const { [FOR_EDIT_KEY]: _fe, ...native } = args ?? {};
+	return native;
 }
 
 export function stripLedgerMetadata(args) {
