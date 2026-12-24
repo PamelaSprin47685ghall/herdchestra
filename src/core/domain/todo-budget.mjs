@@ -8,6 +8,7 @@ export const TODO_ATTRIBUTION_FIELD = "for";
 export const BUDGET_SCALE = 100;
 export const OVERDRAFT_CIRCUIT_BREAKER_POINTS = 1;
 export const OVERDRAFT_CIRCUIT_BREAKER_CP = OVERDRAFT_CIRCUIT_BREAKER_POINTS * BUDGET_SCALE;
+export const PANHANDLE_WARNING = "Panhandling is discredit, not rescue.";
 export const TODO_OP_NAMES = Object.freeze([
 	"init",
 	"start",
@@ -139,6 +140,7 @@ export function createTodoBudgetLedger() {
 		order: [],
 		sunkSpentCp: 0,
 		sunkOverdraftCp: 0,
+		panhandleEvents: [],
 	};
 }
 
@@ -201,6 +203,9 @@ export function restoreTodoBudgetLedger(snapshot) {
 		Number.isInteger(snapshot.sunkOverdraftCp) && snapshot.sunkOverdraftCp >= 0
 			? snapshot.sunkOverdraftCp
 			: 0;
+	ledger.panhandleEvents = Array.isArray(snapshot.panhandleEvents)
+		? snapshot.panhandleEvents.map(normalizePanhandleEvent).filter(Boolean)
+		: [];
 	return ledger;
 }
 
@@ -218,6 +223,9 @@ export function serializeTodoBudgetLedger(ledger) {
 		order: Array.isArray(source.order) ? [...source.order] : [],
 		sunkSpentCp: Number.isInteger(source.sunkSpentCp) ? source.sunkSpentCp : 0,
 		sunkOverdraftCp: Number.isInteger(source.sunkOverdraftCp) ? source.sunkOverdraftCp : 0,
+		panhandleEvents: Array.isArray(source.panhandleEvents)
+			? source.panhandleEvents.map(cloneJson)
+			: [],
 	};
 }
 
@@ -653,6 +661,9 @@ export function todoBudgetSnapshot(ledger) {
 			spent: roundPoints(points(source.sunkSpentCp ?? 0)),
 			overdraft: roundPoints(points(source.sunkOverdraftCp ?? 0)),
 		},
+		...(Array.isArray(source.panhandleEvents) && source.panhandleEvents.some((e) => e && e.shortfallCp > 0)
+			? { panhandle: panhandleSummaryFromLedger(source) }
+			: {}),
 	};
 }
 
@@ -731,5 +742,129 @@ export function admitToolActionOnLedger(ledger, { callId = null, toolName, args,
 		overdraftCp,
 		notice: `Todo ${item.id} remaining: ${formatPointsForProbe(remainingCp)}.`,
 		...(warning ? { warning } : {}),
+	};
+}
+
+function toPanhandleCp(value) {
+	const cp = Math.round(value * BUDGET_SCALE);
+	if (
+		typeof value !== "number" ||
+		!Number.isFinite(value) ||
+		!Number.isSafeInteger(cp) ||
+		value < 0 ||
+		Math.abs(value * BUDGET_SCALE - cp) > 1e-8
+	) {
+		return null;
+	}
+	return cp;
+}
+
+function normalizePanhandleEvent(raw) {
+	if (!isPlainObject(raw) || typeof raw.id !== "string" || raw.id.trim() === "") return null;
+	const task = typeof raw.task === "string" ? raw.task : raw.task === null ? null : undefined;
+	if (task === undefined) return null;
+	const requestedCp = Number.isInteger(raw.requestedCp) && raw.requestedCp >= 0 ? raw.requestedCp : null;
+	const availableCp = Number.isInteger(raw.availableCp) && raw.availableCp >= 0 ? raw.availableCp : null;
+	const shortfallCp = Number.isInteger(raw.shortfallCp) && raw.shortfallCp >= 0 ? raw.shortfallCp : null;
+	if (requestedCp === null || availableCp === null || shortfallCp === null) return null;
+	return { id: raw.id, task, requestedCp, availableCp, shortfallCp };
+}
+
+function toPanhandleIncidentView(entry) {
+	return {
+		event: entry.id,
+		task: entry.task,
+		requested: roundPoints(points(entry.requestedCp)),
+		available: roundPoints(points(entry.availableCp)),
+		shortfall: roundPoints(points(entry.shortfallCp)),
+	};
+}
+
+function panhandleSummaryFromLedger(ledger) {
+	const incidents = (ledger.panhandleEvents ?? [])
+		.filter((entry) => entry && entry.shortfallCp > 0)
+		.map(toPanhandleIncidentView);
+	const totalShortfallCp = (ledger.panhandleEvents ?? []).reduce(
+		(sum, entry) => sum + (entry && entry.shortfallCp > 0 ? entry.shortfallCp : 0),
+		0,
+	);
+	return {
+		count: incidents.length,
+		points: roundPoints(points(totalShortfallCp)),
+		incidents,
+		...(incidents.length > 0 ? { warning: PANHANDLE_WARNING } : {}),
+	};
+}
+
+function formatPanhandleFeedback(entry, count, totalShortfallCp) {
+	return `${PANHANDLE_WARNING} ${entry.task ?? "Unassigned work"} needs ${formatPointsForProbe(entry.shortfallCp)} points outside its plan. Budget unchanged. Total: ${count} incident(s) / ${formatPointsForProbe(totalShortfallCp)} points.`;
+}
+
+/** Record a planning-demand observation without granting, debiting, or altering any TODO budget. */
+export function recordPanhandleOnLedger(ledger, { id, task = null, points: requestedPoints } = {}) {
+	const source = isPlainObject(ledger) ? ledger : createTodoBudgetLedger();
+	if (typeof id !== "string" || id.trim() === "") {
+		return { ok: false, code: "INVALID_PANHANDLE_EVENT", message: "Missing event ID." };
+	}
+	const requestedCp = toPanhandleCp(requestedPoints);
+	if (requestedCp === null) {
+		return {
+			ok: false,
+			code: "INVALID_PANHANDLE_POINTS",
+			message: "Expected nonnegative planning points to 2 decimal places.",
+		};
+	}
+	const target = task === null || task === undefined ? null : typeof task === "string" ? task : undefined;
+	if (target === undefined) {
+		return { ok: false, code: "INVALID_PANHANDLE_TARGET", message: "Invalid TODO target." };
+	}
+	const events = Array.isArray(source.panhandleEvents) ? source.panhandleEvents : [];
+	const existing = events.find((entry) => entry && entry.id === id);
+	if (existing) {
+		if (existing.task !== target || existing.requestedCp !== requestedCp) {
+			return {
+				ok: false,
+				code: "PANHANDLE_EVENT_CONFLICT",
+				message: `Conflicting event ID: ${id}`,
+			};
+		}
+		const summary = panhandleSummaryFromLedger(source);
+		return {
+			ok: true,
+			ledger: source,
+			duplicate: true,
+			incident: existing.shortfallCp > 0 ? toPanhandleIncidentView(existing) : null,
+			feedback:
+				existing.shortfallCp > 0
+					? formatPanhandleFeedback(
+							existing,
+							summary.count,
+							Math.round(summary.points * BUDGET_SCALE),
+						)
+					: null,
+			panhandle: summary,
+		};
+	}
+	const item = target === null ? null : source.items?.[target];
+	if (target !== null && !item) {
+		return { ok: false, code: "UNKNOWN_TODO_TARGET", message: `Unknown TODO: ${target}` };
+	}
+	const availableCp = item && isOpenStatus(item.status) ? Math.max(0, item.budgetCp - item.spentCp) : 0;
+	const shortfallCp = Math.max(0, requestedCp - availableCp);
+	const entry = { id, task: target, requestedCp, availableCp, shortfallCp };
+	const next = restoreTodoBudgetLedger(serializeTodoBudgetLedger(source));
+	next.panhandleEvents.push(entry);
+	const summary = panhandleSummaryFromLedger(next);
+	const feedback =
+		shortfallCp > 0
+			? formatPanhandleFeedback(entry, summary.count, Math.round(summary.points * BUDGET_SCALE))
+			: null;
+	return {
+		ok: true,
+		ledger: next,
+		duplicate: false,
+		incident: shortfallCp > 0 ? toPanhandleIncidentView(entry) : null,
+		feedback,
+		panhandle: summary,
 	};
 }

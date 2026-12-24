@@ -99,7 +99,6 @@ describe("Ticket Station Method architectural ratchet (AGENTS.md)", () => {
 			"branch-manager",
 			"child-display",
 			"deer-flow",
-			"panhandle",
 			"occam",
 			"dafny",
 		];

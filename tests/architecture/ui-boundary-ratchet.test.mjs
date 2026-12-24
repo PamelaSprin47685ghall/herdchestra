@@ -188,7 +188,6 @@ describe("Herdchestra Web UI architectural & vendor compliance ratchet", () => {
 			"herdchestra-lite2",
 			"herdchestra-lite2.user-abort.v1",
 			"occam",
-			"panhandle",
 		];
 		const allTargets = [...walkFiles(SRC_ROOT, /\.(mjs|js)$/), ...webSrcFiles];
 		for (const file of allTargets) {

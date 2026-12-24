@@ -53,6 +53,9 @@ export function projectPlanLedger(snapshot) {
 		}
 		view[path + "/" + item.id.toLowerCase()] = task;
 	}
+	if (isObject(snapshot.panhandle) && snapshot.panhandle.count > 0) {
+		view[ROOT].panhandle = structuredClone(snapshot.panhandle);
+	}
 	return view;
 }
 

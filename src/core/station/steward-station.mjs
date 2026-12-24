@@ -44,6 +44,7 @@ import {
 	hasOpenTodo,
 	prepareTodoCallOnLedger,
 	localTodoResult,
+	recordPanhandleOnLedger,
 	restoreTodoBudgetLedger,
 	serializeTodoBudgetLedger,
 	todoBudgetSnapshot,
@@ -289,6 +290,17 @@ export class StewardStation extends ScopeStation {
 		return localTodoResult(this.todoLedger, prepared);
 	}
 
+	recordPanhandle(spec = {}) {
+		const result = recordPanhandleOnLedger(this.todoLedger, spec);
+		if (!result.ok) return result;
+		if (!result.duplicate) {
+			this.todoLedger = result.ledger;
+			this.persist();
+		}
+		const { ledger: _ledger, ...out } = result;
+		return out;
+	}
+
 	budgetPort() {
 		return Object.freeze({
 			admitToolAction: (spec) => this.admitToolAction(spec),
@@ -296,6 +308,7 @@ export class StewardStation extends ScopeStation {
 			prepareTodoCall: (args) => this.prepareTodoCall(args),
 			localTodoResult: (prepared) => this.localTodoResult(prepared),
 			commitTodoCall: (prepared, phases, options) => this.commitTodoCall(prepared, phases, options),
+			recordPanhandle: (spec) => this.recordPanhandle(spec),
 		});
 	}
 

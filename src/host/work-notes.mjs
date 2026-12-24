@@ -18,8 +18,8 @@ const fields={
  hindsight:{description:'Update the single hindsight space shared by this task tree: append one /hindsight/<axis>/<value> with PUT, replace the whole tree’s note set with REPLACE, or use the literal "sorry" if nothing new was learned. A concurrent REPLACE wins over an unseen PUT; add again only if the new shared view warrants it.',anyOf:[
   object({op:{const:'PUT'},path:{type:'string',pattern:hp,maxLength:512}}),
   object({op:{const:'REPLACE'},axes:{type:'object',additionalProperties:{type:'array',items:{type:'string',pattern:'^[a-z0-9][a-z0-9-]*$',maxLength:512}}}}),{const:'sorry'}]},
- [COMBO]:{type:'array',items:{type:'string'},description:'Choose the trickiest previously unconsidered combination: one existing value path per populated axis after the hindsight update.'},
- [ELAB]:{type:'string',description:'Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or next decision, and state the concrete check or action. Do not invent contrasts.'},
+ [COMBO]:{type:'array',items:{type:'string'},description:'The trickiest previously unconsidered combination, one existing value path per axis after hindsight.'},
+ [ELAB]:{type:'string',description:'Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts. As in Pólya’s lunar parallelogram, name the actual task observation that would distinguish the neighboring cases.'},
 };
 export function noteParameters(p){
  if(!p||typeof p!=='object'||Array.isArray(p))return null;
