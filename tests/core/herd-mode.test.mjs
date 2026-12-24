@@ -222,7 +222,7 @@ describe("herd-mode host integration", () => {
 		expect(k1).toBe(k2);
 	});
 
-	test("vibe promotes sync to async, blocks MAIN eval/privileged, and allows scout inside eval", () => {
+	test("vibe promotes sync to async, allows MAIN eval while blocking privileged tools, and allows scout inside eval", () => {
 		const trees = createTreeRegistry();
 		const station = createScopeStation({ trees });
 		const mainMgr = makeManager("main");
@@ -243,8 +243,9 @@ describe("herd-mode host integration", () => {
 		expect(dispatch.translated.tasks[0].task).toContain('origin="sync-promoted"');
 		expect(station.isSyncActive(mainMgr)).toBe(false);
 
-		expect(station.gateToolExecution(mainMgr, "eval").block).toBe(true);
-		expect(station.gateToolExecution(mainMgr, "bash").block).toBe(true);
+		expect(station.gateToolExecution(mainMgr, "eval").block).toBe(false);
+		expect(station.gateToolExecution(mainMgr, "bash", { programmatic: false }).block).toBe(true);
+		expect(station.gateToolExecution(mainMgr, "bash", { programmatic: true }).block).toBe(true);
 		expect(station.gateToolExecution(mainMgr, "read").block).toBe(false);
 
 		station.bindChildSession(mainMgr, childMgr, []);

@@ -274,4 +274,127 @@ describe("activateHerd message_agent, kill_proc, and note integration", () => {
     expect((await kill.execute("kw", { id: "j1" }, null, null, { session: sess2, sessionManager: mgr2, cwd: "/tmp" })).isError).toBe(true);
     expect((await note.execute("nw", { slug: "plan", content: "hi" }, null, null, { session: sess2, sessionManager: mgr2, cwd: "/tmp" })).isError).toBe(true);
   });
+
+  const mkHookEmittingWrite = (pi, calls, { onHook = null } = {}) => ({
+    name: "write",
+    parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
+    async execute(id, args, _signal, _onUpdate, ctx) {
+      const hook = await pi.emit("tool_call", { toolName: "write", toolCallId: id, args }, ctx);
+      if (hook?.block) return { content: [{ type: "text", text: hook.reason }], isError: true };
+      if (onHook) {
+        const extra = await onHook(id, args, ctx);
+        if (extra) return extra;
+      }
+      calls.push({ id, args });
+      return { content: [{ type: "text", text: "ok:" + args.path }] };
+    },
+  });
+
+  test("MAIN vibe succeeds for message_agent, kill_proc, note when write emits tool_call while direct write is blocked", async () => {
+    const pi = mkPi();
+    activateHerd(pi, { status: false });
+    const msg = pi.tools.get("message_agent");
+    const kill = pi.tools.get("kill_proc");
+    const note = pi.tools.get("note");
+    const calls = [];
+    const wt = mkHookEmittingWrite(pi, calls);
+    const mgr = mkMgr("main-hook", "/tmp/ap-mh.jsonl");
+    const sess = { agent: { state: { tools: [wt] } }, cwd: "/tmp" };
+    await pi.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });
+    await pi.emit("session_start", {}, { session: sess, sessionManager: mgr });
+
+    const directWrite = await wt.execute("w-direct", { path: "agent://worker-1", content: "hi" }, null, null, { session: sess, sessionManager: mgr });
+    expect(directWrite.isError).toBe(true);
+    expect(directWrite.content[0].text).toContain('Tool "write" is disabled in MAIN while /herd vibe is on.');
+
+    const r1 = await msg.execute("m1", { target: "worker-1", content: "hi" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    const r2 = await kill.execute("k1", { id: "job-7" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    const r3 = await note.execute("n1", { slug: "plan", content: "draft" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    expect(r1.isError).not.toBe(true);
+    expect(r2.isError).not.toBe(true);
+    expect(r3.isError).not.toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([
+      { path: "agent://worker-1", content: "hi" },
+      { path: "proc://job-7/kill", content: "" },
+      { path: "local://plan.md", content: "draft" },
+    ]);
+  });
+
+  test("child under vibe+review+ succeeds via hook-emitting write without dirty-review or privileged broadcast", async () => {
+    const trees = createTreeRegistry();
+    const pi = mkPi();
+    const herd = activateHerd(pi, { status: false, trees });
+    const msg = pi.tools.get("message_agent");
+    const kill = pi.tools.get("kill_proc");
+    const note = pi.tools.get("note");
+    const mainMgr = mkMgr("main-cr", "/tmp/ap-cr.jsonl");
+    const childMgr = mkMgr("child-cr");
+    const mainSess = { agent: { state: { tools: [] } }, cwd: "/tmp" };
+    const calls = [];
+    const childSess = { agent: { state: { tools: [mkHookEmittingWrite(pi, calls)] } }, cwd: "/tmp" };
+    await pi.commands.get("herd").handler("vibe on", { session: mainSess, sessionManager: mainMgr });
+    await pi.commands.get("herd").handler("review+", { session: mainSess, sessionManager: mainMgr });
+    herd.bindChildSession(mainMgr, childMgr, []);
+    herd.setChildMeta(childMgr, { slug: "w1", role: "qa", origin: "async" });
+    await pi.emit("session_start", {}, { session: mainSess, sessionManager: mainMgr });
+    await pi.emit("session_start", {}, { session: childSess, sessionManager: childMgr, parentSessionManager: mainMgr });
+
+    const y1 = await pi.tools.get("yield").execute("y1", { data: "draft" }, null, null, { session: childSess, sessionManager: childMgr });
+    expect(y1.details?.type).toEqual(["review-gate"]);
+
+    const r1 = await msg.execute("mc1", { target: "main", content: "u" }, null, null, { session: childSess, sessionManager: childMgr, cwd: "/tmp" });
+    const r2 = await kill.execute("kc1", { id: "job-1" }, null, null, { session: childSess, sessionManager: childMgr, cwd: "/tmp" });
+    const r3 = await note.execute("nc1", { slug: "scratch", content: "tmp" }, null, null, { session: childSess, sessionManager: childMgr, cwd: "/tmp" });
+    expect(r1.isError).not.toBe(true);
+    expect(r2.isError).not.toBe(true);
+    expect(r3.isError).not.toBe(true);
+    expect(calls).toHaveLength(3);
+
+    const y2 = await pi.tools.get("yield").execute("y2", { data: "final" }, null, null, { session: childSess, sessionManager: childMgr });
+    expect(y2.details?.type).not.toEqual(["review-gate"]);
+    expect(createHindsightStation({ trees, hindsight: hindsightSchema(z) }).drainPrivilegedBroadcasts(mainMgr, 1).trailingBroadcasts).toHaveLength(0);
+  });
+
+  test("nested tool_call for a different path during message_agent is still blocked", async () => {
+    const pi = mkPi();
+    activateHerd(pi, { status: false });
+    const msg = pi.tools.get("message_agent");
+    const calls = [];
+    const wt = mkHookEmittingWrite(pi, calls, {
+      async onHook(id, _args, ctx) {
+        const nested = await pi.emit("tool_call", { toolName: "write", toolCallId: id + "-nested", args: { path: "/etc/passwd", content: "pwn" } }, ctx);
+        if (nested?.block) return { content: [{ type: "text", text: nested.reason }], isError: true };
+        return null;
+      },
+    });
+    const mgr = mkMgr("main-diff", "/tmp/ap-diff.jsonl");
+    const sess = { agent: { state: { tools: [wt] } }, cwd: "/tmp" };
+    await pi.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });
+    await pi.emit("session_start", {}, { session: sess, sessionManager: mgr });
+
+    const res = await msg.execute("m-diff", { target: "worker-1", content: "hi" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain('Tool "write" is disabled in MAIN while /herd vibe is on.');
+    expect(calls).toHaveLength(0);
+  });
+
+  test("stacked activateHerd closures still allow message_agent under vibe", async () => {
+    const pi1 = mkPi();
+    const pi2 = mkPi();
+    activateHerd(pi1, { status: false });
+    activateHerd(pi2, { status: false });
+    const calls = [];
+    const wt = mkHookEmittingWrite(pi1, calls);
+    const mgr = mkMgr("main-stack", "/tmp/ap-stack.jsonl");
+    const sess = { agent: { state: { tools: [wt] } }, cwd: "/tmp" };
+    await pi1.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });
+    await pi2.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });
+    await pi1.emit("session_start", {}, { session: sess, sessionManager: mgr });
+    await pi2.emit("session_start", {}, { session: sess, sessionManager: mgr });
+
+    const msg = pi2.tools.get("message_agent");
+    const res = await msg.execute("m-stack", { target: "worker-1", content: "hi" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    expect(res.isError).not.toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([{ path: "agent://worker-1", content: "hi" }]);
+  });
 });

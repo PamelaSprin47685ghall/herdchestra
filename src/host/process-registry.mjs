@@ -3,6 +3,7 @@
 // slot lets parent and child share session capture, file->parent bindings,
 // wire-prefix frames, and the default shared-ledger registry.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createTreeRegistry } from "./shared-ledger.mjs";
 
 const REGISTRY_KEY = Symbol.for("herdchestra.v10.process-registry");
@@ -17,6 +18,7 @@ export function getProcessRegistry() {
 			wireParentFrames: new WeakMap(),
 			wireChildFrames: new WeakMap(),
 			broadcastListeners: new Set(),
+			restrictedWriteBypass: new AsyncLocalStorage(),
 		};
 		Object.defineProperty(globalThis, REGISTRY_KEY, {
 			value: registry,
@@ -25,7 +27,19 @@ export function getProcessRegistry() {
 		});
 	}
 	if (!registry.broadcastListeners) registry.broadcastListeners = new Set();
+	if (!registry.restrictedWriteBypass) registry.restrictedWriteBypass = new AsyncLocalStorage();
 	return registry;
+}
+
+export function runWithRestrictedWriteBypass(toolName, uri, fn) {
+	const als = getProcessRegistry().restrictedWriteBypass;
+	return als.run({ toolName, uri }, fn);
+}
+
+export function isRestrictedWriteBypass(toolName, args) {
+	if (toolName !== "write") return false;
+	const store = getProcessRegistry().restrictedWriteBypass.getStore();
+	return Boolean(store && typeof args?.path === "string" && args.path === store.uri);
 }
 
 export function parentSessionFileOf(manager) {

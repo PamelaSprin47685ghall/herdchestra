@@ -287,7 +287,7 @@ export function createScopeStation({
 	function gateToolExecution(m, toolName, { programmatic = false } = {}) {
 		if (!isHerdVibe(m)) return { block: false };
 		if (!isChild(m)) {
-			if (toolName === "eval" || HERD_PRIVILEGED_TOOLS.has(toolName)) {
+			if (HERD_PRIVILEGED_TOOLS.has(toolName)) {
 				return {
 					block: true,
 					reason: `Tool "${toolName}" is disabled in MAIN while /herd vibe is on. Dispatch a sub-scope via task() instead.`,

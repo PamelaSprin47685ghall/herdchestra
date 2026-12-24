@@ -67,7 +67,14 @@ import {
 } from "./goal-adapter.mjs";
 import { isWriteTool, serializeWrite } from "./write-serialization.mjs";
 import { installStatus } from "./status.mjs";
-import { getProcessRegistry, isSubagentContext, parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
+import {
+	getProcessRegistry,
+	isRestrictedWriteBypass,
+	isSubagentContext,
+	parentSessionFileOf,
+	runWithRestrictedWriteBypass,
+	sessionFileOf,
+} from "./process-registry.mjs";
 
 export { methodology };
 
@@ -412,12 +419,17 @@ export function activateHerd(pi, options = {}) {
 						const effectiveCtx = ctx ?? c;
 						const callMgr = mgrOf(effectiveCtx);
 						const programmatic = Boolean(effectiveCtx?.programmatic);
-						const gate = scopeStation.gateToolExecution(callMgr, t.name, { programmatic });
-						if (gate.block) {
-							return { content: [{ type: "text", text: gate.reason }], isError: true };
+						const bypass = isRestrictedWriteBypass(t.name, args);
+						if (!bypass) {
+							const gate = scopeStation.gateToolExecution(callMgr, t.name, { programmatic });
+							if (gate.block) {
+								return { content: [{ type: "text", text: gate.reason }], isError: true };
+							}
 						}
 						const native = stripLedgerMetadata(args);
-						scopeStation.recordEditActivity(callMgr, t.name, native);
+						if (!bypass) {
+							scopeStation.recordEditActivity(callMgr, t.name, native);
+						}
 						const execArgs = t.name === "bash" ? stripBashForEdit(native) : native;
 						const run = () => {
 							if (isWriteTool(t.name)) {
@@ -427,7 +439,7 @@ export function activateHerd(pi, options = {}) {
 							return original.call(this, id, execArgs, signal, onUpdate, effectiveCtx);
 						};
 						const res = await run();
-						if (isPriv && programmatic && scopeStation.isHerdVibe(callMgr) && scopeStation.isChild(callMgr)) {
+						if (!bypass && isPriv && programmatic && scopeStation.isHerdVibe(callMgr) && scopeStation.isChild(callMgr)) {
 							hindsightStation.recordPrivilegedCall(callMgr, {
 								...scopeStation.getScopeMeta(callMgr),
 								toolName: t.name,
@@ -597,11 +609,14 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_call", (e, c) => {
 		const m = mgrOf(c);
-		const gate = scopeStation.gateToolExecution(m, e.toolName, { programmatic: Boolean(e.programmatic ?? c?.programmatic) });
-		if (gate.block) return { block: true, reason: gate.reason };
-		scopeStation.recordEditActivity(m, e.toolName, e.args ?? e.input ?? {});
+		const callArgs = e.args ?? e.input ?? {};
+		if (!isRestrictedWriteBypass(e.toolName, callArgs)) {
+			const gate = scopeStation.gateToolExecution(m, e.toolName, { programmatic: Boolean(e.programmatic ?? c?.programmatic) });
+			if (gate.block) return { block: true, reason: gate.reason };
+			scopeStation.recordEditActivity(m, e.toolName, callArgs);
+		}
 		if (e.toolName === "task") {
-			const plan = scopeStation.planTaskCall(e.toolCallId, e.args ?? e.input ?? {}, m);
+			const plan = scopeStation.planTaskCall(e.toolCallId, callArgs, m);
 			if (plan.block) return { block: true, reason: plan.reason };
 			if (plan.trackedAsync) {
 				const settings = settingsOf(c);
@@ -651,7 +666,13 @@ export function activateHerd(pi, options = {}) {
 			}
 			const cwd = ctx?.cwd ?? callSession?.cwd ?? process.cwd();
 			const writeArgs = { path: v.uri, content: v.content };
-			return serializeWrite("write", writeArgs, cwd, () => captured.execute.call(captured.tool, id, writeArgs, signal, onUpdate, ctx), signal);
+			return serializeWrite(
+				"write",
+				writeArgs,
+				cwd,
+				() => runWithRestrictedWriteBypass(toolName, v.uri, () => captured.execute.call(captured.tool, id, writeArgs, signal, onUpdate, ctx)),
+				signal,
+			);
 		};
 	}
 
