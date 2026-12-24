@@ -76,25 +76,40 @@ export function hasCompactionBoundary(messages) {
 	return false;
 }
 
-function sameBoundaryMessage(left, right) {
+export function sameContent(a, b) {
+	if (Object.is(a, b)) return true;
+	if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i += 1) {
+			if (!sameContent(a[i], b[i])) return false;
+		}
+		return true;
+	}
+	const aKeys = Object.keys(a);
+	const bKeys = Object.keys(b);
+	if (aKeys.length !== bKeys.length) return false;
+	for (const key of aKeys) {
+		if (!Object.hasOwn(b, key) || !sameContent(a[key], b[key])) return false;
+	}
+	return true;
+}
+
+export function sameMessage(left, right) {
 	if (left === right) return true;
 	if (!left || !right || left.role !== right.role) return false;
 	if (left.timestamp !== right.timestamp) return false;
 	if (left.role === "compactionSummary" || left.role === "branchSummary") return left.summary === right.summary;
 	if (left.role === "toolResult" && left.toolCallId !== right.toolCallId) return false;
-	try {
-		return JSON.stringify(left.content) === JSON.stringify(right.content);
-	} catch {
-		return false;
-	}
+	return sameContent(left.content, right.content);
 }
 
 function startsWithPrefix(messages, prefix) {
 	if (!Array.isArray(prefix) || prefix.length === 0) return true;
 	if (!Array.isArray(messages) || messages.length < prefix.length) return false;
 	return (
-		sameBoundaryMessage(messages[0], prefix[0]) &&
-		sameBoundaryMessage(messages[prefix.length - 1], prefix[prefix.length - 1])
+		sameMessage(messages[0], prefix[0]) &&
+		sameMessage(messages[prefix.length - 1], prefix[prefix.length - 1])
 	);
 }
 

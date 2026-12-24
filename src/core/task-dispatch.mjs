@@ -19,6 +19,15 @@ const itemSchema = {
 	},
 };
 
+export const TASK_TOOL_LABEL = "Task";
+export const TASK_TOOL_DESCRIPTION = [
+	"Dispatch work in the flat sync+async scope model.",
+	"Every call requires context, sync (foreground role in this session), and async (array of independent background roles, one session each).",
+	"Roles: " + ROLES.join(", ") + ".",
+	"Use moveFrom on an item to rename and continue an existing subscope under steer semantics.",
+	"Model/thinking/effort overrides are forbidden.",
+].join(" ");
+
 export const taskParameters = {
 	type: "object",
 	additionalProperties: false,

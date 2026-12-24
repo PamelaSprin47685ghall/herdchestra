@@ -1,0 +1,109 @@
+// Tool schema augmentation & sole-wait abort hook for Herdchestra host wiring.
+
+export const COMBINATION_KEY = "trickiestUnconsideredCombination";
+export const ELABORATION_KEY = "trickiestElaboration";
+export const WAIT_NOOP_TEXT =
+	"Wait is a no-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+export const WAIT_TOOL_LABEL = "Wait";
+export const WAIT_TOOL_DESCRIPTION =
+	"No-op in Herdchestra: end your reply and let the host wake you when subagents settle. Do not poll.";
+export const YIELD_TOOL_LABEL = "Yield";
+export const YIELD_TOOL_DESCRIPTION =
+	"Yield control from the current scope or role back to MAIN (or parent), optionally with a concise summary.";
+export const TERMINAL_WAIT_ABORT = "herd-sole-wait";
+
+export function isSoleWaitToolCall({ assistantMessage, toolCall } = {}) {
+	if (toolCall?.name !== "wait" || typeof toolCall.id !== "string" || !toolCall.id) return false;
+	if (!Array.isArray(assistantMessage?.content)) return false;
+	let matched = false;
+	for (const part of assistantMessage.content) {
+		if (part?.type !== "toolCall") continue;
+		if (matched || part.name !== "wait" || part.id !== toolCall.id) return false;
+		matched = true;
+	}
+	return matched;
+}
+
+export function buildHindsightJsonSchema(hindsight) {
+	const rawH = hindsight.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
+	return rawH && typeof rawH === "object" && rawH.properties?.axes
+		? {
+			...rawH,
+			description: "Working distinctions: INTO merges axes ({op:'INTO',axes:{}} when unchanged); REPLACE replaces the entire hindsight set.",
+			properties: {
+				...rawH.properties,
+				axes: {
+					...rawH.properties.axes,
+					propertyNames: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
+				},
+			},
+		}
+		: rawH;
+}
+
+export const COMBINATION_SCHEMA = {
+	type: "array",
+	items: { type: "string" },
+	description: "The trickiest previously unconsidered combination, one existing /<axis>/<value> path per axis.",
+};
+
+export function augmentToolParameters(p, h, combination = COMBINATION_SCHEMA) {
+	if (!p || typeof p !== "object") return null;
+	if (p.properties?.hindsight) return p;
+	const n = { ...p };
+	let variants = false;
+	for (const k of ["oneOf", "anyOf", "allOf"]) {
+		if (Array.isArray(n[k])) {
+			variants = true;
+			n[k] = n[k].map((v) => augmentToolParameters(v, h, combination));
+			if (n[k].some((x) => !x)) return null;
+		}
+	}
+	if (!variants || p.properties || p.additionalProperties === false) {
+		n.properties = {
+			...p.properties,
+			hindsight: h,
+			[COMBINATION_KEY]: combination,
+			[ELABORATION_KEY]: {
+				type: "string",
+				description:
+					"Use Mill’s method of difference: name a neighboring case differing in one coordinate, predict a consequential difference in behavior or in your next decision, and say which concrete check or action this motivates. If no neighbor exists, state what meaningful distinction you need to discover. Do not invent contrasts.",
+			},
+		};
+		n.required = [...(p.required ?? []), "hindsight", COMBINATION_KEY, ELABORATION_KEY];
+	}
+	return n;
+}
+
+export function createSoleWaitInstaller() {
+	const soleWaitHooks = new WeakMap();
+	return function installSoleWaitHook(agent) {
+		if (!agent || typeof agent.abort !== "function" || soleWaitHooks.has(agent)) return;
+		const original = agent.afterToolCall;
+		const hook = function afterToolCall(ctx, signal) {
+			const res = original?.call(this, ctx, signal);
+			const finish = (override) => {
+				const details = override?.details ?? ctx?.result?.details;
+				const isError = override?.isError ?? ctx?.isError ?? ctx?.result?.isError;
+				if (agent.isAborting || signal?.aborted || isError) return override;
+				if (
+					details?.noOp === true &&
+					details.tool === "wait" &&
+					isSoleWaitToolCall(ctx) &&
+					!agent.hasQueuedMessages?.()
+				) {
+					agent.abort(TERMINAL_WAIT_ABORT);
+				}
+				return override;
+			};
+			return typeof res?.then === "function" ? res.then(finish) : finish(res);
+		};
+		agent.afterToolCall = hook;
+		soleWaitHooks.set(agent, hook);
+	};
+}
+
+export function stripLedgerMetadata(args) {
+	const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
+	return native;
+}

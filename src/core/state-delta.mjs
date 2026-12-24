@@ -5,19 +5,92 @@ export const STATE_FORMAT_VERSION = 2;
 export const STATE_CHECKPOINT_EVERY = 64;
 export const STATE_LEDGER_CHECKPOINT_MAX_SCOPES = 512;
 
+import { sameContent } from "./prefix-pointer.mjs";
+
 function isPlainObject(value) {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function diffScopeLedger(prevLedger, nextLedger) {
+	if (nextLedger == null) return null;
+	if (!isPlainObject(prevLedger) || !isPlainObject(nextLedger)) {
+		return structuredClone(nextLedger);
+	}
+	const prevScopes = isPlainObject(prevLedger.scopes) ? prevLedger.scopes : {};
+	const nextScopes = isPlainObject(nextLedger.scopes) ? nextLedger.scopes : {};
+	const upsert = {};
+	const remove = [];
+	let changed = false;
+	for (const id of Object.keys(nextScopes)) {
+		if (!Object.hasOwn(prevScopes, id) || !sameContent(prevScopes[id], nextScopes[id])) {
+			upsert[id] = structuredClone(nextScopes[id]);
+			changed = true;
+		}
+	}
+	for (const id of Object.keys(prevScopes)) {
+		if (!Object.hasOwn(nextScopes, id)) {
+			remove.push(id);
+			changed = true;
+		}
+	}
+	const metaChanged =
+		prevLedger.seq !== nextLedger.seq ||
+		prevLedger.readySeq !== nextLedger.readySeq ||
+		!sameContent(prevLedger.order ?? [], nextLedger.order ?? []) ||
+		!sameContent(prevLedger.readyQueue ?? [], nextLedger.readyQueue ?? []);
+	if (!changed && !metaChanged) return undefined;
+	return {
+		seq: nextLedger.seq,
+		readySeq: nextLedger.readySeq,
+		order: Array.isArray(nextLedger.order) ? [...nextLedger.order] : [],
+		readyQueue: Array.isArray(nextLedger.readyQueue) ? [...nextLedger.readyQueue] : [],
+		...(Object.keys(upsert).length > 0 ? { upsert } : {}),
+		...(remove.length > 0 ? { remove } : {}),
+	};
+}
+
+function applyScopeLedgerPatch(baseLedger, patch) {
+	if (patch === null) return null;
+	if (!isPlainObject(patch)) return baseLedger == null ? null : structuredClone(baseLedger);
+	if (!isPlainObject(baseLedger)) {
+		return {
+			seq: patch.seq ?? 1,
+			readySeq: patch.readySeq ?? 1,
+			order: Array.isArray(patch.order) ? [...patch.order] : [],
+			scopes: isPlainObject(patch.upsert) ? structuredClone(patch.upsert) : {},
+			readyQueue: Array.isArray(patch.readyQueue) ? [...patch.readyQueue] : [],
+		};
+	}
+	const scopes = isPlainObject(baseLedger.scopes) ? structuredClone(baseLedger.scopes) : {};
+	if (Array.isArray(patch.remove)) {
+		for (const id of patch.remove) delete scopes[id];
+	}
+	if (isPlainObject(patch.upsert)) {
+		for (const [id, rec] of Object.entries(patch.upsert)) {
+			scopes[id] = structuredClone(rec);
+		}
+	}
+	return {
+		seq: patch.seq ?? baseLedger.seq,
+		readySeq: patch.readySeq ?? baseLedger.readySeq,
+		order: Array.isArray(patch.order) ? [...patch.order] : [...(baseLedger.order ?? [])],
+		scopes,
+		readyQueue: Array.isArray(patch.readyQueue) ? [...patch.readyQueue] : [...(baseLedger.readyQueue ?? [])],
+	};
+}
+
 export function diffStateSnapshot(prev, next) {
-	const scopeLedgerChanged =
-		JSON.stringify(prev?.scopeLedger ?? null) !== JSON.stringify(next?.scopeLedger ?? null);
-	const flightChanged =
-		JSON.stringify(prev?.flight ?? null) !== JSON.stringify(next?.flight ?? null);
+	const prevLedger = prev?.scopeLedger ?? null;
+	const nextLedger = next?.scopeLedger ?? null;
+	const scopeLedgerChanged = !sameContent(prevLedger, nextLedger);
+	const ledgerPatch = scopeLedgerChanged ? diffScopeLedger(prevLedger, nextLedger) : undefined;
+	const flightChanged = !sameContent(prev?.flight ?? null, next?.flight ?? null);
 
 	return {
-		...(scopeLedgerChanged
-			? { scopeLedger: next?.scopeLedger == null ? null : structuredClone(next.scopeLedger) }
+		...(ledgerPatch !== undefined
+			? (isPlainObject(prevLedger) && isPlainObject(nextLedger)
+				? { scopeLedgerPatch: ledgerPatch }
+				: { scopeLedger: ledgerPatch })
 			: {}),
 		...(flightChanged
 			? { flight: next?.flight == null ? null : structuredClone(next.flight) }
@@ -36,7 +109,9 @@ export function applyStateDelta(base, delta) {
 		flight: base?.flight == null ? null : structuredClone(base.flight),
 	};
 	if (!isPlainObject(delta)) return out;
-	if (Object.hasOwn(delta, "scopeLedger")) {
+	if (Object.hasOwn(delta, "scopeLedgerPatch")) {
+		out.scopeLedger = applyScopeLedgerPatch(out.scopeLedger, delta.scopeLedgerPatch);
+	} else if (Object.hasOwn(delta, "scopeLedger")) {
 		out.scopeLedger = delta.scopeLedger == null ? null : structuredClone(delta.scopeLedger);
 	}
 	if (Object.hasOwn(delta, "flight")) {

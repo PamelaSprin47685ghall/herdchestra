@@ -128,6 +128,34 @@ export function attachPrefixPointer(ledger, scopeIds, pointer) {
 	return changed ? build({ ...ledger, scopes }) : ledger;
 }
 
+export function markScopesDelegated(ledger, scopeIds, { now = Date.now() } = {}) {
+	const ids = Array.isArray(scopeIds) ? scopeIds : [scopeIds];
+	if (ids.length === 0) return ledger;
+	const scopes = { ...ledger.scopes };
+	let changed = false;
+	for (const id of ids) {
+		const cur = scopes[id];
+		if (!cur || cur.status !== "running") continue;
+		scopes[id] = freezeRecord({ ...cur, status: "delegated", updatedAt: now });
+		changed = true;
+	}
+	return changed ? build({ ...ledger, scopes }) : ledger;
+}
+
+export function settleDelegatedScopes(ledger, scopeIds = null, { now = Date.now() } = {}) {
+	const targets = Array.isArray(scopeIds) ? scopeIds : ledger.order;
+	if (targets.length === 0) return ledger;
+	const scopes = { ...ledger.scopes };
+	let changed = false;
+	for (const id of targets) {
+		const cur = scopes[id];
+		if (!cur || cur.status !== "delegated") continue;
+		scopes[id] = freezeRecord({ ...cur, status: "delivered", updatedAt: now });
+		changed = true;
+	}
+	return changed ? build({ ...ledger, scopes }) : ledger;
+}
+
 export function markScopeReady(ledger, scopeId, { prose = [], status = "ready", error = null, now = Date.now() } = {}) {
 	const cur = ledger.scopes[scopeId];
 	if (!cur || cur.status !== "running") return ledger;
@@ -172,19 +200,51 @@ export function drainReadyReports(ledger, { now = Date.now() } = {}) {
 
 export function workCounts(ledger) {
 	let running = 0;
+	let delegated = 0;
 	let ready = 0;
 	let delivered = 0;
 	for (const id of ledger.order) {
 		const status = ledger.scopes[id]?.status;
 		if (status === "running") running += 1;
+		else if (status === "delegated") delegated += 1;
 		else if (status === "ready" || status === "error" || status === "aborted") ready += 1;
 		else if (status === "delivered") delivered += 1;
 	}
-	return { running, ready, delivered, total: ledger.order.length };
+	return { running, delegated, ready, delivered, total: ledger.order.length };
+}
+
+function serializePointerForDisk(pointer) {
+	if (!isValidPrefixPointer(pointer)) return null;
+	// Never persist ephemeral in-memory parent history arrays into the journal.
+	if (pointer.kind === "memory") return null;
+	return {
+		kind: "disk",
+		sessionFile: pointer.sessionFile,
+		byteOffset: pointer.byteOffset,
+		leafId: pointer.leafId,
+		excludeToolCallIds: [...pointer.excludeToolCallIds],
+		trailingMessages: [...pointer.trailingMessages],
+	};
 }
 
 export function serializeScopeLedger(ledger) {
-	return JSON.parse(JSON.stringify({ seq: ledger.seq, readySeq: ledger.readySeq, order: ledger.order, scopes: ledger.scopes, readyQueue: ledger.readyQueue }));
+	const scopes = {};
+	for (const id of ledger.order) {
+		const rec = ledger.scopes[id];
+		if (!rec) continue;
+		scopes[id] = {
+			...rec,
+			prefixPointer: serializePointerForDisk(rec.prefixPointer),
+			report: rec.report ? { ...rec.report, prose: [...(rec.report.prose ?? [])] } : null,
+		};
+	}
+	return JSON.parse(JSON.stringify({
+		seq: ledger.seq,
+		readySeq: ledger.readySeq,
+		order: ledger.order,
+		scopes,
+		readyQueue: ledger.readyQueue,
+	}));
 }
 
 export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
@@ -196,6 +256,7 @@ export function restoreScopeLedger(raw, { now = Date.now() } = {}) {
 		scopes[id] = freezeRecord({
 			...cur,
 			id,
+			status: cur.status === "delegated" ? "delivered" : cur.status,
 			role: normalizeRole(cur.role ?? inferRoleFromScopeId(id)),
 			prefixPointer: isValidPrefixPointer(cur.prefixPointer) ? cur.prefixPointer : null,
 			updatedAt: cur.updatedAt ?? now,

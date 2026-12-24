@@ -42,10 +42,7 @@ export function normalizeRole(value, fallback = "qa") {
 	return Object.hasOwn(ROLE_SPECS, fallback) ? fallback : "qa";
 }
 
-export function roleSpec(role, fallback = "qa") {
-	return ROLE_SPECS[normalizeRole(role, fallback)];
-}
-
+// Best-effort fallback only when no explicit role is stored; flat slugs may omit role prefixes.
 export function inferRoleFromScopeId(scopeId, fallback = "qa") {
 	if (typeof scopeId === "string") {
 		const lower = scopeId.trim().toLowerCase();

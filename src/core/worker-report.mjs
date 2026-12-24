@@ -1,17 +1,7 @@
 // Pure synchronous worker prose extraction and report composition (#1).
 // Excludes inherited parent messages so yield reports contain only worker output.
 
-function samePrefixMessage(left, right) {
-	if (left === right) return true;
-	if (!left || !right || left.role !== right.role) return false;
-	if (left.timestamp !== right.timestamp) return false;
-	if (left.role === "toolResult" && left.toolCallId !== right.toolCallId) return false;
-	try {
-		return JSON.stringify(left.content) === JSON.stringify(right.content);
-	} catch {
-		return false;
-	}
-}
+import { sameMessage } from "./prefix-pointer.mjs";
 
 function userMessageText(message) {
 	if (!message || (message.role !== "user" && message.role !== "developer")) return "";
@@ -46,7 +36,7 @@ function matchesLeadingPrefix(messages, parentPrefix) {
 	if (!Array.isArray(parentPrefix) || parentPrefix.length === 0) return false;
 	if (!Array.isArray(messages) || messages.length < parentPrefix.length) return false;
 	for (let index = 0; index < parentPrefix.length; index += 1) {
-		if (!samePrefixMessage(messages[index], parentPrefix[index])) return false;
+		if (!sameMessage(messages[index], parentPrefix[index])) return false;
 	}
 	return true;
 }
