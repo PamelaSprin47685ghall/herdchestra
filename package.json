@@ -20,20 +20,40 @@
     ]
   },
   "files": [
-    "src/core/",
-    "src/host/",
+    "src/",
     "resources/",
-    "src/index.mjs",
-    "src/index.d.mts",
+    "web/dist/",
     "NOTICE",
     "THIRD_PARTY_NOTICES",
-    "README.md"
+    "README.md",
+    "MOBILE-SETUP.md"
   ],
   "engines": {
     "bun": ">=1.4.4"
   },
   "scripts": {
     "test": "bun test tests/core",
-    "check": "bun test tests/core"
+    "check": "bun test tests/core",
+    "test:ui": "bun test tests/ui",
+    "test:arch": "bun test tests/architecture",
+    "web:install": "cd web && bun run install:safe",
+    "web:build": "bun web/scripts/build.mjs",
+    "web:typecheck": "cd web && bunx tsc --noEmit",
+    "lint:ui": "eslint src/ui src/shared src/project-config.mjs tests/ui tests/architecture web/scripts",
+    "check:ui": "bun web/scripts/build.mjs --with-example && bun run web:typecheck && bun run lint:ui && bun test tests/ui tests/architecture"
+  },
+  "optionalDependencies": {
+    "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@fontsource-variable/noto-sans-sc": "^5.3.2",
+    "cn-font-split": "^8.0.0"
+  },
+  "devDependencies": {
+    "eslint": "^10.15.0",
+    "fast-check": "^4.11.0",
+    "zod": "^4"
+  },
+  "dependencies": {
+    "@trayjs/trayjs": "^0.0.10",
+    "yazl": "3.3.1"
   }
 }
