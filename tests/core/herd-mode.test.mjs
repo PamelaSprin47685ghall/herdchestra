@@ -166,6 +166,8 @@ describe("herd-mode pure domain", () => {
 		expect(prompt).toContain("tool.bash");
 		expect(prompt).toContain("sh(");
 		expect(prompt).toContain("特权而非普惠");
+		expect(prompt).toContain("call `yield` immediately to exit the scope");
+		expect(prompt).toContain("abusing privileged access");
 	});
 
 	test("pug-like NUL BOM broadcast has no triple backticks", () => {
