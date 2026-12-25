@@ -11,6 +11,70 @@ export const SYNC_GOAL_COMPLETE_REFUSAL =
 	"Sync roles cannot complete a Goal. Call yield to return to MAIN first.";
 export const GOAL_PARK_MESSAGE = "Waiting for asynchronous work.";
 
+const TERMINAL_DELEGATED_STATUSES = new Set([
+	"completed",
+	"complete",
+	"failed",
+	"error",
+	"errored",
+	"aborted",
+	"cancelled",
+	"canceled",
+	"timed_out",
+	"timeout",
+]);
+
+function textFromMessageContent(content) {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part) => (part && typeof part === "object" && typeof part.text === "string" ? part.text : ""))
+		.join("\n");
+}
+
+function isTerminalDelegatedStatus(status) {
+	if (typeof status !== "string") return false;
+	return TERMINAL_DELEGATED_STATUSES.has(status.trim().toLowerCase());
+}
+
+/**
+ * Extract scope/job IDs whose official TaskTool async execution reached a terminal state
+ * from host messages (custom `job_result` and `async-result` notices).
+ */
+export function extractCompletedDelegatedScopeIds(messages) {
+	if (!Array.isArray(messages) || messages.length === 0) return [];
+	const ids = new Set();
+	for (const msg of messages) {
+		if (!msg || typeof msg !== "object") continue;
+		if (msg.customType === "job_result") {
+			const progress = msg.data?.result?.details?.progress;
+			if (Array.isArray(progress)) {
+				for (const entry of progress) {
+					if (entry && typeof entry.id === "string" && entry.id.trim() !== "" && isTerminalDelegatedStatus(entry.status)) {
+						ids.add(entry.id.trim());
+					}
+				}
+			}
+			continue;
+		}
+		if (msg.customType === "async-result") {
+			const text = textFromMessageContent(msg.content);
+			const tagRe = /<task-result\b([^>]*)>/gi;
+			let match;
+			while ((match = tagRe.exec(text)) !== null) {
+				const attrs = match[1];
+				const idMatch = /\bid\s*=\s*"([^"]+)"/i.exec(attrs);
+				const statusMatch = /\bstatus\s*=\s*"([^"]+)"/i.exec(attrs);
+				if (idMatch && statusMatch && isTerminalDelegatedStatus(statusMatch[1])) {
+					const id = idMatch[1].trim();
+					if (id !== "") ids.add(id);
+				}
+			}
+		}
+	}
+	return [...ids];
+}
+
 function goalStatusOf(goal) {
 	if (typeof goal === "string") return goal;
 	if (goal && typeof goal === "object" && typeof goal.status === "string") {

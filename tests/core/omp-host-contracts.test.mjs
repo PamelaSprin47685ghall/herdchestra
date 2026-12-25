@@ -579,6 +579,87 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		expect(workCounts(api.getScopeLedger()).delivered).toBe(1);
 	});
 
+	test("context job_result and async-result settle only matching terminal delegated scopes", async () => {
+		let completed = 0;
+		const session = {
+			agent: { state: { tools: [] } },
+			goalRuntime: {
+				getState: () => ({ goal: { objective: "finish", status: completed > 0 ? "complete" : "active", tokensUsed: 1 } }),
+				completeGoalFromTool: async () => {
+					completed += 1;
+					return { goal: { objective: "finish", status: "complete" } };
+				},
+			},
+			setGoalModeState: () => {},
+		};
+		const goalTool = {
+			name: "goal",
+			parameters: { type: "object", properties: { op: { type: "string" } } },
+			execute: async () => ({ content: [{ type: "text", text: "native" }] }),
+		};
+		session.agent.state.tools.push(goalTool);
+
+		const pi = makePi();
+		const api = activateHerd(pi, { trees: createTreeRegistry(), status: false });
+		const mgr = makeManager("goal-delegated-message-settle");
+		session.sessionManager = mgr;
+		const settings = makeSettings();
+		pi.emit("session_start", {}, { sessionManager: mgr, settings, session });
+
+		pi.emit("tool_call", {
+			toolName: "task",
+			toolCallId: "tc-ms1",
+			args: {
+				context: "",
+				sync: { agent: "qa", slug: "fg", task: "fg" },
+				async: [
+					{ agent: "scout", slug: "bg-a", task: "a" },
+					{ agent: "scout", slug: "bg-b", task: "b" },
+				],
+			},
+		}, { sessionManager: mgr, settings, session });
+		await pi.tools.get("yield").execute("y-ms1", {}, null, null, { sessionManager: mgr, session });
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(2);
+
+		// Non-terminal job_result must NOT settle either scope.
+		pi.emit("context", {
+			messages: [{
+				role: "custom",
+				customType: "job_result",
+				data: { result: { details: { progress: [{ id: "bg-a", status: "running" }] } } },
+			}],
+		}, { sessionManager: mgr, settings, session });
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(2);
+
+		// Terminal async-result for bg-a only settles bg-a; bg-b stays delegated so goal still parks.
+		pi.emit("context", {
+			messages: [{
+				role: "custom",
+				customType: "async-result",
+				content: "<system-notice>\n<task-result id=\"bg-a\" agent=\"task\" status=\"completed\">done</task-result>\n</system-notice>",
+			}],
+		}, { sessionManager: mgr, settings, session });
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
+		expect(workCounts(api.getScopeLedger()).delivered).toBe(1);
+		const parked = await goalTool.execute("g-ms-park", { op: "complete" }, null, null, { sessionManager: mgr, session });
+		expect(parked.details?.stewardPark).toBe(true);
+		expect(completed).toBe(0);
+
+		// Terminal job_result for bg-b settles bg-b even when wakeSources is undefined; goal completes.
+		pi.emit("context", {
+			messages: [{
+				role: "custom",
+				customType: "job_result",
+				data: { result: { details: { progress: [{ id: "bg-b", status: "completed" }] } } },
+			}],
+		}, { sessionManager: mgr, settings, session });
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(0);
+		expect(workCounts(api.getScopeLedger()).delivered).toBe(2);
+		const done = await goalTool.execute("g-ms-done", { op: "complete" }, null, null, { sessionManager: mgr, session });
+		expect(done.details?.stewardPark).toBeUndefined();
+		expect(completed).toBe(1);
+	});
+
 	test("P1 #5: shared hindsight CAS rejects stale INTO and REPLACE when baseRevision < head.lastReplaceRevision", () => {
 		const pi = makePi();
 		const trees = createTreeRegistry();

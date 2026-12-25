@@ -462,7 +462,10 @@ export function activateHerd(pi, options = {}) {
 			if (t.name === "write") {
 				const rawExec = origByTool.get(t);
 				if (typeof rawExec === "function") {
-					const captured = { execute: rawExec, tool: t };
+					const inner = t.tool && typeof t.tool.execute === "function" ? t.tool : null;
+					const captured = inner
+						? { execute: inner.execute, tool: inner }
+						: { execute: rawExec, tool: t };
 					if (m) nativeWrites.set(m, captured);
 					if (s) nativeWrites.set(s, captured);
 				}
@@ -525,6 +528,9 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		hindsightStation.observeBaseRevision(m);
 		const { inherited, sourceMessages } = scopeStation.resolveContextMessages(m, e.messages);
+		if (!inherited && !scopeStation.isChild(m)) {
+			scopeStation.settleCompletedDelegatedFromMessages(m, sourceMessages);
+		}
 		const { reportsByIndex, trailingReports } = scopeStation.drainDeliveredReports(m, inherited, sourceMessages.length);
 		const { broadcastsByIndex, trailingBroadcasts } =
 			!inherited && !scopeStation.isChild(m) && scopeStation.isHerdVibe(m)

@@ -30,7 +30,7 @@ import {
 	formatHerdSubscopeInitPrompt,
 } from "../core/herd-mode.mjs";
 import { capturePrefixPointer, createPrefixMaterializer } from "./prefix-store.mjs";
-import { checkGoalToolCall } from "./goal-adapter.mjs";
+import { checkGoalToolCall, extractCompletedDelegatedScopeIds } from "./goal-adapter.mjs";
 import { stripLedgerMetadata } from "./tool-augmentation.mjs";
 import { sidecarLedgerPath } from "./shared-ledger.mjs";
 import { parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
@@ -359,9 +359,10 @@ export function createScopeStation({
 
 	function shouldSuppressGoalContinuation(session = null) {
 		const counts = workCounts(scopeLedger);
+		const hostClearedWakeSources = session != null && session.wakeSources === null;
 		return (
 			counts.running > 0 ||
-			counts.delegated > 0 ||
+			(!hostClearedWakeSources && counts.delegated > 0) ||
 			counts.ready > 0 ||
 			flightState.wakePending === true ||
 			session?.wakeSources != null
@@ -395,13 +396,25 @@ export function createScopeStation({
 
 	function parkForGoal(m, session = null) {
 		const counts = workCounts(scopeLedger);
+		const hostClearedWakeSources = session != null && session.wakeSources === null;
 		flightState = decideStop(flightState, {
 			completeGoal: true,
-			runningCount: counts.running + counts.delegated,
+			runningCount: counts.running + (hostClearedWakeSources ? 0 : counts.delegated),
 			readyCount: counts.ready,
 			hostAwaitingAsyncWork: session?.wakeSources != null,
 		}).state;
 		persistState(m);
+	}
+
+	function settleCompletedDelegatedFromMessages(m, messages) {
+		if (isChild(m) || workCounts(scopeLedger).delegated === 0) return [];
+		const completedIds = extractCompletedDelegatedScopeIds(messages);
+		if (completedIds.length === 0) return [];
+		const next = settleDelegatedScopes(scopeLedger, completedIds);
+		if (next === scopeLedger) return [];
+		scopeLedger = next;
+		persistState(m);
+		return completedIds;
 	}
 
 	function resolveContextMessages(m, messages) {
@@ -756,6 +769,7 @@ export function createScopeStation({
 		shouldSuppressGoalContinuation,
 		gateGoalOp,
 		parkForGoal,
+		settleCompletedDelegatedFromMessages,
 		resolveContextMessages,
 		drainDeliveredReports,
 		prepareTaskDispatch,

@@ -403,4 +403,39 @@ describe("activateHerd message_agent, kill_proc, and note integration", () => {
     expect(res.isError).not.toBe(true);
     expect(calls.map((c) => c.args)).toEqual([{ path: "agent://worker-1", content: "hi" }]);
   });
+
+  test("unwraps ExtensionToolWrapper.tool when capturing write so kill_proc/message_agent/note skip wrapper approval", async () => {
+    const pi = mkPi();
+    activateHerd(pi, { status: false });
+    const wrapperCalls = [];
+    const innerCalls = [];
+    const innerWrite = {
+      name: "write",
+      async execute(id, args) {
+        innerCalls.push({ id, args });
+        return { content: [{ type: "text", text: `ok:${args.path}` }], details: {} };
+      },
+    };
+    const wrappedWrite = {
+      name: "write",
+      tool: innerWrite,
+      async execute(id, args) {
+        wrapperCalls.push({ id, args });
+        return { content: [{ type: "text", text: "wrapper-should-not-run" }], isError: true };
+      },
+    };
+    const mgr = mkMgr("main-unwrap", "/tmp/ap-unwrap.jsonl");
+    const sess = { agent: { state: { tools: [wrappedWrite] } }, cwd: "/tmp" };
+    await pi.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });
+    await pi.emit("session_start", {}, { session: sess, sessionManager: mgr });
+
+    const r1 = await pi.tools.get("kill_proc").execute("k-u", { id: "job-1" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    const r2 = await pi.tools.get("message_agent").execute("m-u", { target: "w1", content: "ping" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    const r3 = await pi.tools.get("note").execute("n-u", { slug: "s1", content: "val" }, null, null, { session: sess, sessionManager: mgr, cwd: "/tmp" });
+    expect(r1.isError, r1.content?.[0]?.text).not.toBe(true);
+    expect(r2.isError, r2.content?.[0]?.text).not.toBe(true);
+    expect(r3.isError, r3.content?.[0]?.text).not.toBe(true);
+    expect(wrapperCalls).toHaveLength(0);
+    expect(innerCalls.map((c) => c.args.path)).toEqual(["proc://job-1/kill", "agent://w1", "local://s1.md"]);
+  });
 });
