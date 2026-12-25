@@ -369,13 +369,27 @@ export function createScopeStation({
 	}
 
 	function gateGoalOp(op, m, session = null) {
-		const counts = workCounts(scopeLedger);
+		const hostAwaitingAsyncWork = session?.wakeSources != null;
+		const hostClearedWakeSources = session != null && session.wakeSources === null;
+		let counts = workCounts(scopeLedger);
+		if (
+			op === "complete" &&
+			!isSyncActive(m) &&
+			hostClearedWakeSources &&
+			counts.running === 0 &&
+			counts.ready === 0 &&
+			counts.delegated > 0
+		) {
+			scopeLedger = settleDelegatedScopes(scopeLedger);
+			persistState(m);
+			counts = workCounts(scopeLedger);
+		}
 		return checkGoalToolCall(op, {
 			sync: isSyncActive(m),
 			runningCount: counts.running,
 			delegatedCount: counts.delegated,
 			readyCount: counts.ready,
-			hostAwaitingAsyncWork: session?.wakeSources != null,
+			hostAwaitingAsyncWork,
 		});
 	}
 

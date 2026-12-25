@@ -519,6 +519,62 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		expect(pi.emit("session_stop", { last_assistant_message: { stopReason: "aborted" } }, { sessionManager: mgr, settings })).toBeUndefined();
 	});
 
+	test("goal(complete) settles stale delegated scopes when wakeSources is null instead of deadlocking", async () => {
+		let completed = 0;
+		const session = {
+			agent: { state: { tools: [] } },
+			wakeSources: null,
+			goalRuntime: {
+				getState: () => ({ goal: { objective: "finish", status: completed > 0 ? "complete" : "active", tokensUsed: 1 } }),
+				completeGoalFromTool: async () => {
+					completed += 1;
+					return { goal: { objective: "finish", status: "complete" } };
+				},
+			},
+			setGoalModeState: () => {},
+		};
+		const goalTool = {
+			name: "goal",
+			parameters: { type: "object", properties: { op: { type: "string" } } },
+			execute: async () => ({ content: [{ type: "text", text: "native" }] }),
+		};
+		session.agent.state.tools.push(goalTool);
+
+		const pi = makePi();
+		const api = activateHerd(pi, { trees: createTreeRegistry(), status: false });
+		const mgr = makeManager("goal-delegated-settle");
+		session.sessionManager = mgr;
+		const settings = makeSettings();
+		pi.emit("session_start", {}, { sessionManager: mgr, settings, session });
+
+		pi.emit("tool_call", {
+			toolName: "task",
+			toolCallId: "tc-g1",
+			args: {
+				context: "",
+				sync: { agent: "qa", slug: "fg", task: "fg" },
+				async: [{ agent: "scout", slug: "bg", task: "bg" }],
+			},
+		}, { sessionManager: mgr, settings, session });
+		await pi.tools.get("yield").execute("y-g1", {}, null, null, { sessionManager: mgr, session });
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
+
+		// 1. Live wakeSources: still parks and preserves delegated scope.
+		session.wakeSources = { pending: 1 };
+		const parked = await goalTool.execute("g-park", { op: "complete" }, null, null, { sessionManager: mgr, session });
+		expect(parked.details?.stewardPark).toBe(true);
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(1);
+		expect(completed).toBe(0);
+
+		// 2. Host wakeSources cleared (no session_stop yet): settles delegated and completes Goal.
+		session.wakeSources = null;
+		const done = await goalTool.execute("g-done", { op: "complete" }, null, null, { sessionManager: mgr, session });
+		expect(done.details?.stewardPark).toBeUndefined();
+		expect(completed).toBe(1);
+		expect(workCounts(api.getScopeLedger()).delegated).toBe(0);
+		expect(workCounts(api.getScopeLedger()).delivered).toBe(1);
+	});
+
 	test("P1 #5: shared hindsight CAS rejects stale INTO and REPLACE when baseRevision < head.lastReplaceRevision", () => {
 		const pi = makePi();
 		const trees = createTreeRegistry();
