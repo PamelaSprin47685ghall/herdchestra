@@ -80,7 +80,7 @@ function makeSettings() {
 
 describe("before_agent_start prompt inheritance", () => {
 	for (const viaFile of [true, false]) {
-		test(`inherits only missing OMP rules via ${viaFile ? "session file" : "parent manager"} across activations`, () => {
+		test(`overwrites child prompt 1:1 via ${viaFile ? "session file" : "parent manager"} across activations`, () => {
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herd-prompt-"));
 			try {
 				const file = viaFile ? path.join(dir, "parent.jsonl") : null;
@@ -97,7 +97,7 @@ describe("before_agent_start prompt inheritance", () => {
 					...(viaFile ? {} : { parentSessionManager: manager }),
 				};
 				const start = (blocks) => parent.emit("before_agent_start", { systemPrompt: blocks }, main);
-				const inherit = () => child.emit("before_agent_start", { systemPrompt: ["child"] }, sub);
+				const inherit = (prompt = ["child"]) => child.emit("before_agent_start", { systemPrompt: prompt }, sub);
 				parent.emit("session_start", {}, main);
 				const expected = ["base", "<repo-rules>\nwindow hint\n</repo-rules>", "tail"];
 				const input = [...expected];
@@ -105,11 +105,13 @@ describe("before_agent_start prompt inheritance", () => {
 				input.push("later parent edit");
 				child.emit("session_start", {}, sub);
 				const result = inherit()?.systemPrompt;
-				expect(result).toEqual(["child", expected[1]]);
+				expect(result).toEqual(expected);
 				result.push("child edit");
-				expect(inherit()?.systemPrompt).toEqual(["child", expected[1]]);
+				expect(inherit("child string")?.systemPrompt).toEqual(expected);
 				start([]);
-				expect(inherit()).toBeUndefined();
+				expect(inherit()?.systemPrompt).toEqual([]);
+				start("parent string");
+				expect(inherit(["child"])?.systemPrompt).toBe("parent string");
 			} finally {
 				fs.rmSync(dir, { recursive: true, force: true });
 			}
@@ -776,37 +778,5 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
-});
-
-import { addMissingRules, sharedRules } from "../../src/core/shared-rules.mjs";
-
-describe("shared OMP context rules", () => {
-	const file = (path, text) => `<file path="${path}">\n${text}\n</file>`;
-	const project = (...files) => `<project-context>\n<repo-rules>\n${files.join("\n")}\n</repo-rules>\n</project-context>`;
-	const hint = file("global", "shared rule");
-	const local = file("repo", "local instructions");
-	const role = "⁂ Role\nWorker agent: delegated task\nunique child context";
-	const parent = sharedRules(["main only", project(hint, local), "private main role"]);
-	test("retains child blocks and adds missing files exactly once", () => {
-		const child = Object.freeze(["base", project(local), role]);
-		const merged = addMissingRules(child, parent);
-		expect(merged).toEqual(["base", child[1], `<repo-rules>\n${hint}\n</repo-rules>`, role]);
-		expect(addMissingRules(merged, parent)).toBe(merged);
-	});
-	test("preserves local rules on path conflict and skips duplicate content", () => {
-		const child = [project(file("global", "child override"), file("other", "local instructions")), role];
-		expect(addMissingRules(child, parent)).toBe(child);
-	});
-	test("plain string child keeps role, already-present hints and other constraints", () => {
-		const rules = sharedRules(project(hint));
-		expect(addMissingRules(role, rules)).toBe(`${role}\n\n<repo-rules>\n${hint}\n</repo-rules>`);
-		const present = `${role}\r\nshared rule`;
-		expect(addMissingRules(present, rules)).toBe(present);
-		expect(addMissingRules(role, sharedRules("main only"))).toBe(role);
-	});
-	test("does not import a quoted role example or leak unrelated parent text", () => {
-		expect(sharedRules(["⁂ Role\nexample: <repo-rules>not shared</repo-rules>"])).toEqual([]);
-		expect(addMissingRules([role], sharedRules([project(hint, hint)]))).toEqual([role, `<repo-rules>\n${hint}\n</repo-rules>`]);
 	});
 });
