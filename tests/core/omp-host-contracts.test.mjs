@@ -101,17 +101,21 @@ describe("before_agent_start prompt inheritance", () => {
 				parent.emit("session_start", {}, main);
 				const expected = ["base", "<repo-rules>\nwindow hint\n</repo-rules>", "tail"];
 				const input = [...expected];
-				expect(start(input)).toBeUndefined();
+				const parentPrompt = start(input)?.systemPrompt;
+				expect(parentPrompt?.[0]).toContain("herdchestra:system-prompt");
+				expect(parentPrompt?.slice(1)).toEqual(expected);
 				input.push("later parent edit");
 				child.emit("session_start", {}, sub);
 				const result = inherit()?.systemPrompt;
-				expect(result).toEqual(expected);
+				expect(result).toEqual(parentPrompt);
 				result.push("child edit");
-				expect(inherit("child string")?.systemPrompt).toEqual(expected);
-				start([]);
-				expect(inherit()?.systemPrompt).toEqual([]);
-				start("parent string");
-				expect(inherit(["child"])?.systemPrompt).toBe("parent string");
+				expect(inherit("child string")?.systemPrompt).toEqual(parentPrompt);
+				const emptyParent = start([])?.systemPrompt;
+				const afterClear = inherit()?.systemPrompt;
+				expect(afterClear).toEqual(emptyParent);
+				const stringParent = start("parent string")?.systemPrompt;
+				expect(stringParent).toContain("herdchestra:system-prompt");
+				expect(inherit(["child"])?.systemPrompt).toBe(stringParent);
 			} finally {
 				fs.rmSync(dir, { recursive: true, force: true });
 			}

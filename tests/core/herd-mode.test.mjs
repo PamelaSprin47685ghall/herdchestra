@@ -403,11 +403,11 @@ describe("herd-mode host integration", () => {
 		expect(receivedBashArgs).toEqual({ command: "echo edit" });
 
 		const parentPrompt = await pi.emit("before_agent_start", { systemPrompt: "BASE PARENT" }, { session: mainSession, sessionManager: mainMgr });
-		expect(parentPrompt).toBeUndefined();
+		expect(parentPrompt?.systemPrompt).toContain("BASE PARENT");
 
 		herd.bindChildSession(mainMgr, childMgr, []);
 		const childPrompt = await pi.emit("before_agent_start", { systemPrompt: "BASE CHILD DIFFERENT" }, { session: childSession, sessionManager: childMgr, parentSessionManager: mainMgr });
-		expect(childPrompt?.systemPrompt).toBe("BASE PARENT");
+		expect(childPrompt?.systemPrompt).toBe(parentPrompt.systemPrompt);
 
 		expect(maskMessagesForReview([{ role: "user", content: "task" }]).at(-1)?.customType).toBe("herd-review-gate");
 	});

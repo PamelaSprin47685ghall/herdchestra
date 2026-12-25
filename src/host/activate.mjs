@@ -12,6 +12,10 @@ import {
 	applyPermanentReviewMasks,
 } from "../core/herd-mode.mjs";
 import {
+	preloadPrompts,
+	injectSystemPrompt,
+} from "../core/prompts.mjs";
+import {
 	taskParameters,
 	TASK_TOOL_LABEL,
 	TASK_TOOL_DESCRIPTION,
@@ -122,6 +126,7 @@ function summarizeYieldArgs(args) {
 }
 
 export function activateHerd(pi, options = {}) {
+	preloadPrompts();
 	const hindsight = hindsightSchema(pi.zod);
 	const h = buildHindsightJsonSchema(hindsight);
 
@@ -490,7 +495,8 @@ export function activateHerd(pi, options = {}) {
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
 		const clonePrompt = (value) => (Array.isArray(value) ? [...value] : value);
 		if (!isChild) {
-			const snapshot = clonePrompt(rawPrompt);
+			const prompt = injectSystemPrompt(rawPrompt);
+			const snapshot = clonePrompt(prompt);
 			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
 			if (m) registry.systemPromptByManager.set(m, snapshot);
 			const ownFile = sessionFileOf(m);
@@ -498,7 +504,7 @@ export function activateHerd(pi, options = {}) {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
 				registry.sessionsByFile.set(ownFile, { ...existing, renderedSystemPrompt: snapshot });
 			}
-			return;
+			return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
 		}
 		const parentFile = parentSessionFileOf(m);
 		const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
