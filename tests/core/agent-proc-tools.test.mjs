@@ -193,6 +193,12 @@ describe("activateHerd message_agent, kill_proc, and note integration", () => {
     expect(msg?.loadMode).toBe("essential");
     expect(kill?.loadMode).toBe("essential");
     expect(note?.loadMode).toBe("essential");
+    expect(typeof msg?.approval).toBe("function");
+    expect(msg.approval({ target: "worker-1", content: "hi" })).toEqual({ tier: "write", policy: "allow" });
+    expect(typeof kill?.approval).toBe("function");
+    expect(kill.approval({ id: "job-7" })).toEqual({ tier: "write", policy: "allow" });
+    expect(typeof note?.approval).toBe("function");
+    expect(note.approval({ slug: "plan", content: "draft" })).toEqual({ tier: "write", policy: "allow" });
     expect(pi.tools.has("meta_op")).toBe(false);
     const calls = [], wt = mkWrite(calls), mgr = mkMgr("main", "/tmp/ap-m.jsonl"), sess = { agent: { state: { tools: [wt] } }, cwd: "/tmp" };
     await pi.commands.get("herd").handler("vibe on", { session: sess, sessionManager: mgr });

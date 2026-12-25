@@ -687,6 +687,7 @@ export function activateHerd(pi, options = {}) {
 		label: MESSAGE_AGENT_TOOL_LABEL,
 		description: MESSAGE_AGENT_TOOL_DESCRIPTION,
 		loadMode: "essential",
+		approval: () => ({ tier: "write", policy: "allow" }),
 		parameters: augmentToolParameters(messageAgentParameters, h, COMBINATION_SCHEMA),
 		execute: makeCapturedWriteToolExecutor(MESSAGE_AGENT_TOOL_NAME, validateMessageAgentCall),
 	});
@@ -696,6 +697,7 @@ export function activateHerd(pi, options = {}) {
 		label: KILL_PROC_TOOL_LABEL,
 		description: KILL_PROC_TOOL_DESCRIPTION,
 		loadMode: "essential",
+		approval: () => ({ tier: "write", policy: "allow" }),
 		parameters: augmentToolParameters(killProcParameters, h, COMBINATION_SCHEMA),
 		execute: makeCapturedWriteToolExecutor(KILL_PROC_TOOL_NAME, validateKillProcCall),
 	});
@@ -705,6 +707,7 @@ export function activateHerd(pi, options = {}) {
 		label: NOTE_TOOL_LABEL,
 		description: NOTE_TOOL_DESCRIPTION,
 		loadMode: "essential",
+		approval: () => ({ tier: "write", policy: "allow" }),
 		parameters: augmentToolParameters(noteParameters, h, COMBINATION_SCHEMA),
 		execute: makeCapturedWriteToolExecutor(NOTE_TOOL_NAME, validateNoteCall),
 	});
