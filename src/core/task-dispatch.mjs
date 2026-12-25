@@ -119,7 +119,7 @@ function normalizeItem(item, context, where) {
 
 export function formatSubscopeMovePrompt({ fromSlug, toSlug, role = "qa", task = "" } = {}) {
 	const header = `You are continuing the prior scope ${fromSlug}, now renamed to ${toSlug} (role: ${role}).`;
-	const guidance = "Stay in this scope under steer semantics: reuse your existing context and verified findings instead of restarting, and treat the instructions below as your updated directive.";
+	const guidance = "Stay in this scope under steer semantics: reuse your existing context and verified findings instead of restarting, and treat the instructions below as your updated directive. As soon as your assigned work is done, call `yield` immediately to exit this scope and do not continue using privileged access beyond your assignment.";
 	const body = typeof task === "string" ? task.trim() : "";
 	return body ? `${header}\n${guidance}\n\n${body}` : `${header}\n${guidance}`;
 }

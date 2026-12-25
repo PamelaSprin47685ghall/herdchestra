@@ -177,6 +177,7 @@ export function formatHerdSubscopeInitPrompt({ slug, role, origin = "async", tas
 		`You are executing inside sub-scope \`${slug}\` (role: ${role}, origin: ${origin}).`,
 		"All roles (scout, devops, qa, side) share the same privileged tool access inside `eval`.",
 		"Non-read-only tools via `eval` internal commands are a privilege, not a default entitlement (特权而非普惠，权利意味着责任): every privileged call is broadcast to MAIN. Use them deliberately, minimally, and verify results.",
+		"As soon as this sub-scope's assigned work is done, call `yield` immediately to exit the scope — do not continue exploring, editing outside your assignment, or abusing privileged access after finishing.",
 		"",
 		"Privileged `eval` internal commands (native parameter schemas, no hindsight fields required):",
 		'- `await tool.bash({ command, timeout?, pty?, forEdit?: true })` — execute a shell command (set `forEdit: true` when using bash as a file-edit substitute).',
