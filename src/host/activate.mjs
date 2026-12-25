@@ -3,7 +3,6 @@
 // Zero domain state or business branching lives here.
 
 import { hindsightSchema } from "../core/ledger.mjs";
-import { sharedRules, addMissingRules } from "../core/shared-rules.mjs";
 import { methodology } from "../core/methodology.mjs";
 import {
 	HERD_PRIVILEGED_TOOLS,
@@ -15,8 +14,6 @@ import {
 import {
 	preloadPrompts,
 	injectSystemPrompt,
-	extractRepoRulesBlock,
-	injectRepoRulesBlock,
 } from "../core/prompts.mjs";
 import {
 	taskParameters,
@@ -494,56 +491,29 @@ export function activateHerd(pi, options = {}) {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
 		const rawPrompt = e?.systemPrompt;
-		let prompt = injectSystemPrompt(rawPrompt);
+		if (rawPrompt == null) return;
 		const isChild = scopeStation.isChild(m) || isSubagentContext(c, s);
+		const clonePrompt = (value) => (Array.isArray(value) ? [...value] : value);
 		if (!isChild) {
-			const snapshot = sharedRules(rawPrompt);
-			if (!registry.sharedRulesByManager) registry.sharedRulesByManager = new WeakMap();
-			if (m) registry.sharedRulesByManager.set(m, snapshot);
-			const repoRules = extractRepoRulesBlock(rawPrompt ?? s?.agent?.state?.systemPrompt);
+			const prompt = injectSystemPrompt(rawPrompt);
+			const snapshot = clonePrompt(prompt);
 			if (!registry.systemPromptByManager) registry.systemPromptByManager = new WeakMap();
-			if (m && typeof prompt === "string") registry.systemPromptByManager.set(m, prompt);
+			if (m) registry.systemPromptByManager.set(m, snapshot);
 			const ownFile = sessionFileOf(m);
 			if (ownFile) {
 				const existing = registry.sessionsByFile.get(ownFile) ?? {};
-				const next = {
-					...existing,
-					sharedPromptRules: snapshot,
-					renderedSystemPrompt: prompt,
-				};
-				if (repoRules) next.repoRules = repoRules;
-				else delete next.repoRules;
-				registry.sessionsByFile.set(ownFile, next);
-			}
-			if (m) {
-				if (repoRules) registry.repoRulesByManager.set(m, repoRules);
-				else registry.repoRulesByManager.delete(m);
+				registry.sessionsByFile.set(ownFile, { ...existing, renderedSystemPrompt: snapshot });
 			}
 			return prompt !== rawPrompt ? { systemPrompt: prompt } : undefined;
 		}
-		if (rawPrompt == null) return;
 		const parentFile = parentSessionFileOf(m);
 		const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
 		const parentSystemPrompt =
 			parentEntry?.renderedSystemPrompt ??
 			(c?.parentSessionManager ? registry.systemPromptByManager?.get(c.parentSessionManager) : null) ??
 			null;
-		if (typeof prompt === "string" && typeof parentSystemPrompt === "string") {
-			prompt = parentSystemPrompt;
-		} else {
-			const inherited =
-				parentEntry?.sharedPromptRules ??
-				(c?.parentSessionManager ? registry.sharedRulesByManager?.get(c.parentSessionManager) : null);
-			prompt = addMissingRules(prompt, inherited);
-		}
-		const parentRepoRules =
-			parentEntry?.repoRules ??
-			(c?.parentSessionManager ? registry.repoRulesByManager.get(c.parentSessionManager) : null) ??
-			null;
-		if (parentRepoRules) {
-			prompt = injectRepoRulesBlock(prompt, parentRepoRules);
-		}
-		return prompt === rawPrompt ? undefined : { systemPrompt: prompt };
+		if (parentSystemPrompt == null || parentSystemPrompt === rawPrompt) return;
+		return { systemPrompt: clonePrompt(parentSystemPrompt) };
 	});
 	pi.on("session_switch", (e, c) => handleTransition(e, c, { alwaysReset: false }));
 	pi.on("session_branch", (e, c) => handleTransition(e, c, { alwaysReset: true }));
