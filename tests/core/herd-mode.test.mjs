@@ -256,17 +256,19 @@ describe("herd-mode host integration", () => {
 		expect(station.gateToolExecution(childMgr, "bash", { programmatic: true }).block).toBe(false);
 	});
 
-	test("review intercepts non-scout sync & async twice while scout exits on first yield", () => {
+	test("review intercepts only devops sync & async twice while scout, qa, and side exit on first yield", () => {
 		const trees = createTreeRegistry();
 		const station = createScopeStation({ trees });
 		const mainMgr = makeManager("main");
-		const qaChild = makeManager("qa-child");
+		const devopsChild = makeManager("devops-child");
 		const scoutChild = makeManager("scout-child");
+		const qaChild = makeManager("qa-child");
+		const sideChild = makeManager("side-child");
 		station.registerSession(mainMgr);
 		station.setHerdModeFlag(mainMgr, "review", true);
 
-		// Sync non-scout
-		station.planTaskCall("tc1", { context: "c", sync: { agent: "qa", slug: "q-sync", task: "fix" }, async: [] }, mainMgr);
+		// Sync devops
+		station.planTaskCall("tc1", { context: "c", sync: { agent: "devops", slug: "d-sync", task: "fix" }, async: [] }, mainMgr);
 		const syncFirst = station.interceptYieldForReview(mainMgr, "y1", { isWorker: false });
 		expect(syncFirst.intercept).toBe(true);
 		expect(station.getPermanentReviewMasks(mainMgr)).toHaveLength(1);
@@ -275,56 +277,70 @@ describe("herd-mode host integration", () => {
 		// Mask remains permanent after 2nd yield!
 		expect(station.getPermanentReviewMasks(mainMgr)).toHaveLength(1);
 
-		// Async non-scout
-		station.bindChildSession(mainMgr, qaChild, []);
-		station.setChildMeta(qaChild, { slug: "q-async", role: "qa", origin: "async" });
-		expect(station.interceptYieldForReview(qaChild, "ya1", { isWorker: true }).intercept).toBe(true);
-		expect(station.interceptYieldForReview(qaChild, "ya2", { isWorker: true }).intercept).toBe(false);
-		expect(station.getPermanentReviewMasks(qaChild)).toHaveLength(1);
+		// Async devops
+		station.bindChildSession(mainMgr, devopsChild, []);
+		station.setChildMeta(devopsChild, { slug: "d-async", role: "devops", origin: "async" });
+		expect(station.interceptYieldForReview(devopsChild, "yd1", { isWorker: true }).intercept).toBe(true);
+		expect(station.interceptYieldForReview(devopsChild, "yd2", { isWorker: true }).intercept).toBe(false);
+		expect(station.getPermanentReviewMasks(devopsChild)).toHaveLength(1);
 
-		// Scout skips review gate
-		station.bindChildSession(mainMgr, scoutChild, []);
-		station.setChildMeta(scoutChild, { slug: "sc1", role: "scout", origin: "async" });
-		expect(station.interceptYieldForReview(scoutChild, "ys1", { isWorker: true }).intercept).toBe(false);
+		// Scout, qa, and side skip review gate
+		for (const [mgr, role, slug] of [
+			[scoutChild, "scout", "sc1"],
+			[qaChild, "qa", "q1"],
+			[sideChild, "side", "sid1"],
+		]) {
+			station.bindChildSession(mainMgr, mgr, []);
+			station.setChildMeta(mgr, { slug, role, origin: "async" });
+			expect(station.interceptYieldForReview(mgr, "ys1", { isWorker: true }).intercept).toBe(false);
+		}
 	});
 
 	test("review+ requires a clean-eye round without write/edit/ast_edit/bash forEdit", () => {
 		const trees = createTreeRegistry();
 		const station = createScopeStation({ trees });
 		const mainMgr = makeManager("main");
-		const qaChild = makeManager("qa-child");
+		const devopsChild = makeManager("devops-child");
 		const scoutChild = makeManager("scout-child");
+		const qaChild = makeManager("qa-child");
+		const sideChild = makeManager("side-child");
 		station.registerSession(mainMgr);
 		station.setHerdModeFlag(mainMgr, "review", "plus");
 		expect(station.getHerdReviewMode(mainMgr)).toBe("plus");
 
-		station.bindChildSession(mainMgr, qaChild, []);
-		station.setChildMeta(qaChild, { slug: "q-plus", role: "qa", origin: "async" });
+		station.bindChildSession(mainMgr, devopsChild, []);
+		station.setChildMeta(devopsChild, { slug: "d-plus", role: "devops", origin: "async" });
 
 		// First yield always enters masking relay with HERD_REVIEW_PLUS_PROMPT
-		const y1 = station.interceptYieldForReview(qaChild, "y1", { isWorker: true });
+		const y1 = station.interceptYieldForReview(devopsChild, "y1", { isWorker: true });
 		expect(y1.intercept).toBe(true);
 		expect(y1.reason).toBe("first-yield");
 		expect(y1.mask.reviewPrompt).toBe(HERD_REVIEW_PLUS_PROMPT);
-		expect(station.getPermanentReviewMasks(qaChild)).toHaveLength(1);
+		expect(station.getPermanentReviewMasks(devopsChild)).toHaveLength(1);
 
 		// Dirty edit via bash({ forEdit: true }) forces re-mask on next yield
-		expect(station.recordEditActivity(qaChild, "bash", { command: "sed -i", forEdit: true })).toBe(true);
-		const y2 = station.interceptYieldForReview(qaChild, "y2", { isWorker: true });
+		expect(station.recordEditActivity(devopsChild, "bash", { command: "sed -i", forEdit: true })).toBe(true);
+		const y2 = station.interceptYieldForReview(devopsChild, "y2", { isWorker: true });
 		expect(y2.intercept).toBe(true);
 		expect(y2.reason).toBe("dirty-review");
-		expect(station.getPermanentReviewMasks(qaChild)).toHaveLength(2);
+		expect(station.getPermanentReviewMasks(devopsChild)).toHaveLength(2);
 
 		// Normal bash (no forEdit) does NOT dirty the round
-		expect(station.recordEditActivity(qaChild, "bash", { command: "bun test" })).toBe(false);
-		const y3 = station.interceptYieldForReview(qaChild, "y3", { isWorker: true });
+		expect(station.recordEditActivity(devopsChild, "bash", { command: "bun test" })).toBe(false);
+		const y3 = station.interceptYieldForReview(devopsChild, "y3", { isWorker: true });
 		expect(y3.intercept).toBe(false);
-		expect(station.getPermanentReviewMasks(qaChild)).toHaveLength(2);
+		expect(station.getPermanentReviewMasks(devopsChild)).toHaveLength(2);
 
-		// Scout still bypasses review+
-		station.bindChildSession(mainMgr, scoutChild, []);
-		station.setChildMeta(scoutChild, { slug: "sc-plus", role: "scout", origin: "async" });
-		expect(station.interceptYieldForReview(scoutChild, "ys", { isWorker: true }).intercept).toBe(false);
+		// Scout, qa, and side bypass review+
+		for (const [mgr, role, slug] of [
+			[scoutChild, "scout", "sc-plus"],
+			[qaChild, "qa", "q-plus"],
+			[sideChild, "side", "sid-plus"],
+		]) {
+			station.bindChildSession(mainMgr, mgr, []);
+			station.setChildMeta(mgr, { slug, role, origin: "async" });
+			expect(station.interceptYieldForReview(mgr, "ys", { isWorker: true }).intercept).toBe(false);
+		}
 	});
 
 	test("hindsight-station records eval prelude bypass and drains pug broadcast into MAIN", () => {

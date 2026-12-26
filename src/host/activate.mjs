@@ -278,8 +278,8 @@ export function activateHerd(pi, options = {}) {
 		if (reviewGate.intercept) {
 			const text =
 				reviewGate.reason === "dirty-review"
-					? "Review gate engaged. Working process permanently masked; perform a rigorous code review of the current state, fix any issues found, and call yield when done."
-					: "Review gate engaged. Working process permanently masked; perform a rigorous code review, fix any issues, and call yield again.";
+					? "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield when done."
+					: "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield again with your updated result.";
 			return {
 				content: [{ type: "text", text }],
 				details: { status: "success", type: ["review-gate"] },

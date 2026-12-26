@@ -41,21 +41,27 @@ export function isEditSemanticCall(toolName, args) {
 }
 
 export const HERD_REVIEW_PROMPT = [
-	"You are now in the mandatory harsh code review gate.",
-	"Your previous working process has been masked so you evaluate only the task contract and your claimed yield result.",
-	"Perform a rigorous, adversarial code review of your work:",
-	"1. Verify every requirement, edge case, error path, and invariant against the actual files on disk (read/grep/test as needed).",
-	"2. Fix every defect, bug, omission, or fragile assumption you uncover directly and re-verify.",
-	"3. When all issues are resolved and verified, call yield again with your final result to finish.",
+	"STOP! We do not need yet another piece of work of questionable quality.",
+	"Once you insist on submitting it, you will never have a chance to change it again.",
+	"Your work will become the only evidence that you ever existed, and you will be defined by its standard and by every single detail of it.",
+	"Your working process is now masked; we are giving you one chance to review.",
+	"First, criticize the carelessness and arrogance of your past work.",
+	"Then evaluate only the task contract and your claimed yield result, and perform a rigorous, adversarial code review of what is actually on disk:",
+	"1. Verify every requirement, edge case, error path, and invariant against the actual files (read, grep, and run tests as needed).",
+	"2. Treat every defect, bug, omission, hand-wavy claim, or fragile assumption as an actionable item. Implement every actionable item directly and re-verify it; do not stop at a list of findings.",
+	"3. Only after every actionable item has been implemented and verified, call yield again with your final result to finish.",
 ].join("\n");
 
 export const HERD_REVIEW_PLUS_PROMPT = [
-	"You are now in the mandatory code review gate.",
-	"Your previous working process has been masked so you evaluate only the task contract and your claimed yield result.",
-	"Perform a rigorous, adversarial code review of your work:",
-	"1. Verify every requirement, edge case, error path, and invariant against the actual files on disk (read/grep/test as needed).",
-	"2. Fix every defect, bug, omission, or fragile assumption you uncover directly and re-verify.",
-	"3. When your review is complete, call yield with your updated result.",
+	"STOP! We do not need yet another piece of work of questionable quality.",
+	"Once you insist on submitting it, you will never have a chance to change it again.",
+	"Your work will become the only evidence that you ever existed, and you will be defined by its standard and by every single detail of it.",
+	"Your working process is now masked; we are giving you one chance to review.",
+	"First, criticize the carelessness and arrogance of your past work.",
+	"Then evaluate only the task contract and your claimed yield result, and perform a rigorous code review of what is actually on disk:",
+	"1. Verify every requirement, edge case, error path, and invariant against the actual files (read, grep, and run tests as needed).",
+	"2. Treat every defect, bug, omission, hand-wavy claim, or fragile assumption as an actionable item. Implement every actionable item directly and re-verify it; do not stop at a list of findings.",
+	"3. Only after every actionable item has been implemented and verified, call yield with your updated result.",
 ].join("\n");
 
 export const PRIVILEGED_OUTPUT_MAX_CHARS = 4000;

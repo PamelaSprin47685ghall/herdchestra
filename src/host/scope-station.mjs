@@ -320,8 +320,8 @@ export function createScopeStation({
 		const worker = isWorker || isChild(m);
 		if (!worker && !isSyncActive(m)) return { intercept: false };
 		const meta = worker ? childMetaByMgr.get(m) : syncMetaByMgr.get(m);
-		const role = meta?.role ?? null;
-		if (role === "scout") return { intercept: false };
+		const role = typeof meta?.role === "string" ? meta.role.trim().toLowerCase() : null;
+		if (role !== "devops") return { intercept: false };
 		const cur = reviewStateByMgr.get(m) ?? { phase: "working", masks: [], editedSinceYield: false };
 		if (cur.phase === "reviewing") {
 			if (reviewMode === "plus" && cur.editedSinceYield) {
