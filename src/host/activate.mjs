@@ -85,6 +85,23 @@ export { methodology };
 
 const RUNNER_GETTER_PATCH = Symbol.for("herdchestra.v10.runner-getter-patch");
 
+function unwrapNativeWriteTool(tool) {
+	let current = tool;
+	const seen = new Set();
+	while (current && typeof current === "object" && !seen.has(current)) {
+		seen.add(current);
+		const next =
+			current.tool && typeof current.tool === "object" && typeof current.tool.execute === "function"
+				? current.tool
+				: current.registeredTool?.definition && typeof current.registeredTool.definition.execute === "function"
+					? current.registeredTool.definition
+					: null;
+		if (!next) break;
+		current = next;
+	}
+	return current;
+}
+
 const MAIN_OUTSIDE_SCOPE_HINT =
 	"No work scope is currently active in MAIN. Consider dispatching a scoped task (sync or async) before starting substantive work.";
 
@@ -467,8 +484,8 @@ export function activateHerd(pi, options = {}) {
 			if (t.name === "write") {
 				const rawExec = origByTool.get(t);
 				if (typeof rawExec === "function") {
-					const inner = t.tool && typeof t.tool.execute === "function" ? t.tool : null;
-					const captured = inner
+					const inner = unwrapNativeWriteTool(t);
+					const captured = inner && inner !== t && typeof inner.execute === "function"
 						? { execute: inner.execute, tool: inner }
 						: { execute: rawExec, tool: t };
 					if (m) nativeWrites.set(m, captured);
@@ -658,6 +675,15 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_result", (e, c) => {
 		const m = mgrOf(c);
+		if (e.toolName === KILL_PROC_TOOL_NAME && !e.isError) {
+			const input = stripLedgerMetadata(e.input ?? {});
+			const ids = new Set();
+			if (typeof input?.id === "string" && input.id.trim()) ids.add(input.id.trim());
+			for (const job of e.details?.proc?.jobs ?? []) {
+				if (job && typeof job.id === "string" && job.id.trim()) ids.add(job.id.trim());
+			}
+			if (ids.size > 0) scopeStation.settleDelegatedByIds(m, [...ids]);
+		}
 		if (e.toolName === "eval" && scopeStation.isHerdVibe(m) && scopeStation.isChild(m)) {
 			hindsightStation.recordEvalPreludeBypass(m, e.toolCallId, e.details, scopeStation.getScopeMeta(m));
 		}

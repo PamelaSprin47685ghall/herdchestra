@@ -373,6 +373,17 @@ export function createScopeStation({
 		const hostAwaitingAsyncWork = session?.wakeSources != null;
 		const hostClearedWakeSources = session != null && session.wakeSources === null;
 		let counts = workCounts(scopeLedger);
+		if (op === "complete" && !isChild(m)) {
+			const completedIds = extractCompletedDelegatedScopeIds(branchOf(m));
+			if (completedIds.length > 0) {
+				const next = settleDelegatedScopes(scopeLedger, completedIds);
+				if (next !== scopeLedger) {
+					scopeLedger = next;
+					persistState(m);
+				}
+			}
+			counts = workCounts(scopeLedger);
+		}
 		if (
 			op === "complete" &&
 			!isSyncActive(m) &&
@@ -416,6 +427,16 @@ export function createScopeStation({
 		scopeLedger = next;
 		persistState(m);
 		return completedIds;
+	}
+
+	function settleDelegatedByIds(m, ids) {
+		if (!m || isChild(m)) return [];
+		if (!Array.isArray(ids) || ids.length === 0) return [];
+		const next = settleDelegatedScopes(scopeLedger, ids);
+		if (next === scopeLedger) return [];
+		scopeLedger = next;
+		persistState(m);
+		return ids;
 	}
 
 	function resolveContextMessages(m, messages) {
@@ -771,6 +792,7 @@ export function createScopeStation({
 		gateGoalOp,
 		parkForGoal,
 		settleCompletedDelegatedFromMessages,
+		settleDelegatedByIds,
 		resolveContextMessages,
 		drainDeliveredReports,
 		prepareTaskDispatch,
