@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "10.4.3",
+  "version": "10.4.4",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
