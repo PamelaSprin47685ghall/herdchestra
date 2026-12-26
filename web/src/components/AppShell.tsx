@@ -1,0 +1,945 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrowserLogin, type BrowserSession } from "./BrowserLogin";
+import { WifiOffIcon } from "lucide-react";
+import { Toaster, toast } from "sonner";
+import { TooltipProvider } from "@herd/deer-flow-ui/ui/tooltip";
+import { createBridgeClient, type ConnectionState } from "../protocol/client";
+import { isRecord } from "../protocol/guards";
+import { createStreamBatcher } from "../protocol/stream-batcher";
+import { createCatalogRefresh, type CatalogRefresh } from "../protocol/catalog-refresh";
+import {
+	createInitialWebState,
+	frameToast,
+	frameType,
+	reduceWebState,
+	selectModelKey,
+	selectWorkingText,
+} from "../protocol/store";
+import type {
+	CompletionState,
+	DraftState,
+	ServerFrame,
+	WebState,
+} from "../protocol/types";
+import { ComposerDock, type SubmitMode } from "./ComposerDock";
+import { ConversationView } from "./ConversationView";
+import { InteractionInline } from "./InteractionInline";
+import { normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
+import { useGlobalSearch } from "./GlobalSearch";
+import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
+import { SubagentView } from "./SubagentView";
+import { TodoInline } from "./TodoInline";
+import { useProjectImport } from "./ProjectImport";
+import { WorkspaceFiles } from "./WorkspaceFiles";
+import { SettingsCenter } from "./SettingsCenter";
+import { PreferencesProvider, useBrowserPreferences } from "../hooks/use-preferences";
+import { applyNewSessionModel, modelTarget, type ModelTarget } from "../lib/new-session-model";
+import { useReplyAlerts } from "../hooks/use-reply-alerts";
+import { normalizeFrame } from "../protocol/reducers/normalize";
+import { useAppearance } from "../hooks/use-appearance";
+import { TopHeader } from "./TopHeader";
+import {
+	capabilitiesForSession,
+	normalizeManagerInstance,
+	instanceSessionState,
+	type ManagerInstance,
+} from "../lib/instance-capabilities";
+import { collectCandidateCwds, describeClientError } from "../lib/shell-view";
+
+const SIDEBAR_KEY = "herd.omp-ui.sidebar";
+
+const EMPTY_SUBAGENT_DRAFT: DraftState = { rev: 0, text: "", origin: "tui" };
+const EMPTY_QUEUE = { steering: [] as string[], followUp: [] as string[] };
+const EMPTY_COMPLETION: CompletionState = {
+	open: false,
+	prefix: "",
+	items: [],
+	selectedIndex: -1,
+	enterAccepts: false,
+};
+
+function readSidebarOpen(): boolean {
+	try {
+		return localStorage.getItem(SIDEBAR_KEY) !== "false";
+	} catch {
+		return true;
+	}
+}
+
+function toastLevel(level: string): "info" | "success" | "warning" | "error" {
+	if (level === "success" || level === "warning" || level === "error") return level;
+	return "info";
+}
+
+export function AppShell() {
+	return <BrowserLogin>{session => <Workbench {...session} />}</BrowserLogin>;
+}
+
+function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
+	const client = useMemo(() => createBridgeClient(token), [token]);
+	useEffect(() => () => client.dispose(), [client]);
+	const [state, setState] = useState<WebState>(createInitialWebState);
+	const [connection, setConnection] = useState<ConnectionState>(client.state);
+	const [sessionList, setSessionList] = useState<SessionList>({ pinned: [], archived: [] });
+	const markSession = useCallback(async (id: string, unread: boolean, revision?: string) => {
+		try {
+			await client.setUnread(id, unread, revision);
+		} catch {
+			toast.error("未能同步已读状态，请检查连接后重试。");
+		}
+	}, [client]);
+	const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarOpen);
+	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [mobileSidebar, setMobileSidebar] = useState(false);
+	const [pagerSlot, setPagerSlot] = useState<HTMLDivElement | null>(null);
+	const subagentSessionKey = state.liveSession.session?.id ?? "";
+	const [selection, setSelection] = useState<{ session: string; id: string } | null>(null);
+	const setActiveSubagentId = useCallback((id: string | null) => {
+		setSelection(id ? { session: subagentSessionKey, id } : null);
+	}, [subagentSessionKey]);
+	const [subagentDrafts, setSubagentDrafts] = useState<Record<string, DraftState>>({});
+	const requestedSubagents = useRef<Set<string>>(new Set());
+	const appearance = useAppearance();
+	const preferences = useBrowserPreferences();
+	const modelKey = selectModelKey(state.model);
+	const { onSnapshot, preview } = useReplyAlerts(preferences.value);
+	const { theme } = appearance;
+	const [refreshing, setRefreshing] = useState(false);
+	const [catalogStatus, setCatalogStatus] = useState<"idle" | "ready" | "stale">("idle");
+	const catalogStale = catalogStatus === "stale";
+	const [instances, setInstances] = useState<ManagerInstance[]>([]);
+	const [opening, setOpening] = useState<string | null>(null);
+	const [submitSeq, setSubmitSeq] = useState(0);
+	const openingRef = useRef<{
+		id: string;
+		previousId: string | null;
+		previousInstanceId?: string;
+		manualRevision?: string;
+		requestId?: string;
+		switched: boolean;
+		selectedId?: string;
+		target?: ModelTarget;
+		applying?: boolean;
+	} | null>(null);
+	const openingRequests = useRef<Set<string>>(new Set());
+	const lastToast = useRef<{ key: string; at: number } | null>(null);
+	const lastCommandFailure = useRef<{ code: string | null; at: number } | null>(null);
+	const socketHydrated = useRef(false);
+
+	useEffect(() => {
+		try {
+			localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "true" : "false");
+		} catch {
+			// Ignore storage refusal.
+		}
+	}, [sidebarOpen]);
+
+	useEffect(() => {
+		const batcher = createStreamBatcher({
+			flush: (frames) =>
+				setState((current) =>
+					frames.reduce<WebState>(
+						(next, item) => reduceWebState(next, item as ServerFrame),
+						current,
+					),
+				),
+		});
+		return client.subscribe((frame, next) => {
+			setConnection((previous) => (previous === next ? previous : next));
+			if (!frame || typeof frame !== "object") return;
+			const serverFrame = frame as ServerFrame;
+			const frameKind = typeof serverFrame.kind === "string" ? serverFrame.kind : "";
+			const earlyType = frameType(serverFrame);
+			if (
+				earlyType === "transcript.delta" &&
+				(frameKind === "text_delta" || frameKind === "thinking_delta")
+			) {
+				batcher.push(serverFrame as unknown as Record<string, unknown>);
+				return;
+			}
+			batcher.flushNow();
+			const notice = frameToast(serverFrame);
+			if (notice) {
+				const key = `${notice.level}:${notice.message}`;
+				const now = Date.now();
+				const duplicate = lastToast.current?.key === key && now - lastToast.current.at < 1500;
+				const echoedCommandFailure =
+					notice.level === "error" &&
+					lastCommandFailure.current !== null &&
+					now - lastCommandFailure.current.at < 1500;
+				if (!duplicate && !echoedCommandFailure) {
+					lastToast.current = { key, at: now };
+					const level = toastLevel(notice.level);
+					if (level === "success") toast.success(notice.message);
+					else if (level === "warning") toast.warning(notice.message);
+					else if (level === "error") toast.error(notice.message);
+					else toast.message(notice.message);
+				}
+			}
+			const type = earlyType;
+			if (type === "manager.session_list") {
+				setSessionList({
+					...normalizeSessionList({ pinned: serverFrame.pinned, archived: serverFrame.archived }),
+					unread: unreadMarkers(serverFrame.unread),
+				});
+				return;
+			}
+			if (type === "manager.instances" && Array.isArray(serverFrame.instances)) {
+				setInstances(
+					serverFrame.instances
+						.map(normalizeManagerInstance)
+						.filter((item): item is ManagerInstance => item !== null),
+				);
+			}
+			if (openingRef.current?.applying && (
+				type === "manager.instance_gone" || type === "session.select" || type === "session.switched"
+			)) {
+				openingRef.current = null;
+				setOpening(null);
+			}
+			if (type === "manager.instance_gone") {
+				setSelection(null);
+				composerKeyRef.current = "live";
+			}
+			if (
+				type === "command.pending" &&
+				openingRef.current &&
+				(serverFrame.command === "manager.select" ||
+					serverFrame.command === "manager.open_session" ||
+					serverFrame.command === "manager.new_session") &&
+				typeof serverFrame.requestId === "string"
+			) {
+				openingRef.current.requestId = serverFrame.requestId;
+				openingRequests.current.add(serverFrame.requestId);
+			}
+			if (type === "session.select") {
+				const operation = openingRef.current;
+				const sessionId =
+					typeof serverFrame.sessionId === "string" ? serverFrame.sessionId : null;
+				if (operation && sessionId && sessionId !== operation.previousId) {
+					operation.switched = true;
+					operation.selectedId = sessionId;
+				}
+				// The manager announces the target session before its barrier snapshot
+				// arrives, and restores the previous session when that snapshot times out.
+				// Applying this frame immediately would blank the visible conversation
+				// before the new session has contents and blank it again on rollback.
+				// Wait for the snapshot; the conversation stays intact until then.
+				return;
+			}
+			if (type === "snapshot") {
+				const snapshot = normalizeFrame(serverFrame);
+				onSnapshot(snapshot);
+				socketHydrated.current = true;
+				const operation = openingRef.current;
+				if (operation) {
+					const session = isRecord(snapshot.session) ? snapshot.session : null;
+					if (operation.applying && operation.target?.sessionId !== session?.id) {
+						openingRef.current = null;
+						setOpening(null);
+					} else if (operation.id === "" && !operation.applying) {
+						operation.target = modelTarget(snapshot, operation.selectedId);
+					}
+					if (typeof session?.id === "string" && session.id !== operation.previousId) {
+						operation.switched = true;
+					}
+					// A new session has no known id until the server assigns one, so its
+					// snapshot cannot be attributed safely during rapid switching; the
+					// matching command.result clears it once the barrier completes.
+					if (operation.id !== "" && session?.id === operation.id) {
+						if (operation.manualRevision) void markSession(operation.id, false, operation.manualRevision);
+						openingRef.current = null;
+						setOpening(null);
+					}
+				}
+			}
+			if (type === "command.result") {
+				const requestId =
+					typeof serverFrame.requestId === "string" ? serverFrame.requestId : null;
+				const wasOpeningRequest =
+					requestId !== null && openingRequests.current.delete(requestId);
+				const operation = openingRef.current;
+				const matchesCurrent =
+					operation !== null && requestId !== null && operation.requestId === requestId;
+				if (matchesCurrent && operation) {
+					const current = () => openingRef.current === operation;
+					const finish = () => {
+						if (!current()) return;
+						openingRef.current = null;
+						setOpening(null);
+					};
+					if (serverFrame.ok === true && operation.target) {
+						operation.applying = true;
+						operation.requestId = undefined;
+						setOpening("正在设置默认模型");
+						void applyNewSessionModel(client, operation.target, current).catch(() => {
+							// A rejected model command already surfaced its own error.
+							if (current() && Date.now() - (lastCommandFailure.current?.at ?? 0) > 1500) {
+								toast.warning("未能确认新对话的默认模型，请在发送前检查当前模型。");
+							}
+						}).finally(finish);
+					} else {
+						finish();
+					}
+					// Only a selection that actually reached the server needs a switch
+					// back. Launch/preflight failures leave the current session untouched.
+					if (serverFrame.ok === false && operation.switched && operation.previousId && client.state === "connected") {
+						if (operation.previousInstanceId) {
+							client.sendCommand("manager.select", {
+								instanceId: operation.previousInstanceId,
+							});
+						} else {
+							client.sendCommand("manager.open_session", {
+								sessionId: operation.previousId,
+							});
+						}
+					}
+				}
+				const staleOpeningFailure = wasOpeningRequest && !matchesCurrent;
+				if (serverFrame.ok === false && !staleOpeningFailure) {
+					const now = Date.now();
+					const recentErrorToast =
+						lastToast.current?.key.startsWith("error:") === true &&
+						now - lastToast.current.at < 1500;
+					if (!recentErrorToast) {
+						lastCommandFailure.current = {
+							code: typeof serverFrame.code === "string" ? serverFrame.code : null,
+							at: now,
+						};
+						toast.error(
+							describeClientError(
+								typeof serverFrame.code === "string" ? serverFrame.code : null,
+								typeof serverFrame.message === "string" ? serverFrame.message : null,
+							),
+						);
+					}
+				}
+			}
+			if (type === "interaction.error" && typeof serverFrame.code === "string") {
+				const now = Date.now();
+				const last = lastCommandFailure.current;
+				const echoedCommandFailure =
+					last !== null &&
+					now - last.at < 1500 &&
+					(last.code === null || last.code === serverFrame.code);
+				if (!echoedCommandFailure) {
+					toast.error(describeClientError(serverFrame.code));
+				}
+			}
+			if (type === "client.error" && typeof serverFrame.code === "string") {
+				toast.error(describeClientError(serverFrame.code));
+			}
+			setState((current) => reduceWebState(current, serverFrame));
+		});
+	}, [client, markSession]);
+
+	useEffect(() => {
+		let cancelled = false;
+		void client
+			.fetchBootstrap()
+			.then((bootstrap) => {
+				if (cancelled || socketHydrated.current) return;
+				const listed = bootstrap.instances;
+				if (Array.isArray(listed)) {
+					setInstances(
+						listed
+							.map(normalizeManagerInstance)
+							.filter((item): item is ManagerInstance => item !== null),
+					);
+				}
+			})
+			.catch(() => {
+				// WS snapshot is authoritative.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [client]);
+
+	const capabilities = capabilitiesForSession(instances, state.liveSession.session?.id);
+	const connected = connection === "connected";
+	const activeSubagent = selection?.session === subagentSessionKey
+		? state.subagents.find((run) => run.id === selection.id) ?? null
+		: null;
+	// Route the composer to the tab that is actually visible after a snapshot.
+	const activeSubagentId = activeSubagent?.id ?? null;
+	const activeSubagentView = activeSubagent
+		? state.subagentViews[activeSubagent.id]
+		: undefined;
+	const subagentKey = JSON.stringify([subagentSessionKey, activeSubagentId]);
+
+	// What the composer recalls with ArrowUp: the prompts already sent in this
+	// conversation, oldest first. Derived, so a resumed session recalls its own
+	// history instead of a browser-local list that starts empty.
+	const promptHistory = useMemo(
+		() =>
+			state.messages
+				.filter((message) => message.role === "user")
+				.map((message) => message.text ?? "")
+				.filter((text) => text.trim().length > 0),
+		[state.messages],
+	);
+	const subagentPromptHistory = useMemo(() => {
+		if (!activeSubagent || !activeSubagentView) return [];
+		return activeSubagentView.messages
+			.filter((message) => message.role === "user")
+			.map((message) => message.text ?? "")
+			.filter((text) => text.trim().length > 0);
+	}, [activeSubagent, activeSubagentView]);
+
+	const send = useCallback(
+		(type: string, payload?: Record<string, unknown>) => {
+			client.sendCommand(type, payload);
+		},
+		[client],
+	);
+
+	const requestSubagentOpen = useCallback(
+		(subagentId: string) => {
+			if (!subagentId) return;
+			client.sendCommand("subagent.open", { subagentId });
+		},
+		[client],
+	);
+
+	useEffect(() => {
+		requestedSubagents.current.clear();
+	}, [subagentSessionKey, connected]);
+
+	useEffect(() => {
+		if (!activeSubagentId || !connected) return;
+		if (state.subagentViews[activeSubagentId]?.loaded) return;
+		if (requestedSubagents.current.has(activeSubagentId)) return;
+		requestedSubagents.current.add(activeSubagentId);
+		requestSubagentOpen(activeSubagentId);
+	}, [
+		activeSubagentId,
+		connected,
+		requestSubagentOpen,
+		state.subagentViews,
+		subagentSessionKey,
+	]);
+
+	const retryActiveSubagent = useCallback(() => {
+		if (!activeSubagentId) return;
+		requestedSubagents.current.add(activeSubagentId);
+		requestSubagentOpen(activeSubagentId);
+	}, [activeSubagentId, requestSubagentOpen]);
+
+	const openSession = useCallback(
+		(id: string) => {
+			const marker = sessionList.unread?.get(id);
+			if (id === state.liveSession.session?.id && !opening) {
+				if (marker) void markSession(id, false, marker.revision);
+				return;
+			}
+			if (openingRef.current?.id === id) return;
+			const instance = instances.find((item) => item.session?.id === id);
+			const previousId = state.liveSession.session?.id ?? null;
+			openingRef.current = {
+				id,
+				manualRevision: marker?.manual ? marker.revision : undefined,
+				previousId,
+				previousInstanceId: instances.find((item) => item.session?.id === previousId)?.instanceId,
+				switched: false,
+			};
+			setOpening(id);
+			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId });
+			else client.sendCommand("manager.open_session", { sessionId: id });
+		},
+		[client, instances, opening, state.liveSession.session?.id, sessionList.unread, markSession],
+	);
+
+	const newSession = useCallback(
+		(explicitCwd?: string) => {
+			if (openingRef.current?.id === "") return;
+			const previousId = state.liveSession.session?.id ?? null;
+			const instance = instances.find((item) => item.session?.id === previousId);
+			const cwd = explicitCwd || instance?.session?.cwd || instances[0]?.session?.cwd;
+			if (!cwd) {
+				toast.error("当前没有已打开的项目目录；请先在终端启动一个 Herdchestra 会话");
+				return;
+			}
+			openingRef.current = {
+				id: "",
+				previousId,
+				previousInstanceId: instance?.instanceId,
+				switched: false,
+			};
+			setOpening("正在启动新会话");
+			client.sendCommand("manager.new_session", { cwd });
+		},
+		[client, instances, state.liveSession.session?.id],
+	);
+
+	const catalogRef = useRef<CatalogRefresh | null>(null);
+	useEffect(() => {
+		const catalog = createCatalogRefresh({
+			fetchSessions: () => client.fetchSessions(),
+			apply: (sessions) =>
+				setState((current) => reduceWebState(current, { type: "manager.sessions", sessions })),
+			error: (reason) => toast.error(reason === "offline" ? "尚未连接管理器" : "刷新会话列表失败"),
+			busy: setRefreshing,
+			status: (status) => {
+				if (status === "ready" || status === "stale") setCatalogStatus(status);
+			},
+		});
+		catalogRef.current = catalog;
+		return () => {
+			catalogRef.current = null;
+			catalog.dispose();
+		};
+	}, [client]);
+
+	const refreshSessions = useCallback(() => catalogRef.current?.refresh({ manual: true }), []);
+
+	useEffect(() => {
+		catalogRef.current?.handleConnection(connection, true);
+	}, [client, connection]);
+
+	// When an instance closes, replace its live metadata with the saved
+	// session (including sessions created since the initial catalog scan).
+	const priorInstances = useRef(instances);
+	useEffect(() => {
+		const current = new Set(instances.map(item => item.session?.id));
+		if (priorInstances.current.some(item => item.session?.id && !current.has(item.session.id))) {
+			void catalogRef.current?.refresh();
+		}
+		priorInstances.current = instances;
+	}, [instances]);
+
+	const respond = useCallback(
+		(requestId: string, payload: Record<string, unknown>) => {
+			send("interaction.respond", { requestId, ...payload });
+		},
+		[send],
+	);
+
+	const submit = useCallback(
+		(
+			text: string,
+			mode: SubmitMode = "default",
+			attachments: { name: string; mimeType: string; data: string }[] = [],
+		) => {
+			const clean = text.trim();
+			if (!clean && !attachments.length) return Promise.reject(new Error("消息为空"));
+			return client.submitCommand({ text: clean, mode, attachments }).then((res) => {
+				setSubmitSeq((n) => n + 1);
+				return res;
+			});
+		},
+		[client],
+	);
+
+	const loadHistory = useCallback(
+		async (before: string, limit?: number) => {
+			const page = await client.requestHistory(before, { limit });
+			return Array.isArray(page.messages) && page.messages.length > 0;
+		},
+		[client],
+	);
+
+	const handleDraft = useCallback((text: string) => send("composer.draft", { text }), [send]);
+	const handleKeys = useCallback((data: string) => send("surface.keys", { data }), [send]);
+	const handleAbort = useCallback(() => send("session.abort", {}), [send]);
+	const handleSubagentDraft = useCallback(
+		(text: string) => {
+			if (!activeSubagentId) return;
+			setSubagentDrafts((previous) => {
+				const current = previous[subagentKey] ?? EMPTY_SUBAGENT_DRAFT;
+				return {
+					...previous,
+					[subagentKey]: {
+						...current,
+						rev: current.rev + 1,
+						text,
+						origin: "web",
+					},
+				};
+			});
+		},
+		[activeSubagentId, subagentKey],
+	);
+	const dispatchDraft = useCallback(
+		(text: string) => {
+			if (activeSubagentId) handleSubagentDraft(text);
+			else handleDraft(text);
+		},
+		[activeSubagentId, handleDraft, handleSubagentDraft],
+	);
+	const dispatchSubmit = useCallback(
+		(
+			text: string,
+			mode: SubmitMode = "default",
+			attachments: { name: string; mimeType: string; data: string }[] = [],
+		) => {
+			if (activeSubagentId) {
+				return client
+					.submitSubagentCommand({ subagentId: activeSubagentId, text, mode, attachments })
+					.then((res) => {
+						setSubmitSeq((n) => n + 1);
+						return res;
+					});
+			}
+			return submit(text, mode, attachments);
+		},
+		[activeSubagentId, client, submit],
+	);
+	const dispatchAbort = useCallback(() => {
+		if (activeSubagentId) {
+			client.sendCommand("subagent.abort", { subagentId: activeSubagentId });
+			return;
+		}
+		handleAbort();
+	}, [activeSubagentId, client, handleAbort]);
+	const ignore = useCallback(() => {}, []);
+	const refreshModels = useCallback(() => send("session.refresh_models"), [send]);
+	const handleModel = useCallback(
+		(provider: string, modelId: string) => send("session.set_model", { provider, modelId }),
+		[send],
+	);
+	const handleThinking = useCallback(
+		(level: string) => send("session.set_thinking", { level }),
+		[send],
+	);
+	const handleMode = useCallback(
+		(mode: "plan" | "vibe", action: "enter" | "exit") =>
+			send("session.set_mode", { mode, action }),
+		[send],
+	);
+	const handleMoveDirectory = useCallback(
+		(targetCwd: string) => submit(`/move ${targetCwd}`, "default"),
+		[submit],
+	);
+
+	const handleInspectSubagent = useCallback(
+		(scopeId: string) => {
+			const runs = state.subagents;
+			const match =
+				runs.find((run) => run.id === scopeId) ??
+				runs.find((run) => run.parentToolCallId === scopeId) ??
+				[...runs].reverse().find((run) => run.agent === scopeId);
+			if (match) {
+				setActiveSubagentId(match.id);
+				return;
+			}
+			toast.error("没有找到对应的子代理；请稍候重试。");
+		},
+		[state.subagents, setActiveSubagentId],
+	);
+
+	const quitManager = useCallback(() => {
+		send("manager.quit", {});
+	}, [send]);
+
+	const closeInstance = (sessionId: string) => {
+		const instance = instances.find(item => item.session?.id === sessionId);
+		if (!instance) {
+			toast.error("找不到这个会话，可能已经结束；请刷新会话列表后重试。");
+			return;
+		}
+		send("manager.close_instance", { instanceId: instance.instanceId });
+	};
+
+	const onPlace = async (id: string, next: Placement, busy: boolean) => {
+		try {
+			await client.placeSession(id, next);
+			if (next === "archived" && busy) toast.info("已归档，任务结束前仍显示在运行中");
+		} catch {
+			toast.error("未确认置顶或归档操作，请检查连接并核对侧栏。");
+		}
+	};
+
+	useEffect(() => {
+		if (!connected) return;
+		let cancelled = false;
+		void syncSessionList(client.syncSessionList).catch(() => {
+			if (!cancelled) toast.error("侧栏同步失败，请刷新页面重试。");
+		});
+		return () => { cancelled = true; };
+	}, [client, connected]);
+
+	// Only resolve a private link against the authenticated session catalog.
+	useEffect(() => {
+		if (!connected || catalogStatus === "idle") return;
+		const url = new URL(location.href);
+		const id = url.searchParams.get("session");
+		if (!id) return;
+		url.searchParams.delete("session");
+		history.replaceState(history.state, "", url);
+		if (openingRef.current) return;
+		if (state.sessions.some(item => item.id === id) || instances.some(item => item.session?.id === id)) {
+			openSession(id);
+		} else if (id !== state.liveSession.session?.id) {
+			toast.error("找不到链接中的会话，请检查工作台地址或刷新会话列表。");
+		}
+	}, [connected, catalogStatus, state.sessions, state.liveSession.session?.id, instances, openSession]);
+
+	const composerKeyRef = useRef<string>(state.liveSession.session?.id ?? "live");
+	if (state.liveSession.session?.id) {
+		composerKeyRef.current = state.liveSession.session.id;
+	}
+	const composerKey = composerKeyRef.current;
+
+	useEffect(() => {
+		if (connection === "unauthorized") expired();
+	}, [connection, expired]);
+	const live = state.liveSession.session;
+	const liveId = live?.id;
+	const marker = liveId ? sessionList.unread?.get(liveId) : undefined;
+	const revision = marker?.manual ? undefined : marker?.revision;
+	const readReply = useCallback(() => {
+		if (liveId && revision) void markSession(liveId, false, revision);
+	}, [markSession, liveId, revision]);
+	const sidebarSessions = useMemo(() => {
+		const catalog = new Map(state.sessions.map(item => [item.id, item]));
+		function addLiveSession(session: ManagerInstance["session"] | WebState["session"], activity?: string) {
+			if (!session?.id) return;
+			const saved = catalog.get(session.id);
+			catalog.set(session.id, {
+				...saved,
+				id: session.id,
+				title: session.title || saved?.title,
+				cwd: session.cwd || saved?.cwd,
+				model: session.model ?? saved?.model,
+				modified: activity && Date.parse(activity) > (Date.parse(saved?.modified ?? "") || 0)
+					? activity : saved?.modified,
+			});
+		}
+		// The selected snapshot supplies display fields, never a new sort time.
+		for (const item of instances) addLiveSession(item.session, item.session?.modified);
+		addLiveSession(live);
+		return Array.from(catalog.values());
+	}, [state.sessions, instances, live]);
+	const { startingInstances, busyIds, liveIds, availableCwds } = useMemo(() => {
+		const startingInstances = instances
+			.filter((item) => instanceSessionState(item) === "starting")
+			.map((item) => ({
+				instanceId: item.instanceId,
+				title: item.session?.title,
+				cwd: item.session?.cwd,
+			}));
+		const busyIds = instances.flatMap(item => item.busy && item.session?.id ? [item.session.id] : []);
+		const liveIds = instances.flatMap((item) => (item.session?.id ? [item.session.id] : []));
+		const availableCwds = instances
+			.map((item) => item.session?.cwd)
+			.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
+		return { startingInstances, busyIds, liveIds, availableCwds };
+	}, [instances]);
+	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), newSession, state.liveSession.session?.cwd);
+	const globalSearch = useGlobalSearch({
+		token, sessions: sidebarSessions, archived: sessionList.archived, current: liveId,
+		cwd: live?.cwd ?? null, opening, refresh: refreshSessions,
+		onShow: useCallback(() => setMobileSidebar(false), []),
+		onChoose: id => { setActiveSubagentId(null); openSession(id); },
+	});
+	if (connection === "unauthorized") return null;
+
+	const disabled = Boolean(opening);
+	const sidebarState = { ...state, sessions: sidebarSessions };
+	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
+	const candidateCwds = collectCandidateCwds(currentCwd, [
+		...availableCwds,
+		...sidebarState.sessions.map((session) => session.cwd),
+	]);
+
+	return (
+		<PreferencesProvider value={preferences.value}>
+		<TooltipProvider>
+			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
+				{globalSearch.dialog}
+				{projectImport.dialog}
+				<SessionSidebar
+					onSearch={globalSearch.show}
+					onSignOut={signOut}
+					onRemember={onRemember}
+					open={sidebarOpen}
+					state={sidebarState}
+					connection={connection}
+					onOpen={(id) => void openSession(id)}
+					onRename={client.renameSession}
+					sessionList={sessionList}
+					onPlace={onPlace}
+					onMark={markSession}
+					onCloseInstance={closeInstance}
+					onRefresh={() => void refreshSessions()}
+					onNew={newSession}
+					onImport={projectImport.show}
+					onCollapse={() => setSidebarOpen(false)}
+					onQuit={quitManager}
+					liveIds={liveIds}
+					busyIds={busyIds}
+					startingInstances={startingInstances}
+					availableCwds={availableCwds}
+					refreshing={refreshing}
+					catalogStale={catalogStale}
+				/>
+				<SessionSidebarSheet
+					onSearch={globalSearch.show}
+					onSignOut={signOut}
+					onRemember={onRemember}
+					open={mobileSidebar}
+					onOpenChange={setMobileSidebar}
+					state={sidebarState}
+					connection={connection}
+					onOpen={(id) => void openSession(id)}
+					onRename={client.renameSession}
+					sessionList={sessionList}
+					onPlace={onPlace}
+					onMark={markSession}
+					onCloseInstance={closeInstance}
+					onRefresh={() => void refreshSessions()}
+					onNew={newSession}
+					onImport={projectImport.show}
+					liveIds={liveIds}
+					busyIds={busyIds}
+					startingInstances={startingInstances}
+					availableCwds={availableCwds}
+					refreshing={refreshing}
+					catalogStale={catalogStale}
+				/>
+				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
+					<WorkspaceFiles sessionId={state.liveSession.session?.id} cwd={currentCwd} token={token}>
+					<TopHeader
+						state={state}
+						theme={theme}
+						sidebarOpen={sidebarOpen}
+						subagents={state.subagents}
+						activeSubagentId={activeSubagentId}
+						showPagerSlot
+						onPagerSlot={setPagerSlot}
+						onSelectSubagent={setActiveSubagentId}
+						onToggleSidebar={() => setSidebarOpen((open) => !open)}
+						onSettings={() => setSettingsOpen(true)}
+						onToggleTheme={() => appearance.change({ theme: theme === "dark" ? "light" : "dark" })}
+						onMenu={() => setMobileSidebar(true)}
+					/>
+					{settingsOpen && (
+						<SettingsCenter
+							appearance={appearance}
+							preferences={{ ...preferences, preview }}
+							connected={connected}
+							client={client}
+							directory={currentCwd}
+							sessionId={state.session?.id}
+							models={state.models}
+							onClose={() => setSettingsOpen(false)}
+						/>
+					)}
+					{connection === "offline" && (
+						<div
+							data-tone="red"
+							className="clearlooks-bar bot-surface flex items-center gap-2 border-b px-4 py-1.5 text-xs"
+						>
+							<WifiOffIcon className="size-3.5" />
+							连接已断开，正在自动重连。请在恢复后核对发送状态。
+							<button type="button" className="shrink-0 font-medium underline underline-offset-4"
+								onClick={() => client.reconnect()}>立即重连</button>
+						</div>
+					)}
+
+					{activeSubagent ? (
+						<SubagentView
+							run={activeSubagent}
+							foldSession={subagentSessionKey ? `subagent:${subagentKey}` : undefined}
+							submitSeq={submitSeq}
+							view={activeSubagentView}
+							cwd={currentCwd}
+							connected={connected}
+							pagerSlot={pagerSlot}
+							onBackToMain={() => setActiveSubagentId(null)}
+							onRetry={retryActiveSubagent}
+							onInspectSubagent={handleInspectSubagent}
+						/>
+					) : (
+						<>
+							{globalSearch.back}
+							<ConversationView
+								searchVisit={globalSearch.visit}
+								onRememberTurn={globalSearch.remember}
+								key={`conversation:${composerKey}`}
+								onReadReply={connected && revision && !opening && !mobileSidebar && !settingsOpen && !globalSearch.open ? readReply : undefined}
+								foldSession={composerKey === "live" ? undefined : composerKey}
+								hasPendingInteraction={state.openInteractions.length > 0}
+								hasMoreHistory={Boolean(state.liveSession.history?.hasMore)}
+								historyOldestId={state.liveSession.history?.oldestId ?? null}
+								earlierTurns={state.liveSession.history?.earlierTurns ?? 0}
+								pagerSlot={pagerSlot}
+								messages={state.messages}
+								streamRev={state.streamRev ?? 0}
+								streamDirtyFrom={state.streamDirtyFrom ?? 0}
+								submitSeq={submitSeq}
+								toolExecutions={state.toolExecutions}
+								streaming={state.streaming}
+								cwd={currentCwd}
+								canAttachments={capabilities?.canAttachments === true}
+								onLoadHistory={loadHistory}
+								onSearchHistory={client.requestHistory}
+								onRetryReply={submit}
+								retryAttempt={typeof state.meta.replyRetryAttempt === "number" ? state.meta.replyRetryAttempt : undefined}
+								retryBlocked={!connected ? "等待连接恢复" : disabled || capabilities?.canCompose === false
+									? "当前会话暂不可发送" : state.openInteractions.length ? "请先处理待确认事项"
+									: state.draft.text || state.draft.images?.length || state.draft.texts?.length ? "请先处理输入框中的草稿" : undefined}
+								onInspectSubagent={handleInspectSubagent}
+							/>
+							<TodoInline phases={state.todoPhases} />
+							<InteractionInline
+								items={state.openInteractions}
+								errors={state.interactionErrors}
+								onRespond={respond}
+								connected={connected}
+								connection={connection}
+							/>
+						</>
+					)}
+					<ComposerDock
+						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
+						draft={activeSubagent ? subagentDrafts[subagentKey] ?? EMPTY_SUBAGENT_DRAFT : state.draft}
+						models={state.models}
+						modelKey={modelKey}
+						thinkingLevel={state.thinkingLevel}
+						thinkingLevels={state.thinkingLevels}
+						modes={state.modes}
+						hideModelControls={Boolean(activeSubagent)}
+						streaming={activeSubagent ? Boolean(activeSubagentView?.busy) : state.streaming}
+						working={
+							activeSubagent
+								? activeSubagent.status === "running" || activeSubagentView?.busy
+									? `${activeSubagent.agent || "子代理"}正在工作…`
+									: null
+									: selectWorkingText(state)
+						}
+						disabled={disabled}
+						connected={connected}
+						connection={connection}
+						hasPendingInteraction={!activeSubagent && state.openInteractions.length > 0}
+						hasError={!activeSubagent && Object.keys(state.interactionErrors).length > 0}
+						capabilities={
+							activeSubagent && capabilities
+								? { ...capabilities, canCompose: true }
+								: capabilities
+						}
+						queue={activeSubagent ? EMPTY_QUEUE : state.queue}
+						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
+						history={activeSubagent ? subagentPromptHistory : promptHistory}
+						cwd={currentCwd}
+						candidateCwds={candidateCwds}
+						onKeys={activeSubagent ? ignore : handleKeys}
+						onDraft={dispatchDraft}
+						onSubmit={dispatchSubmit}
+						onAbort={dispatchAbort}
+						onRefreshModels={!activeSubagent && state.meta.canRefreshModels === true ? refreshModels : undefined}
+						onModel={activeSubagent ? ignore : handleModel}
+						onThinking={activeSubagent ? ignore : handleThinking}
+						onMode={activeSubagent ? ignore : handleMode}
+						onMoveDirectory={activeSubagent ? undefined : handleMoveDirectory}
+					/>
+					</WorkspaceFiles>
+				</main>
+			</div>
+
+			<Toaster theme={theme} position="top-right" richColors />
+		</TooltipProvider>
+		</PreferencesProvider>
+	);
+}

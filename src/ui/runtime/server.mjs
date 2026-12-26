@@ -1,0 +1,539 @@
+// Machine-local manager server: HTTP/static serving, token & origin authentication,
+// WebSocket framing, and thin frame dispatch to ManagerStation and manager tickets
+// (plus subagent transcript reads guarded by the allowed-directory policy).
+// Mutable state lives in ManagerStation; async workflows live in tickets/manager-tickets.mjs.
+
+import { createNetworkProbes } from "./network-probes.mjs";
+import { createGlobalSearch } from "./global-search.mjs";
+import { createDownloadTickets } from "../station/download-tickets.mjs";
+import { createProjectImports } from "./project-imports.mjs";
+import { createWorkspaceFiles } from "./workspace-files.mjs";
+import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
+import { createBrowserSessions } from "../station/browser-sessions.mjs";
+import { resolve, sep, extname, join } from "node:path";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { createManagerStation } from "../station/manager-station.mjs";
+import {
+	openSessionTicket,
+	newSessionTicket,
+	closeInstanceTicket,
+	quitManagerTicket,
+} from "../tickets/manager-tickets.mjs";
+import { readSubagentTranscript } from "./subagent-reader.mjs";
+import { formatHostForUrl, isLoopbackHost } from "../domain/manager-config.mjs";
+
+const MIME = {
+	".html": "text/html; charset=utf-8",
+	".js": "application/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".svg": "image/svg+xml",
+	".woff2": "font/woff2",
+	".woff": "font/woff",
+	".png": "image/png",
+	".ico": "image/x-icon",
+};
+
+function isRegularFile(target) {
+	try {
+		return statSync(target).isFile();
+	} catch {
+		return false;
+	}
+}
+
+export async function createManagerServer({
+	hostname = "127.0.0.1",
+	preferredPort = 37421,
+	sessions = createBrowserSessions(),
+	sessionList,
+	networkHistory,
+	token,
+	staticDir,
+	idleTimeoutMs = 3000,
+	startupIdleTimeoutMs = null,
+	remoteOnly = false,
+	fileEnv,
+	importRoot,
+	onListSessions,
+	ensureSession,
+	newSession,
+	onReadSubagentTranscript,
+	subagentAllowedDirs = [],
+	diagnostics,
+	onClose,
+} = {}) {
+	const isLoopback = isLoopbackHost(hostname);
+	if (typeof token !== "string" || !token) {
+		throw new Error(
+			isLoopback
+				? "createManagerServer 需要非空的 options.token（本机 Web 管理器鉴权用的共享令牌）。"
+				: `createManagerServer 绑定非回环地址（${hostname}）时必须显式提供 options.token。`,
+		);
+	}
+
+	const report = (where, error) => {
+		try {
+			diagnostics?.record?.(where, error);
+		} catch {
+			// Diagnostics must never throw.
+		}
+	};
+	const send = (ws, value) => {
+		try {
+			ws.send(JSON.stringify(value));
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const station = createManagerStation({ send, schedule: setTimeout, clearTimer: clearTimeout });
+
+	const probes = createNetworkProbes(networkHistory, send, report);
+	const globalSearch = createGlobalSearch(station, onListSessions);
+	const imports = createProjectImports(importRoot);
+	const downloads = createDownloadTickets();
+	const workspaceFiles = createWorkspaceFiles(station, downloads, fileEnv);
+	let nextClient = 0;
+	let idleTimer = null;
+	let closed = false;
+	let quitPromise = null;
+
+	const disarmIdle = () => {
+		if (idleTimer === null) return;
+		clearTimeout(idleTimer);
+		idleTimer = null;
+	};
+
+	const armIdle = (timeoutMs = idleTimeoutMs) => {
+		disarmIdle();
+		if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+			return;
+		}
+		idleTimer = setTimeout(() => {
+			close().catch((error) => report("manager-close", error));
+		}, timeoutMs);
+	};
+
+	async function close() {
+		if (closed) return;
+		closed = true;
+		disarmIdle();
+		clearInterval(expiryTimer);
+		probes.dispose();
+		globalSearch.close();
+		station.closeAll();
+		try {
+			await onClose?.();
+		} catch (error) {
+			report("manager-on-close", error);
+		}
+		await server.stop(true);
+	}
+
+	function requestQuit(requestId, client = null) {
+		if (quitPromise) {
+			if (client && requestId) station.result(client, requestId, true);
+			return quitPromise;
+		}
+		quitPromise = quitManagerTicket({
+			station,
+			client,
+			command: { requestId },
+			shutdownManager: close,
+		}).catch((error) => {
+			report("manager-quit", error);
+			if (client && requestId) station.result(client, requestId, false, "failed");
+			throw error;
+		});
+		return quitPromise;
+	}
+
+	function handleAgentFrame(ws, frame) {
+		if (frame.type === "agent.register") {
+			if (station.registerAgent(ws, frame)) disarmIdle();
+			return;
+		}
+		const agent = station.agentById(ws.data.instanceId);
+		if (!agent || agent.ws !== ws) return;
+		if (frame.type === "agent.frame" && frame.frame && typeof frame.frame === "object") {
+			station.agentFrame(agent, frame);
+			if (frame.frame.type === "snapshot" && frame.frame.replyCompleted === true) {
+				try {
+					const update = sessionList?.reply(agent.session?.id);
+					if (update) station.publishSessionList(update.list);
+				} catch (error) {
+					report("manager-unread", error);
+				}
+			}
+		} else if (frame.type === "agent.client_frame") {
+			station.clientFrame(agent, frame);
+		} else if (frame.type === "agent.update") {
+			station.agentUpdate(agent, frame);
+		}
+	}
+
+	function handleBrowserFrame(ws, frame) {
+		const client = station.clientById(ws.data.id);
+		if (!client) return;
+		const command =
+			frame.payload && typeof frame.payload === "object"
+				? { ...frame.payload, ...frame, payload: frame.payload }
+				: frame;
+		const requestId = command.requestId;
+
+		if (command.type === "manager.select") {
+			station.select(client, command.instanceId, requestId);
+			return;
+		}
+		if (command.type === "manager.sync_session_list" || command.type === "manager.place_session" || command.type === "manager.set_unread") {
+			if (typeof requestId !== "string" || !requestId) return;
+			try {
+				const update = sessionList?.apply(command);
+				if (!update) {
+					station.result(client, requestId, false, "invalid_session_list", "无法同步侧栏，请检查会话信息或工作台版本。");
+					return;
+				}
+				station.publishSessionList(update.list, update.changed ? null : client);
+				station.result(client, requestId, true);
+			} catch (error) {
+				report("manager-session-list", error);
+				station.result(client, requestId, false, "session_list_failed", "侧栏同步失败，请稍后重试。");
+			}
+			return;
+		}
+		if (command.type === "manager.rename_session") {
+			if (typeof requestId !== "string" || !requestId) return;
+			if (remoteOnly && !station.agentBySessionId(command.sessionId)) {
+				station.result(client, requestId, false, "unsupported_remote");
+				return;
+			}
+			station.renameSession(client, command);
+			return;
+		}
+		if (command.type === "manager.open_session") {
+			if (remoteOnly) {
+				station.result(
+					client,
+					requestId,
+					false,
+					"unsupported_remote",
+					"远端 Web 管理器暂不支持直接启动本地会话。",
+				);
+				return;
+			}
+			openSessionTicket({ station, client, command, ensureSession }).catch((error) => {
+				report("manager-open-session", error);
+					station.result(
+						client,
+						requestId,
+						false,
+						"launch_failed",
+						"打开会话失败，请确认该会话仍存在后重试；若问题持续，请查看诊断信息。",
+					);
+			});
+			return;
+		}
+		if (command.type === "manager.new_session") {
+			if (remoteOnly) {
+				station.result(
+					client,
+					requestId,
+					false,
+					"unsupported_remote",
+					"远端 Web 管理器暂不支持直接新建本地会话。",
+				);
+				return;
+			}
+			newSessionTicket({ station, client, command, newSession, imported: imports.permits(command.cwd, ws.data.sessionId) }).catch((error) => {
+				report("manager-new-session", error);
+				station.result(client, requestId, false, "failed");
+			});
+			return;
+		}
+		if (command.type === "manager.close_instance") {
+			closeInstanceTicket({ station, client, command }).catch((error) => {
+				report("manager-close-instance", error);
+				station.result(client, requestId, false, "failed");
+			});
+			return;
+		}
+		if (command.type === "manager.quit") {
+			void requestQuit(requestId, client).catch(() => {});
+			return;
+		}
+
+		const agent = station.agentById(client.selected);
+		if (!agent) {
+			station.result(client, requestId, false, "instance_gone");
+			return;
+		}
+		if (command.type === "manager.history" && typeof requestId === "string" && requestId) {
+			station.noteHistoryRequest(client, requestId, agent);
+		}
+		station.sendCommand(agent, client, command);
+	}
+
+	async function handleSubagentTranscript(file) {
+		if (remoteOnly) {
+			return Response.json(
+				{
+					ok: false,
+					code: "unsupported_remote",
+					message: "远端 Web 管理器不支持读取本地子代理转录文件。",
+				},
+				{ status: 501 },
+			);
+		}
+		const access = station.subagentAccessOptions();
+		const allowedDirs = [
+			join(homedir(), ".omp", "agent", "sessions"),
+			...subagentAllowedDirs,
+			...access.allowedDirs,
+		];
+		const allowedFiles = access.allowedFiles;
+		const reader =
+			typeof onReadSubagentTranscript === "function"
+				? onReadSubagentTranscript
+				: readSubagentTranscript;
+		const outcome = await reader(file, { allowedDirs, allowedFiles });
+		if (!outcome?.ok) {
+			return Response.json(
+				{
+					ok: false,
+					code: outcome?.code ?? "forbidden_path",
+					message: outcome?.message ?? "无权读取该子代理报告，请确认该会话仍在允许目录中。",
+				},
+				{ status: outcome?.status ?? 403 },
+			);
+		}
+		return Response.json(outcome);
+	}
+
+	const server = Bun.serve({
+		hostname,
+		port: preferredPort,
+		async fetch(request, host) {
+			let apiRequest = false;
+			try {
+				const url = new URL(request.url);
+				const path = url.pathname;
+				apiRequest = path.startsWith("/api/");
+				if (path === "/api/manager/identity") {
+					return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
+				}
+				if (path === "/api/health") {
+					return Response.json({ ok: true, service: "herd-omp-ui-manager", version: 2, browserLogin: true });
+				}
+				if (path === "/favicon.ico") {
+					if (staticDir) {
+						const ico = resolve(staticDir, "favicon.ico");
+						if (isRegularFile(ico)) {
+							return new Response(Bun.file(ico), {
+								headers: { "content-type": MIME[".ico"], "cache-control": "public, max-age=3600" },
+							});
+						}
+					}
+					return new Response(null, { status: 204 });
+				}
+
+				const bearer = request.headers.get("authorization") === `Bearer ${token}`;
+				const { response, sessionId } = browserAuth(request, url, sessions, bearer);
+				if (response) return response;
+				const auth = bearer || url.searchParams.get("token") === token || sessionId;
+
+				if (path === "/ws" || path === "/agent") {
+					if (!auth) return new Response("unauthorized", { status: 401 });
+					const origin = request.headers.get("origin");
+					if (origin && !matchesOrigin(origin, url)) {
+						return new Response("forbidden origin", { status: 403 });
+					}
+					if (
+						host.upgrade(request, {
+							data: { sessionId, sessionHost: url.host, kind: path === "/agent" ? "agent" : "browser", id: `c${++nextClient}` },
+						})
+					) {
+						return;
+					}
+					return new Response("upgrade failed", { status: 400 });
+				}
+
+				if (path.startsWith("/api/")) {
+					if (!auth) {
+						return Response.json(
+							{
+								ok: false,
+								code: "unauthorized",
+								message: "未授权：缺少或无效的访问令牌（token），请通过 ?token= 或 Authorization: Bearer 提供。",
+							},
+							{ status: 401 },
+						);
+					}
+					if (path.startsWith("/api/projects/")) {
+						if (!bearer && !sessionId) return Response.json({}, { status: 401 });
+						if (remoteOnly) return Response.json({ message: "此管理器不支持项目导入" }, { status: 403 });
+						host.timeout(request, 0);
+						return await imports.handle(request, sessionId);
+					}
+					if (path === "/api/files" || path.startsWith("/api/files/download/")) {
+						if (!bearer && !sessionId) return Response.json({ message: "请先登录工作台。" }, { status: 401 });
+						if (remoteOnly) return Response.json({ message: "远端管理器不支持浏览本机目录。" }, { status: 403 });
+						return await workspaceFiles(request, path, sessionId);
+					}
+					if (path === "/api/network-history") {
+						const headers = { "Cache-Control": "private, no-store" };
+						if (!bearer && !sessionId) return Response.json({}, { status: 401, headers });
+						if (request.method !== "GET") return new Response(null, { status: 405, headers });
+						if (!networkHistory) return Response.json({ disabled: true }, { headers });
+						const data = networkHistory.read(url.searchParams.get("period") ?? "24h");
+						return Response.json(data, { status: data ? 200 : 400, headers });
+					}
+					if (path === "/api/search") {
+						if (!bearer && !sessionId) return Response.json({}, { status: 401 });
+						if (remoteOnly) return Response.json({}, { status: 403 });
+						host.timeout(request, 120); // Cold indexes can outlive the default HTTP idle timeout.
+						return await globalSearch.handle(request);
+					}
+					if (path === "/api/sessions") {
+						if (remoteOnly) return Response.json([]);
+						return Response.json((await onListSessions?.(station.catalogOptions())) ?? []);
+					}
+					if (path === "/api/instances") return Response.json(station.list());
+					if (path === "/api/bootstrap") return Response.json({ instances: station.list() });
+					if (path === "/api/subagent-transcript") {
+						const file = url.searchParams.get("file") ?? "";
+						return await handleSubagentTranscript(file);
+					}
+					return Response.json(
+						{ ok: false, code: "not_found", message: "未找到该 API 接口。" },
+						{ status: 404 },
+					);
+				}
+
+				if (!staticDir) return new Response("not found", { status: 404 });
+				// Relative Location keeps the public host and lets browsers inherit the bookmark fragment.
+				if ((request.method === "GET" || request.method === "HEAD") && /^\/de[ea]rflow\/?$/.test(path)) {
+					return new Response(null, {
+						status: 308,
+						headers: { location: "/" + url.search, "cache-control": "no-store", "referrer-policy": "no-referrer" },
+					});
+				}
+				let decoded;
+				try {
+					decoded = decodeURIComponent(path);
+				} catch {
+					return new Response("forbidden", { status: 403 });
+				}
+				if (decoded.includes("\0") || decoded.split("/").includes("..")) {
+					return new Response("forbidden", { status: 403 });
+				}
+				const rel = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+				if (rel !== "index.html" && !rel.startsWith("dist/") && !rel.startsWith("assets/")) {
+					return new Response("forbidden", { status: 403 });
+				}
+				const root = resolve(staticDir);
+				let file = resolve(root, rel);
+				if (!file.startsWith(root + sep)) return new Response("forbidden", { status: 403 });
+				if (!isRegularFile(file)) {
+					if (!rel.startsWith("dist/")) {
+						if (rel === "index.html") {
+							return new Response(
+								"<!doctype html><html><body style='font-family:system-ui;padding:2rem'><h2>Herdchestra Web UI 未构建</h2><p>请先运行 <code>bun run web:install && bun run web:build</code>。</p></body></html>",
+								{ status: 503, headers: { "content-type": "text/html; charset=utf-8" } },
+							);
+						}
+						return new Response("not found", { status: 404 });
+					}
+					file = resolve(root, rel.slice(5));
+					if (!file.startsWith(root + sep) || !isRegularFile(file)) {
+						return new Response("not found", { status: 404 });
+					}
+				}
+				const ext = extname(file).toLowerCase();
+				const headers = { "content-type": MIME[ext] ?? "application/octet-stream" };
+				if (ext === ".html") {
+					headers["cache-control"] = "no-store";
+					headers["referrer-policy"] = "no-referrer";
+					headers["x-frame-options"] = "DENY";
+				}
+				else if (ext === ".woff2" || ext === ".woff") headers["cache-control"] = "public, max-age=31536000, immutable";
+				else headers["cache-control"] = "no-cache, must-revalidate";
+				return new Response(Bun.file(file), { headers });
+			} catch (error) {
+				report("manager-fetch", error);
+				if (apiRequest) {
+					return Response.json(
+						{
+							ok: false,
+							code: "server_error",
+							message: "本地 Web 管理器内部错误，请稍后重试或查看诊断信息。",
+						},
+						{ status: 500 },
+					);
+				}
+				return new Response("server error", { status: 500 });
+			}
+		},
+		websocket: {
+			open(ws) {
+				try {
+					if (ws.data.sessionId) sessions.attach(ws.data.sessionId, ws);
+					if (ws.data.kind === "browser") {
+						station.openBrowser(ws);
+						probes.open(ws);
+					}
+				} catch (error) {
+					report("manager-open", error);
+				}
+			},
+			message(ws, raw) {
+				try {
+					if (ws.data.sessionId && !sessions.valid(ws.data.sessionId, ws.data.sessionHost)) return;
+					const frame = JSON.parse(String(raw));
+					if (!frame || typeof frame !== "object") return;
+					if (ws.data.kind === "agent") handleAgentFrame(ws, frame);
+					else if (!probes.handle(ws, frame)) handleBrowserFrame(ws, frame);
+				} catch (error) {
+					report("manager-message", error);
+					send(ws, { type: "client.error", code: "invalid_message" });
+				}
+			},
+			close(ws, code) {
+				try {
+					if (ws.data.kind === "browser") {
+						probes.close(ws, code);
+						sessions.detach(ws.data.sessionId, ws);
+						const client = station.clientById(ws.data.id);
+						if (client) station.disconnectBrowser(client);
+						return;
+					}
+					if (station.disconnectAgent(ws).idle) armIdle();
+				} catch (error) {
+					report("manager-disconnect", error);
+				}
+			},
+		},
+	});
+
+	const expiryTimer = setInterval(() => {
+		try {
+			sessions.expire();
+			downloads.expire();
+		} catch (error) {
+			report("browser-session-expiry", error);
+		}
+	}, 15_000);
+	if (typeof startupIdleTimeoutMs === "number" && startupIdleTimeoutMs > 0) {
+		armIdle(startupIdleTimeoutMs);
+	}
+
+	const displayHost = formatHostForUrl(hostname);
+	return {
+		port: server.port,
+		hostname,
+		url: `http://${displayHost}:${server.port}`,
+		token,
+		close,
+		quit: (requestId) => requestQuit(requestId),
+	};
+}

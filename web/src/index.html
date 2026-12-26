@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Herdchestra</title>
+    <script>
+      (function () {
+        try {
+          let theme = localStorage.getItem("herd.omp-ui.theme");
+          try {
+            const saved = JSON.parse(localStorage.getItem("herd.omp-ui.appearance.v1"));
+            if (saved) theme = saved.theme;
+          } catch {}
+          if (theme === "light" || (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches)) {
+            document.documentElement.classList.remove("dark");
+          }
+        } catch {}
+      })();
+    </script>
+    <link rel="icon" type="image/x-icon" href="/dist/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-light.svg" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-dark.svg" media="(prefers-color-scheme: dark)" />
+    <link rel="stylesheet" href="/dist/fonts/fonts.css" />
+    <link rel="stylesheet" href="/dist/app.css" />
+    <link rel="stylesheet" href="/dist/main.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/dist/main.js"></script>
+  </body>
+</html>
