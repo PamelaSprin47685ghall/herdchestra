@@ -64,6 +64,7 @@ import {
 	pinChildWireTools,
 	applyChildWireTools,
 } from "./wire-prefix.mjs";
+import { ensureChildSharedTools } from "./child-tools.mjs";
 import {
 	executeWrappedGoalTool,
 	installGoalContinuationGuard,
@@ -341,9 +342,13 @@ export function activateHerd(pi, options = {}) {
 		}
 		pinToolDescriptors(s, settings, true);
 
+		const isChildSession = isSubagent || scopeStation.isChild(m);
 		const resolvedParentSession =
-			parentSession ?? (c?.parentSessionManager ? sessions.get(c.parentSessionManager) : null);
-		if (isSubagent || scopeStation.isChild(m)) {
+			parentSession ??
+			(c?.parentSessionManager ? sessions.get(c.parentSessionManager) : null) ??
+			parentEntry?.session ??
+			(parentEntry?.manager ? sessions.get(parentEntry.manager) : null);
+		if (isChildSession) {
 			const parentCacheKey =
 				(typeof resolvedParentSession?.agent?.promptCacheKey === "string" && resolvedParentSession.agent.promptCacheKey.trim()) ||
 				(typeof resolvedParentSession?.promptCacheKey === "string" && resolvedParentSession.promptCacheKey.trim()) ||
@@ -472,6 +477,13 @@ export function activateHerd(pi, options = {}) {
 			}
 			if (!(herdVibe && HERD_PRIVILEGED_TOOLS.has(t.name))) found.push(t.name);
 		}
+		if (isChildSession && resolvedParentSession) {
+			const injected = ensureChildSharedTools({ childAgent: a, parentSession: resolvedParentSession });
+			for (const tool of injected) {
+				patched.add(tool);
+				if (!found.includes(tool.name)) found.push(tool.name);
+			}
+		}
 		hindsightStation.setRoster(a, found);
 		if (m && !scopeStation.isChild(m)) syncBroadcastFlushTimer(m, c);
 	}
@@ -592,13 +604,19 @@ export function activateHerd(pi, options = {}) {
 		const model = e?.model ?? s?.model;
 		if (!s || !payload) return;
 		let nextPayload = payload;
-		if (scopeStation.isHerdVibe(m) && Array.isArray(payload.tools)) {
-			const filtered = filterWireToolsForHerd(payload.tools);
-			if (filtered !== payload.tools) nextPayload = { ...payload, tools: filtered };
+		if (scopeStation.isChild(m)) {
+			const parentFile = parentSessionFileOf(m);
+			const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
+			if (parentEntry?.wireTools) pinChildWireTools(s, parentEntry.wireTools);
+			const applied = applyChildWireTools(s, nextPayload, model);
+			if (applied) nextPayload = applied;
+		}
+		if (scopeStation.isHerdVibe(m) && Array.isArray(nextPayload.tools)) {
+			const filtered = filterWireToolsForHerd(nextPayload.tools);
+			if (filtered !== nextPayload.tools) nextPayload = { ...nextPayload, tools: filtered };
 		}
 		if (scopeStation.isChild(m)) {
-			const applied = applyChildWireTools(s, nextPayload, model);
-			return applied ?? (nextPayload !== payload ? nextPayload : undefined);
+			return nextPayload !== payload ? nextPayload : undefined;
 		}
 		observeParentWireTools(s, nextPayload, model);
 		const ownFile = sessionFileOf(m);

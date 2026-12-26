@@ -387,6 +387,7 @@ export function createScopeStation({
 		}
 		return checkGoalToolCall(op, {
 			sync: isSyncActive(m),
+			child: isChild(m),
 			runningCount: counts.running,
 			delegatedCount: counts.delegated,
 			readyCount: counts.ready,

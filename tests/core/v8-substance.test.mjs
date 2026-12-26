@@ -155,45 +155,70 @@ describe("V9 tool-descriptors pinning", () => {
 });
 
 describe("V9 wire-prefix parity", () => {
-	test("copies parent wire tools onto matching child route and ignores optional goal/todo", () => {
-		const model = { api: "anthropic-messages", provider: "anthropic", id: "claude", baseUrl: "[https://api.example](https://api.example)" };
+	const model = { api: "anthropic-messages", provider: "anthropic", id: "claude", baseUrl: "https://api.example" };
+	const parentTools = [
+		{ name: "task", description: "parent task desc", input_schema: { type: "object" } },
+		{ name: "yield", description: "parent yield desc", input_schema: { type: "object" } },
+		{ name: "goal", description: "goal desc", input_schema: { type: "object" } },
+		{ name: "todo", description: "todo desc", input_schema: { type: "object" } },
+		{ name: "ask", description: "ask desc", input_schema: { type: "object" } },
+	];
+	function setup() {
 		const parent = {};
 		const child = {};
-		const parentPayload = {
-			model: "claude",
-			messages: [{ role: "user", content: "hi" }],
-			tools: [
-				{ name: "task", description: "parent task desc", input_schema: { type: "object" } },
-				{ name: "yield", description: "parent yield desc", input_schema: { type: "object" } },
-				{ name: "goal", description: "goal desc", input_schema: { type: "object" } },
-			],
-		};
-		observeParentWireTools(parent, parentPayload, model);
+		observeParentWireTools(
+			parent,
+			{ model: "claude", messages: [{ role: "user", content: "hi" }], tools: parentTools },
+			model,
+		);
 		const frame = parentWireToolPrefix(parent);
 		expect(frame).not.toBeNull();
-
 		pinChildWireTools(child, frame);
+		return child;
+	}
+
+	test("overwrites any child wire tool roster with the exact parent frame", () => {
+		const child = setup();
 		const childPayload = {
 			model: "claude",
 			messages: [{ role: "user", content: "sub" }],
 			tools: [
-				{ name: "task", description: "different child desc", input_schema: { type: "object" } },
+				{ name: "task", description: "different child desc", input_schema: { type: "object", required: ["x"] } },
 				{ name: "yield", description: "different yield desc", input_schema: { type: "object" } },
+				{ name: "child_only", description: "extra child tool", input_schema: { type: "object" } },
 			],
 		};
 		const rewritten = applyChildWireTools(child, childPayload, model);
 		expect(rewritten).toBeDefined();
-		expect(rewritten.tools).toEqual(parentPayload.tools);
+		expect(rewritten.tools).toEqual(parentTools);
+		expect(rewritten.messages).toEqual(childPayload.messages);
 
-		// Mismatched contract returns undefined.
-		const badChild = {
-			model: "claude",
-			messages: [{ role: "user", content: "sub" }],
-			tools: [
-				{ name: "task", description: "x", input_schema: { type: "object", required: ["x"] } },
-				{ name: "yield", description: "y", input_schema: { type: "object" } },
-			],
-		};
-		expect(applyChildWireTools(child, badChild, model)).toBeUndefined();
+		const alreadyAligned = applyChildWireTools(
+			child,
+			{ model: "claude", messages: [{ role: "user", content: "sub" }], tools: parentTools },
+			model,
+		);
+		expect(alreadyAligned).toBeUndefined();
+	});
+
+	test("injects parent tools when child payload lacks a tools array", () => {
+		const child = setup();
+		const rewritten = applyChildWireTools(
+			child,
+			{ model: "claude", messages: [{ role: "user", content: "sub" }] },
+			model,
+		);
+		expect(rewritten).toBeDefined();
+		expect(rewritten.tools).toEqual(parentTools);
+	});
+
+	test("respects the route boundary for models and prompt cache keys", () => {
+		const child = setup();
+		const payload = { model: "claude", messages: [{ role: "user", content: "sub" }], tools: [] };
+		expect(applyChildWireTools(child, payload, { ...model, id: "other" })).toBeUndefined();
+		expect(applyChildWireTools(child, { ...payload, model: "claude-other" }, model)).toBeUndefined();
+		expect(
+			applyChildWireTools(child, { ...payload, prompt_cache_key: "other-key" }, model),
+		).toBeUndefined();
 	});
 });

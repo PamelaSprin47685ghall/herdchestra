@@ -82,11 +82,16 @@ function goalStatusOf(goal) {
 	}
 	return null;
 }
+export const CHILD_GOAL_WRITE_REFUSAL =
+	"You are a child conversation and cannot write the goal; child conversations may only read it.";
 
 export function checkGoalToolCall(
 	op,
-	{ sync = false, runningCount = 0, delegatedCount = 0, readyCount = 0, hostAwaitingAsyncWork = false } = {},
+	{ sync = false, child = false, runningCount = 0, delegatedCount = 0, readyCount = 0, hostAwaitingAsyncWork = false } = {},
 ) {
+	if (child === true && op !== "get") {
+		return { allowed: false, park: false, reason: CHILD_GOAL_WRITE_REFUSAL };
+	}
 	if (op !== "complete") {
 		return { allowed: true, park: false };
 	}
