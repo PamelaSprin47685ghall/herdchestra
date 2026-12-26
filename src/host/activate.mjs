@@ -66,6 +66,12 @@ import {
 } from "./wire-prefix.mjs";
 import { ensureChildSharedTools } from "./child-tools.mjs";
 import {
+	ON_ERROR_TOOL_NAME,
+	ON_ERROR_TOOL_LABEL,
+	ON_ERROR_TOOL_DESCRIPTION,
+	onErrorParameters,
+} from "../core/on-error.mjs";
+import {
 	executeWrappedGoalTool,
 	installGoalContinuationGuard,
 	observeOfficialGoalForStop,
@@ -304,7 +310,7 @@ export function activateHerd(pi, options = {}) {
 		}
 		const wasSync = !isWorker && scopeStation.isSyncActive(m);
 		const summary = summarizeYieldArgs(native);
-		scopeStation.handleYieldSideEffects(m, summary);
+		scopeStation.handleYieldSideEffects(m, summary, native);
 
 		// Sync-scope exit in MAIN stays in this session; never forward to native YieldTool.
 		// OMP's AgentSession.#Al treats any non-error `yield` without incremental details
@@ -337,6 +343,49 @@ export function activateHerd(pi, options = {}) {
 			content: [{ type: "text", text: "Native task tool is not available in this session." }],
 			isError: true,
 		};
+	}
+
+	async function herdOnErrorExecute(_callId, args, signal, onUpdate, ctx) {
+		const m = mgrOf(ctx);
+		const native = stripLedgerMetadata(args);
+		const plan = scopeStation.prepareErrorDispatch(native, m);
+		if (plan.kind !== "dispatch") return plan.response;
+		if (typeof ctx?.invokeTool !== "function") {
+			scopeStation.cancelErrorScope(plan.slug, "Native task tool is not available in this session.");
+			return {
+				content: [{ type: "text", text: "Native task tool is not available in this session." }],
+				isError: true,
+			};
+		}
+		const wait = scopeStation.waitForErrorScope(plan.slug, { signal, manager: m });
+		wait.catch(() => {});
+		let receipt;
+		try {
+			receipt = await ctx.invokeTool(plan.translated, { signal, onUpdate });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			scopeStation.cancelErrorScope(plan.slug, message);
+			await wait.catch(() => {});
+			return {
+				content: [{ type: "text", text: `onError failed to start ERROR scope: ${message}` }],
+				isError: true,
+			};
+		}
+		if (receipt?.isError) {
+			const message = receipt?.content?.[0]?.text ?? "task tool rejected the ERROR scope";
+			scopeStation.cancelErrorScope(plan.slug, message);
+			await wait.catch(() => {});
+			return receipt;
+		}
+		try {
+			return await wait;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				content: [{ type: "text", text: `onError failed: ${message}` }],
+				isError: true,
+			};
+		}
 	}
 
 	function bind(_e, c) {
@@ -391,7 +440,14 @@ export function activateHerd(pi, options = {}) {
 			if (!patched.has(t)) {
 				const isPriv = HERD_PRIVILEGED_TOOLS.has(t.name);
 				const skipAugment = herdVibe && isPriv;
-				let p = t.name === "task" ? taskParameters : t.name === "yield" ? yieldParameters : t.parameters;
+				let p =
+					t.name === "task"
+						? taskParameters
+						: t.name === "yield"
+							? yieldParameters
+							: t.name === ON_ERROR_TOOL_NAME
+								? onErrorParameters
+								: t.parameters;
 				if (typeof p === "function" && typeof p.toJsonSchema === "function") {
 					p = p.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
 				}
@@ -406,15 +462,18 @@ export function activateHerd(pi, options = {}) {
 				const original = t.execute;
 				if (t.name === "write") origByTool.set(t, original);
 				if (!skipAugment || t.name === "bash") defineToolProp(t, "parameters", q);
-				if (t.name === "task" || t.name === "yield") {
+				if (t.name === "task" || t.name === "yield" || t.name === ON_ERROR_TOOL_NAME) {
 					// Shadow tools registered via pi.registerTool call ctx.invokeTool directly.
 					// Never scan/capture original from a.state.tools (causes missing-native or recursion).
 					if (t.name === "task") {
 						defineToolProp(t, "label", TASK_TOOL_LABEL);
 						defineToolProp(t, "description", TASK_TOOL_DESCRIPTION);
-					} else {
+					} else if (t.name === "yield") {
 						defineToolProp(t, "label", YIELD_TOOL_LABEL);
 						defineToolProp(t, "description", YIELD_TOOL_DESCRIPTION);
+					} else {
+						defineToolProp(t, "label", ON_ERROR_TOOL_LABEL);
+						defineToolProp(t, "description", ON_ERROR_TOOL_DESCRIPTION);
 					}
 				} else if (t.name === "wait") {
 					defineToolProp(t, "label", WAIT_TOOL_LABEL);
@@ -707,6 +766,15 @@ export function activateHerd(pi, options = {}) {
 		loadMode: "essential",
 		parameters: augmentToolParameters(taskParameters, h, COMBINATION_SCHEMA),
 		execute: herdTaskExecute,
+	});
+
+	pi.registerTool({
+		name: ON_ERROR_TOOL_NAME,
+		label: ON_ERROR_TOOL_LABEL,
+		description: ON_ERROR_TOOL_DESCRIPTION,
+		loadMode: "essential",
+		parameters: augmentToolParameters(onErrorParameters, h, COMBINATION_SCHEMA),
+		execute: herdOnErrorExecute,
 	});
 
 	function makeCapturedWriteToolExecutor(toolName, validate) {

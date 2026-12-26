@@ -34,11 +34,37 @@ import { checkGoalToolCall, extractCompletedDelegatedScopeIds } from "./goal-ada
 import { stripLedgerMetadata } from "./tool-augmentation.mjs";
 import { sidecarLedgerPath } from "./shared-ledger.mjs";
 import { parentSessionFileOf, sessionFileOf } from "./process-registry.mjs";
+import { normalizeRole } from "../core/roles.mjs";
+import { classifyOnErrorCall, buildOnErrorTaskDispatch } from "../core/on-error.mjs";
 
 export const ENTRY_STATE = "herd-state";
 export const ENTRY_REPORT = "herd-report";
 export const NESTED_ASYNC_REFUSAL =
 	"Nested async dispatch is not allowed inside an async worker scope. Do the needed work directly in the current scope; if background/async work is genuinely needed, message the outer layer directly so it can schedule it via the official task tool.";
+
+function findSubscopeTag(value, depth = 0) {
+	if (depth > 8) return null;
+	if (typeof value === "string") {
+		const matches = [...value.matchAll(/<herd-subscope slug="([^"]+)" role="([^"]+)" origin="([^"]+)"/g)];
+		const match = matches[matches.length - 1];
+		return match ? { slug: match[1], role: match[2], origin: match[3] } : null;
+	}
+	if (Array.isArray(value)) {
+		for (let i = value.length - 1; i >= 0; i -= 1) {
+			const found = findSubscopeTag(value[i], depth + 1);
+			if (found) return found;
+		}
+		return null;
+	}
+	if (value && typeof value === "object") {
+		const keys = Object.keys(value);
+		for (let i = keys.length - 1; i >= 0; i -= 1) {
+			const found = findSubscopeTag(value[keys[i]], depth + 1);
+			if (found) return found;
+		}
+	}
+	return null;
+}
 
 const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
@@ -68,6 +94,7 @@ export function createScopeStation({
 	const syncActiveByMgr = new WeakMap();
 	const syncMetaByMgr = new WeakMap();
 	const childMetaByMgr = new WeakMap();
+	const errorWaiters = new Map();
 	const reviewStateByMgr = new WeakMap();
 	const materializer = createPrefixMaterializer({ parseSessionContent, buildSessionContext });
 
@@ -267,6 +294,113 @@ export function createScopeStation({
 		}
 	}
 
+	function detachErrorWaiter(waiter) {
+		if (waiter?.signal && waiter.onAbort && typeof waiter.signal.removeEventListener === "function") {
+			waiter.signal.removeEventListener("abort", waiter.onAbort);
+		}
+	}
+
+	function observeChildContext(m, messages) {
+		if (!m || !isChild(m) || childMetaByMgr.has(m)) return false;
+		const tag = findSubscopeTag(messages);
+		if (!tag) return false;
+		childMetaByMgr.set(m, { slug: tag.slug, role: normalizeRole(tag.role, "error"), origin: tag.origin });
+		return true;
+	}
+
+	function prepareErrorDispatch(nativeArgs, m) {
+		const classified = classifyOnErrorCall(stripLedgerMetadata(nativeArgs ?? {}));
+		if (classified.kind === "invalid") {
+			return {
+				kind: "invalid",
+				response: {
+					content: [{ type: "text", text: classified.message }],
+					isError: true,
+					details: { code: classified.code },
+				},
+			};
+		}
+		const requested = classified.slug || `error-${scopeLedger.seq}`;
+		const ptr = capturePrefixPointer(m, parentMessagesByMgr.get(m) ?? []);
+		const reg = registerScope(scopeLedger, { task: classified.task, name: requested, role: "error" });
+		scopeLedger = attachPrefixPointer(reg.ledger, reg.scopeId, ptr);
+		scopeLedger = markScopesDelegated(scopeLedger, [reg.scopeId]);
+		flightState = resumeDispatch().state;
+		persistState(m);
+		return {
+			kind: "dispatch",
+			slug: reg.scopeId,
+			scopeId: reg.scopeId,
+			translated: buildOnErrorTaskDispatch({ slug: reg.scopeId, context: classified.context, task: classified.task }),
+		};
+	}
+
+	function waitForErrorScope(slug, { signal = null, manager = null } = {}) {
+		return new Promise((resolve, reject) => {
+			if (signal?.aborted) {
+				reject(new Error("onError aborted."));
+				return;
+			}
+			const waiter = { slug, manager, resolve, reject, signal, onAbort: null };
+			if (signal && typeof signal.addEventListener === "function") {
+				waiter.onAbort = () => {
+					if (errorWaiters.get(slug) !== waiter) return;
+					errorWaiters.delete(slug);
+					detachErrorWaiter(waiter);
+					const next = settleDelegatedScopes(scopeLedger, [slug]);
+					if (next !== scopeLedger) {
+						scopeLedger = next;
+						persistState(manager);
+					}
+					reject(new Error("onError aborted."));
+				};
+				signal.addEventListener("abort", waiter.onAbort, { once: true });
+			}
+			errorWaiters.set(slug, waiter);
+		});
+	}
+
+	function cancelErrorScope(slug, message = "onError failed.") {
+		const waiter = errorWaiters.get(slug);
+		if (waiter) {
+			errorWaiters.delete(slug);
+			detachErrorWaiter(waiter);
+		}
+		const next = settleDelegatedScopes(scopeLedger, [slug]);
+		if (next !== scopeLedger) {
+			scopeLedger = next;
+			persistState(waiter?.manager ?? null);
+		}
+		if (waiter) waiter.reject(new Error(message));
+		return Boolean(waiter);
+	}
+
+	function resolveErrorScopeByChild(m, summary, nativeArgs = null) {
+		const meta = m ? childMetaByMgr.get(m) : null;
+		if (!meta || meta.role !== "error") return false;
+		const slug = meta.slug;
+		const waiter = slug ? errorWaiters.get(slug) : null;
+		if (slug) {
+			const next = settleDelegatedScopes(scopeLedger, [slug]);
+			if (next !== scopeLedger) {
+				scopeLedger = next;
+				persistState(waiter?.manager ?? null);
+			}
+		}
+		if (!waiter) return true;
+		errorWaiters.delete(slug);
+		detachErrorWaiter(waiter);
+		const errorText = typeof nativeArgs?.error === "string" && nativeArgs.error.trim() ? nativeArgs.error.trim() : "";
+		const text = (typeof summary === "string" && summary.trim()) || errorText || "(ERROR scope returned no report.)";
+		const result = {
+			content: [{ type: "text", text }],
+			details: { status: errorText ? "error" : "success", errorScope: true, slug },
+		};
+		if (errorText) result.isError = true;
+		waiter.resolve(result);
+		return true;
+	}
+
 	function getScopeMeta(m) {
 		if (!m) return { slug: null, role: null, origin: null };
 		if (isChild(m)) {
@@ -440,6 +574,7 @@ export function createScopeStation({
 	}
 
 	function resolveContextMessages(m, messages) {
+		if (m && isChild(m) && !childMetaByMgr.has(m)) observeChildContext(m, messages);
 		const inherited = m ? childPrefixes.get(m) : null;
 		if (m && !inherited && !isChild(m)) {
 			parentMessagesByMgr.set(m, messages);
@@ -461,6 +596,7 @@ export function createScopeStation({
 				}
 			}
 		}
+		if (m) parentMessagesByMgr.set(m, sourceMessages);
 		return { inherited, sourceMessages };
 	}
 
@@ -639,16 +775,20 @@ export function createScopeStation({
 		return { block: false, trackedAsync };
 	}
 
-	function handleYieldSideEffects(m, summary) {
+	function handleYieldSideEffects(m, summary, nativeArgs = null) {
 		if (!m) return;
 		const hadSync = syncActiveByMgr.delete(m);
 		if (hadSync) {
 			syncMetaByMgr.delete(m);
 			persistState(m);
 		}
-		if (isChild(m) && summary) {
-			const report = composeWorkerReport({ prose: [summary] });
-			if (report) pendingReports.push(report);
+		if (isChild(m)) {
+			const meta = childMetaByMgr.get(m);
+			if (meta?.role === "error" && resolveErrorScopeByChild(m, summary, nativeArgs)) return;
+			if (summary) {
+				const report = composeWorkerReport({ prose: [summary] });
+				if (report) pendingReports.push(report);
+			}
 		}
 	}
 
@@ -680,6 +820,20 @@ export function createScopeStation({
 
 	function shutdownSession(m) {
 		if (!m) return;
+		const meta = isChild(m) ? childMetaByMgr.get(m) : null;
+		if (meta?.role === "error" && meta.slug) {
+			const waiter = errorWaiters.get(meta.slug);
+			if (waiter) {
+				errorWaiters.delete(meta.slug);
+				detachErrorWaiter(waiter);
+				const next = settleDelegatedScopes(scopeLedger, [meta.slug]);
+				if (next !== scopeLedger) {
+					scopeLedger = next;
+					persistState(waiter.manager ?? null);
+				}
+				waiter.reject(new Error("ERROR scope ended without calling yield."));
+			}
+		}
 		childPrefixes.delete(m);
 		childManagers.delete(m);
 		parentMessagesByMgr.delete(m);
@@ -785,6 +939,11 @@ export function createScopeStation({
 		setHerdModeFlag,
 		setChildMeta,
 		getScopeMeta,
+		observeChildContext,
+		prepareErrorDispatch,
+		waitForErrorScope,
+		cancelErrorScope,
+		resolveErrorScopeByChild,
 		gateToolExecution,
 		interceptYieldForReview,
 		getPermanentReviewMasks,

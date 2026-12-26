@@ -30,9 +30,18 @@ const ROLE_SPECS = Object.freeze({
 		scopePrefix: "side",
 		readOnly: false,
 	}),
+	error: Object.freeze({
+		role: "error",
+		label: "ERROR",
+		mode: "ERROR",
+		scopePrefix: "error",
+		readOnly: false,
+		taskDispatch: false,
+	}),
 });
 
-export const ROLES = Object.freeze(Object.keys(ROLE_SPECS));
+export const ALL_ROLES = Object.freeze(Object.keys(ROLE_SPECS));
+export const ROLES = Object.freeze(ALL_ROLES.filter((role) => ROLE_SPECS[role].taskDispatch !== false));
 
 export function normalizeRole(value, fallback = "qa") {
 	if (typeof value === "string") {
@@ -46,7 +55,7 @@ export function normalizeRole(value, fallback = "qa") {
 export function inferRoleFromScopeId(scopeId, fallback = "qa") {
 	if (typeof scopeId === "string") {
 		const lower = scopeId.trim().toLowerCase();
-		for (const role of ROLES) {
+		for (const role of ALL_ROLES) {
 			if (lower.startsWith(`${ROLE_SPECS[role].scopePrefix}-`)) return role;
 		}
 	}
