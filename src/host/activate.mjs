@@ -64,6 +64,13 @@ import {
 	pinChildWireTools,
 	applyChildWireTools,
 } from "./wire-prefix.mjs";
+import { ensureChildSharedTools } from "./child-tools.mjs";
+import {
+	ON_ERROR_TOOL_NAME,
+	ON_ERROR_TOOL_LABEL,
+	ON_ERROR_TOOL_DESCRIPTION,
+	onErrorParameters,
+} from "../core/on-error.mjs";
 import {
 	executeWrappedGoalTool,
 	installGoalContinuationGuard,
@@ -83,6 +90,23 @@ import {
 export { methodology };
 
 const RUNNER_GETTER_PATCH = Symbol.for("herdchestra.v10.runner-getter-patch");
+
+function unwrapNativeWriteTool(tool) {
+	let current = tool;
+	const seen = new Set();
+	while (current && typeof current === "object" && !seen.has(current)) {
+		seen.add(current);
+		const next =
+			current.tool && typeof current.tool === "object" && typeof current.tool.execute === "function"
+				? current.tool
+				: current.registeredTool?.definition && typeof current.registeredTool.definition.execute === "function"
+					? current.registeredTool.definition
+					: null;
+		if (!next) break;
+		current = next;
+	}
+	return current;
+}
 
 const MAIN_OUTSIDE_SCOPE_HINT =
 	"No work scope is currently active in MAIN. Consider dispatching a scoped task (sync or async) before starting substantive work.";
@@ -277,8 +301,8 @@ export function activateHerd(pi, options = {}) {
 		if (reviewGate.intercept) {
 			const text =
 				reviewGate.reason === "dirty-review"
-					? "Review gate engaged. Working process permanently masked; perform a rigorous code review of the current state, fix any issues found, and call yield when done."
-					: "Review gate engaged. Working process permanently masked; perform a rigorous code review, fix any issues, and call yield again.";
+					? "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield when done."
+					: "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield again with your updated result.";
 			return {
 				content: [{ type: "text", text }],
 				details: { status: "success", type: ["review-gate"] },
@@ -286,7 +310,7 @@ export function activateHerd(pi, options = {}) {
 		}
 		const wasSync = !isWorker && scopeStation.isSyncActive(m);
 		const summary = summarizeYieldArgs(native);
-		scopeStation.handleYieldSideEffects(m, summary);
+		scopeStation.handleYieldSideEffects(m, summary, native);
 
 		// Sync-scope exit in MAIN stays in this session; never forward to native YieldTool.
 		// OMP's AgentSession.#Al treats any non-error `yield` without incremental details
@@ -321,6 +345,49 @@ export function activateHerd(pi, options = {}) {
 		};
 	}
 
+	async function herdOnErrorExecute(_callId, args, signal, onUpdate, ctx) {
+		const m = mgrOf(ctx);
+		const native = stripLedgerMetadata(args);
+		const plan = scopeStation.prepareErrorDispatch(native, m);
+		if (plan.kind !== "dispatch") return plan.response;
+		if (typeof ctx?.invokeTool !== "function") {
+			scopeStation.cancelErrorScope(plan.slug, "Native task tool is not available in this session.");
+			return {
+				content: [{ type: "text", text: "Native task tool is not available in this session." }],
+				isError: true,
+			};
+		}
+		const wait = scopeStation.waitForErrorScope(plan.slug, { signal, manager: m });
+		wait.catch(() => {});
+		let receipt;
+		try {
+			receipt = await ctx.invokeTool(plan.translated, { signal, onUpdate });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			scopeStation.cancelErrorScope(plan.slug, message);
+			await wait.catch(() => {});
+			return {
+				content: [{ type: "text", text: `onError failed to start ERROR scope: ${message}` }],
+				isError: true,
+			};
+		}
+		if (receipt?.isError) {
+			const message = receipt?.content?.[0]?.text ?? "task tool rejected the ERROR scope";
+			scopeStation.cancelErrorScope(plan.slug, message);
+			await wait.catch(() => {});
+			return receipt;
+		}
+		try {
+			return await wait;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				content: [{ type: "text", text: `onError failed: ${message}` }],
+				isError: true,
+			};
+		}
+	}
+
 	function bind(_e, c) {
 		const s = sessionOf(c);
 		const a = s?.agent;
@@ -341,9 +408,13 @@ export function activateHerd(pi, options = {}) {
 		}
 		pinToolDescriptors(s, settings, true);
 
+		const isChildSession = isSubagent || scopeStation.isChild(m);
 		const resolvedParentSession =
-			parentSession ?? (c?.parentSessionManager ? sessions.get(c.parentSessionManager) : null);
-		if (isSubagent || scopeStation.isChild(m)) {
+			parentSession ??
+			(c?.parentSessionManager ? sessions.get(c.parentSessionManager) : null) ??
+			parentEntry?.session ??
+			(parentEntry?.manager ? sessions.get(parentEntry.manager) : null);
+		if (isChildSession) {
 			const parentCacheKey =
 				(typeof resolvedParentSession?.agent?.promptCacheKey === "string" && resolvedParentSession.agent.promptCacheKey.trim()) ||
 				(typeof resolvedParentSession?.promptCacheKey === "string" && resolvedParentSession.promptCacheKey.trim()) ||
@@ -369,7 +440,14 @@ export function activateHerd(pi, options = {}) {
 			if (!patched.has(t)) {
 				const isPriv = HERD_PRIVILEGED_TOOLS.has(t.name);
 				const skipAugment = herdVibe && isPriv;
-				let p = t.name === "task" ? taskParameters : t.name === "yield" ? yieldParameters : t.parameters;
+				let p =
+					t.name === "task"
+						? taskParameters
+						: t.name === "yield"
+							? yieldParameters
+							: t.name === ON_ERROR_TOOL_NAME
+								? onErrorParameters
+								: t.parameters;
 				if (typeof p === "function" && typeof p.toJsonSchema === "function") {
 					p = p.toJsonSchema({ target: "draft-2020-12", fallback: (v) => v.base });
 				}
@@ -384,15 +462,18 @@ export function activateHerd(pi, options = {}) {
 				const original = t.execute;
 				if (t.name === "write") origByTool.set(t, original);
 				if (!skipAugment || t.name === "bash") defineToolProp(t, "parameters", q);
-				if (t.name === "task" || t.name === "yield") {
+				if (t.name === "task" || t.name === "yield" || t.name === ON_ERROR_TOOL_NAME) {
 					// Shadow tools registered via pi.registerTool call ctx.invokeTool directly.
 					// Never scan/capture original from a.state.tools (causes missing-native or recursion).
 					if (t.name === "task") {
 						defineToolProp(t, "label", TASK_TOOL_LABEL);
 						defineToolProp(t, "description", TASK_TOOL_DESCRIPTION);
-					} else {
+					} else if (t.name === "yield") {
 						defineToolProp(t, "label", YIELD_TOOL_LABEL);
 						defineToolProp(t, "description", YIELD_TOOL_DESCRIPTION);
+					} else {
+						defineToolProp(t, "label", ON_ERROR_TOOL_LABEL);
+						defineToolProp(t, "description", ON_ERROR_TOOL_DESCRIPTION);
 					}
 				} else if (t.name === "wait") {
 					defineToolProp(t, "label", WAIT_TOOL_LABEL);
@@ -462,8 +543,8 @@ export function activateHerd(pi, options = {}) {
 			if (t.name === "write") {
 				const rawExec = origByTool.get(t);
 				if (typeof rawExec === "function") {
-					const inner = t.tool && typeof t.tool.execute === "function" ? t.tool : null;
-					const captured = inner
+					const inner = unwrapNativeWriteTool(t);
+					const captured = inner && inner !== t && typeof inner.execute === "function"
 						? { execute: inner.execute, tool: inner }
 						: { execute: rawExec, tool: t };
 					if (m) nativeWrites.set(m, captured);
@@ -471,6 +552,13 @@ export function activateHerd(pi, options = {}) {
 				}
 			}
 			if (!(herdVibe && HERD_PRIVILEGED_TOOLS.has(t.name))) found.push(t.name);
+		}
+		if (isChildSession && resolvedParentSession) {
+			const injected = ensureChildSharedTools({ childAgent: a, parentSession: resolvedParentSession });
+			for (const tool of injected) {
+				patched.add(tool);
+				if (!found.includes(tool.name)) found.push(tool.name);
+			}
 		}
 		hindsightStation.setRoster(a, found);
 		if (m && !scopeStation.isChild(m)) syncBroadcastFlushTimer(m, c);
@@ -592,13 +680,19 @@ export function activateHerd(pi, options = {}) {
 		const model = e?.model ?? s?.model;
 		if (!s || !payload) return;
 		let nextPayload = payload;
-		if (scopeStation.isHerdVibe(m) && Array.isArray(payload.tools)) {
-			const filtered = filterWireToolsForHerd(payload.tools);
-			if (filtered !== payload.tools) nextPayload = { ...payload, tools: filtered };
+		if (scopeStation.isChild(m)) {
+			const parentFile = parentSessionFileOf(m);
+			const parentEntry = parentFile ? registry.sessionsByFile.get(parentFile) : null;
+			if (parentEntry?.wireTools) pinChildWireTools(s, parentEntry.wireTools);
+			const applied = applyChildWireTools(s, nextPayload, model);
+			if (applied) nextPayload = applied;
+		}
+		if (scopeStation.isHerdVibe(m) && Array.isArray(nextPayload.tools)) {
+			const filtered = filterWireToolsForHerd(nextPayload.tools);
+			if (filtered !== nextPayload.tools) nextPayload = { ...nextPayload, tools: filtered };
 		}
 		if (scopeStation.isChild(m)) {
-			const applied = applyChildWireTools(s, nextPayload, model);
-			return applied ?? (nextPayload !== payload ? nextPayload : undefined);
+			return nextPayload !== payload ? nextPayload : undefined;
 		}
 		observeParentWireTools(s, nextPayload, model);
 		const ownFile = sessionFileOf(m);
@@ -640,6 +734,15 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_result", (e, c) => {
 		const m = mgrOf(c);
+		if (e.toolName === KILL_PROC_TOOL_NAME && !e.isError) {
+			const input = stripLedgerMetadata(e.input ?? {});
+			const ids = new Set();
+			if (typeof input?.id === "string" && input.id.trim()) ids.add(input.id.trim());
+			for (const job of e.details?.proc?.jobs ?? []) {
+				if (job && typeof job.id === "string" && job.id.trim()) ids.add(job.id.trim());
+			}
+			if (ids.size > 0) scopeStation.settleDelegatedByIds(m, [...ids]);
+		}
 		if (e.toolName === "eval" && scopeStation.isHerdVibe(m) && scopeStation.isChild(m)) {
 			hindsightStation.recordEvalPreludeBypass(m, e.toolCallId, e.details, scopeStation.getScopeMeta(m));
 		}
@@ -663,6 +766,15 @@ export function activateHerd(pi, options = {}) {
 		loadMode: "essential",
 		parameters: augmentToolParameters(taskParameters, h, COMBINATION_SCHEMA),
 		execute: herdTaskExecute,
+	});
+
+	pi.registerTool({
+		name: ON_ERROR_TOOL_NAME,
+		label: ON_ERROR_TOOL_LABEL,
+		description: ON_ERROR_TOOL_DESCRIPTION,
+		loadMode: "essential",
+		parameters: augmentToolParameters(onErrorParameters, h, COMBINATION_SCHEMA),
+		execute: herdOnErrorExecute,
 	});
 
 	function makeCapturedWriteToolExecutor(toolName, validate) {

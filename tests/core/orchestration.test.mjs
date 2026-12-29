@@ -233,7 +233,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		api.bindChildSession(parentMgr, childMgr, parentMsgs, "You are now in the scope qa-1,");
 
 		// Custom ledger tool is removed so official todo stays unshadowed; yield and task are always registered.
-		expect(registeredTools).toEqual(["yield", "task", "message_agent", "kill_proc", "note"]);
+		expect(registeredTools).toEqual(["yield", "task", "onError", "message_agent", "kill_proc", "note"]);
 
 		// Parent writes via shared CAS tree; child immediately sees it.
 		api.trees.get(parentMgr).compareAndSwap(0, "parent", "c1", (cur) => ({
@@ -301,7 +301,7 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 
 		// 2. Child starts with parentSessionManager -> auto-binds #2 prefix & #7 shared CAS tree.
 		handlers.get("session_start")({}, { sessionManager: childMgr, parentSessionManager: parentMgr, agent: { kind: "subagent" }, settings, session: { agent: { kind: "subagent", state: { tools: [] } } } });
-		expect(registeredTools).toEqual(["yield", "task", "message_agent", "kill_proc", "note"]);
+		expect(registeredTools).toEqual(["yield", "task", "onError", "message_agent", "kill_proc", "note"]);
 		api.trees.get(childMgr).compareAndSwap(0, "sub-s", "w1", (cur) => ({
 			state: { ...cur.state, "/todo/p/sub": { text: "from auto-bound child" } },
 			history: cur.history,

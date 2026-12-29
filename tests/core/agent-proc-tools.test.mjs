@@ -237,7 +237,7 @@ describe("activateHerd message_agent, kill_proc, and note integration", () => {
     st.registerSession(mainMgr);
     st.setHerdModeFlag(mainMgr, "review", "plus");
     st.bindChildSession(mainMgr, childMgr, []);
-    st.setChildMeta(childMgr, { slug: "w1", role: "qa", origin: "async" });
+    st.setChildMeta(childMgr, { slug: "w1", role: "devops", origin: "async" });
     expect(st.interceptYieldForReview(childMgr, "y1", { isWorker: true }).intercept).toBe(true);
     await pi.emit("tool_call", { toolName: "message_agent", toolCallId: "mc1", args: { target: "main", content: "u" } }, { session: childSess, sessionManager: childMgr });
     await pi.emit("tool_call", { toolName: "kill_proc", toolCallId: "kc1", args: { id: "job-1" } }, { session: childSess, sessionManager: childMgr });
@@ -341,7 +341,7 @@ describe("activateHerd message_agent, kill_proc, and note integration", () => {
     await pi.commands.get("herd").handler("vibe on", { session: mainSess, sessionManager: mainMgr });
     await pi.commands.get("herd").handler("review+", { session: mainSess, sessionManager: mainMgr });
     herd.bindChildSession(mainMgr, childMgr, []);
-    herd.setChildMeta(childMgr, { slug: "w1", role: "qa", origin: "async" });
+    herd.setChildMeta(childMgr, { slug: "w1", role: "devops", origin: "async" });
     await pi.emit("session_start", {}, { session: mainSess, sessionManager: mainMgr });
     await pi.emit("session_start", {}, { session: childSess, sessionManager: childMgr, parentSessionManager: mainMgr });
 
