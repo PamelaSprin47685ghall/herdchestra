@@ -21,12 +21,28 @@
     <link rel="icon" type="image/x-icon" href="/dist/favicon.ico" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-light.svg" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-dark.svg" media="(prefers-color-scheme: dark)" />
-    <link rel="stylesheet" href="/dist/fonts/fonts.css" />
-    <link rel="stylesheet" href="/dist/app.css" />
-    <link rel="stylesheet" href="/dist/main.css" />
+    <meta name="font-sans" content="/dist/fonts/sans.css" />
+    <meta name="font-serif" content="/dist/fonts/serif.css" />
+    <link rel="modulepreload" href="/dist/main.js" />
+    <script type="module">
+      // Overlap login checks with the React download. Keep responses local
+      // to this navigation and omit the referrer on legacy login links.
+      const probe = async (path, headers) => fetch(path, {
+        headers, cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(10000),
+      });
+      const checks = Promise.allSettled([
+        probe("/api/health"),
+        probe("/api/bootstrap", { "X-Herd-Browser": "1" }),
+      ]);
+      const { mount } = await import("/dist/main.js");
+      mount(checks);
+    </script>
+    <link rel="stylesheet" href="/dist/login.css" />
+    <meta name="workbench-style" content="/dist/app.css" />
+    <meta name="workbench-style" content="/dist/main.css" />
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/dist/main.js"></script>
   </body>
 </html>

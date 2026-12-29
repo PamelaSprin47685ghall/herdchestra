@@ -263,7 +263,8 @@ export async function createManagerClient(options = {}) {
 				return;
 			}
 
-			const ws = new WebSocket(`${url.replace(/^http/, "ws")}/agent?token=${encodeURIComponent(token)}`);
+			const endpoint = `${url.replace(/^http/, "ws")}/agent`;
+			const ws = new WebSocket(options.agentOnly ? endpoint : `${endpoint}?token=${encodeURIComponent(token)}`);
 			socket = ws;
 			ws.onopen = async () => {
 				try {

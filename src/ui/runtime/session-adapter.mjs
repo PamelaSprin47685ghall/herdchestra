@@ -1,6 +1,7 @@
 // Read/write adapter over the official omp session. Every host accessor is
 // guarded: the web surface is optional, and a missing capability must degrade
 // to null instead of rejecting into the extension host.
+import { isSubagentSession } from "../../shared/session-kind.mjs";
 import { agentDirectory } from "../../project-config.mjs";
 import { availableEffortLevels } from "./effort-levels.mjs";
 import { availableModels, resolveAvailableModel } from "./model-catalog.mjs";
@@ -23,6 +24,7 @@ export function createSessionAdapter({ ctx, pi } = {}) {
 	const sessionManager = ctx?.sessionManager;
 	return {
 		agentDirectory: () => agentDirectory(pi),
+		discoverAgents: cwd => pi?.pi?.discoverAgents?.(cwd),
 		sessionInfo() {
 			return {
 				id: safe(() => sessionManager?.getSessionId(), null),
@@ -97,7 +99,7 @@ export function createSessionAdapter({ ctx, pi } = {}) {
 					safe(() => sessionManager?.getSessionDir?.()) || undefined,
 				);
 				return sessions
-					.filter((session) => !(typeof session?.parentSession === "string" && session.parentSession))
+					.filter((session) => !isSubagentSession(session))
 					.map((session) => ({
 						id: session.id,
 						title: session.title ?? null,

@@ -2,6 +2,7 @@
 // transcript model. Persisted roles are camelCase; matching snake_case here
 // would silently drop every tool result.
 
+import { indexTiming } from "./reply-timing.mjs";
 import { stripAnsi as sharedStripAnsi } from "../../shared/tool-view.mjs";
 
 function textOf(content) {
@@ -311,6 +312,7 @@ export function extendHistoryIndex(index, entries) {
   for (let at = index.entryCount; at < list.length; at += 1) {
     const entry = list[at];
     if (!entry) continue;
+    indexTiming(entry, list, index.entryOfMessage, index.timings);
     if (entry.id != null && !index.idIndex.has(entry.id)) index.idIndex.set(entry.id, at);
     if (entry.type === "message" && entry.message?.role === "toolResult") {
       index.resultIndex.set(entry.message.toolCallId, at);
@@ -350,9 +352,11 @@ export function buildHistoryIndex(entries) {
   // is the map that keeps an entry position from leaking into those bounds.
   const entryOfMessage = [];
   const turnMessageOrdinals = [];
+  const timings = new Map();
   for (let at = 0; at < list.length; at += 1) {
     const entry = list[at];
     if (!entry) continue;
+    indexTiming(entry, list, entryOfMessage, timings);
     if (entry.id != null && !idIndex.has(entry.id)) idIndex.set(entry.id, at);
     if (entry.type === "message" && entry.message?.role === "toolResult") {
       resultIndex.set(entry.message.toolCallId, at);
@@ -377,6 +381,7 @@ export function buildHistoryIndex(entries) {
     resultIndex,
     entryOfMessage,
     turnMessageOrdinals,
+    timings,
     source: list,
     entryCount: list.length,
     // The last entry this index was built against. It is a hint, not a proof:
@@ -487,6 +492,8 @@ export function reconstructRange(entries, from, to, index) {
     const at = positions.entryOfMessage[ordinal];
     const message = messageOfEntry(list[at]);
     if (!message) continue;
+    const timing = positions.timings?.get(at);
+    if (timing) message.replyTiming = timing;
     messages.push(message);
     builtByEntry.set(at, message);
   }
@@ -703,7 +710,7 @@ export function applyAgentEvent(state, event) {
     const last = next.messages.at(-1);
     if (replyFailure(tail) && !(last?.role === "assistant" && last.replyFailure)) {
       applyAgentEvent(next, { type: "message_end", message: tail });
-    } else if (!event.willContinue && !event.awaitingAsyncWork && isRealUser(last) &&
+    } else if (!event.aborted && !event.willContinue && !event.awaitingAsyncWork && isRealUser(last) &&
                (!tail || tail.role === "user")) {
       next.messages[next.messages.length - 1] = { ...last, replyFailure: "empty" };
     }

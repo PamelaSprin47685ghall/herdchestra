@@ -1,3 +1,4 @@
+import { localReplyStart, replyTiming } from "../../lib/reply-time";
 import type {
   DraftState,
   InteractionError,
@@ -56,6 +57,7 @@ export function normalizeSession(raw: unknown): SessionSummary | null {
   const rawSubagentCount = asNumber(raw.subagentCount);
   return {
     id,
+    ...(typeof raw.projectId === "string" && { projectId: raw.projectId }),
     title: typeof raw.title === "string" ? raw.title.trim() || null : null,
     cwd: typeof raw.cwd === "string" ? raw.cwd : null,
     path: typeof raw.path === "string" ? raw.path : null,
@@ -207,6 +209,7 @@ export function normalizeMessage(
   const failure = raw.replyFailure ?? (role === "assistant" && raw.isError ? "failed" : undefined);
   const replyFailure = failure === "auth" || failure === "network" || failure === "timeout" ||
     failure === "rate_limit" || failure === "failed" || failure === "empty" ? failure : undefined;
+  const timing = replyTiming(raw.replyTiming);
   const isStreaming = Boolean(raw.streaming);
   const blocks = Array.isArray(raw.blocks)
     ? raw.blocks
@@ -221,6 +224,7 @@ export function normalizeMessage(
     role,
     ...(raw.truncated === true || (Array.isArray(raw.blocks) &&
       raw.blocks.some((block) => isRecord(block) && block.truncated === true)) ? { truncated: true } : {}),
+    ...(timing ? { replyTiming: timing } : {}),
     ...(replyFailure ? { replyFailure } : {}),
     attribution:
       typeof raw.attribution === "string" ? raw.attribution : undefined,
@@ -565,6 +569,7 @@ export function metaFromSnapshot(
   return {
     ...previous,
     ...raw,
+    replyLocalStart: localReplyStart(raw.replyElapsedMs),
     model,
     thinkingLevel:
       rawThinking === null

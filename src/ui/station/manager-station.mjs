@@ -152,6 +152,8 @@ export function createManagerStation({
 		}
 		const generation = ++client.generation;
 		client.historyRequests?.clear();
+		const preview = client.preview;
+		client.preview = null;
 		client.selected = instanceId;
 		const barrier = {
 			generation,
@@ -162,6 +164,11 @@ export function createManagerStation({
 			previousId: previous?.instanceId,
 		};
 		barrier.restore = () => {
+			if (preview) {
+				client.selected = null;
+				client.preview = preview;
+				return;
+			}
 			const fallback = agents.get(barrier.previousId);
 			if (fallback && fallback.instanceId !== instanceId) select(client, fallback.instanceId);
 			else {
@@ -240,7 +247,7 @@ export function createManagerStation({
 			for (const finish of launchPending.get(agent.launchId) ?? []) finish(agent);
 		}
 		for (const client of clients.values()) {
-			if (!client.selected && !client.operation && !client.awaitingSelection) {
+			if (!client.selected && !client.preview && !client.operation && !client.awaitingSelection) {
 				select(client, agent.instanceId);
 			}
 		}
@@ -507,6 +514,14 @@ export function createManagerStation({
 		catalogOptions,
 		subagentAccessOptions,
 		publish,
+		projectsChanged() {
+			for (const client of clients.values()) say(client.ws, { type: "manager.projects_changed" });
+		},
+		publishModelVisibility(visibility, recipient) {
+			const frame = { type: "manager.model_visibility", ...visibility };
+			if (recipient) say(recipient.ws, frame);
+			else for (const client of clients.values()) say(client.ws, frame);
+		},
 		publishSessionList(list, recipient) {
 			const frame = { type: "manager.session_list", ...list };
 			if (recipient) say(recipient.ws, frame);
@@ -535,10 +550,37 @@ export function createManagerStation({
 			[...agents.values()].find((candidate) => candidate.instanceId !== exceptId) ?? null,
 		hasAgentWithCwd: (cwd) => [...agents.values()].some((agent) => cwdOf(agent) === cwd),
 
-		beginOperation(client, requestId) {
+		showSaved(client, operation, snapshot) {
+			if (client.operation !== operation) return;
+			client.operation = null;
+			const { requestId } = operation;
+			const live = [...agents.values()].find(agent => agent.session?.id === operation.sessionId);
+			if (live) return select(client, live.instanceId, requestId);
+			if (!snapshot || snapshot.session?.id !== operation.sessionId) {
+				return result(client.ws, requestId, false, "history_unavailable", "无法读取历史记录，请刷新列表后重试。");
+			}
+			const previous = agents.get(client.selected);
+			client.selected = null;
+			client.historyRequests?.clear();
+			client.preview = snapshot.session;
+			if (previous) say(previous.ws, { type: "manager.client_disconnected", clientId: client.id });
+			say(client.ws, { type: "session.select", sessionId: client.preview.id });
+			say(client.ws, snapshot);
+			result(client.ws, requestId, true);
+		},
+		savedPage(client, preview, generation, requestId, page) {
+			if (client.preview !== preview || generation !== client.generation || !clients.has(client.id)) return;
+			if (!page?.ok) return result(client.ws, requestId, false, page?.code ?? "history_unavailable");
+			say(client.ws, { type: "history.page", requestId, ...page });
+		},
+		previewScope(owner, sessionId, cwd) {
+			return [...clients.values()].find(client => client.ws.data.sessionId === owner &&
+				client.preview?.id === sessionId && client.preview.cwd === cwd)?.preview;
+		},
+		beginOperation(client, requestId, sessionId) {
 			cancelSelection(client);
 			const generation = ++client.generation;
-			client.operation = { requestId };
+			client.operation = { requestId, sessionId };
 			return { operation: client.operation, generation };
 		},
 		operationCurrent: (client, operation) => client.operation === operation,

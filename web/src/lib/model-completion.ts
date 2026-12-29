@@ -8,9 +8,9 @@ export function modelArgument(text: string): string | null {
 	return query === undefined || query.startsWith("@") ? null : query;
 }
 
-export function modelCompletion(text: string, models: ModelRef[]): CompletionState | null {
+export function modelCompletion(text: string, models: ModelRef[], filtered = false): CompletionState | null {
 	const query = modelArgument(text);
-	if (query === null || !models.length) return null;
+	if (query === null || (!filtered && !models.length)) return null;
 	const needle = query.toLowerCase();
 	const matches = [];
 	for (const model of models) {

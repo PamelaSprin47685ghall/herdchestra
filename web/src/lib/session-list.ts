@@ -1,3 +1,4 @@
+import type { Project } from "./project-import";
 import type { SessionSummary } from "../protocol/types";
 
 const SESSION_LIST_KEY = "herd.omp-ui.session-list";
@@ -53,7 +54,7 @@ export async function syncSessionList(
 }
 
 export type StartingSession = { instanceId: string; title?: string | null; cwd?: string | null };
-type Folder = { cwd: string; label: string; sessions: SessionSummary[]; starting: StartingSession[] };
+type Folder = { project?: Project; cwd: string; label: string; sessions: SessionSummary[]; starting: StartingSession[] };
 
 export function dirLabel(cwd: string) {
 	return cwd.split(/[\\/]/).filter(Boolean).pop() || cwd || "未指定目录";
@@ -63,12 +64,20 @@ function modified(session: SessionSummary) {
 	return Date.parse(session.modified ?? "") || 0;
 }
 
+// The selected transcript can still be flushing when the manager reports idle.
+export function busySessions(liveIds: string[], busyIds: string[], current: string | null, streaming: boolean) {
+	const busy = new Set(busyIds);
+	if (current && !liveIds.includes(current) && streaming) busy.add(current);
+	return busy;
+}
+
 export function folderPreview(sessions: SessionSummary[], busy: Set<string>, active: string | null, unread?: SessionList["unread"]) {
 	return sessions.filter((session, index) => index < 5 || session.id === active || busy.has(session.id) || unread?.has(session.id));
 }
 
 export function groupSessions(
 	sessions: SessionSummary[], list: SessionList, busy: Set<string>, starting: StartingSession[] = [],
+	projects: Iterable<string> = [], metadata?: ReadonlyMap<string, Project>,
 ) {
 	const remaining = new Map(sessions.map(session => [session.id, session]));
 	const take = (ids: string[]) => {
@@ -91,9 +100,10 @@ export function groupSessions(
 	function folder(cwd = "") {
 		let group = byPath.get(cwd);
 		if (!group) {
-			const label = dirLabel(cwd);
+			const project = metadata?.get(cwd);
+			const label = project?.displayName || dirLabel(cwd);
 			names.set(label, (names.get(label) ?? 0) + 1);
-			group = { cwd, label, sessions: [], starting: [] };
+			group = { ...(project && { project }), cwd, label, sessions: [], starting: [] };
 			byPath.set(cwd, group);
 		}
 		return group;
@@ -101,9 +111,11 @@ export function groupSessions(
 	for (const instance of starting) folder(instance.cwd ?? "").starting.push(instance);
 	const ordered = Array.from(remaining.values()).sort((a, b) => modified(b) - modified(a) || a.id.localeCompare(b.id));
 	for (const session of ordered) folder(session.cwd ?? "").sessions.push(session);
+	// Append projects with no visible rows without disturbing activity order.
+	for (const cwd of projects) folder(cwd);
 	const folders = Array.from(byPath.values());
 	for (const group of folders) {
-		if (group.cwd && (names.get(group.label) ?? 0) > 1) group.label = group.cwd;
+		if (group.cwd && (names.get(group.label) ?? 0) > 1) group.label = group.project?.displayName ? group.label + " · " + group.cwd : group.cwd;
 	}
 	return { pinned, archived, folders };
 }

@@ -1,7 +1,9 @@
+import { assistantModel, savedModel } from "../domain/saved-selection.mjs";
 import { createReadStream } from "node:fs";
 import { lstat, open, readdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { isSubagentSession } from "../../shared/session-kind.mjs";
 import { messageTime, timestampMs } from "../domain/session-activity.mjs";
 import { cleanSessionTitle as cleanTitle, suggestedTitle } from "../domain/session-title.mjs";
 
@@ -37,7 +39,7 @@ export async function scanMachineSessions({ roots = [], extraDirs = [] } = {}) {
 			continue;
 		}
 		const parentSession = nonEmptyString(record.session.header?.parentSession);
-		if (parentSession) {
+		if (parentSession && isSubagentSession(record.session.header)) {
 			const parentKey = resolve(parentSession);
 			subagentCounts.set(parentKey, (subagentCounts.get(parentKey) ?? 0) + 1);
 			continue;
@@ -155,7 +157,7 @@ async function readSessionHeader(path, info) {
 	const cached = info ? headerCache.get(path) : undefined;
 	if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.header;
 	const header = await scanSessionHeader(path);
-	if (header && !header.parentSession) {
+	if (header && !isSubagentSession(header)) {
 		const recent = await readRecentDetails(path, info.size).catch(() => null);
 		header.sidebarModel = recent?.model;
 		header.lastMessage = recent?.lastMessage;
@@ -187,22 +189,8 @@ async function readRecentDetails(path, size) {
 			let entry;
 			try { entry = JSON.parse(lines[i]); } catch { continue; }
 			lastMessage ??= messageTime(entry);
-			if (model) continue;
-			if (entry?.type === "model_change" && (entry.role ?? "default") === "default") {
-				const key = nonEmptyString(entry.model);
-				const split = key?.indexOf("/") ?? -1;
-				if (split > 0 && split < key.length - 1) {
-					model = { provider: key.slice(0, split), id: key.slice(split + 1) };
-				} else if (nonEmptyString(entry.provider) && nonEmptyString(entry.modelId)) {
-					model = { provider: entry.provider, id: entry.modelId };
-				}
-			}
-			if (!lastAssistant && entry?.type === "message" && entry.message?.role === "assistant") {
-				const { provider, model } = entry.message;
-				if (nonEmptyString(provider) && nonEmptyString(model) && model !== "<synthetic>") {
-					lastAssistant = { provider, id: model };
-				}
-			}
+			model ??= savedModel(entry);
+			lastAssistant ??= assistantModel(entry);
 		}
 		// Large replies and extension state may straddle the normal tail. Read
 		// at most one extra bounded prefix, keeping the model lookup at 64 KiB.
@@ -339,7 +327,8 @@ function buildSession(id, group) {
 		cwd: nonEmptyString(header.cwd),
 		title: stringOrUndefined(header.title),
 		// Resuming into an empty continuation does not create a new turn.
-		modified: group.reduce((time, file) => Math.max(time, file.header.lastMessage ?? 0), 0)
+		modified: group.reduce((time, file) => Math.max(time, file.header.lastMessage ?? 0,
+			file.header.forkTrigger === "fork" ? file.created : 0), 0)
 			|| group.reduce((time, file) => Math.min(time, file.created), canonical.created),
 		...(header.sidebarModel && { model: header.sidebarModel }),
 		origin: stringOrUndefined(header.origin),

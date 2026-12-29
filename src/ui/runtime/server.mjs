@@ -3,6 +3,7 @@
 // (plus subagent transcript reads guarded by the allowed-directory policy).
 // Mutable state lives in ManagerStation; async workflows live in tickets/manager-tickets.mjs.
 
+import { staticAsset } from "./static-assets.mjs";
 import { createNetworkProbes } from "./network-probes.mjs";
 import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
@@ -10,11 +11,13 @@ import { createProjectImports } from "./project-imports.mjs";
 import { createWorkspaceFiles } from "./workspace-files.mjs";
 import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
 import { createBrowserSessions } from "../station/browser-sessions.mjs";
-import { resolve, sep, extname, join } from "node:path";
+import { resolve, sep, join } from "node:path";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createManagerStation } from "../station/manager-station.mjs";
 import {
+	previewSessionTicket,
+	savedPageTicket,
 	openSessionTicket,
 	newSessionTicket,
 	closeInstanceTicket,
@@ -23,16 +26,9 @@ import {
 import { readSubagentTranscript } from "./subagent-reader.mjs";
 import { formatHostForUrl, isLoopbackHost } from "../domain/manager-config.mjs";
 
-const MIME = {
-	".html": "text/html; charset=utf-8",
-	".js": "application/javascript; charset=utf-8",
-	".css": "text/css; charset=utf-8",
-	".svg": "image/svg+xml",
-	".woff2": "font/woff2",
-	".woff": "font/woff",
-	".png": "image/png",
-	".ico": "image/x-icon",
-};
+function privateJson(data) {
+	return Response.json(data, { headers: { "cache-control": "private, no-store" } });
+}
 
 function isRegularFile(target) {
 	try {
@@ -47,6 +43,7 @@ export async function createManagerServer({
 	preferredPort = 37421,
 	sessions = createBrowserSessions(),
 	sessionList,
+	modelVisibility,
 	networkHistory,
 	token,
 	staticDir,
@@ -54,7 +51,9 @@ export async function createManagerServer({
 	startupIdleTimeoutMs = null,
 	remoteOnly = false,
 	fileEnv,
+	agentSocket,
 	importRoot,
+	projects,
 	onListSessions,
 	ensureSession,
 	newSession,
@@ -91,7 +90,7 @@ export async function createManagerServer({
 
 	const probes = createNetworkProbes(networkHistory, send, report);
 	const globalSearch = createGlobalSearch(station, onListSessions);
-	const imports = createProjectImports(importRoot);
+	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
 	const downloads = createDownloadTickets();
 	const workspaceFiles = createWorkspaceFiles(station, downloads, fileEnv);
 	let nextClient = 0;
@@ -128,6 +127,7 @@ export async function createManagerServer({
 		} catch (error) {
 			report("manager-on-close", error);
 		}
+		await agentServer?.stop(true);
 		await server.stop(true);
 	}
 
@@ -186,6 +186,19 @@ export async function createManagerServer({
 			station.select(client, command.instanceId, requestId);
 			return;
 		}
+		if (command.type === "manager.set_model_visibility") {
+			if (typeof requestId !== "string" || !requestId) return;
+			try {
+				const result = modelVisibility?.save(command);
+				if (!result) return station.result(client, requestId, false, "invalid_model_visibility");
+				station.publishModelVisibility(result.visibility, result.saved ? null : client);
+				station.result(client, requestId, result.saved, result.saved ? undefined : "settings_changed");
+			} catch (error) {
+				report("manager-model-visibility", error);
+				station.result(client, requestId, false, "model_visibility_failed");
+			}
+			return;
+		}
 		if (command.type === "manager.sync_session_list" || command.type === "manager.place_session" || command.type === "manager.set_unread") {
 			if (typeof requestId !== "string" || !requestId) return;
 			try {
@@ -211,7 +224,7 @@ export async function createManagerServer({
 			station.renameSession(client, command);
 			return;
 		}
-		if (command.type === "manager.open_session") {
+		if (command.type === "manager.preview_session" || command.type === "manager.open_session") {
 			if (remoteOnly) {
 				station.result(
 					client,
@@ -222,7 +235,13 @@ export async function createManagerServer({
 				);
 				return;
 			}
-			openSessionTicket({ station, client, command, ensureSession }).catch((error) => {
+			if (command.fromPreview && client.preview?.id !== command.sessionId) {
+				return station.result(client, requestId, false, "selection_superseded");
+			}
+			const task = command.type === "manager.preview_session"
+				? previewSessionTicket({ station, client, command, readSaved: globalSearch.readSaved })
+				: openSessionTicket({ station, client, command, ensureSession });
+			task.catch((error) => {
 				report("manager-open-session", error);
 					station.result(
 						client,
@@ -263,7 +282,15 @@ export async function createManagerServer({
 			return;
 		}
 
+		if (client.preview && command.type === "manager.history" && typeof requestId === "string") {
+			void savedPageTicket({ station, client, command, readSaved: globalSearch.readSaved })
+				.catch(error => report("saved-history", error));
+			return;
+		}
 		const agent = station.agentById(client.selected);
+		if (command.targetSessionId && (agent?.session?.id !== command.targetSessionId || client.barrier || client.operation)) {
+			return station.result(client, requestId, false, "selection_superseded");
+		}
 		if (!agent) {
 			station.result(client, requestId, false, "instance_gone");
 			return;
@@ -307,12 +334,10 @@ export async function createManagerServer({
 				{ status: outcome?.status ?? 403 },
 			);
 		}
-		return Response.json(outcome);
+		return privateJson(outcome);
 	}
 
-	const server = Bun.serve({
-		hostname,
-		port: preferredPort,
+	const handlers = {
 		async fetch(request, host) {
 			let apiRequest = false;
 			try {
@@ -330,7 +355,7 @@ export async function createManagerServer({
 						const ico = resolve(staticDir, "favicon.ico");
 						if (isRegularFile(ico)) {
 							return new Response(Bun.file(ico), {
-								headers: { "content-type": MIME[".ico"], "cache-control": "public, max-age=3600" },
+								headers: { "content-type": "image/x-icon", "cache-control": "public, max-age=3600" },
 							});
 						}
 					}
@@ -342,6 +367,7 @@ export async function createManagerServer({
 				if (response) return response;
 				const auth = bearer || url.searchParams.get("token") === token || sessionId;
 
+				if (agentSocket && path === "/agent") return new Response("not found", { status: 404 });
 				if (path === "/ws" || path === "/agent") {
 					if (!auth) return new Response("unauthorized", { status: 401 });
 					const origin = request.headers.get("origin");
@@ -395,11 +421,11 @@ export async function createManagerServer({
 						return await globalSearch.handle(request);
 					}
 					if (path === "/api/sessions") {
-						if (remoteOnly) return Response.json([]);
-						return Response.json((await onListSessions?.(station.catalogOptions())) ?? []);
+						if (remoteOnly) return privateJson([]);
+						return privateJson((await onListSessions?.(station.catalogOptions())) ?? []);
 					}
-					if (path === "/api/instances") return Response.json(station.list());
-					if (path === "/api/bootstrap") return Response.json({ instances: station.list() });
+					if (path === "/api/instances") return privateJson(station.list());
+					if (path === "/api/bootstrap") return privateJson({ instances: station.list() });
 					if (path === "/api/subagent-transcript") {
 						const file = url.searchParams.get("file") ?? "";
 						return await handleSubagentTranscript(file);
@@ -449,16 +475,7 @@ export async function createManagerServer({
 						return new Response("not found", { status: 404 });
 					}
 				}
-				const ext = extname(file).toLowerCase();
-				const headers = { "content-type": MIME[ext] ?? "application/octet-stream" };
-				if (ext === ".html") {
-					headers["cache-control"] = "no-store";
-					headers["referrer-policy"] = "no-referrer";
-					headers["x-frame-options"] = "DENY";
-				}
-				else if (ext === ".woff2" || ext === ".woff") headers["cache-control"] = "public, max-age=31536000, immutable";
-				else headers["cache-control"] = "no-cache, must-revalidate";
-				return new Response(Bun.file(file), { headers });
+				return staticAsset(request, file);
 			} catch (error) {
 				report("manager-fetch", error);
 				if (apiRequest) {
@@ -479,8 +496,9 @@ export async function createManagerServer({
 				try {
 					if (ws.data.sessionId) sessions.attach(ws.data.sessionId, ws);
 					if (ws.data.kind === "browser") {
-						station.openBrowser(ws);
+						const client = station.openBrowser(ws);
 						probes.open(ws);
+						if (modelVisibility) station.publishModelVisibility(modelVisibility.read(), client);
 					}
 				} catch (error) {
 					report("manager-open", error);
@@ -513,7 +531,31 @@ export async function createManagerServer({
 				}
 			},
 		},
-	});
+	};
+	const server = Bun.serve({ hostname, port: preferredPort, ...handlers });
+	// This socket is mounted only in the isolated OMP runtime. The agent
+	// transport has no pairing, browser, management or file endpoints.
+	let agentServer;
+	if (agentSocket) {
+		try {
+			agentServer = Bun.serve({
+				unix: agentSocket,
+				websocket: handlers.websocket,
+				fetch(request, host) {
+					const path = new URL(request.url).pathname;
+					if (request.method !== "GET" || request.headers.has("origin")) return new Response(null, { status: 403 });
+					if (path === "/api/manager/identity") return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
+					if (path !== "/agent") return new Response(null, { status: 404 });
+					if (!host.upgrade(request, { data: { kind: "agent", id: `c${++nextClient}` } })) {
+						return new Response(null, { status: 400 });
+					}
+				},
+			});
+		} catch (error) {
+			await server.stop(true);
+			throw error;
+		}
+	}
 
 	const expiryTimer = setInterval(() => {
 		try {

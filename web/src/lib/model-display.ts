@@ -10,24 +10,22 @@ export function providerKey(model: ModelRef): string {
   return raw.split("/")[0] || raw || "other";
 }
 
-function tailOf(value: string): string {
-  return value.split("/").filter(Boolean).pop() ?? value;
-}
+function catalogModel(models: ModelRef[], provider: string, id: string): ModelRef | undefined {
+  if (!id || !models.length) return undefined;
+  const exact = models.find((entry) => entry.provider === provider && entry.id === id);
+  if (exact) return exact;
 
-function providersMatch(a: string, b: string): boolean {
-  if (!a || !b) return true;
-  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
-}
-
-function sameModel(candidate: ModelRef, model: ModelRef): boolean {
-  const candidateId = typeof candidate.id === "string" ? candidate.id : "";
-  const id = typeof model.id === "string" ? model.id : "";
-  if (!candidateId || !id) return false;
-  const candidateProvider =
-    typeof candidate.provider === "string" ? candidate.provider : "";
-  const provider = typeof model.provider === "string" ? model.provider : "";
-  if (!providersMatch(candidateProvider, provider)) return false;
-  return candidateId === id || tailOf(candidateId) === tailOf(id);
+  // Legacy sessions can omit a provider or record only a short ID. Never
+  // discard a saved route, or let catalog order decide between aliases.
+  if (!provider) {
+    const byId = models.filter((entry) => entry.id === id);
+    if (byId.length) return byId.length === 1 ? byId[0] : undefined;
+  }
+  if (id.includes("/")) return undefined;
+  const aliases = models.filter((entry) =>
+    (!provider || entry.provider === provider) && entry.id.endsWith(`/${id}`)
+  );
+  return aliases.length === 1 ? aliases[0] : undefined;
 }
 
 /** Display name for a model: never fall back to a raw provider/id when a nickname exists. */
@@ -38,14 +36,13 @@ export function modelNickname(
   if (!model) return "";
   const id = typeof model.id === "string" ? model.id : "";
   const provider = typeof model.provider === "string" ? model.provider : "";
-  const match = models.find((candidate) => sameModel(candidate, model));
+  const match = catalogModel(models, provider, id);
   const fullKey = provider && id ? `${provider}/${id}` : id;
   const name = [match?.name, match?.displayName, match?.label, model.name, model.displayName, model.label]
     .map((value) => (typeof value === "string" ? value.trim() : ""))
     .find((value) => value && value !== id && value !== fullKey);
   if (name) return name;
-  const tail = tailOf(id);
-  return tail || provider || "模型";
+  return id || provider || "模型";
 }
 
 /** Only omit a routing suffix when the remaining nickname uniquely identifies the choice. */

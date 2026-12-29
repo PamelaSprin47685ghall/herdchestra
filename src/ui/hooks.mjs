@@ -1,6 +1,7 @@
 // Mechanical event forwarding for omp hooks and native subagent telemetry.
 // Every handler is isolated so an error never tears down the host session.
 
+import { saveReplyTiming } from "./tickets/reply-timing.mjs";
 import { availableEffortLevels } from "./runtime/effort-levels.mjs";
 
 const LIFECYCLE_CHANNEL = "task:subagent:lifecycle";
@@ -55,7 +56,7 @@ function thinkingPatch(event, ctx, pi) {
 
 const EVENT_MAP = {
 	agent_start: (event, _ctx, station) => station.onAgentEvent?.(event),
-	agent_end: (event, _ctx, station) => station.onAgentEvent?.(event),
+	agent_end: (event, ctx, station, pi) => station.onAgentEvent?.(event, timing => saveReplyTiming(ctx, pi, timing)),
 	auto_retry_start: (event, _ctx, station) =>
 		station.onMetaUpdate?.({ replyRetryAttempt: event.attempt || 1 }),
 	auto_retry_end: (_event, _ctx, station) => station.onMetaUpdate?.({ replyRetryAttempt: null }),

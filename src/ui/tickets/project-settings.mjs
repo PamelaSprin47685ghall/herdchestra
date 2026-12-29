@@ -5,7 +5,32 @@ import { isDeepStrictEqual } from "node:util";
 import { compactModels } from "../domain/snapshot.mjs";
 import { globalConfig, projectConfig } from "../../project-config.mjs";
 import { recentModels } from "../runtime/recent-models.mjs";
-import { configPatch, configPaths, resolveSettings, validPatch, valuesOf } from "../domain/runtime-settings.mjs";
+import { agentCatalog, configPatch, configPaths, resolveSettings, validPatch, valuesOf } from "../domain/runtime-settings.mjs";
+
+// OMP also writes block maps for per-agent overrides. Keep untouched rows,
+// including ordered model lists, and refuse ambiguous edits on reparse.
+function editOverrides(lines, at, indent, before, after) {
+	const start = at + 1;
+	let end = start;
+	while (end < lines.length && (!lines[end].trim() || lines[end].trimStart().startsWith("#") ||
+		lines[end].startsWith(indent + " "))) end++;
+	const rows = lines.slice(start, end);
+	const pad = rows.find(line => /^ +[^ #]/.test(line))?.match(/^ +/)[0] ?? indent + "  ";
+	for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+		if (isDeepStrictEqual(before[name], after[name])) continue;
+		const index = rows.findIndex(line => line.startsWith(pad + name + ":"));
+		const next = pad + name + ": " + JSON.stringify(after[name]);
+		if (!Object.hasOwn(before, name)) rows.unshift(next);
+		else {
+			if (index < 0) throw new Error("complex_yaml");
+			const note = rows[index].match(/\s+#.*$/)?.[0] ?? "";
+			if (Object.hasOwn(after, name)) rows[index] = next + note;
+			else if (note) rows[index] = pad + note.trimStart();
+			else rows.splice(index, 1);
+		}
+	}
+	lines.splice(start, end - start, ...rows);
+}
 
 // Preserve comments, order and all unrelated YAML byte-for-byte. Only touch
 // simple mappings. Verify the parsed result before replacing the original file.
@@ -38,6 +63,8 @@ function edit(source, config, path, value) {
 	}
 	if (Object.hasOwn(target, key)) {
 		if (at < 0 || !lines[at].startsWith(indent + key + ":")) throw new Error("complex_yaml");
+		const block = key === "agentModelOverrides" && /^ *agentModelOverrides:\s*(?:#.*)?$/.test(lines[at]);
+		if (block) editOverrides(lines, at, indent, target[key], value ?? {});
 		const comment = lines[at].match(/\s+#.*$/)?.[0] ?? "";
 		if (value === null) {
 			delete target[key];
@@ -50,7 +77,7 @@ function edit(source, config, path, value) {
 				else lines.splice(header, 1);
 			}
 		} else {
-			lines[at] = indent + key + ": " + JSON.stringify(value) + comment;
+			if (!block) lines[at] = indent + key + ": " + JSON.stringify(value) + comment;
 			target[key] = value;
 		}
 	} else if (value !== null) {
@@ -120,7 +147,24 @@ function profile(adapter) {
 	}
 }
 
+async function settingsWithAgentsTicket(adapter, command) {
+	let discovered;
+	try {
+		const { cwd, id } = adapter.sessionInfo();
+		if (!cwd || cwd !== command.payload.directory || id !== command.payload.sessionId) return { ok: false, code: "session_changed" };
+		discovered = await adapter.discoverAgents?.(cwd);
+	} catch {
+		// Other settings and removal of stale overrides remain available offline.
+	}
+	return readOrSaveSettings(adapter, command, discovered);
+}
+
 export function projectSettingsTicket(adapter, command) {
+	return command.payload?.includeAgents || command.payload?.patch?.agentModels
+		? settingsWithAgentsTicket(adapter, command) : readOrSaveSettings(adapter, command);
+}
+
+function readOrSaveSettings(adapter, command, discovered) {
 	const { cwd, id } = adapter.sessionInfo();
 	const { sessionId, directory, patch, version, scope = "project", parentVersion } = command.payload ?? {};
 	if (!cwd || !id || sessionId !== id || directory !== cwd) return { ok: false, code: "session_changed" };
@@ -137,10 +181,12 @@ export function projectSettingsTicket(adapter, command) {
 				(!legacy && parent && parentVersion !== profile(adapter).version)) throw new Error("settings_changed");
 		};
 		let values = valuesOf(target.config, legacy);
+		const agents = agentCatalog(discovered, target.config.task?.disabledAgents ?? parent?.file.config.task?.disabledAgents);
 		if (command.type === "project.settings.save") {
 			check(target);
-			const models = patch?.model && !["last", "omp"].includes(patch.model) ? compactModels(adapter.models()) : [];
-			if (!validPatch(patch, models, legacy)) return { ok: false, code: "invalid_setting" };
+			const checkModels = patch?.taskModel || patch?.agentModels || (patch?.model && !["last", "omp"].includes(patch.model));
+			const models = checkModels ? compactModels(adapter.models()) : [];
+			if (!validPatch(patch, models, legacy, agents, values)) return { ok: false, code: "invalid_setting" };
 			target = save(target, configPatch(target.config, patch), check);
 			values = valuesOf(target.config, legacy);
 		}
@@ -158,7 +204,7 @@ export function projectSettingsTicket(adapter, command) {
 			recent = null;
 		}
 		return { ok: true, settings: {
-			recent, scope, host: hostname(), file: target.file, version: revision(scope, target),
+			agents, recent, scope, host: hostname(), file: target.file, version: revision(scope, target),
 			parentVersion: parent?.version, global: parent?.values, values, ...resolved,
 		} };
 	} catch (error) {

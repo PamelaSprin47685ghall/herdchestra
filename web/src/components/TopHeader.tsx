@@ -12,7 +12,6 @@ import {
 	MoonIcon,
 	PanelLeftIcon,
 	PanelLeftOpenIcon,
-	SettingsIcon,
 	ShieldCheckIcon,
 	SunIcon,
 	WrenchIcon,
@@ -89,7 +88,6 @@ export function TopHeader({
 	onMenu,
 	onToggleSidebar,
 	onToggleTheme,
-	onSettings,
 }: {
 	state: WebState;
 	theme: "dark" | "light";
@@ -102,7 +100,6 @@ export function TopHeader({
 	onMenu: () => void;
 	onToggleSidebar: () => void;
 	onToggleTheme: () => void;
-	onSettings: () => void;
 }) {
 	const tablistRef = useRef<HTMLDivElement | null>(null);
 	const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -432,14 +429,6 @@ export function TopHeader({
 					</>
 				)}
 				<KeyboardShortcuts />
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<button type="button" className="clearlooks-btn inline-flex size-7 items-center justify-center" onClick={onSettings} aria-label="设置" aria-haspopup="dialog">
-							<SettingsIcon className="size-3.5" />
-						</button>
-					</TooltipTrigger>
-					<TooltipContent>设置</TooltipContent>
-				</Tooltip>
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<button type="button" className="clearlooks-btn inline-flex size-7 items-center justify-center" onClick={onToggleTheme} aria-label="切换主题">

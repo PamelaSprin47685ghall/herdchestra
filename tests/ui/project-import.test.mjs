@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { createProjectImports } from "../../src/ui/runtime/project-imports.mjs";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import { archive, defaults, prepare, projectClient } from "../../web/src/lib/project-import";
 
@@ -14,10 +15,14 @@ afterEach(async () => {
 });
 
 async function fixture(remoteOnly = false) {
-	const root = mkdtempSync(join(tmpdir(), "herd-import-"));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "herd-import-")));
 	roots.push(root);
 	const token = crypto.randomUUID();
-	const server = await createManagerServer({ preferredPort: 0, token, importRoot: root, remoteOnly });
+	const fileEnv = {
+		HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [root], bearer: ["browse", "projects"] }),
+		HERD_OMP_FILE_SOCKET: join(root, "reader.sock"),
+	};
+	const server = await createManagerServer({ preferredPort: 0, token, importRoot: root, remoteOnly, fileEnv });
 	managers.push(server);
 	const api = server.url + "/api/projects/";
 	const post = (path, body, extra) => fetch(api + path, { method: "POST", body, headers: { Authorization: "Bearer " + token, ...extra } });
@@ -57,6 +62,23 @@ describe("project imports", () => {
 			{ path: "a", file: { get size() { throw new Error("stale scan"); } } },
 		] };
 		await expect(prepare(source, defaults, { signal: controller.signal, progress() {} })).rejects.toMatchObject({ name: "AbortError" });
+	});
+
+	test("the workspace lists playground alongside new and imported projects without changing existing files", async () => {
+		const { post, send, root } = await fixture();
+		const playground = join(root, "playground");
+		mkdirSync(playground);
+		writeFileSync(join(playground, "existing.txt"), "original");
+		expect(await (await post("open", "playground")).json()).toEqual({ cwd: playground });
+		expect((await post("create", "playground")).status).toBe(409);
+		expect(await (await post("create", "demo")).json()).toEqual({ cwd: join(root, "demo") });
+		const data = await prepare({ kind: "folder", entries: [file("sample.txt", "imported")] }, defaults);
+		const response = await send(Buffer.from(await data.blob.arrayBuffer()), "folder", "sample");
+		expect((await response.json()).cwd).toBe(join(root, "sample"));
+		expect(await (await post("folders")).json()).toEqual({ root, names: ["demo", "playground", "sample"] });
+		expect(readdirSync(playground)).toEqual(["existing.txt"]);
+		expect(readFileSync(join(playground, "existing.txt"), "utf8")).toBe("original");
+		expect(readFileSync(join(root, "sample", "sample.txt"), "utf8")).toBe("imported");
 	});
 
 	test("selective folder import preserves paths, binary data and empty directories", async () => {
@@ -140,6 +162,79 @@ describe("project imports", () => {
 			const { root, send } = await fixture();
 			expect((await send(bytes, kind)).status).toBe(422);
 			expect(readdirSync(root)).toEqual([".incoming"]);
+		}
+	});
+});
+
+describe("authorized project folders", () => {
+	function projects() {
+		const base = realpathSync(mkdtempSync(join(tmpdir(), "herd-folders-")));
+		roots.push(base);
+		const root = join(base, "Projects");
+		const fileEnv = {
+			HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [base], browser: ["browse", "projects"] }),
+			HERD_OMP_FILE_SOCKET: join(base, "reader.sock"),
+		};
+		const service = createProjectImports(root, fileEnv);
+		const call = (action, name, owner = "browser") =>
+			service.handle(new Request("http://localhost/api/projects/" + action, { method: "POST", body: name,
+				headers: name ? { "content-length": String(Buffer.byteLength(name)) } : {} }), owner);
+		return { root, base, fileEnv, service, call };
+	}
+
+	test("create and reopen only immediate projects, keeping grants scoped to the browser and folder identity", async () => {
+		const { root, call, service } = projects();
+		expect(await (await call("folders")).json()).toEqual({ root, names: [] });
+		const name = "示例项目 1";
+		const cwd = join(root, name);
+		expect(await (await call("create", name)).json()).toEqual({ cwd });
+		expect(statSync(cwd).mode & 0o077).toBe(0);
+		expect(service.permits(cwd, "browser")).toBe(true);
+		expect(service.permits(cwd, "other")).toBe(false);
+		expect((await call("create", name)).status).toBe(409);
+		expect(await (await call("open", name, "other")).json()).toEqual({ cwd });
+		expect(service.permits(cwd, "other")).toBe(true);
+		renameSync(cwd, cwd + "-old");
+		mkdirSync(cwd);
+		expect(service.permits(cwd, "browser")).toBe(false);
+	});
+
+	test("only show project directories and reject links, private names and paths", async () => {
+		const { root, base, call } = projects();
+		mkdirSync(root);
+		for (const name of ["node_modules", ".incoming", "visible"]) mkdirSync(join(root, name));
+		writeFileSync(join(root, "file"), "text");
+		symlinkSync(base, join(root, "alias"));
+		expect((await (await call("folders")).json()).names).toEqual(["visible"]);
+		for (const name of ["../outside", "a/b", "/tmp", "node_modules", ".incoming", "alias", "file"]) {
+			expect((await call("open", name)).ok).toBe(false);
+			expect((await call("create", name)).ok).toBe(false);
+		}
+		renameSync(root, root + "-old");
+		symlinkSync(base, root);
+		expect((await call("folders")).ok).toBe(false);
+		expect((await call("create", "other")).ok).toBe(false);
+		expect(readdirSync(base)).not.toContain("other");
+	});
+
+	test("browsing alone never grants folder creation or imports", async () => {
+		const { root, base, fileEnv } = projects();
+		const readOnly = createProjectImports(root, {
+			...fileEnv, HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [base], browser: ["browse"] }),
+		});
+		for (const action of ["create", "start", "chunk", "finish", "info"]) {
+			const request = new Request("http://localhost/api/projects/" + action, { method: "POST" });
+			expect((await readOnly.handle(request, "paired")).status).toBe(403);
+		}
+		expect(readdirSync(base)).toHaveLength(0);
+	});
+
+	test("require configured file access for the specific client and root", async () => {
+		const { root, base, fileEnv, call } = projects();
+		expect((await call("folders", undefined, null)).status).toBe(403);
+		const request = new Request("http://localhost/api/projects/folders", { method: "POST" });
+		for (const service of [createProjectImports(root), createProjectImports(base + "-outside", fileEnv)]) {
+			expect((await service.handle(request, "browser")).status).toBe(403);
 		}
 	});
 });

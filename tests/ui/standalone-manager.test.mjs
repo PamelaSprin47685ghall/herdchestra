@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createManagerClient } from "../../src/ui/runtime/manager-client.mjs";
+import { openModelVisibility } from "../../src/ui/runtime/model-visibility.mjs";
 import { openSessionList } from "../../src/ui/runtime/session-list.mjs";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import {
@@ -474,6 +475,66 @@ describe("createManagerServer dedicated vs ephemeral lifecycle", () => {
 		await expect(
 			createManagerServer({ preferredPort: 0, hostname: "0.0.0.0" }),
 		).rejects.toThrow();
+	});
+});
+
+describe("shared model visibility", () => {
+	test("persists exact keys per manager and rejects invalid or stale changes", () => {
+		const options = { directory: makeTempDir("herd-visible-"), managerUrl: "test" };
+		const db = openModelVisibility(options);
+		const keys = ["one/team/model", "two/model"];
+		try {
+			for (const bad of [[], ["model"], ["one/"], [1], ["a/m", "a/m"], "all", undefined]) {
+				expect(db.save({ revision: 0, keys: bad })).toBeNull();
+			}
+			expect(db.save({ revision: 0, keys })).toEqual({ saved: true, visibility: { revision: 1, keys } });
+		} finally { db.close(); }
+		const restarted = openModelVisibility(options);
+		const other = openModelVisibility({ ...options, managerUrl: "other" });
+		try {
+			expect(restarted.read()).toEqual({ revision: 1, keys });
+			expect(other.read()).toEqual({ revision: 0, keys: null });
+			expect(restarted.save({ revision: 0, keys: null }).saved).toBe(false);
+			expect(restarted.read().keys).toEqual(keys);
+			expect(restarted.save({ revision: 1, keys: null }).visibility).toEqual({ revision: 2, keys: null });
+		} finally {
+			restarted.close();
+			other.close();
+		}
+	});
+
+	test("all connected browsers receive changes without an agent, reconnect reads the latest selection", async () => {
+		const modelVisibility = openModelVisibility({ directory: makeTempDir("herd-models-"), managerUrl: "test" });
+		const server = await createManagerServer({
+			preferredPort: 0, token: crypto.randomUUID(), modelVisibility, onClose: modelVisibility.close,
+		});
+		const connect = () => connectWs(wsBaseUrl(server) + "/ws?token=" + server.token);
+		const desktop = connect(), mobile = connect();
+		const read = (peer, revision) => peer.waitForFrame(f => f.type === "manager.model_visibility" && f.revision === revision);
+		const save = (peer, revision, keys) => {
+			const requestId = crypto.randomUUID();
+			peer.ws.send(JSON.stringify({ type: "manager.set_model_visibility", payload: { requestId, revision, keys } }));
+			return peer.waitForFrame(f => f.type === "command.result" && f.requestId === requestId);
+		};
+		let reconnected;
+		try {
+			await Promise.all([desktop.opened, mobile.opened]);
+			expect((await read(mobile, 0)).keys).toBeNull();
+			const keys = ["p/group/model"];
+			expect((await save(desktop, 0, keys)).ok).toBe(true);
+			for (const peer of [desktop, mobile]) expect((await read(peer, 1)).keys).toEqual(keys);
+			expect((await save(mobile, 0, null)).code).toBe("settings_changed");
+			reconnected = connect();
+			await reconnected.opened;
+			expect((await read(reconnected, 1)).keys).toEqual(keys);
+			expect((await save(mobile, 1, null)).ok).toBe(true);
+			expect((await read(desktop, 2)).keys).toBeNull();
+		} finally {
+			await desktop.close();
+			await mobile.close();
+			await reconnected?.close();
+			await server.close();
+		}
 	});
 });
 

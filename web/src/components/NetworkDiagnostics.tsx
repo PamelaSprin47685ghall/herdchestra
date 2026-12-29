@@ -3,7 +3,6 @@ import { Activity, Check, Copy, Square } from "lucide-react";
 import type { BridgeClient, ConnectionState } from "../protocol/client";
 import { measureHealth, NETWORK_SAMPLES, parseNetworkResult, summarizeNetwork, type NetworkResult } from "../lib/network-diagnostics";
 import { NetworkHistory } from "./NetworkHistory";
-import "../styles/network-diagnostics.css";
 
 const labels: Record<ConnectionState, string> = {
 	connected: "已连接", connecting: "连接中", reconnecting: "正在重连", offline: "已断开", unauthorized: "登录已失效",

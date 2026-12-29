@@ -8,9 +8,35 @@ import { wireHooks } from "../../src/ui/hooks.mjs";
 import { toServerFrame } from "../../src/ui/domain/protocol.mjs";
 import { normalizeManagerInstance } from "../../web/src/lib/instance-capabilities";
 import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
+import { busySessions } from "../../web/src/lib/session-list";
 import { resolveSidebarRowState } from "../../web/src/lib/shell-view";
 
 describe("session activity", () => {
+	test("the sidebar respects the manager while the current transcript is catching up", () => {
+		expect([...busySessions(["a", "b"], ["b"], "a", true)]).toEqual(["b"]);
+		expect([...busySessions(["a", "b"], ["a"], "a", false)]).toEqual(["a"]);
+		expect([...busySessions([], [], "a", true)]).toEqual(["a"]);
+	});
+
+	test("late completion events cannot restart a finished reply", () => {
+		let state = createInitialWebState();
+		const bridge = createUiBridgeStation({ capabilities: { dispatch(event) {
+			state = reduceWebState(state, toServerFrame(event));
+		} } });
+		bridge.onAgentEvent({ type: "agent_start" });
+		bridge.onAgentEvent({ type: "message_end", message: { role: "assistant", content: "next", stopReason: "toolUse" } });
+		expect(state.streaming).toBe(true);
+		bridge.onAgentEvent({ type: "agent_end" });
+		bridge.onAgentEvent({ type: "message_end", message: { role: "assistant", content: "done" } });
+		bridge.onAgentEvent({ type: "tool_execution_end", toolName: "read", toolCallId: "late" });
+		bridge.flushDeltas();
+		expect(bridge.snapshot().meta.busy).toBe(false);
+		expect(state.streaming).toBe(false);
+		expect(state.meta.busy).toBe(false);
+		bridge.onAgentEvent({ type: "agent_start" });
+		expect(state.streaming).toBe(true);
+	});
+
 	test("only final visible replies mark a conversation unread, never hydration or partial work", () => {
 		const frames = [];
 		const station = createUiBridgeStation({ capabilities: { dispatch: event => frames.push(toServerFrame(event)) } });

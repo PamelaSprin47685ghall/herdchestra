@@ -19,11 +19,11 @@ export type ModelTarget = NonNullable<ReturnType<typeof modelTarget>>;
 // Resolve against the destination after the manager confirms the new session.
 // OMP has already applied native fixed roles and any explicit launch overrides.
 export async function applyNewSessionModel(
-	client: Pick<BridgeClient, "projectSettings" | "setSessionModel">,
+	client: Pick<BridgeClient, "projectSettings" | "setSessionModel" | "startVibe">,
 	target: ModelTarget,
 	current: () => boolean,
 ) {
-	const { sessionId, directory, startupModel } = target;
+	const { sessionId, directory } = target;
 	const read = (scope: "global" | "project") => client.projectSettings({ sessionId, directory, scope });
 	let settings;
 	try {
@@ -33,7 +33,18 @@ export async function applyNewSessionModel(
 		if (!current()) return;
 		settings = await read("global");
 	}
-	if (!current() || !isRecord(settings) || !isRecord(settings.effective) || settings.effective.model !== "last") return;
+	if (!current() || !isRecord(settings) || !isRecord(settings.effective)) return;
+	// Plan may have selected a dedicated planning model. Respect that selection.
+	if (settings.effective.plan === true) return;
+	try {
+		if (settings.effective.model === "last") await restoreLastModel(client, target, settings);
+	} finally {
+		if (current() && settings.effective.vibe === true) await client.startVibe({ sessionId, directory });
+	}
+}
+
+async function restoreLastModel(client: Pick<BridgeClient, "setSessionModel">, target: ModelTarget, settings: Record<string, unknown>) {
+	const { startupModel } = target;
 	if (!isRecord(settings.sources) || !isRecord(settings.recent)) throw new Error("recent_model_unavailable");
 	const key = settings.sources.model === "project" ? settings.recent.project : settings.recent.global;
 	if (typeof key !== "string" || !/^[^/\s]+\/\S+$/.test(key) || key === startupModel) return;

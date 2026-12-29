@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrowserLogin, type BrowserSession } from "./BrowserLogin";
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BrowserSession } from "./BrowserLogin";
 import { WifiOffIcon } from "lucide-react";
 import { Toaster, toast } from "sonner";
 import { TooltipProvider } from "@herd/deer-flow-ui/ui/tooltip";
-import { createBridgeClient, type ConnectionState } from "../protocol/client";
+import type { BridgeClient, ConnectionState } from "../protocol/client";
 import { isRecord } from "../protocol/guards";
 import { createStreamBatcher } from "../protocol/stream-batcher";
 import { createCatalogRefresh, type CatalogRefresh } from "../protocol/catalog-refresh";
@@ -29,13 +29,16 @@ import { useGlobalSearch } from "./GlobalSearch";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
 import { TodoInline } from "./TodoInline";
-import { useProjectImport } from "./ProjectImport";
+import { ProjectFolders } from "./ProjectFolders";
+import { useProjectImport } from "./useProjectImport";
 import { WorkspaceFiles } from "./WorkspaceFiles";
-import { SettingsCenter } from "./SettingsCenter";
+import { Deferred } from "./Deferred";
 import { PreferencesProvider, useBrowserPreferences } from "../hooks/use-preferences";
 import { applyNewSessionModel, modelTarget, type ModelTarget } from "../lib/new-session-model";
+import { parseVisibility, visibleModels, type ModelVisibility } from "../lib/model-visibility";
 import { useReplyAlerts } from "../hooks/use-reply-alerts";
 import { normalizeFrame } from "../protocol/reducers/normalize";
+import { useSidebarProjects } from "../hooks/use-sidebar-projects";
 import { useAppearance } from "../hooks/use-appearance";
 import { TopHeader } from "./TopHeader";
 import {
@@ -44,7 +47,7 @@ import {
 	instanceSessionState,
 	type ManagerInstance,
 } from "../lib/instance-capabilities";
-import { collectCandidateCwds, describeClientError } from "../lib/shell-view";
+import { describeClientError } from "../lib/shell-view";
 
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
 
@@ -71,15 +74,15 @@ function toastLevel(level: string): "info" | "success" | "warning" | "error" {
 	return "info";
 }
 
-export function AppShell() {
-	return <BrowserLogin>{session => <Workbench {...session} />}</BrowserLogin>;
-}
+const SettingsCenter = lazy(() => import("./SettingsCenter"));
 
-function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
-	const client = useMemo(() => createBridgeClient(token), [token]);
-	useEffect(() => () => client.dispose(), [client]);
+export default function Workbench({
+	token, signOut, expired, onRemember, instances: initialInstances, client,
+}: BrowserSession & { client: BridgeClient }) {
 	const [state, setState] = useState<WebState>(createInitialWebState);
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
+	const [visibility, setVisibility] = useState<ModelVisibility>();
+	const choices = useMemo(() => visibleModels(state.models, visibility?.keys), [state.models, visibility]);
 	const [sessionList, setSessionList] = useState<SessionList>({ pinned: [], archived: [] });
 	const markSession = useCallback(async (id: string, unread: boolean, revision?: string) => {
 		try {
@@ -104,10 +107,13 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 	const modelKey = selectModelKey(state.model);
 	const { onSnapshot, preview } = useReplyAlerts(preferences.value);
 	const { theme } = appearance;
+	const { paths: projectCwds, open: openProject, refresh: refreshProjects, cancelSelection, management } = useSidebarProjects(token, connection === "connected");
 	const [refreshing, setRefreshing] = useState(false);
 	const [catalogStatus, setCatalogStatus] = useState<"idle" | "ready" | "stale">("idle");
 	const catalogStale = catalogStatus === "stale";
-	const [instances, setInstances] = useState<ManagerInstance[]>([]);
+	const [instances, setInstances] = useState<ManagerInstance[]>(() =>
+		initialInstances.map(normalizeManagerInstance).filter((item): item is ManagerInstance => item !== null),
+	);
 	const [opening, setOpening] = useState<string | null>(null);
 	const [submitSeq, setSubmitSeq] = useState(0);
 	const openingRef = useRef<{
@@ -124,7 +130,6 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 	const openingRequests = useRef<Set<string>>(new Set());
 	const lastToast = useRef<{ key: string; at: number } | null>(null);
 	const lastCommandFailure = useRef<{ code: string | null; at: number } | null>(null);
-	const socketHydrated = useRef(false);
 
 	useEffect(() => {
 		try {
@@ -177,6 +182,15 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 				}
 			}
 			const type = earlyType;
+			if (type === "manager.projects_changed") {
+				refreshProjects();
+				return;
+			}
+			if (type === "manager.model_visibility") {
+				const next = parseVisibility(serverFrame);
+				if (next) setVisibility(next);
+				return;
+			}
 			if (type === "manager.session_list") {
 				setSessionList({
 					...normalizeSessionList({ pinned: serverFrame.pinned, archived: serverFrame.archived }),
@@ -205,6 +219,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 				type === "command.pending" &&
 				openingRef.current &&
 				(serverFrame.command === "manager.select" ||
+					serverFrame.command === "manager.preview_session" ||
 					serverFrame.command === "manager.open_session" ||
 					serverFrame.command === "manager.new_session") &&
 				typeof serverFrame.requestId === "string"
@@ -230,7 +245,6 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			if (type === "snapshot") {
 				const snapshot = normalizeFrame(serverFrame);
 				onSnapshot(snapshot);
-				socketHydrated.current = true;
 				const operation = openingRef.current;
 				if (operation) {
 					const session = isRecord(snapshot.session) ? snapshot.session : null;
@@ -271,11 +285,11 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 					if (serverFrame.ok === true && operation.target) {
 						operation.applying = true;
 						operation.requestId = undefined;
-						setOpening("正在设置默认模型");
+						setOpening("正在应用新对话设置");
 						void applyNewSessionModel(client, operation.target, current).catch(() => {
 							// A rejected model command already surfaced its own error.
 							if (current() && Date.now() - (lastCommandFailure.current?.at ?? 0) > 1500) {
-								toast.warning("未能确认新对话的默认模型，请在发送前检查当前模型。");
+								toast.warning("未能确认新对话设置，请在发送前检查模型和运行模式。");
 							}
 						}).finally(finish);
 					} else {
@@ -289,7 +303,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 								instanceId: operation.previousInstanceId,
 							});
 						} else {
-							client.sendCommand("manager.open_session", {
+							client.sendCommand("manager.preview_session", {
 								sessionId: operation.previousId,
 							});
 						}
@@ -331,31 +345,10 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			}
 			setState((current) => reduceWebState(current, serverFrame));
 		});
-	}, [client, markSession]);
+	}, [client, markSession, refreshProjects]);
 
-	useEffect(() => {
-		let cancelled = false;
-		void client
-			.fetchBootstrap()
-			.then((bootstrap) => {
-				if (cancelled || socketHydrated.current) return;
-				const listed = bootstrap.instances;
-				if (Array.isArray(listed)) {
-					setInstances(
-						listed
-							.map(normalizeManagerInstance)
-							.filter((item): item is ManagerInstance => item !== null),
-					);
-				}
-			})
-			.catch(() => {
-				// WS snapshot is authoritative.
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [client]);
-
+	const readOnly = state.meta.readOnlyHistory === true;
+	const localDrafts = useRef(new Map<string, string>());
 	const capabilities = capabilitiesForSession(instances, state.liveSession.session?.id);
 	const connected = connection === "connected";
 	const activeSubagent = selection?.session === subagentSessionKey
@@ -428,8 +421,9 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 
 	const openSession = useCallback(
 		(id: string) => {
+			cancelSelection();
 			const marker = sessionList.unread?.get(id);
-			if (id === state.liveSession.session?.id && !opening) {
+			if (id === state.liveSession.session?.id && !opening && !(readOnly && instances.some(item => item.session?.id === id))) {
 				if (marker) void markSession(id, false, marker.revision);
 				return;
 			}
@@ -445,13 +439,14 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			};
 			setOpening(id);
 			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId });
-			else client.sendCommand("manager.open_session", { sessionId: id });
+			else client.sendCommand("manager.preview_session", { sessionId: id });
 		},
-		[client, instances, opening, state.liveSession.session?.id, sessionList.unread, markSession],
+		[client, instances, opening, readOnly, state.liveSession.session?.id, sessionList.unread, markSession, cancelSelection],
 	);
 
 	const newSession = useCallback(
 		(explicitCwd?: string) => {
+			cancelSelection();
 			if (openingRef.current?.id === "") return;
 			const previousId = state.liveSession.session?.id ?? null;
 			const instance = instances.find((item) => item.session?.id === previousId);
@@ -469,7 +464,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			setOpening("正在启动新会话");
 			client.sendCommand("manager.new_session", { cwd });
 		},
-		[client, instances, state.liveSession.session?.id],
+		[client, instances, state.liveSession.session?.id, cancelSelection],
 	);
 
 	const catalogRef = useRef<CatalogRefresh | null>(null);
@@ -523,12 +518,14 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 		) => {
 			const clean = text.trim();
 			if (!clean && !attachments.length) return Promise.reject(new Error("消息为空"));
-			return client.submitCommand({ text: clean, mode, attachments }).then((res) => {
+			const targetSessionId = state.liveSession.session?.id;
+			return client.submitCommand({ text: clean, mode, attachments, targetSessionId }).then((res) => {
+				if (targetSessionId) localDrafts.current.delete(targetSessionId);
 				setSubmitSeq((n) => n + 1);
 				return res;
 			});
 		},
-		[client],
+		[client, state.liveSession.session?.id],
 	);
 
 	const loadHistory = useCallback(
@@ -539,7 +536,14 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 		[client],
 	);
 
-	const handleDraft = useCallback((text: string) => send("composer.draft", { text }), [send]);
+	const handleDraft = useCallback((text: string) => {
+		if (readOnly) {
+			if (text) localDrafts.current.set(subagentSessionKey, text);
+			else localDrafts.current.delete(subagentSessionKey);
+			return;
+		}
+		send("composer.draft", { text, targetSessionId: subagentSessionKey });
+	}, [readOnly, send, subagentSessionKey]);
 	const handleKeys = useCallback((data: string) => send("surface.keys", { data }), [send]);
 	const handleAbort = useCallback(() => send("session.abort", {}), [send]);
 	const handleSubagentDraft = useCallback(
@@ -607,11 +611,6 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			send("session.set_mode", { mode, action }),
 		[send],
 	);
-	const handleMoveDirectory = useCallback(
-		(targetCwd: string) => submit(`/move ${targetCwd}`, "default"),
-		[submit],
-	);
-
 	const handleInspectSubagent = useCallback(
 		(scopeId: string) => {
 			const runs = state.subagents;
@@ -686,6 +685,34 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
+	const resumeForSelection = useCallback(() => {
+		if (!liveId || openingRef.current || composerKeyRef.current !== liveId) return;
+		openingRef.current = { id: liveId, previousId: liveId, switched: false };
+		setOpening(liveId);
+		client.sendCommand("manager.open_session", { sessionId: liveId, fromPreview: true });
+	}, [client, liveId]);
+	const [branching, setBranching] = useState(false);
+	const branchPending = useRef(false);
+	const forkReply = useCallback(async (messageId: string, timestamp?: number) => {
+		if (!liveId || branchPending.current || openingRef.current) return;
+		branchPending.current = true;
+		setBranching(true);
+		try {
+			const id = await client.forkReply(liveId, messageId, timestamp);
+			if (!openingRef.current && composerKeyRef.current === liveId) openSession(id);
+			toast.success("已创建对话分支");
+		} catch (error) {
+			const code = error instanceof Error ? error.message : "";
+			toast.error(code === "stale_reply" ? "无法定位这条回复，请刷新后重试"
+				: code === "branch_unavailable" ? "当前会话不支持创建分支"
+				: code === "selection_superseded" ? "会话已切换或正在运行，请稍后重试"
+				: "未能确认分支是否创建，请检查侧栏后再试");
+		} finally {
+			branchPending.current = false;
+			setBranching(false);
+			void refreshSessions();
+		}
+	}, [client, liveId, openSession, refreshSessions]);
 	const marker = liveId ? sessionList.unread?.get(liveId) : undefined;
 	const revision = marker?.manual ? undefined : marker?.revision;
 	const readReply = useCallback(() => {
@@ -701,6 +728,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 				id: session.id,
 				title: session.title || saved?.title,
 				cwd: session.cwd || saved?.cwd,
+				projectId: saved?.projectId ?? management.byPath.get(session.cwd || "")?.projectId,
 				model: session.model ?? saved?.model,
 				modified: activity && Date.parse(activity) > (Date.parse(saved?.modified ?? "") || 0)
 					? activity : saved?.modified,
@@ -710,7 +738,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 		for (const item of instances) addLiveSession(item.session, item.session?.modified);
 		addLiveSession(live);
 		return Array.from(catalog.values());
-	}, [state.sessions, instances, live]);
+	}, [state.sessions, instances, live, management.byPath]);
 	const { startingInstances, busyIds, liveIds, availableCwds } = useMemo(() => {
 		const startingInstances = instances
 			.filter((item) => instanceSessionState(item) === "starting")
@@ -726,7 +754,25 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 			.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
 		return { startingInstances, busyIds, liveIds, availableCwds };
 	}, [instances]);
-	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), newSession, state.liveSession.session?.cwd);
+	const showSettings = () => {
+		setMobileSidebar(false);
+		setSettingsOpen(true);
+	};
+	const [foldersOpen, setFoldersOpen] = useState(false);
+	const showFolders = useCallback(() => { setMobileSidebar(false); setFoldersOpen(true); }, []);
+	const launchProject = useCallback((cwd: string) => {
+		refreshProjects();
+		newSession(cwd);
+	}, [newSession, refreshProjects]);
+	const newSidebarSession = (cwd?: string) => {
+		if (cwd && !availableCwds.includes(cwd)) void openProject(cwd, newSession);
+		else newSession(cwd);
+	};
+	const refreshSidebar = () => {
+		refreshProjects();
+		void refreshSessions();
+	};
+	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd);
 	const globalSearch = useGlobalSearch({
 		token, sessions: sidebarSessions, archived: sessionList.archived, current: liveId,
 		cwd: live?.cwd ?? null, opening, refresh: refreshSessions,
@@ -738,19 +784,16 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 	const disabled = Boolean(opening);
 	const sidebarState = { ...state, sessions: sidebarSessions };
 	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
-	const candidateCwds = collectCandidateCwds(currentCwd, [
-		...availableCwds,
-		...sidebarState.sessions.map((session) => session.cwd),
-	]);
-
 	return (
 		<PreferencesProvider value={preferences.value}>
 		<TooltipProvider>
 			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
 				{globalSearch.dialog}
 				{projectImport.dialog}
+				{foldersOpen && <ProjectFolders token={token} onClose={() => setFoldersOpen(false)} onOpen={launchProject} />}
 				<SessionSidebar
 					onSearch={globalSearch.show}
+					onSettings={showSettings}
 					onSignOut={signOut}
 					onRemember={onRemember}
 					open={sidebarOpen}
@@ -762,8 +805,11 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 					onPlace={onPlace}
 					onMark={markSession}
 					onCloseInstance={closeInstance}
-					onRefresh={() => void refreshSessions()}
-					onNew={newSession}
+					onRefresh={refreshSidebar}
+					onNew={newSidebarSession}
+					projectCwds={projectCwds}
+					management={management}
+					onFolders={showFolders}
 					onImport={projectImport.show}
 					onCollapse={() => setSidebarOpen(false)}
 					onQuit={quitManager}
@@ -776,6 +822,7 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 				/>
 				<SessionSidebarSheet
 					onSearch={globalSearch.show}
+					onSettings={showSettings}
 					onSignOut={signOut}
 					onRemember={onRemember}
 					open={mobileSidebar}
@@ -788,8 +835,11 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 					onPlace={onPlace}
 					onMark={markSession}
 					onCloseInstance={closeInstance}
-					onRefresh={() => void refreshSessions()}
-					onNew={newSession}
+					onRefresh={refreshSidebar}
+					onNew={newSidebarSession}
+					projectCwds={projectCwds}
+					management={management}
+					onFolders={showFolders}
 					onImport={projectImport.show}
 					liveIds={liveIds}
 					busyIds={busyIds}
@@ -810,21 +860,25 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 						onPagerSlot={setPagerSlot}
 						onSelectSubagent={setActiveSubagentId}
 						onToggleSidebar={() => setSidebarOpen((open) => !open)}
-						onSettings={() => setSettingsOpen(true)}
 						onToggleTheme={() => appearance.change({ theme: theme === "dark" ? "light" : "dark" })}
 						onMenu={() => setMobileSidebar(true)}
 					/>
 					{settingsOpen && (
-						<SettingsCenter
-							appearance={appearance}
-							preferences={{ ...preferences, preview }}
-							connected={connected}
-							client={client}
-							directory={currentCwd}
-							sessionId={state.session?.id}
-							models={state.models}
-							onClose={() => setSettingsOpen(false)}
-						/>
+						<Deferred label="设置" onClose={() => setSettingsOpen(false)}>
+							<SettingsCenter
+								appearance={appearance}
+								preferences={{ ...preferences, preview }}
+								connected={connected}
+								client={client}
+								directory={currentCwd}
+								sessionId={state.session?.id}
+								models={choices}
+								catalog={state.models}
+								visibility={visibility}
+								refresh={state.meta.canRefreshModels === true ? refreshModels : undefined}
+								onClose={() => setSettingsOpen(false)}
+							/>
+						</Deferred>
 					)}
 					{connection === "offline" && (
 						<div
@@ -875,7 +929,11 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 								canAttachments={capabilities?.canAttachments === true}
 								onLoadHistory={loadHistory}
 								onSearchHistory={client.requestHistory}
+								onForkReply={liveId ? forkReply : undefined}
+								forkBlocked={branching ? "正在创建分支" : !connected ? "等待连接恢复"
+									: opening !== null || state.streaming || state.openInteractions.length > 0 ? "请等待会话空闲" : undefined}
 								onRetryReply={submit}
+								replyStart={typeof state.meta.replyLocalStart === "number" ? state.meta.replyLocalStart : undefined}
 								retryAttempt={typeof state.meta.replyRetryAttempt === "number" ? state.meta.replyRetryAttempt : undefined}
 								retryBlocked={!connected ? "等待连接恢复" : disabled || capabilities?.canCompose === false
 									? "当前会话暂不可发送" : state.openInteractions.length ? "请先处理待确认事项"
@@ -894,12 +952,15 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 					)}
 					<ComposerDock
 						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
-						draft={activeSubagent ? subagentDrafts[subagentKey] ?? EMPTY_SUBAGENT_DRAFT : state.draft}
-						models={state.models}
+						draft={activeSubagent ? subagentDrafts[subagentKey] ?? EMPTY_SUBAGENT_DRAFT
+							: readOnly ? { ...state.draft, origin: "web", text: localDrafts.current.get(composerKey) ?? "" } : state.draft}
+						models={choices}
+						modelsFiltered={!!visibility?.keys}
 						modelKey={modelKey}
 						thinkingLevel={state.thinkingLevel}
 						thinkingLevels={state.thinkingLevels}
 						modes={state.modes}
+						onResumeForSelection={readOnly && !activeSubagent ? resumeForSelection : undefined}
 						hideModelControls={Boolean(activeSubagent)}
 						streaming={activeSubagent ? Boolean(activeSubagentView?.busy) : state.streaming}
 						working={
@@ -922,17 +983,14 @@ function Workbench({ token, signOut, expired, onRemember }: BrowserSession) {
 						queue={activeSubagent ? EMPTY_QUEUE : state.queue}
 						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
 						history={activeSubagent ? subagentPromptHistory : promptHistory}
-						cwd={currentCwd}
-						candidateCwds={candidateCwds}
-						onKeys={activeSubagent ? ignore : handleKeys}
+						onKeys={activeSubagent || readOnly ? ignore : handleKeys}
 						onDraft={dispatchDraft}
 						onSubmit={dispatchSubmit}
 						onAbort={dispatchAbort}
-						onRefreshModels={!activeSubagent && state.meta.canRefreshModels === true ? refreshModels : undefined}
+						onRefreshModels={!readOnly && !activeSubagent && state.meta.canRefreshModels === true ? refreshModels : undefined}
 						onModel={activeSubagent ? ignore : handleModel}
 						onThinking={activeSubagent ? ignore : handleThinking}
 						onMode={activeSubagent ? ignore : handleMode}
-						onMoveDirectory={activeSubagent ? undefined : handleMoveDirectory}
 					/>
 					</WorkspaceFiles>
 				</main>

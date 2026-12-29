@@ -19,6 +19,17 @@ export function useAppearance() {
 		return () => scheme.removeEventListener("change", follow);
 	}, [scheme]);
 
+	useEffect(() => {
+		if (value.font === "system") return;
+		const sheet = document.querySelector<HTMLMetaElement>(`meta[name="font-${value.font}"]`);
+		if (!sheet) return;
+		const link = document.createElement("link");
+		link.rel = "stylesheet";
+		link.href = sheet.content;
+		document.head.append(link);
+		return () => link.remove();
+	}, [value.font]);
+
 	useLayoutEffect(() => {
 		const root = document.documentElement;
 		root.classList.toggle("dark", theme === "dark");

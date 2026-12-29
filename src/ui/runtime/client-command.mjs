@@ -28,6 +28,13 @@ export function createClientCommandHandler({ getStation, getTickets, getBridge, 
 			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
 			return;
 		}
+		if (command?.type === "session.fork") {
+			const requestId = command.payload?.requestId;
+			if (typeof requestId !== "string" || !requestId) return;
+			const result = await getTickets().forkReplyTicket(command.payload);
+			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
+			return;
+		}
 		if (command?.type === "session.refresh_models") {
 			const requestId = command.payload?.requestId;
 			if (!requestId || !refreshModels) return;
@@ -38,7 +45,7 @@ export function createClientCommandHandler({ getStation, getTickets, getBridge, 
 		if (command?.type === "project.settings.read" || command?.type === "project.settings.save") {
 			const requestId = command.payload?.requestId;
 			if (typeof requestId !== "string" || !requestId) return;
-			const result = getTickets().projectSettingsTicket(command);
+			const result = await getTickets().projectSettingsTicket(command);
 			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
 			return;
 		}

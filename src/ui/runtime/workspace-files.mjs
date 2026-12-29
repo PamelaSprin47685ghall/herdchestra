@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { permittedRoot, filePolicy, fileHeaders, json, denied, changed, tooMany,
 	failure, FileError } from "./file-policy.mjs";
 
-function sessionScope(station, policy, { sessionId, cwd }) {
+function sessionScope(station, policy, { sessionId, cwd }, owner) {
 	const instance = sessionId && station.list().find(item => item.session?.id === sessionId);
-	if (!instance || !cwd || instance.session.cwd !== cwd) throw changed();
+	if (!sessionId || !cwd) throw changed();
+	const preview = owner && station.previewScope?.(owner, sessionId, cwd);
+	if (!preview && instance?.session.cwd !== cwd) throw changed();
 	if (!permittedRoot(policy.roots, cwd)) throw denied();
 	const check = () => {
-		const current = station.agentById(instance.instanceId)?.session;
+		const current = preview ? station.previewScope(owner, sessionId, cwd) : station.agentById(instance.instanceId)?.session;
 		if (current?.id !== sessionId || current.cwd !== cwd) throw changed();
 	};
 	return { cwd, check };
@@ -59,7 +61,7 @@ export function createWorkspaceFiles(station, tickets, env = {}) {
 				const body = await request.json().catch(() => null);
 				if (!body || !["list", "preview", "download"].includes(body.action)) throw denied();
 				if (!permissions.includes(body.action === "list" ? "browse" : body.action)) throw denied();
-				scope = sessionScope(station, policy, body);
+				scope = sessionScope(station, policy, body, owner);
 				task = body.action === "download"
 					? { action: "download", paths: body.paths, reserve: Boolean(owner) }
 					: { action: body.action, path: body.path, search: body.search };

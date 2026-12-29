@@ -55,6 +55,7 @@ export type UiMessage = {
   truncated?: boolean;
 	id: string;
 	role: MessageRole;
+	replyTiming?: { startedAt: number; endedAt: number; outcome: "completed" | "failed" | "aborted" };
 	replyFailure?: "auth" | "network" | "timeout" | "rate_limit" | "failed" | "empty";
 	blocks?: MessageBlock[];
 	text?: string;
@@ -158,6 +159,7 @@ export type TodoPhase = {
 };
 
 export type SessionSummary = {
+	projectId?: string;
 	id: string;
 	title?: string | null;
 	cwd?: string | null;
@@ -282,6 +284,7 @@ export type SessionModeState = {
 };
 
 export type MetaState = {
+	readOnlyHistory?: boolean;
 	model?: ModelRef | null;
 	thinkingLevel?: string | null;
 	thinkingLevels?: string[];

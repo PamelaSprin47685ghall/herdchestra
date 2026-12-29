@@ -56,7 +56,8 @@ export function PreferenceSettings({ page, value, change, temporary, preview }: 
 				{toggle("wrap", "代码块自动换行")}
 				{toggle("numbers", "代码块显示行号")}
 				<h3>消息与阅读</h3>
-				{toggle("time", "显示消息时间", "使用本地时间，缺少时间的消息不显示。")}
+				{toggle("time", "显示消息时间", "使用本地时间，点按时间可查看精确到秒的日期和时间。")}
+				{toggle("duration", "显示回复耗时", "从开始处理到回复结束，包含工具调用和自动重试，不含排队。")}
 				{toggle("tokens", "显示 Token 用量", "显示顶部上下文用量和子代理 Token 数。")}
 				{toggle("follow", "自动跟随最新回复", "上翻阅读时暂停跟随。")}
 				{toggle("foldPrompt", "长用户消息自动折叠", "超过六行时显示预览，可手动展开。")}

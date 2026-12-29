@@ -3,7 +3,7 @@ export const sendKeys = { enter: "Enter", ctrl: "Ctrl+Enter", meta: "⌘+Enter" 
 export const deliveries = { steer: "引导", aside: "择机", followUp: "排队" };
 export const readingDefaults = {
 	thinking: false, tools: false, wrap: false, numbers: false,
-	time: false, tokens: true, follow: true, foldPrompt: true,
+	time: true, duration: true, tokens: true, follow: true, foldPrompt: true,
 };
 export type Reading = typeof readingDefaults;
 export type Interaction = {

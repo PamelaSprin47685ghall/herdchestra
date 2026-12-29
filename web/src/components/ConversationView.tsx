@@ -19,6 +19,7 @@ import {
 	CircleAlertIcon,
 	RotateCwIcon,
 	Loader2Icon,
+	GitBranchIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
 	FileIcon,
@@ -28,8 +29,8 @@ import {
 } from "lucide-react";
 import { ConversationEmptyState } from "@herd/deer-flow-ui/ai-elements/conversation";
 import { CopyButton } from "@herd/deer-flow-ui/workspace/copy-button";
-import { MarkdownCache } from "../lib/markdown-cache";
-import { IncremarkMessage, MarkdownCacheContext } from "./IncremarkMessage";
+import { createCacheScope, MarkdownCacheContext } from "./MarkdownCacheContext";
+import { IncremarkMessage } from "./Markdown";
 import type { UiMessage, WebState } from "../protocol/types";
 import { renderIndexes } from "../protocol/store";
 import {
@@ -47,6 +48,8 @@ import {
 	type ExtraTurnGroup,
 	type PageUserOverride,
 } from "../lib/turn-pages";
+import { dayDivider } from "../lib/reply-time";
+import { MessageTime, ReplyTime } from "./conversation/ReplyTime";
 import { ProcessingSteps } from "./conversation/steps";
 import { TurnPager } from "./conversation/TurnPager";
 import {
@@ -72,12 +75,19 @@ type ReplyRetry = {
 	retryAttempt?: number;
 };
 
+type ReplyBranch = {
+	onForkReply?: (messageId: string, timestamp?: number) => void;
+	forkBlocked?: string;
+};
+
 function ConversationViewInner({
+	onForkReply, forkBlocked,
 	searchVisit, onRememberTurn,
 	onReadReply,
 	onRetryReply,
 	retryBlocked,
 	retryAttempt,
+	replyStart,
 	messages: liveMessages,
 	toolExecutions,
 	streaming: liveStreaming,
@@ -95,7 +105,8 @@ function ConversationViewInner({
 	pagerSlot = null,
 	foldSession,
 	hasPendingInteraction = false,
-}: ReplyRetry & {
+}: ReplyRetry & ReplyBranch & {
+	replyStart?: number;
 	searchVisit?: SearchVisit;
 	onRememberTurn?: (session: string, turn: number) => void;
 	onReadReply?: () => void;
@@ -118,7 +129,7 @@ function ConversationViewInner({
 	hasPendingInteraction?: boolean;
 }) {
 	const { sendKey } = usePreferences();
-	const [markdownCache] = useState(() => new MarkdownCache());
+	const [markdownCache] = useState(createCacheScope);
 	const recent = useMemo(() => new RecentHistory(), [foldSession, liveMessages[0]]);
 	const [reader, setReader] = useState<HistoryWindow | null>(null);
 	const [legacy, setLegacy] = useState(false);
@@ -542,6 +553,7 @@ function ConversationViewInner({
 							}
 							return (
 								<ConversationTurn
+									onForkReply={onForkReply} forkBlocked={forkBlocked}
 									measure={scroll.measure}
 									searchTarget={find.index === index ? find.target : null}
 									alignMatch={find.index === index ? find.align : undefined}
@@ -557,7 +569,9 @@ function ConversationViewInner({
 									onRetryReply={showsLatest && index === pages.length - 1 ? onRetryReply : undefined}
 									onRetryPending={index === pages.length - 1 ? setRetryPending : undefined}
 									retryBlocked={index === pages.length - 1 ? retryBlocked : undefined}
-									retryAttempt={index === pages.length - 1 ? retryAttempt : undefined}
+									previousTime={pages[index - 1]?.user?.message.timestamp}
+									replyStart={showsLatest && index === pages.length - 1 ? replyStart : undefined}
+									retryAttempt={showsLatest && index === pages.length - 1 ? retryAttempt : undefined}
 									streaming={streaming}
 									turnStreaming={runningPageIds.has(page.id)}
 									liveRunningTools={runningTools.get(page.id) ?? 0}
@@ -643,15 +657,8 @@ function FoldedTurns({ row, page, number, mark, onToggle }: {
 
 type TurnRetry = ReplyRetry & { onRetryPending?: (pending: boolean) => void };
 
-function MessageTime({ timestamp }: { timestamp?: number }) {
-	if (!timestamp || timestamp <= 0) return null;
-	const date = new Date(timestamp);
-	if (!Number.isFinite(date.getTime())) return null;
-	return <time className="text-muted-foreground block text-xs tabular-nums" dateTime={date.toISOString()}
-		title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>;
-}
-
 const ConversationTurn = memo(function ConversationTurn({
+	onForkReply, forkBlocked,
 	measure,
 	searchTarget,
 	alignMatch,
@@ -659,6 +666,8 @@ const ConversationTurn = memo(function ConversationTurn({
 	onRetryReply,
 	retryBlocked,
 	retryAttempt,
+	replyStart,
+	previousTime,
 	page,
 	number,
 	index,
@@ -673,7 +682,9 @@ const ConversationTurn = memo(function ConversationTurn({
 	toolExecutions,
 	onInspectSubagent,
 	renderExtra,
-}: TurnRetry & {
+}: TurnRetry & ReplyBranch & {
+	replyStart?: number;
+	previousTime?: number;
 	measure: (node: HTMLElement | null) => void | (() => void);
 	searchTarget: SearchTarget | null;
 	alignMatch?: (delta: number) => void;
@@ -692,7 +703,7 @@ const ConversationTurn = memo(function ConversationTurn({
 	onInspectSubagent?: (scopeId: string) => void;
 	renderExtra: (group: ExtraTurnGroup, reveal?: SearchTarget | null) => ReactNode;
 }) {
-	const { time, thinking, tools } = usePreferences();
+	const { time, duration, thinking, tools } = usePreferences();
 	const { root, area, key: stepKey, fallback } = useFindRange(page, searchTarget, alignMatch);
 	const attach = useCallback((node: HTMLElement | null) => {
 		root.current = node;
@@ -752,13 +763,36 @@ const ConversationTurn = memo(function ConversationTurn({
 		setOverride(nextPageOverride({ target: "body", nextOpen, hasOutput: hasOutputPane }));
 	};
 
+	const [tapped, setTapped] = useState<"prompt" | "reply" | null>(null);
+	useEffect(() => {
+		if (!tapped) return;
+		const timer = window.setTimeout(() => setTapped(null), 4000);
+		return () => window.clearTimeout(timer);
+	}, [tapped]);
 	const prompt = page.user ? userMessageText(page.user.message) : "";
 	const direct = pane.bodyExpanded && hasBody && !hasOutputError;
+	const divider = time && dayDivider(page.user?.message.timestamp, previousTime);
+	const answer = proc?.messages.findLast(message => message.role === "assistant");
+	const timing = answer?.replyTiming ?? page.user?.message.replyTiming;
+	const running = isLastPage && (streaming || Boolean(retryAttempt) || replyStart != null);
+	const clock = duration && <ReplyTime timing={running ? undefined : timing} start={running ? replyStart : undefined}
+		inline={hasSteps || waiting} />;
+	const finished = !running && (timing?.endedAt ?? answer?.timestamp);
 
 	return (
 		<article
 			ref={attach}
 			data-slot="conversation-turn"
+			data-tapped={tapped ?? undefined}
+			onClick={event => {
+				if (!event.detail || !window.matchMedia("(hover: none)").matches) return;
+				const target = event.target;
+				if (!(target instanceof Element) || target.closest("button, a, input, textarea, summary, [role=button]") ||
+					window.getSelection()?.isCollapsed === false) return;
+				const side = target.closest('[data-slot="prompt-row"]') ? "prompt"
+					: target.closest('[data-slot="turn-page-section-body"]') ? "reply" : null;
+				setTapped(side === tapped ? null : side);
+			}}
 			data-fold-mark={mark}
 			data-page-id={page.id}
 			data-page-number={number}
@@ -768,6 +802,7 @@ const ConversationTurn = memo(function ConversationTurn({
 			aria-label={number ? `第 ${number} 轮` : "之前的记录"}
 			className="flex min-w-0 flex-col"
 		>
+			{divider && <div className="conversation-date">{divider}</div>}
 			{searchTarget?.hit.excerpt && <div data-slot="find-original" className="bg-muted rounded-md p-3 text-sm">
 				<div className="text-muted-foreground mb-1 text-xs">原文片段 · 超出预览范围</div>
 				<div className="break-all whitespace-pre-wrap">
@@ -796,13 +831,6 @@ const ConversationTurn = memo(function ConversationTurn({
 			)}
 			{page.user && (
 				<div data-slot="prompt-row">
-					{time && <div className="mb-1 text-right"><MessageTime timestamp={page.user.message.timestamp} /></div>}
-					{prompt && (
-						<CopyButton
-							clipboardData={prompt}
-							className="prompt-copy text-muted-foreground hover:text-foreground"
-						/>
-					)}
 					<section
 						data-slot="turn-page-section-user"
 						className="clearlooks-frame flex min-w-0 flex-col"
@@ -819,9 +847,14 @@ const ConversationTurn = memo(function ConversationTurn({
 							<UserBlocks message={page.user.message} text={prompt} reveal={area === "prompt" ? searchTarget : null} />
 						</div>
 					</section>
+					<span className="message-actions prompt-actions">
+						{prompt && <CopyButton clipboardData={prompt} className="text-muted-foreground hover:text-foreground" />}
+						{time && <MessageTime timestamp={page.user.message.timestamp} label="发送时间" />}
+					</span>
 				</div>
 			)}
 
+			{!hasWorkPane && clock}
 			{waiting && !hasSteps && (
 				<section
 					data-slot="processing-steps"
@@ -834,6 +867,7 @@ const ConversationTurn = memo(function ConversationTurn({
 					>
 						<Loader2Icon className="text-brand size-4 shrink-0 animate-spin" />
 						<span className="herd-shimmer truncate font-medium">正在工作…</span>
+						{clock}
 					</div>
 					<div className="clearlooks-well text-muted-foreground flex items-start gap-2.5 px-4 py-3.5 text-sm">
 						<SparklesIcon className="text-brand mt-0.5 size-4 shrink-0 animate-pulse" />
@@ -844,6 +878,7 @@ const ConversationTurn = memo(function ConversationTurn({
 
 			{proc && hasSteps && (
 				<ProcessingSteps
+					replyTime={clock}
 					findStep={stepKey}
 					readingDefaults={Boolean(showAlongside && !stepRunning && !override)}
 					segments={proc.segments}
@@ -899,10 +934,18 @@ const ConversationTurn = memo(function ConversationTurn({
 								</div>
 							)}
 							{proc && hasBody && (!streaming || proc.bodyFinished) && (
-								<CopyButton
-									clipboardData={proc.body}
-									className="text-muted-foreground hover:text-foreground size-6 shrink-0"
-								/>
+								<span className="message-actions reply-actions">
+									<CopyButton clipboardData={proc.body} className="text-muted-foreground hover:text-foreground" />
+									{onForkReply && answer && !running && !failed && !hasOutputError && !answer.streaming &&
+										!answer.synthetic && !answer.isError && (!timing || timing.outcome === "completed") && (
+										<button type="button" aria-label="从这里创建分支" title={forkBlocked || "从这里创建分支"}
+											className="text-muted-foreground hover:text-foreground inline-flex items-center justify-center disabled:opacity-50"
+											disabled={Boolean(forkBlocked)} onClick={() => onForkReply(answer.id, answer.timestamp)}>
+											<GitBranchIcon aria-hidden="true" className="size-4" />
+										</button>
+									)}
+									{time && finished && <MessageTime timestamp={finished} label="回复时间" />}
+								</span>
 							)}
 							{pane.isThreePane && (
 								<button
@@ -930,7 +973,6 @@ const ConversationTurn = memo(function ConversationTurn({
 										</IncremarkMessage>
 									</div>
 								)}
-								{time && hasBody && <MessageTime timestamp={proc?.messages.findLast(message => message.role === "assistant")?.timestamp} />}
 								{page.extras.map((group) => (
 									<div key={group.id} data-find-extra={group.message.id}>
 										{renderExtra(group, group.message.id === searchTarget?.hit.id ? searchTarget : null)}

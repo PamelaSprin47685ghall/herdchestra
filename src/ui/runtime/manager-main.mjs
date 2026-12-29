@@ -7,12 +7,15 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createIsolatedLaunch } from "./isolated-launch.mjs";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import { consumeLaunchContext, createLaunchContext, pruneLaunchContexts, removeLaunchContext } from "./launch-context.mjs";
 import { scanMachineSessions } from "./machine-catalog.mjs";
 import { sharedManagerToken } from "./manager-client.mjs";
 import { createManagerTray } from "./manager-tray.mjs";
 import { openNetworkHistory } from "./network-history.mjs";
+import { openModelVisibility } from "./model-visibility.mjs";
+import { openProjectRegistry } from "./project-registry.mjs";
 import { openSessionList } from "./session-list.mjs";
 import { openBrowserSessions } from "./remembered-browsers.mjs";
 import { createManagerServer } from "./server.mjs";
@@ -127,6 +130,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		}
 	}
 
+	let projects;
 	const listSessions = remoteOnly
 		? undefined
 		: async ({ extraDirs = [] } = {}) => {
@@ -135,16 +139,18 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 					extraDirs,
 				});
 				for (const error of errors) record("session-catalog", error);
-				return sessions;
+				return projects ? projects.attach(sessions) : sessions;
 			};
 
+	const agentSocket = env.HERD_OMP_AGENT_SOCKET;
+	const isolatedLaunch = createIsolatedLaunch(env, createTmuxRunner());
 	const sessionService = remoteOnly
 		? undefined
 		: createSessionService({
 				loadSessions: listSessions,
 				buildNewPlan: ({ cwd }) => buildNewLaunch({ cwd, ompPath: resolveOmpPath(env) }),
 				buildPlan: (session) => buildResumeLaunch({ session, ompPath: resolveOmpPath(env) }),
-				launch: createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
+				launch: isolatedLaunch ?? createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
 			});
 
 	const tray =
@@ -172,8 +178,10 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		configuredToken: token === runtimeToken ? null : token,
 	});
 	let server;
-	let sessionList, networkHistory;
+	let sessionList, modelVisibility, networkHistory;
 	try {
+		if (!remoteOnly && env.HERD_IMPORT_ROOT) projects = openProjectRegistry({ directory, managerUrl: config.managerUrl });
+		modelVisibility = openModelVisibility({ directory, managerUrl: config.managerUrl });
 		sessionList = openSessionList({ directory, managerUrl: config.managerUrl });
 		networkHistory = openNetworkHistory({ directory, managerUrl: config.managerUrl, hosts: env.HERD_OMP_NETWORK_HOSTS });
 		server = await createManagerServer({
@@ -182,10 +190,13 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			preferredPort: config.port,
 			sessions,
 			sessionList,
+			modelVisibility,
 			token,
 			staticDir,
 			remoteOnly,
 			fileEnv: env,
+			projects,
+			agentSocket,
 			idleTimeoutMs: null,
 			startupIdleTimeoutMs: ephemeral ? EPHEMERAL_STARTUP_IDLE_MS : null,
 			onListSessions: listSessions,
@@ -196,6 +207,8 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			diagnostics,
 			onClose: async () => {
 				networkHistory?.close();
+				projects?.close();
+				modelVisibility.close();
 				sessionList.close();
 				sessions.close();
 				await tray?.stop?.();
@@ -203,6 +216,8 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		});
 	} catch (error) {
 		networkHistory?.close();
+		projects?.close();
+		modelVisibility?.close();
 		sessionList?.close();
 		sessions.close();
 		if (

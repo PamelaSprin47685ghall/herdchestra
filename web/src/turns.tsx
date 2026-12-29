@@ -46,7 +46,6 @@ const models: ModelRef[] = [
 	{ provider: "Local", id: "long", name: "Studio Long Context · 示例模型" },
 ];
 const levels = ["low", "medium", "high"];
-const folders = ["/work/playground", "/work/client", "/work/server"];
 const block = (text: string) => ({ type: "text", text });
 
 declare const __DEMO_FORM__: Record<string, unknown>;
@@ -83,7 +82,6 @@ function Example() {
 	const [running, setRunning] = useState(false);
 	const [model, setModel] = useState(models[0]);
 	const [effort, setEffort] = useState("low");
-	const [cwd, setCwd] = useState(folders[0]);
 	const [modes, setModes] = useState<Record<string, string>>({});
 	const [turns, setTurns] = useState(examples);
 	const [failures, setFailures] = useState<Set<number>>(new Set());
@@ -192,8 +190,6 @@ function Example() {
 					queue={state.queue}
 					completion={state.completion}
 					history={turns.map(([prompt]) => prompt)}
-					cwd={cwd}
-					candidateCwds={folders.filter((path) => path !== cwd)}
 					onKeys={() => {}}
 					onDraft={() => {}}
 					onAbort={() => setRunning(false)}
@@ -216,7 +212,6 @@ function Example() {
 					}}
 					onThinking={setEffort}
 					onMode={(mode, action) => setModes((m) => ({ ...m, [mode]: action === "enter" ? "active" : "inactive" }))}
-					onMoveDirectory={async (path) => setCwd(path)}
 				/>
 			</main>
 		</TooltipProvider>

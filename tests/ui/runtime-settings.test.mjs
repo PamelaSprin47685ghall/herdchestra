@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { agentDirectory, orchestrationEnabled } from "../../src/project-config.mjs";
+import { agentDirectory, orchestrationDefaults, orchestrationEnabled } from "../../src/project-config.mjs";
+import { createHostTickets } from "../../src/ui/tickets/host-tickets.mjs";
+import { createScopeStation } from "../../src/host/scope-station.mjs";
 import { projectSettingsTicket } from "../../src/ui/tickets/project-settings.mjs";
 import { afterGlobalSave, edits, parseDraft } from "../../web/src/lib/runtime-settings";
 import { applyNewSessionModel } from "../../web/src/lib/new-session-model";
@@ -24,6 +26,7 @@ function fixture() {
 			sessionInfo: () => ({ cwd, id: name }),
 			models: () => [{ provider: "local", id: "test/a" }],
 			agentDirectory: () => profile.dir,
+			discoverAgents: async () => ({ agents: [{ name: "qa-probe", model: ["@task"] }, { name: "scout", model: "@smol" }] }),
 		};
 		const send = (scope, data) => projectSettingsTicket(adapter, {
 			type: data ? "project.settings.save" : "project.settings.read",
@@ -31,7 +34,7 @@ function fixture() {
 		});
 		const read = (scope = "project") => send(scope).settings;
 		const save = (scope, patch, { version, parentVersion } = read(scope)) => send(scope, { version, parentVersion, patch });
-		return { read, save, send, cwd };
+		return { read, save, send, cwd, adapter };
 	}
 	return { a: session("a"), b: session("b"), profile, dir, file: join(dir, "config.yml") };
 }
@@ -61,7 +64,7 @@ test("six fields inherit dynamically across projects, explicit false/true and re
 	expect(a.read().effective.herdchestra).toBe(true);
 	expect(existsSync(file)).toBe(false);
 	expect(a.save("global", global).ok).toBe(true);
-	expect(b.read().effective).toEqual(global);
+	expect(b.read().effective).toEqual({ ...global, taskModel: null, agentModels: {}, concurrency: 32, parallelLimit: 32, depth: 1, runtime: 0, budget: 200, plan: false, vibe: false, herdVibe: false, review: "off" });
 	expect(b.read().sources.herdchestra).toBe("global");
 	expect(orchestrationEnabled(b.cwd, dir)).toBe(false);
 	expect(a.save("project", { herdchestra: true, retries: 2 }).ok).toBe(true);
@@ -189,4 +192,94 @@ test("real sends update profile and directory together, never on history, synthe
 	expect(other.a.read().recent.global).toBeNull();
 	expect(existsSync(file)).toBe(false);
 	expect(existsSync(join(a.cwd, ".omp"))).toBe(false);
+});
+
+test("per-agent overrides merge by name without flattening role lists or removing unrelated YAML", async () => {
+	const { a, b, file } = fixture();
+	const role = "local/test/a";
+	const source = "task:\n  agentModelOverrides: # keep\n    scout: old # original\n    external: [one, two]\n  batch: false\n";
+	writeFileSync(file, source);
+	expect((await a.save("global", { taskModel: role, agentModels: { scout: role } })).ok).toBe(true);
+	expect(readFileSync(file, "utf8")).toContain('scout: "local/test/a" # original\n    external: [one, two]\n  batch: false');
+	expect((await a.save("project", { agentModels: { "qa-probe": role } })).ok).toBe(true);
+	const draft = parseDraft("project", a.read());
+	expect(a.read().effective.agentModels).toEqual({ scout: role, "qa-probe": role, external: ["one", "two"] });
+	expect(b.read().effective.agentModels).not.toHaveProperty("qa-probe");
+	draft.values = { ...draft.values, agentModels: null };
+	expect(edits(draft)).toEqual({ agentModels: { "qa-probe": null } });
+	expect((await a.save("project", edits(draft), draft)).settings.effective.agentModels).toEqual(b.read().effective.agentModels);
+	expect((await a.save("global", { agentModels: { scout: null } })).ok).toBe(true);
+	expect(b.read().effective.agentModels).toEqual({ external: ["one", "two"] });
+	for (const overrides of [{ scout: "unknown" }, { unknown: role }, { constructor: role }, { ["__proto__"]: role }]) {
+		expect((await a.save("project", { agentModels: overrides })).code).toBe("invalid_setting");
+	}
+});
+
+test("discovery exposes only model hints, filters disabled agents and rechecks session after awaiting OMP", async () => {
+	const { a, file } = fixture();
+	writeFileSync(file, JSON.stringify({ task: { disabledAgents: ["scout"] } }));
+	let moved = false;
+	const pi = { pi: { discoverAgents: async cwd => {
+		expect(cwd).toBe(a.cwd);
+		if (moved) a.adapter.sessionInfo = () => ({ id: "other", cwd });
+		return { agents: [{ name: "scout" }, { name: "custom-tool", model: ["@task"], prompt: "private" }] };
+	} } };
+	a.adapter.discoverAgents = pi.pi.discoverAgents;
+	const tickets = createHostTickets({ pi, adapter: a.adapter });
+	const command = { type: "project.settings.read", payload: { scope: "project", sessionId: "a", directory: a.cwd, includeAgents: true } };
+	expect((await tickets.projectSettingsTicket(command)).settings.agents).toEqual([{ name: "custom-tool", models: ["@task"] }]);
+	moved = true;
+	expect((await tickets.projectSettingsTicket(command)).code).toBe("session_changed");
+});
+
+test("serial execution retains unlimited or numeric parallel limits and respects generation, time and request caps", () => {
+	const { a, b, file } = fixture();
+	expect(a.save("global", { concurrency: 0, depth: 3, runtime: 60000, budget: 150 }).ok).toBe(true);
+	expect(Bun.YAML.parse(readFileSync(file, "utf8")).task).toEqual({
+		maxConcurrency: 0, maxRecursionDepth: 3, maxRuntimeMs: 60000, softRequestBudget: 150,
+	});
+	expect(a.save("project", { concurrency: 1, parallelLimit: 0, depth: 0 }).ok).toBe(true);
+	expect(a.read().effective).toMatchObject({ concurrency: 1, parallelLimit: 0, depth: 0, budget: 150 });
+	expect(b.read().effective.concurrency).toBe(0);
+	expect(a.save("project", { concurrency: a.read().values.parallelLimit, parallelLimit: null }).settings.effective.concurrency).toBe(0);
+	for (const patch of [{ depth: -1 }, { concurrency: 2.5 }, { parallelLimit: 1 }, { runtime: 2 ** 32 }, { budget: false }]) {
+		expect(a.save("global", patch).code).toBe("invalid_setting");
+	}
+});
+
+test("Herd defaults initialize the scope, session flags stay local and startup modes remain independent", async () => {
+	const { a, b, dir } = fixture();
+	expect(a.save("global", { review: "plus", herdVibe: true, plan: true, vibe: false }).ok).toBe(true);
+	expect(a.save("project", { herdVibe: false, plan: false, vibe: true }).ok).toBe(true);
+	const station = createScopeStation({ initialMode: orchestrationDefaults(a.cwd, dir) });
+	expect(station.getHerdMode()).toEqual({ review: "plus", vibe: false });
+	expect(orchestrationDefaults(b.cwd, dir).vibe).toBe(true);
+	expect(a.save("project", { review: "bad" }).ok).toBe(false);
+	expect(a.save("project", { plan: true, vibe: true }).ok).toBe(false);
+	const calls = [];
+	for (const [scope, current] of [[a, true], [a, false], [b, true]]) {
+		await applyNewSessionModel({
+			projectSettings: async () => scope.read(), startVibe: async target => calls.push(target),
+		}, { sessionId: "a", directory: scope.cwd, startupModel: "local/test/a" }, () => current);
+	}
+	expect(calls).toEqual([{ sessionId: "a", directory: a.cwd }]);
+});
+
+test("Plan uses the confirmed host state, exits without approval, and routes review decisions separately", async () => {
+	const { a } = fixture();
+	const calls = [];
+	const ctx = {
+		sessionModes: { set: async ({ mode, action }) => {
+			calls.push([mode, action]);
+			return { ok: true, state: { [mode]: { status: action === "enter" ? "active" : "inactive" } } };
+		} },
+		resolvePlanReview: (id, choice) => calls.push([id, choice]),
+	};
+	const tickets = createHostTickets({ ctx, adapter: a.adapter });
+	expect((await tickets.setModeTicket({ mode: "plan", action: "enter" })).reported.modes.plan.status).toBe("active");
+	expect((await tickets.setModeTicket({ mode: "plan", action: "exit" })).reported.modes.plan.status).toBe("inactive");
+	await tickets.setModeTicket({ mode: "vibe", action: "enter", newSession: { sessionId: "old", directory: a.cwd } });
+	expect(calls).toEqual([["plan", "enter"], ["plan", "exit"]]);
+	await tickets.resolvePlanReviewTicket({ reviewId: "pending", choice: "execute" });
+	expect(calls.at(-1)).toEqual(["pending", "execute"]);
 });

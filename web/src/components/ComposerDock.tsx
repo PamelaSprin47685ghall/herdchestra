@@ -9,7 +9,6 @@ import {
 	FileTextIcon,
 	ListEndIcon,
 	Loader2Icon,
-	PlusIcon,
 	SparklesIcon,
 	XIcon,
 	ZapIcon,
@@ -28,7 +27,7 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@herd/deer-flow-ui/ui/tooltip";
-import { ComposerContextBar, ModelControlsBar } from "./composer/model-controls";
+import { ComposerActions, ModelControlsBar } from "./composer/model-controls";
 import { QuotePreviews } from "./QuotePreviews";
 import { SelectionQuote } from "./composer/selection-quote";
 import { quotedDraft, type Excerpt } from "../lib/quote";
@@ -121,6 +120,7 @@ function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }
 type ComposerProps = {
 	draft: DraftState;
 	models: ModelRef[];
+	modelsFiltered?: boolean;
 	modelKey: string;
 	thinkingLevel: string | null;
 	thinkingLevels: string[];
@@ -137,9 +137,8 @@ type ComposerProps = {
 	completion: CompletionState;
 	history?: string[];
 	busy?: boolean;
+	onResumeForSelection?: () => void;
 	hideModelControls?: boolean;
-	cwd?: string | null;
-	candidateCwds?: string[];
 	onKeys: (data: string) => void;
 	onDraft: (text: string) => void;
 	onSubmit: (
@@ -152,12 +151,12 @@ type ComposerProps = {
 	onModel: (provider: string, modelId: string) => void;
 	onThinking: (level: string) => void;
 	onMode: (mode: "plan" | "vibe", action: "enter" | "exit") => void;
-	onMoveDirectory?: (targetCwd: string) => Promise<void>;
 };
 
 function ComposerForm({
 	draft,
 	models,
+	modelsFiltered,
 	modelKey,
 	thinkingLevel,
 	thinkingLevels,
@@ -168,12 +167,11 @@ function ComposerForm({
 	queue,
 	connected,
 	connection,
-	blocked,
+	blocked: unavailable,
+	onResumeForSelection,
 	completion: nativeCompletion,
 	history,
 	hideModelControls,
-	cwd,
-	candidateCwds,
 	onKeys,
 	onDraft,
 	onSubmit,
@@ -182,11 +180,15 @@ function ComposerForm({
 	onModel,
 	onThinking,
 	onMode,
-	onMoveDirectory,
 }: Omit<ComposerProps, "disabled"> & { blocked: boolean }) {
 	const controller = usePromptInputController();
 	const preferences = usePreferences();
 	const shortcut = sendKeys[preferences.sendKey];
+	const resumeOnSend = Boolean(onResumeForSelection);
+	const wasPreview = useRef(resumeOnSend);
+	const resuming = useRef(false);
+	const [sending, setSending] = useState(false);
+	const blocked = unavailable || sending;
 	const [composing, setComposing] = useState(false);
 	const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
 	const quoteId = useRef(0);
@@ -202,13 +204,13 @@ function ComposerForm({
 	onDraftRef.current = onDraft;
 	const text = controller.textInput.value;
 	const draftText = useMemo(() => quotedDraft(excerpts, text), [excerpts, text]);
-	const allowModelCommand = !excerpts.length && !hideModelControls && capabilities?.canSlashCommands !== false;
+	const allowModelCommand = !excerpts.length && !resumeOnSend && !hideModelControls && capabilities?.canSlashCommands !== false;
 	const editingModel = allowModelCommand && modelArgument(text) !== null;
 	useEffect(() => {
 		if (editingModel && !blocked) onRefreshModels?.();
 	}, [editingModel, blocked, onRefreshModels]);
 
-	const suggestions = useMemo(() => editingModel ? modelCompletion(text, models) : null, [editingModel, text, models]);
+	const suggestions = useMemo(() => editingModel ? modelCompletion(text, models, modelsFiltered) : null, [editingModel, text, models, modelsFiltered]);
 	const [selection, setSelection] = useState<{ text: string; index: number } | null>(null);
 	const selected = selection?.text === text ? selection.index : 0;
 	const completion = excerpts.length && nativeCompletion.open
@@ -275,7 +277,7 @@ function ComposerForm({
 			});
 		};
 		const handler = (event: KeyboardEvent) => {
-			if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			if (resuming.current || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
 			const current = completionRef.current;
 			const value = controller.textInput.value;
@@ -325,9 +327,18 @@ function ComposerForm({
 	}, [text]);
 
 	useEffect(() => {
+		const promoted = wasPreview.current && !resumeOnSend;
+		wasPreview.current = resumeOnSend;
+		if (promoted && draftText && !resuming.current) {
+			// Keep the local editor (including separate quotes) across the live snapshot.
+			syncedRev.current = draft.rev;
+			userEdited.current = true;
+			return;
+		}
 		if (draft.rev === syncedRev.current) return;
 		syncedRev.current = draft.rev;
-		if (draft.origin === "web") return;
+		// The first live snapshot can contain an empty terminal draft.
+		if (resuming.current || draft.origin === "web") return;
 		if (!excerpts.length && draft.text === "" && controller.textInput.value.startsWith("/")) return;
 		if (draftText !== draft.text) {
 			// A replacement from the terminal is already a complete, editable draft.
@@ -335,10 +346,10 @@ function ComposerForm({
 			userEdited.current = false;
 			controller.textInput.setInput(draft.text);
 		}
-	}, [controller, draft.rev, draft.origin, draft.text, draftText, excerpts]);
+	}, [controller, draft.rev, draft.origin, draft.text, draftText, excerpts, resumeOnSend]);
 
 	useEffect(() => {
-		if (!userEdited.current) return;
+		if (!userEdited.current || sending) return;
 		const closingSlash = completionRef.current.open && text === "";
 		if (composing || (!closingSlash && draftText === draft.text)) return;
 		const timer = setTimeout(() => {
@@ -346,7 +357,7 @@ function ComposerForm({
 			onDraftRef.current(draftText);
 		}, 80);
 		return () => clearTimeout(timer);
-	}, [composing, text, draftText, draft.text]);
+	}, [composing, text, draftText, draft.text, sending, resumeOnSend]);
 
 	const changeQuotes = (next: Excerpt[]) => {
 		userEdited.current = false;
@@ -448,6 +459,13 @@ function ComposerForm({
 			setAttachmentError("当前会话未开启附件能力，请先移除附件后再发送。");
 			return;
 		}
+		// Keep the guard across the preview → live snapshot until the send is acknowledged.
+		if (resuming.current) throw new Error("消息正在发送");
+		if (resumeOnSend) {
+			resuming.current = true;
+			setSending(true);
+			setAttachmentError("");
+		}
 		const submittedFiles = attachments;
 		try {
 			const encoded = await Promise.all(
@@ -478,6 +496,11 @@ function ComposerForm({
 				submitError.kind === "unconfirmed" ? `${submitError.text} 附件已保留。` : submitError.text,
 			);
 			throw error;
+		} finally {
+			if (resumeOnSend) {
+				resuming.current = false;
+				setSending(false);
+			}
 		}
 	};
 
@@ -513,10 +536,10 @@ function ComposerForm({
 				}
 			}}
 		>
-			{working && (
-				<div className="text-muted-foreground mb-1.5 flex items-center gap-2 text-xs">
+			{(sending || working) && (
+				<div role="status" className="text-muted-foreground mb-1.5 flex items-center gap-2 text-xs">
 					<Loader2Icon className="text-brand size-3 animate-spin" />
-					<span className="truncate">{working}</span>
+					<span className="truncate">{sending ? "正在发送…" : working}</span>
 				</div>
 			)}
 			{!blocked && (
@@ -587,8 +610,13 @@ function ComposerForm({
 							}
 						}}
 						className="min-h-16 px-4 pt-3 text-sm"
-						disabled={blocked}
+						disabled={unavailable}
+						readOnly={sending}
 						onKeyDown={(event) => {
+							if (sending) {
+								if (event.key === "Enter") event.preventDefault();
+								return;
+							}
 							if (composing) return;
 							const intent = composerEnter(event.nativeEvent, preferences, !hasContent, busy);
 							if (intent === "native") return;
@@ -605,16 +633,8 @@ function ComposerForm({
 				</PromptInputBody>
 				<PromptInputFooter className="clearlooks-chrome border-border/75 flex-nowrap gap-1.5 border-t px-2 py-1.5">
 					<PromptInputTools data-slot="composer-actions" className="min-w-0 flex-1 flex-wrap gap-1 sm:flex-nowrap">
-						<button
-							type="button"
-							className="clearlooks-btn inline-flex shrink-0 items-center justify-center disabled:opacity-50"
-							disabled={blocked || noAttachments}
-							onClick={() => attachmentPicker.current?.click()}
-							aria-label="添加附件"
-							title={noAttachments ? "当前会话未开启附件能力" : "添加附件（支持粘贴图片与拖拽）"}
-						>
-							<PlusIcon className="size-5" />
-						</button>
+						<ComposerActions modes={hideModelControls || resumeOnSend ? undefined : modes} disabled={blocked}
+							noAttachments={noAttachments} onAttach={() => attachmentPicker.current?.click()} onMode={onMode} />
 						<input
 							ref={attachmentPicker}
 							type="file"
@@ -632,9 +652,11 @@ function ComposerForm({
 							<ModelControlsBar
 								modelKey={modelKey}
 								models={models}
+								modelsFiltered={modelsFiltered}
 								thinkingLevel={thinkingLevel}
 								thinkingLevels={thinkingLevels}
 								disabled={blocked}
+								onResume={onResumeForSelection}
 								onRefreshModels={onRefreshModels}
 								onModel={onModel}
 								onThinking={onThinking}
@@ -702,18 +724,6 @@ function ComposerForm({
 					</PromptInputTools>
 				</PromptInputFooter>
 			</PromptInput>
-			{!hideModelControls && (
-				<ComposerContextBar
-					modes={modes}
-					disabled={blocked}
-					connection={connection}
-					busy={busy}
-					cwd={cwd}
-					candidateCwds={candidateCwds}
-					onMode={onMode}
-					onMoveDirectory={onMoveDirectory}
-				/>
-			)}
 			{(() => {
 				const hints = [
 					noAttachments ? "当前会话未开启附件能力" : null,
@@ -740,9 +750,11 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.draft.origin === b.draft.origin &&
 		a.modelKey === b.modelKey &&
 		a.models === b.models &&
+		a.modelsFiltered === b.modelsFiltered &&
 		a.thinkingLevel === b.thinkingLevel &&
 		a.thinkingLevels === b.thinkingLevels &&
 		a.modes === b.modes &&
+		a.onResumeForSelection === b.onResumeForSelection &&
 		a.hideModelControls === b.hideModelControls &&
 		a.streaming === b.streaming &&
 		a.working === b.working &&
@@ -754,8 +766,6 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
 		a.completion === b.completion &&
-		a.cwd === b.cwd &&
-		a.candidateCwds === b.candidateCwds &&
 		a.onKeys === b.onKeys &&
 		a.onDraft === b.onDraft &&
 		a.onSubmit === b.onSubmit &&
@@ -763,8 +773,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.onRefreshModels === b.onRefreshModels &&
 		a.onModel === b.onModel &&
 		a.onThinking === b.onThinking &&
-		a.onMode === b.onMode &&
-		a.onMoveDirectory === b.onMoveDirectory
+		a.onMode === b.onMode
 	);
 }
 

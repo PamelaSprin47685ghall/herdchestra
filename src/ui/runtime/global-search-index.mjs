@@ -2,6 +2,7 @@
 // the manager, independently of the browser login and sidebar databases.
 import { Database } from "bun:sqlite";
 import { openSync, closeSync, readSync, fstatSync, constants, lstatSync } from "node:fs";
+import { isSubagentSession } from "../../shared/session-kind.mjs";
 import { uiMessageFromAgentMessage } from "../domain/transcript.mjs";
 import { findMessage, literalPattern, messageText } from "../../shared/conversation-search.mjs";
 import { isRealUser } from "../../shared/transcript-groups.mjs";
@@ -23,7 +24,7 @@ function parts(message, add) {
 }
 
 // Decode complete lines only. A concurrent append may split a UTF-8 character.
-function readEntries(fd, size, start, accept) {
+export function readEntries(fd, size, start, accept) {
 	const buffer = Buffer.allocUnsafe(128 * 1024);
 	const fragments = [];
 	let offset = start;
@@ -101,7 +102,7 @@ export function createGlobalIndex() {
 					catch { partial = true; return; }
 					if (!header) {
 						if (entry?.type !== "session") return;
-						if (entry.id !== id || entry.parentSession) throw new Error("unexpected session");
+						if (entry.id !== id || isSubagentSession(entry)) throw new Error("unexpected session");
 						header = true;
 						return;
 					}

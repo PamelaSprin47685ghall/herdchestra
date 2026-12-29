@@ -205,6 +205,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 				: state.thinkingLevel;
 	const nextMeta: MetaState = {
 		...meta,
+		readOnlyHistory: snap.readOnlyHistory === true,
 		model,
 		thinkingLevel,
 		modes: normalizeModes(meta.modes ?? snap.modes ?? state.modes),

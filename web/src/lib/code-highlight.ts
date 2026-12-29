@@ -34,7 +34,8 @@ function dispatch() {
 	queue.delete(current);
 	try {
 		if (!worker) {
-			const instance = new Worker("/dist/highlight-worker.js", { type: "module", name: "code-highlight" });
+			const src = typeof document !== "undefined" && document.querySelector<HTMLMetaElement>('meta[name="highlight-worker"]')?.content;
+			const instance = new Worker(src || "/dist/highlight-worker.js", { type: "module", name: "code-highlight" });
 			worker = instance;
 			instance.onmessage = ({ data }) => {
 				if (instance === worker && current?.request.id === data.id) complete(data.result);

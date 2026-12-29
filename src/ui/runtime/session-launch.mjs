@@ -123,7 +123,8 @@ export async function createSessionHost({ env, ctx, record }) {
 		...(env?.token ? { HERD_OMP_UI_TOKEN: env.token } : {}),
 	};
 	const config = resolveManagerConfig({ env: configEnv, launchContext, forManager: false });
-	const token = config.token ?? (config.isLoopback ? await sharedManagerToken() : null);
+	const agentOnly = process.env.HERD_OMP_AGENT_ONLY === "1";
+	const token = agentOnly ? null : config.token ?? (config.isLoopback ? await sharedManagerToken() : null);
 	const port = config.port;
 	const managerUrl = config.managerUrl;
 	const staticDir = env.staticDir ?? new URL("../../../web/dist/", import.meta.url).pathname;
@@ -148,7 +149,8 @@ export async function createSessionHost({ env, ctx, record }) {
 		managerUrl,
 		hostname: config.hostname,
 		isLoopback: config.isLoopback,
-		autoSpawn: config.autoSpawn,
+		agentOnly,
+		autoSpawn: !agentOnly && config.autoSpawn,
 		staticDir,
 		listSessions,
 		sessionService,
@@ -263,12 +265,16 @@ export function createStartRuntimeTicket({ record }) {
 				preferredPort: host.port,
 				port: host.port,
 				token: host.token,
+				agentOnly: host.agentOnly,
 				autoSpawn: host.autoSpawn,
 				ompPath: env?.ompPath,
 				onBootstrap: createBootstrapSnapshot({ station: runtimeRef.station, adapter, ctx }),
 				onStatus: (state, reason) => {
 					if (runtimeRef.disposed) return;
-					if (state === "connected") {
+					if (state === "connected" && host.agentOnly) {
+						runtimeRef.url = null;
+						runtimeRef.reason = "此会话使用隔离运行环境，请用管理器的配对工具获取配对码。";
+					} else if (state === "connected") {
 						runtimeRef.url = `${host.managerUrl}/?token=${encodeURIComponent(host.token)}`;
 						runtimeRef.reason = null;
 					} else {

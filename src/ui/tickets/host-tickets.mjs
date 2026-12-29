@@ -5,6 +5,7 @@ import { availableEffortLevels } from "../runtime/effort-levels.mjs";
 import { availableModels, resolveAvailableModel } from "../runtime/model-catalog.mjs";
 import { routeSurfaceEvent } from "../runtime/tui-fence/index.mjs";
 import { rememberUsedModel } from "../runtime/recent-models.mjs";
+import { forkReplyTicket } from "./fork-reply.mjs";
 import { projectSettingsTicket } from "./project-settings.mjs";
 import { decodeAttachments, decodeText } from "./attachments.mjs";
 
@@ -72,6 +73,7 @@ export function createHostTickets({
 	}
 
 	return {
+		forkReplyTicket: input => forkReplyTicket(ctx, pi, input),
 		projectSettingsTicket: command => projectSettingsTicket(adapter, command),
 		async startServerTicket(start) {
 			try {
@@ -345,7 +347,12 @@ export function createHostTickets({
 		async setModeTicket(payload) {
 			try {
 				if (typeof ctx?.sessionModes?.set !== "function") return { ok: false, code: "unsupported" };
-				const { clientId: _clientId, requestId: _requestId, ...request } = payload ?? {};
+				const { clientId: _clientId, requestId: _requestId, newSession, ...request } = payload ?? {};
+				if (newSession) {
+					const session = adapter.sessionInfo();
+					if (!session.id || session.id !== newSession.sessionId || session.cwd !== newSession.directory ||
+						adapter.branch().some(entry => entry.type === "message" && entry.message?.role === "user")) return { ok: true };
+				}
 				const result = await ctx.sessionModes.set(request);
 				if (result?.ok === false) {
 					return { ok: false, code: result.code ?? "mode_rejected", value: result };

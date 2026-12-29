@@ -6,6 +6,7 @@
 // - Three-phase transitions: Compute -> Commit -> Tail-dispatch capability callback.
 
 import { isRealUser } from "../../shared/transcript-groups.mjs";
+import { createReplyClock } from "../domain/reply-timing.mjs";
 import { isReply } from "../domain/session-activity.mjs";
 import { branchTitle, suggestedTitle } from "../domain/session-title.mjs";
 import {
@@ -378,8 +379,10 @@ export function createUiBridgeStation(options) {
 		return history.range(from, to);
 	}
 
+	const replyClock = createReplyClock(options?.now);
 	let pendingReply = false;
 	function resetHistory(entries) {
+		replyClock.reset();
 		pendingReply = false;
 		history.reset(entries);
 	}
@@ -403,7 +406,7 @@ export function createUiBridgeStation(options) {
 	}
 
 	function snapshot(limit) {
-		return projectSnapshot({
+		const frame = projectSnapshot({
 			state,
 			total: historyTotal(),
 			range: messagesInRange,
@@ -413,6 +416,8 @@ export function createUiBridgeStation(options) {
 				turnMessageOrdinals: turnOrdinals(currentHistoryIndex(), state.history.base, state.messages),
 			}, start),
 		});
+		frame.meta.replyElapsedMs = replyClock.elapsed();
+		return frame;
 	}
 
 	function switchSession(ctx) {
@@ -886,6 +891,7 @@ export function createUiBridgeStation(options) {
 		setMode(input) {
 			const payload = {
 				mode: input?.mode,
+				...(input?.newSession && { newSession: input.newSession }),
 				action: input?.action,
 				objective: input?.objective,
 				tokenBudget: input?.tokenBudget,
@@ -931,7 +937,7 @@ export function createUiBridgeStation(options) {
 			return switchSession(ctx);
 		},
 
-		onAgentEvent(event) {
+		onAgentEvent(event, persistTiming) {
 			const committed = event?.type === "message_end" && isRealUser(event.message);
 			if (event?.type === "agent_start") pendingReply = false;
 			if (!state.session.title && (event?.type === "message_start" || event?.type === "message_end")) {
@@ -953,12 +959,15 @@ export function createUiBridgeStation(options) {
 			if (Object.keys(state.toolExecutions).length > 256) {
 				state.toolExecutions = Object.fromEntries(Object.entries(state.toolExecutions).slice(-256));
 			}
+			const timing = replyClock.observe(event, state.messages);
 			trimHistoryWindow();
-			const busy = event.type !== "agent_end";
-			// Publish the start before the first response, even to clients that
-			// aren't watching this transcript. The end snapshot clears it.
-			if (busy && !state.meta.busy) commitMeta({ busy: true });
-			else if (!busy) state.meta.busy = false;
+			// Only the host's run lifecycle can start a spinner. Persisting a reply
+			// can emit more message/tool events after agent_end.
+			if (event.type === "agent_start" && !state.meta.busy) {
+				commitMeta({ busy: true, replyElapsedMs: replyClock.elapsed() });
+			} else if (event.type === "agent_end") {
+				state.meta.busy = false;
+			}
 			const delta = wireDelta(event, next, priorStreamingId);
 			if (delta) {
 				state.seq = (state.seq ?? 0) + 1;
@@ -996,6 +1005,7 @@ export function createUiBridgeStation(options) {
 			if (committed) {
 				dispatch({ type: "rememberModel", payload: { sessionId: state.session.id } });
 			}
+			if (timing && persistTiming) return persistTiming(timing);
 			return { ok: true };
 		},
 
@@ -1017,6 +1027,10 @@ export function createUiBridgeStation(options) {
 		},
 
 		onMetaUpdate(patch) {
+			if (patch?.replyRetryAttempt) {
+				replyClock.retry();
+				return commitMeta({ ...patch, replyElapsedMs: replyClock.elapsed() });
+			}
 			return commitMeta(patch);
 		},
 

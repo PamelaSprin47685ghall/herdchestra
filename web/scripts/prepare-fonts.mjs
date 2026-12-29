@@ -175,10 +175,8 @@ function stageNotoSansCjkSc(fontsDistDir) {
 
 	return {
 		ok: true,
-		css:
-			`/* Self-hosted Noto Sans CJK SC (Upright, Variable WOFF2) */\n${asSans}\n` +
-			`/* Same files, limited to Han and punctuation for the workbench. */\n${hanFontFaces(asSans)}\n` +
-			`/* Upright Noto Sans CJK SC mapped as Noto Serif CJK SC italic variant */\n${asSerifItalic}\n`,
+		sans: asSans + "\n" + hanFontFaces(asSans),
+		serifItalic: asSerifItalic,
 		monoItalicCjkCss:
 			`/* Upright Noto Sans CJK SC fallback for CJK inside monospace italic */\n${asMonoItalicCjk}\n`,
 	};
@@ -311,7 +309,12 @@ export async function prepareFonts(distDir) {
 	const sans = stageNotoSansCjkSc(fontsDistDir);
 	const sarasa = await stageSarasaTermSc(fontsDistDir, sans.monoItalicCjkCss);
 
-	const combined = [serif.css, sans.css, sarasa.css].filter(Boolean).join("\n");
+	const families = { sans: sans.sans ?? "", serif: [serif.css, sans.serifItalic].filter(Boolean).join("\n") };
+	for (const [family, css] of Object.entries(families)) {
+		writeFileSync(path.join(fontsDistDir, family + ".css"), css || "/* Use system fallback */");
+	}
+	// The standalone example still uses all faces.
+	const combined = [families.serif, families.sans, sarasa.css].filter(Boolean).join("\n");
 	writeFileSync(path.join(fontsDistDir, "fonts.css"), combined || "/* Optional web fonts not staged */\n");
 
 	console.log(

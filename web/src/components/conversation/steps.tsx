@@ -6,7 +6,7 @@ import {
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "@herd/deer-flow-ui/ui/collapsible";
-import { IncremarkMessage } from "../IncremarkMessage";
+import { IncremarkMessage } from "../Markdown";
 import { useWindowedScroll } from "../../hooks/use-windowed-scroll";
 import { StepFooterBar, ToolStepCard } from "../ToolStepCard";
 import { mergeToolBlock, stripAnsi } from "../../protocol/tool-view";
@@ -61,6 +61,7 @@ function ThinkingHistory({ collapsed, ...props }: Parameters<typeof ThinkingStep
 }
 
 export function ProcessingSteps({
+	replyTime,
 	readingDefaults,
 	findStep,
 	segments,
@@ -74,6 +75,7 @@ export function ProcessingSteps({
 	openClassName = "flex-1",
 	onInspectSubagent,
 }: {
+	replyTime?: React.ReactNode;
 	readingDefaults?: boolean;
 	findStep?: string;
 	segments: readonly StepSegment[];
@@ -228,16 +230,12 @@ export function ProcessingSteps({
 						) : (
 							<CheckCircle2Icon className="size-4 shrink-0 opacity-85" />
 						)}
-						<span className="inline-flex min-w-0 flex-1 items-center gap-2">
-							{running ? (
-								<span className="herd-shimmer truncate font-medium">
-									正在执行 {totalSteps} 步{summary.detail ? ` · ${summary.detail}` : ""}
-								</span>
-							) : (
-								<span className="truncate font-medium">
-									已执行 {totalSteps} 步{summary.detail ? ` · ${summary.detail}` : ""}
-								</span>
-							)}
+						<span className="step-summary inline-flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+							<span className={`truncate font-medium ${running ? "herd-shimmer" : ""}`}>
+								{running ? "正在执行" : "已执行"} {totalSteps} 步
+								{summary.detail && <span className="step-detail"> · {summary.detail}</span>}
+							</span>
+							{replyTime}
 						</span>
 						<ChevronDownIcon
 							className={`ml-auto size-4 shrink-0 transition-transform ${currentOpen ? "rotate-180" : "rotate-0"}`}

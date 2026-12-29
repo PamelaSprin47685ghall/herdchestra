@@ -11,6 +11,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { lucideIcons } from "./lucide.mjs";
+import { publishAssets } from "./assets.mjs";
 import { prepareFonts } from "./prepare-fonts.mjs";
 import { buildDefaultFormData, parseAskHtmlForm } from "../../src/ui/domain/html-form.mjs";
 
@@ -63,11 +65,15 @@ const SHIM = path.join(WEB_ROOT, "deerflow/shims");
 const includeExample = process.argv.includes("--with-example");
 const DIST = path.join(WEB_ROOT, "dist");
 mkdirSync(DIST, { recursive: true });
+const generated = /^(?:chunk-[\w-]+|(?:main|app|login|turns|highlight-worker)-[a-f0-9]{16})\.(?:css|js)(?:\.(?:gz|br))?$/;
 for (const name of readdirSync(DIST)) {
-	if (/^chunk-.*\.js$/.test(name) || (!includeExample && ["turns.js", "turns.html"].includes(name))) {
+	const sidecar = /\.(?:css|js)\.(?:gz|br)$/.test(name);
+	if (generated.test(name) || sidecar || (!includeExample && ["turns.js", "turns.html"].includes(name))) {
 		unlinkSync(path.join(DIST, name));
 	}
 }
+
+rmSync(path.join(DIST, "fonts"), { recursive: true, force: true });
 
 const shimMap = {
 	"lib/utils": "lib/utils.ts",
@@ -134,7 +140,8 @@ if (existsSync(entry)) {
 		target: "browser",
 		splitting: true,
 		publicPath: "/dist/",
-		plugins: [resolver],
+		minify: true,
+		plugins: [lucideIcons(WEB_ROOT), resolver],
 	});
 	if (!result.success) {
 		for (const log of result.logs) console.error(log);
@@ -145,14 +152,15 @@ if (existsSync(entry)) {
 	console.log("JS entry missing (web/src/main.tsx); skipped JS build");
 }
 
-const cssIn = path.join(WEB_ROOT, "src/styles/app.css");
-const cssOut = path.join(DIST, "app.css");
 const tailwind = path.join(WEB_ROOT, "node_modules/.bin/tailwindcss");
-const css = spawnSync(tailwind, ["-i", cssIn, "-o", cssOut, "--minify"], {
-	cwd: WEB_ROOT,
-	stdio: "inherit",
-});
-if (css.status !== 0) process.exit(css.status ?? 1);
+for (const name of ["app.css", "login.css"]) {
+	const cssIn = path.join(WEB_ROOT, "src/styles", name);
+	const css = spawnSync(tailwind, ["-i", cssIn, "-o", path.join(DIST, name), "--minify"], {
+		cwd: WEB_ROOT,
+		stdio: "inherit",
+	});
+	if (css.status !== 0) process.exit(css.status ?? 1);
+}
 
 if (includeExample) {
 	copyFileSync(path.join(WEB_ROOT, "src/turns.html"), path.join(DIST, "turns.html"));
@@ -161,4 +169,5 @@ copyFileSync(path.join(WEB_ROOT, "src/index.html"), path.join(DIST, "index.html"
 cpSync(path.join(WEB_ROOT, "src/brand"), path.join(DIST, "brand"), { recursive: true });
 copyFileSync(path.join(WEB_ROOT, "src/favicon.ico"), path.join(DIST, "favicon.ico"));
 await prepareFonts(DIST);
+publishAssets(DIST, includeExample);
 console.log("CSS + html build ok");

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { compactModelName } from "../../web/src/lib/model-display";
+import { compactModelName, modelNickname } from "../../web/src/lib/model-display";
 import { describeTool, inlineSingleLineArg, mergeToolBlock } from "../../web/src/protocol/tool-view";
 import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
 import {
@@ -528,6 +528,25 @@ describe("ProcessingSteps end-state / closed-state contract (正在执行 → �
 });
 
 describe("Model presentation", () => {
+	test("session menus distinguish routes with the same model basename in either catalog order", () => {
+		const native = { provider: "fixture-provider", id: "agy-native/gemini-4-neon", name: "Neon (AGY Native)" };
+		const mac = { provider: "fixture-provider", id: "mac-hermes/gemini-4-neon", name: "Neon (Mac Hermes)" };
+		const other = { ...mac, provider: "other", name: "Neon via Other" };
+		for (const catalog of [[other, native, mac], [mac, native, other]]) {
+			for (const { provider, id, name } of catalog) {
+				expect(modelNickname({ provider, id }, catalog)).toBe(name);
+			}
+		}
+		const saved = { provider: mac.provider, id: mac.id };
+		expect(modelNickname(saved, [native, other])).toBe(mac.id);
+		expect(modelNickname(saved, [])).toBe(mac.id);
+		expect(modelNickname(mac, [native])).toBe(mac.name);
+		const legacy = { provider: "fixture-provider", id: "gemini-4-neon" };
+		expect(modelNickname(legacy, [native, mac])).toBe(legacy.id);
+		expect(modelNickname(legacy, [mac])).toBe(mac.name);
+		expect(modelNickname({ ...saved, provider: "" }, [other, mac])).toBe(mac.id);
+	});
+
 	test("hide a routing suffix only when the model stays identifiable", () => {
 		const via = { name: "Muse Ember 1.1 via ZProxy", id: "ember", provider: "ZProxy" };
 		const other = { name: "Muse Ember 1.1 via Direct", id: "ember", provider: "Direct" };

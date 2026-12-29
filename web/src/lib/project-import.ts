@@ -1,3 +1,7 @@
+import { projectFolders } from "./project-folders";
+import { archiveName, suffix } from "./archive-name";
+export { archiveName };
+export type { Project, ProjectChange, ProjectListing } from "./project-folders";
 import ignore from "ignore";
 
 export type Entry = { path: string; file?: File };
@@ -5,8 +9,6 @@ export type Source = { name: string; entries: Entry[]; kind: "zip" | "tar" | "fo
 export type Options = { gitignore: boolean; generated: boolean; git: boolean; private: boolean };
 export type Progress = { sent: number; resumed: number; finishing: boolean };
 export const defaults: Options = { gitignore: true, generated: true, git: false, private: false };
-const suffix = /\.(zip|tar(?:\.gz|\.bz2|\.xz)?|tgz)$/i;
-export const archiveName = (name: string) => suffix.test(name);
 export function archive(file: File): Source {
 	if (!archiveName(file.name)) throw new Error("请选择 ZIP、TAR 或压缩的 TAR 文件。");
 	return { name: file.name.replace(suffix, ""), entries: [{ path: file.name, file }], kind: /\.zip$/i.test(file.name) ? "zip" : "tar" };
@@ -146,19 +148,9 @@ async function digest(blob: Blob) {
 type Info = { root: string; chunk: number; limit: number };
 type Result = { cwd: string; files: number; bytes: number };
 export function projectClient(token: string | null, request = fetch) {
-	async function post<T>(path: string, signal: AbortSignal, body?: Blob, hash?: string): Promise<T> {
-		const headers: Record<string, string> = token ? { Authorization: "Bearer " + token } : { "X-Herd-Browser": "1" };
-		if (hash) headers["X-Content-SHA256"] = hash;
-		const response = await request("/api/projects/" + path, { method: "POST", signal, body, headers, cache: "no-store" });
-		const value = await response.json().catch(() => null);
-		if (!response.ok || !value) {
-			const error = new Error(value?.message || "上传失败，请检查网络或重新登录。");
-			if (path.startsWith("start?") && [400, 409, 413, 507].includes(response.status)) error.name = "ImportRejected";
-			throw error;
-		}
-		return value;
-	}
+	const { post, ...folders } = projectFolders(token, request);
 	return {
+		...folders,
 		info: (signal: AbortSignal) => post<Info>("info", signal),
 		async start(name: string, kind: Source["kind"], data: Awaited<ReturnType<typeof prepare>>, info: Info) {
 			const { blob, stamp } = data;

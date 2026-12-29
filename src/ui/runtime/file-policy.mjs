@@ -21,7 +21,7 @@ export function filePolicy(env) {
 		if (!Array.isArray(roots) || !roots.length || !roots.every(directory) ||
 			typeof socket !== "string" || !isAbsolute(socket) ||
 			![browser, bearer].every(list => Array.isArray(list) &&
-				list.every(p => ["browse", "preview", "download"].includes(p)))) return null;
+				list.every(p => ["browse", "preview", "download", "projects"].includes(p)))) return null;
 		return { roots, browser, bearer, socket };
 	} catch {
 		return null;

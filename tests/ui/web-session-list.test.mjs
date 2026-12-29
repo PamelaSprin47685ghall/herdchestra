@@ -131,6 +131,31 @@ describe("sidebar session organization", () => {
 		expect(db.apply(place("a", "pinned")).list).toEqual({ pinned: ["a"], archived: [] });
 	});
 
+	test("empty projects survive a fresh catalog and merge with launches and history by full path", () => {
+		const projects = new Set(["/work/empty", "/work/app"]);
+		const group = (sessions = [], starting = []) => groupSessions(sessions, initial, new Set(), starting, projects).folders;
+		expect(group()).toEqual([
+			{ cwd: "/work/empty", label: "empty", sessions: [], starting: [] },
+			{ cwd: "/work/app", label: "app", sessions: [], starting: [] },
+		]);
+		const launch = { instanceId: "pending", cwd: "/work/app" };
+		const history = { id: "saved", cwd: "/elsewhere/app" };
+		expect(group([history], [launch]).map(folder => folder.label)).toEqual(["/work/app", "/elsewhere/app", "empty"]);
+		const first = { id: "first", cwd: launch.cwd };
+		expect(group([first]).map(folder => folder.sessions)).toEqual([[first], []]);
+		expect(groupSessions([], initial, new Set()).folders).toEqual([]);
+	});
+
+	test("projects stay available when all their sessions are pinned or archived", () => {
+		const cwd = "/work/project";
+		const items = [{ id: "pin", cwd }, { id: "archive", cwd }];
+		const list = { pinned: ["pin"], archived: ["archive"] };
+		expect(groupSessions(items, list, new Set(), [], [cwd])).toEqual({
+			pinned: [items[0]], archived: [items[1]],
+			folders: [{ cwd, label: "project", sessions: [], starting: [] }],
+		});
+	});
+
 	test("folder order follows latest activity, not selection or running status", () => {
 		const items = [
 			{ id: "old", cwd: "/work/app", modified: "2026-01-01" },

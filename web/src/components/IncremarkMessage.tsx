@@ -1,4 +1,5 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MarkdownCacheContext } from "./MarkdownCacheContext";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Incremark, IncremarkContainerProvider, useIncremark, ThemeProvider, defaultTheme, darkTheme as incremarkDarkTheme } from "@incremark/react";
 import type { DesignTokens } from "@incremark/theme";
@@ -99,7 +100,6 @@ const darkTheme: DesignTokens = {
   },
 };
 
-export const MarkdownCacheContext = createContext<MarkdownCache | null>(null);
 
 const noop = () => {};
 const readOnlyDefinitions = {
@@ -176,7 +176,7 @@ export const IncremarkMessage = memo(function IncremarkMessage({
   className?: string;
 }) {
   const dark = useIsDark();
-  const cache = useContext(MarkdownCacheContext);
+  const cache = useContext(MarkdownCacheContext)?.(MarkdownCache) ?? null;
   const [startedLive, setStartedLive] = useState(streaming);
   useEffect(() => { if (streaming) setStartedLive(true); }, [streaming]);
   const content = typeof text === "string" ? text : typeof children === "string" ? children : "";

@@ -640,7 +640,7 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
   const streamingState =
     deltaKind === "agent_end"
       ? false
-      : deltaKind === "message_end"
+      : deltaKind === "message_end" || deltaKind === "tool_end"
         ? Boolean(state.streaming) || Boolean(state.meta.busy)
         : true;
 
@@ -674,8 +674,8 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
       streaming: streamingState,
       streamDirtyFrom: Math.min(changedIndex, messages.length),
       // Agent turn state is independent from individual message streaming.
-      // Only agent_end closes the turn; any other agent event keeps it busy.
-      meta: { ...state.meta, busy: deltaKind !== "agent_end" },
+      // Late completions may update content without starting another run.
+      meta: { ...state.meta, busy: streamingState },
     },
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FolderIcon, Globe, Loader2Icon, RotateCcwIcon } from "lucide-react";
+import { AgentSettings, StartupMode } from "./AgentSettings";
 import { toast } from "sonner";
 import type { BridgeClient } from "../protocol/client";
 import type { ModelRef } from "../protocol/types";
@@ -12,7 +13,7 @@ function failure(error: unknown) {
 	switch (error instanceof Error ? error.message : "") {
 		case "session_changed": return "会话或工作目录已改变，请重新打开设置。";
 		case "settings_changed": return "配置已被其他操作修改。请重新读取后再编辑。";
-		case "invalid_setting": return "设置值无效，请检查模型和重试次数。";
+		case "invalid_setting": return "设置值无效，请检查模型和数值范围。";
 		case "complex_yaml": return "配置格式需要手动编辑，原文件已保留。";
 		case "not_project": return "请在独立的项目目录启动 OMP。";
 		case "unknown_profile": return "无法确认当前 OMP 配置目录，已暂停写入。";
@@ -82,6 +83,7 @@ export type ProjectProps = {
 };
 
 type ProjectPage = keyof typeof sections;
+const review = new Map([["off", "关闭"], ["on", "Review"], ["plus", "Review+"]]);
 const retries = new Map(Array.from({ length: 20 }, (_, i) => [String(i + 1), (i + 1) + " 次"]));
 
 export function ProjectSettings({ client, directory, sessionId, models, onClose, connected, page, scope, saving, setSaving }: ProjectProps & {
@@ -109,7 +111,7 @@ export function ProjectSettings({ client, directory, sessionId, models, onClose,
 		let active = true;
 		async function read() {
 			try {
-				const result = parseDraft(scope, await client.projectSettings({ directory, sessionId, scope }));
+				const result = parseDraft(scope, await client.projectSettings({ directory, sessionId, scope, includeAgents: true }));
 				if (active) setDrafts(previous => ({ ...previous, [scope]: result }));
 			} catch (reason) {
 				if (active) setErrors(previous => ({ ...previous, [scope]: failure(reason) }));
@@ -146,7 +148,7 @@ export function ProjectSettings({ client, directory, sessionId, models, onClose,
 		setSaving(true);
 		try {
 			const result = parseDraft(scope, await client.projectSettings({
-				sessionId, directory, scope, version: draft.version, parentVersion: draft.parentVersion, patch,
+				sessionId, directory, scope, includeAgents: true, version: draft.version, parentVersion: draft.parentVersion, patch,
 			}));
 			if (!activeForm.current) return;
 			setDrafts(previous => global
@@ -168,7 +170,9 @@ export function ProjectSettings({ client, directory, sessionId, models, onClose,
 		<div className="runtime-list min-h-0 flex-1 overflow-y-auto overscroll-contain" key={scope + page}>
 			{!draft && !error && <p role="status" className="flex items-center gap-2"><Loader2Icon className="size-4 animate-spin" />正在读取设置…</p>}
 			{draft && <fieldset disabled={saving || !!error}>
-				{sections[page].map(field => {
+				{page === "agents" ? <AgentSettings draft={draft} global={global} options={options.model} change={change} /> :
+				page === "modes" ? <StartupMode draft={draft} global={global} change={change} /> :
+				sections[page].map(field => {
 					const value = draft.values[field];
 					const inherited = draft.inherited[field];
 					const source = draft.global?.[field] != null ? "全局默认" : "内置默认";
@@ -186,13 +190,16 @@ export function ProjectSettings({ client, directory, sessionId, models, onClose,
 							? <ModelControl draft={draft} global={global} options={options.model} change={model => change({ model })} />
 							: <>
 								<FieldControl field={field} reset={reset} value={value}
-									options={field === "thinking" || field === "retries" ? options[field] : undefined}
+									options={field === "thinking" || field === "retries" ? options[field] : field === "review" ? review : undefined}
 									change={next => change({ [field]: next })} />
 								<p>{value === null && !global ? "继承自" : ""}{source} · {displayValue(field, inherited)}</p>
 							</>}
 						{field === "herdchestra" && <p>{(value ?? inherited)
 							? "启动时启用已安装的 Herdchestra 主插件。"
 							: "使用原版 OMP 的工具和提示词，独立加载的 /web 工作台仍可用。"}</p>}
+						{field === "herdVibe" && <p>主代理负责协调，将执行工作交给子代理。与输入栏的 OMP Vibe 模式独立。</p>}
+						{field === "review" && <p>Review 要求提交前审查，Review+ 在修改后再次审查。</p>}
+						{field === "herdchestra" && !(value ?? inherited) && <p>以下编排偏好将在重新启用插件后生效。</p>}
 						{field === "retries" && !(draft.values.retry ?? draft.inherited.retry) && <p>开启自动重试后使用此次数。</p>}
 					</div>;
 				})}

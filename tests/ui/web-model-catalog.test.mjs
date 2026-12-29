@@ -6,6 +6,7 @@ import { hydrateStation } from "../../src/ui/runtime/session-launch.mjs";
 import { createUiBridgeStation } from "../../src/ui/station/bridge-station.mjs";
 import { createHostTickets } from "../../src/ui/tickets/host-tickets.mjs";
 import { createInitialWebState, reduceWebState, selectModelKey } from "../../web/src/protocol/store";
+import { changeModelSelection, parseVisibility, selectedModelKeys, visibleModels } from "../../web/src/lib/model-visibility";
 import { modelCompletion } from "../../web/src/lib/model-completion";
 
 const ember = { provider: "p", id: "ember", name: "Ember" };
@@ -15,6 +16,42 @@ const all = [ember, a, b];
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("OMP model discovery and selection", () => {
+	test("visibility follows exact providers and nested IDs without truncating the settings catalog", () => {
+		const catalog = [...all, { ...a, provider: "other" }];
+		const keys = ["r/group/model", "later/model"];
+		expect(visibleModels(catalog, null)).toBe(catalog);
+		expect(parseVisibility({ revision: 0, keys: [] })).toBeUndefined();
+		const visibility = parseVisibility({ revision: 4, keys });
+		const choices = visibleModels(catalog, visibility.keys);
+		expect(choices).toEqual([a]);
+		expect(modelCompletion("/model ", choices, true).items.map(item => item.value)).toEqual(["r/group/model"]);
+		expect(modelCompletion("/model ", visibleModels([b], keys), true).open).toBe(false);
+		expect(visibleModels([...catalog, { provider: "later", id: "model" }], keys)).toHaveLength(2);
+		expect(catalog).toHaveLength(4);
+	});
+
+	test("show-all checks the current catalog and tracks later discoveries until customized", () => {
+		const keys = all.map(selectModelKey);
+		const selected = selectedModelKeys(null, keys);
+		expect([...selected]).toEqual(keys);
+		expect(changeModelSelection(selected, keys, "invert")).toEqual([]);
+		expect(changeModelSelection(new Set(), keys, "invert")).toEqual(keys);
+		const expanded = [...keys, "new/id"];
+		expect([...selectedModelKeys(null, expanded)]).toEqual(expanded);
+		expect([...selectedModelKeys([], expanded)]).toEqual([]);
+		expect([...selected]).toEqual(keys);
+	});
+
+	test("provider changes and inversion preserve selections outside the scope", () => {
+		const keys = all.map(selectModelKey);
+		const provider = keys.slice(1);
+		const selected = selectedModelKeys(["other/absent", keys[0], keys[1]], keys);
+		expect(changeModelSelection(selected, provider, "select")).toEqual(["other/absent", ...keys]);
+		expect(changeModelSelection(selected, provider, "clear")).toEqual(["other/absent", keys[0]]);
+		expect(changeModelSelection(selected, keys, "invert")).toEqual(["other/absent", keys[2]]);
+		expect(visibleModels(all, changeModelSelection(selected, provider, "clear"))).toEqual([ember]);
+	});
+
 	test("startup is immediate and asynchronous discovery updates the station, snapshot and browser", async () => {
 		const initial = Promise.withResolvers();
 		let entries = [ember];

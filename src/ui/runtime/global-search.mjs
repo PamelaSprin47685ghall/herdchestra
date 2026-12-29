@@ -58,5 +58,11 @@ export function createGlobalSearch(station, listSessions) {
 		const result = await run([...sessions.values()], { query: input.query.trim(), cwd, role, extras, limit }, request.signal);
 		return result ? reply(200, result) : reply(503);
 	}
-	return { handle, close() { closed = true; stop(); } };
+	async function readSaved(id, page) {
+		const sessions = await listSessions?.(station.catalogOptions());
+		const session = sessions?.find(item => item.id === id);
+		if (!session?.path) return null;
+		return run([session], { saved: true, page }, AbortSignal.timeout(20000));
+	}
+	return { handle, readSaved, close() { closed = true; stop(); } };
 }

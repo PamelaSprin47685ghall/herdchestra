@@ -2,21 +2,21 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { readLegacy, rememberLegacy } from "../protocol/legacy-credential";
 import { BrandMark } from "./BrandMark";
 import { toast } from "sonner";
-import { hasSession, legacyStorage, initialCredential, parseCredential, signIn, signOut, supportsPairing } from "../protocol/browser-login";
+import { checkLogin, legacyStorage, initialCredential, parseCredential, signIn, signOut, type LoginChecks, type LoginSession } from "../protocol/browser-login";
 
-export type BrowserSession = {
-	token: string | null;
+export type BrowserSession = LoginSession & {
 	signOut: () => void;
 	expired: () => void;
 	onRemember?: () => void;
 };
 
 type Props = {
+	checks: LoginChecks;
 	children: (session: BrowserSession) => ReactNode;
 };
 
-export function BrowserLogin({ children }: Props) {
-	const [session, setSession] = useState<{ token: string | null } | null>(null);
+export function BrowserLogin({ checks, children }: Props) {
+	const [session, setSession] = useState<LoginSession | null>(null);
 	const [saved, setSaved] = useState(false);
 	const canSaveLegacy = window.isSecureContext && "indexedDB" in window;
 	const [modern, setModern] = useState<boolean | null>(null);
@@ -29,32 +29,32 @@ export function BrowserLogin({ children }: Props) {
 	useEffect(() => {
 		const credential = initialCredential();
 		async function start() {
-			const supported = await supportsPairing();
+			const { modern: supported, session: existing } = await checkLogin(checks);
 			setModern(supported);
 			setNumeric(supported);
 			setRemember(supported);
-			if (supported && await hasSession()) {
+			if (existing) {
 				legacyStorage(null);
-				setSession({ token: null });
+				setSession(existing);
 			} else if (credential) {
-				const token = await signIn(credential, supported, supported ? true : null);
-				if (token && await readLegacy().catch(() => null) === token) {
+				const next = await signIn(credential, supported, supported ? true : null);
+				if (next.token && await readLegacy().catch(() => null) === next.token) {
 					legacyStorage(null);
 					setSaved(true);
 				}
-				setSession({ token });
+				setSession(next);
 			} else if (!supported) {
 				const saved = await readLegacy().catch(() => null);
 				if (saved) {
-					const token = await signIn({ kind: "token", value: saved }, false, null);
+					const next = await signIn({ kind: "token", value: saved }, false, null);
 					legacyStorage(null);
 					setSaved(true);
-					setSession({ token });
+					setSession(next);
 				}
 			}
 		}
 		void start().catch(e => setError(e.message)).finally(() => setBusy(false));
-	}, []);
+	}, [checks]);
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
@@ -62,10 +62,10 @@ export function BrowserLogin({ children }: Props) {
 		setBusy(true);
 		setError("");
 		try {
-			const token = await signIn(parseCredential(value, numeric), modern, remember);
+			const next = await signIn(parseCredential(value, numeric), modern, remember);
 			setValue("");
 			setSaved(remember);
-			setSession({ token });
+			setSession(next);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "登录未完成，请重试。");
 		} finally {
@@ -117,7 +117,7 @@ export function BrowserLogin({ children }: Props) {
 	}
 
 	if (session) return children({
-		token: session.token, signOut: leave, expired,
+		...session, signOut: leave, expired,
 		onRemember: !modern && canSaveLegacy && !saved ? saveBrowser : undefined,
 	});
 

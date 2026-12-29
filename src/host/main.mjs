@@ -1,9 +1,10 @@
 import { activateHerd } from "./activate.mjs";
-import { agentDirectory, orchestrationEnabled } from "../project-config.mjs";
+import { agentDirectory, orchestrationDefaults } from "../project-config.mjs";
 
 export function activate(pi, options) {
-	if (!orchestrationEnabled(pi?.cwd ?? process.cwd(), agentDirectory(pi))) return;
-	return activateHerd(pi, options);
+	const defaults = orchestrationDefaults(pi?.cwd ?? process.cwd(), agentDirectory(pi));
+	if (!defaults.enabled) return;
+	return activateHerd(pi, { ...options, initialMode: defaults });
 }
 
 export default activate;

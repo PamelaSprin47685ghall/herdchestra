@@ -160,6 +160,7 @@ export function activateHerd(pi, options = {}) {
 	const status = options.status === false ? null : installStatus(pi, options.status ?? {});
 
 	const scopeStation = createScopeStation({
+		initialMode: options.initialMode,
 		trees,
 		treePath,
 		registry,

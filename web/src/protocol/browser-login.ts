@@ -61,17 +61,24 @@ async function call(path: string, options: RequestInit = {}) {
 	}
 }
 
-export async function supportsPairing() {
-	const response = await call("/api/health");
-	if (!response.ok) throw new Error("管理器暂时不可用，请稍后重试。");
-	return (await response.json()).browserLogin === true;
+export type LoginChecks = Promise<[PromiseSettledResult<Response>, PromiseSettledResult<Response>]>;
+export type LoginSession = { token: string | null; instances: unknown[] };
+
+async function readSession(response: Response, token: string | null): Promise<LoginSession | null> {
+	if (response.status === 401) return null;
+	if (!response.ok) throw new Error("工作台暂时不可用，请稍后重试。");
+	const data = await response.json();
+	return { token, instances: Array.isArray(data?.instances) ? data.instances : [] };
 }
 
-export async function hasSession() {
-	const response = await call("/api/bootstrap", { headers: browser });
-	if (response.status === 401) return false;
-	if (!response.ok) throw new Error("工作台暂时不可用，请稍后重试。");
-	return true;
+export async function checkLogin(checks: LoginChecks) {
+	const [health, login] = await checks;
+	if (health.status === "rejected") throw new Error("暂时连不上工作台，请检查网络后重试。");
+	if (!health.value.ok) throw new Error("管理器暂时不可用，请稍后重试。");
+	const modern = (await health.value.json()).browserLogin === true;
+	if (!modern) return { modern, session: null };
+	if (login.status === "rejected") throw new Error("暂时连不上工作台，请检查网络后重试。");
+	return { modern, session: await readSession(login.value, null) };
 }
 
 export async function signIn(credential: Credential, modern: boolean, remember: boolean | null) {
@@ -90,7 +97,10 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 		throw new Error(kind === "pair" ? "配对码有误或已失效，请核对或重新运行 /web。" : "登录凭据无效，请重新运行 /web。");
 	}
 	if (!response.ok) throw new Error("登录未完成，请稍后重试。");
-	if (modern && !(await hasSession())) throw new Error("请允许此网站使用 Cookie，再运行 /web 获取新码。");
+	const session = modern
+		? await readSession(await call("/api/bootstrap", { headers: browser }), null)
+		: await readSession(response, value);
+	if (!session) throw new Error("请允许此网站使用 Cookie，再运行 /web 获取新码。");
 	if (!modern && remember === true) {
 		try {
 			await rememberLegacy(value);
@@ -100,9 +110,8 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 	} else if (modern || remember === false) {
 		await forgetLegacy().catch(() => {});
 	}
-	const legacyToken = modern ? null : value;
-	legacyStorage(remember ? null : legacyToken);
-	return legacyToken;
+	legacyStorage(remember ? null : session.token);
+	return session;
 }
 
 export async function signOut(modern: boolean) {

@@ -1,7 +1,8 @@
+import type { ImportRequest } from "./useProjectImport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArchiveIcon, FolderUpIcon, Loader2Icon, XIcon } from "lucide-react";
-import { archive, archiveName, defaults, folder, prepare, projectClient, walkFolder, type Options, type Source, type Progress } from "../lib/project-import";
+import { archive, defaults, folder, prepare, projectClient, walkFolder, type Options, type Source, type Progress } from "../lib/project-import";
 import { fileSize } from "../lib/workspace-files";
 
 const accept = ".zip,.tar,.tar.gz,.tgz,.tar.bz2,.tar.xz";
@@ -13,7 +14,10 @@ type Client = ReturnType<typeof projectClient>;
 type Job = Awaited<ReturnType<Client["start"]>>;
 const button = "clearlooks-btn px-3 py-2 text-sm disabled:opacity-50";
 
-export function useProjectImport(token: string | null, closeSidebar: () => void, openSession: (cwd: string) => void, activeCwd?: string | null) {
+export default function ProjectImport({ token, closeSidebar, openSession, activeCwd, request, onHandled }: {
+	token: string | null; closeSidebar: () => void; openSession: (cwd: string) => void;
+	activeCwd?: string | null; request?: ImportRequest; onHandled: () => void;
+}) {
 	const client = useMemo(() => projectClient(token), [token]);
 	const [open, setOpen] = useState(false);
 	const [info, setInfo] = useState<Awaited<ReturnType<Client["info"]>>>();
@@ -78,27 +82,14 @@ export function useProjectImport(token: string | null, closeSidebar: () => void,
 	}, []);
 
 	useEffect(() => {
-		const drag = (event: DragEvent) => {
-			if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-		};
-		const drop = (event: DragEvent) => {
-			const transfer = event.dataTransfer;
-			if (!transfer || transfer.items.length !== 1) return;
-			const entry = transfer.items[0].webkitGetAsEntry?.();
-			const file = transfer.files[0];
-			if (!entry?.isDirectory && (!file || !archiveName(file.name))) return;
-			event.preventDefault();
-			closeSidebar(); setOpen(true);
-			if (running || scanning || job) return;
-			void choose(() => entry?.isDirectory ? walkFolder(entry) : archive(file));
-		};
-		window.addEventListener("dragover", drag, true);
-		window.addEventListener("drop", drop, true);
-		return () => {
-			window.removeEventListener("dragover", drag, true);
-			window.removeEventListener("drop", drop, true);
-		};
-	}, [running, scanning, job, choose, closeSidebar]);
+		if (!request) return;
+		onHandled();
+		setOpen(true);
+		if (running || scanning || job) return;
+		const { entry, file } = request;
+		if (entry) void choose(() => walkFolder(entry));
+		else if (file) void choose(() => archive(file));
+	}, [request, onHandled, running, scanning, job, choose]);
 
 	async function upload() {
 		if (!source || !data || !info || running) return;
@@ -128,7 +119,7 @@ export function useProjectImport(token: string | null, closeSidebar: () => void,
 	const finishing = running && progress?.finishing;
 	const status = finishing ? "正在校验并导入…" : running ? "正在上传 " + percent + "%" : error ? "上传未完成" : "上传已暂停";
 	const large = info && data && data.blob.size > info.limit;
-	return { show, dialog: <>
+	return <>
 		{!open && (job || scanning || done) && <button type="button"
 			className="bg-background fixed top-14 right-4 z-40 max-w-[85vw] truncate rounded-xl border px-4 py-2 text-sm shadow-md"
 			onClick={show}>{done ? "已导入 " + done.split("/").at(-1) : scanning ? "正在扫描…" : status + " · " + name}</button>}
@@ -192,5 +183,5 @@ export function useProjectImport(token: string | null, closeSidebar: () => void,
 				</Dialog.Content>
 			</Dialog.Portal>
 		</Dialog.Root>
-	</> };
+	</>;
 }

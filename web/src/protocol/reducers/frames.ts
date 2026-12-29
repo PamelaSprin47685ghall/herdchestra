@@ -1,3 +1,4 @@
+import { localReplyStart } from "../../lib/reply-time";
 import type {
 	MetaState,
 	ModelLedgerBucket,
@@ -269,6 +270,7 @@ function reduceMetaUpdate(state: WebState, frame: ServerFrame): WebState {
 	const meta: MetaState = {
 		...state.meta,
 		...raw,
+		...("replyElapsedMs" in raw ? { replyLocalStart: localReplyStart(raw.replyElapsedMs) } : {}),
 		model: model ?? state.meta.model,
 		thinkingLevel,
 		thinkingLevels,

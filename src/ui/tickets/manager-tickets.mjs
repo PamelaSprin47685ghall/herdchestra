@@ -1,6 +1,24 @@
 // Async tickets for ManagerStation: open-session, new-session, and close-instance.
 // Every ticket performs the await work and commits back into ManagerStation.
 
+export async function previewSessionTicket({ station, client, command, readSaved }) {
+	const { sessionId, requestId } = command;
+	if (!sessionId || typeof sessionId !== "string" || sessionId.includes("/") || sessionId.includes("\\")) {
+		return station.result(client, requestId, false, "unknown_session");
+	}
+	const live = station.agentBySessionId(sessionId);
+	if (live) return station.select(client, live.instanceId, requestId);
+	const { operation } = station.beginOperation(client, requestId, sessionId);
+	const snapshot = await readSaved(sessionId).catch(() => null);
+	station.showSaved(client, operation, snapshot);
+}
+
+export async function savedPageTicket({ station, client, command, readSaved }) {
+	const { preview, generation } = client;
+	const page = await readSaved(preview.id, command).catch(() => null);
+	station.savedPage(client, preview, generation, command.requestId, page);
+}
+
 async function launchAndAwait({ station, id, ensureSession }) {
 	const outcome = await ensureSession(id, station.catalogOptions());
 	if (!outcome?.ok) return { outcome };

@@ -8,7 +8,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@herd/deer-flow-ui/ui/select";
-import { IncremarkMessage } from "../IncremarkMessage";
+import { IncremarkMessage } from "../Markdown";
 import { asNumber, asString, isRecord } from "../../protocol/guards";
 import { stripAnsi } from "../../protocol/tool-view";
 import type { InteractionRequest } from "../../protocol/types";
