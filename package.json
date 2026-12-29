@@ -26,7 +26,9 @@
     "NOTICE",
     "THIRD_PARTY_NOTICES",
     "README.md",
-    "MOBILE-SETUP.md"
+    "MOBILE-SETUP.md",
+    "CLOUDFLARE-SETUP.md",
+    "web/DESIGN.md"
   ],
   "engines": {
     "bun": ">=1.4.4"
