@@ -123,7 +123,7 @@ export async function createManagerServer({
 		closed = true;
 		disarmIdle();
 		clearInterval(expiryTimer);
-		unsubscribeLan?.();
+		unsubscribeCloud?.();
 		const stopLan = localNetwork?.close();
 		probes.dispose();
 		globalSearch.close();
@@ -432,7 +432,10 @@ export async function createManagerServer({
 					if (path === "/api/cloud") {
 						if (!cloud || remoteOnly) return new Response(null, { status: 404 });
 						if (!bearer && !sessionId) return new Response(null, { status: 401 });
-						return await cloud.handle(request, { sessionId, bearer, lanDetails: direct ? lanDetails : undefined });
+						return await cloud.handle(request, {
+							sessionId, bearer, lanDetails: direct ? lanDetails : undefined,
+							phonePairing: direct || bearer ? sessions : undefined,
+						});
 					}
 					if (path === "/api/network-history") {
 						const headers = { "Cache-Control": "private, no-store" };
@@ -593,9 +596,9 @@ export async function createManagerServer({
 	// Listener identity is out-of-band. Host and proxy headers cannot select
 	// the PIN cookie on the ordinary manager port.
 	cloud?.bind((request, host) => handlers.fetch(request, host, { phone: true }), sessions);
-	const unsubscribeLan = localNetwork && cloud?.subscribe(sessions.syncLanPin);
+	const unsubscribeCloud = cloud?.subscribe(sessions.syncCloud);
+	if (cloud) sessions.syncCloud(cloud.snapshot());
 	if (localNetwork) {
-		if (cloud) sessions.syncLanPin(cloud.snapshot());
 		localNetwork.bind(server.port, (request, host, network) => handlers.fetch(request, host, { network }));
 	}
 	const expiryTimer = setInterval(() => {

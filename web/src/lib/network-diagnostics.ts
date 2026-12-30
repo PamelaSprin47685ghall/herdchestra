@@ -80,7 +80,7 @@ export function isPinAddress({ protocol, hostname }: Pick<URL, "protocol" | "hos
 }
 
 export function diagnosticHost(host: string) {
-	// The nine-digit subdomain grants access. Never copy it into a diagnostic report.
+	// The nine-digit subdomain identifies a private workbench. Never copy it into a diagnostic report.
 	return host.replace(pinLabel, "***.");
 }
 

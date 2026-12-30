@@ -12,7 +12,8 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	const phones = new Set();
 	const guesses = createBudget(12, 60_000, now);
 	let lanPin = newPin();
-	let sharesCloudPin = false;
+	let cloudHost;
+	let challenge;
 
 	function revoke(id) {
 		const session = sessions.get(id);
@@ -50,30 +51,58 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	// Give each browser its own identity for file tickets, imports and polling.
 	function openTemporary(current, host, scope) {
 		if (sessions.get(current)?.scope === scope && valid(current, host)) return current;
-		// Phone page loads cannot evict all local browsers.
+		// Phone logins cannot evict all local browsers.
 		if (scope === "phone" && phones.size >= 32) revoke(phones.values().next().value);
 		const id = open(host, false, scope);
 		if (scope === "phone") phones.add(id);
 		return id;
 	}
 
-	function syncLanPin({ enabled, state, url }) {
-		// Reconnecting keeps the previous lease and its signed-in LAN browsers.
-		if (state === "online") {
-			const pin = new URL(url).hostname.split(".")[0];
-			if (sharesCloudPin && pin === lanPin) return;
-			lanPin = pin;
-			sharesCloudPin = true;
-		} else if (!enabled && sharesCloudPin) {
-			const previous = lanPin;
-			do { lanPin = newPin(); } while (lanPin === previous);
-			sharesCloudPin = false;
-		} else return;
+	function closePhones() {
+		challenge = undefined;
+		for (const id of phones) revoke(id);
+	}
+
+	function issuePhonePin() {
+		if (!cloudHost) return;
+		const route = cloudHost.split(".")[0];
+		let pin;
+		do { pin = newPin(); } while (pin === route || pin === lanPin || pin === challenge?.pin);
+		challenge = { pin, until: now() + 120_000, attempts: 5 };
+	}
+
+	// The relay's routing label is public. A reconnect to the same lease
+	// neither renews an exhausted challenge nor signs out paired browsers.
+	function syncCloud({ enabled, state, url }) {
+		if (enabled && state !== "online") return;
+		const host = enabled ? new URL(url).host : undefined;
+		if (host === cloudHost) return;
+		const previous = lanPin;
+		const route = (host ?? cloudHost).split(".")[0];
+		do { lanPin = newPin(); } while (lanPin === previous || lanPin === route || lanPin === challenge?.pin);
+		cloudHost = host;
+		closePhones();
+		issuePhonePin();
 		for (const [id, session] of sessions) if (session.scope === "lan") revoke(id);
 	}
 
+	function phonePin() {
+		if (challenge && now() >= challenge.until) challenge = undefined;
+		return challenge?.pin;
+	}
+
+	function loginPhone(host, pin) {
+		if (!cloudHost || host !== cloudHost || !phonePin()) return;
+		if (pin !== challenge.pin) {
+			if (--challenge.attempts === 0) challenge = undefined;
+			return;
+		}
+		challenge = undefined;
+		return openTemporary(null, host, "phone");
+	}
+
 	return {
-		syncLanPin,
+		syncCloud, issuePhonePin, phonePin, loginPhone, closePhones,
 		lanDetails(urls) { return urls.length ? { urls, pin: lanPin } : { urls }; },
 		loginLan(address, pin, host) {
 			const match = pin === lanPin;
@@ -84,9 +113,7 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		open(host, remember) { return open(host, remember, "token"); },
 		valid, revoke, expire,
 		openLocal(current, host) { return openTemporary(current, host, "local"); },
-		openPhone(current, host) { return openTemporary(current, host, "phone"); },
 		scope(id) { return sessions.get(id)?.scope; },
-		closePhones() { for (const id of phones) revoke(id); },
 		restore(id, host, until) { register(id, host, until, true); },
 		metadata(id) {
 			const session = sessions.get(id);

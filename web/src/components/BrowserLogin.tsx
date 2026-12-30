@@ -36,14 +36,14 @@ export function BrowserLogin({ checks, children }: Props) {
 			setModern(supported);
 			setLocalAccess(direct);
 			setLanAccess(lan);
-			setRemember(supported && !lan);
+			setRemember(supported && !lan && !pinAccess);
 			if (existing) {
 				legacyStorage(null);
 				setSession(existing);
-			} else if (direct || pinAccess) {
+			} else if (direct) {
 				legacyStorage(null);
 				setError("未收到有效的会话 Cookie。请允许此网站使用 Cookie 后重试。");
-			} else if (lan) {
+			} else if (lan || pinAccess) {
 				legacyStorage(null);
 			} else if (credential) {
 				const next = await signIn(credential, supported, supported ? true : null);
@@ -67,12 +67,12 @@ export function BrowserLogin({ checks, children }: Props) {
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
-		if (busy || modern === null || localAccess || pinAccess) return;
+		if (busy || modern === null || localAccess) return;
 		setBusy(true);
 		setError("");
 		try {
-			const credential = lanAccess ? { kind: "lan-pin" as const, value } : parseCredential(value);
-			if (lanAccess) setValue("");
+			const credential = pinAccess ? { kind: "cloud-pin" as const, value } : lanAccess ? { kind: "lan-pin" as const, value } : parseCredential(value);
+			if (lanAccess || pinAccess) setValue("");
 			const next = await signIn(credential, modern, remember);
 			setValue("");
 			setSaved(remember);
@@ -132,10 +132,10 @@ export function BrowserLogin({ checks, children }: Props) {
 		...session, signOut: localAccess ? undefined : leave, expired,
 		onRemember: !modern && canSaveLegacy && !saved ? saveBrowser : undefined,
 	});
-	const reconnect = localAccess || pinAccess || modern === null;
+	const reconnect = localAccess || modern === null;
 	const heading = reconnect
-		? busy ? "正在连接工作台…" : pinAccess && !error ? "已退出此浏览器" : "连接未完成"
-		: lanAccess ? "局域网登录" : "登录工作台";
+		? busy ? "正在连接工作台…" : "连接未完成"
+		: pinAccess ? "公网登录" : lanAccess ? "局域网登录" : "登录工作台";
 
 	return (
 		<main className="bg-background text-foreground grid h-dvh place-items-center overflow-auto p-5">
@@ -144,15 +144,13 @@ export function BrowserLogin({ checks, children }: Props) {
 					<BrandMark size={40} /> Herdchestra
 				</div>
 				<h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
-				{pinAccess && !busy && <p className="text-muted-foreground text-sm leading-6">
-					退出不会撤销 PIN。上云期间，任何人打开此地址都能直接操作工作台。要让地址失效，请在电脑的 OMP 主会话输入 <code>/web off</code>。
-				</p>}
-				{lanAccess && <>
-					<p id="lan-help" className="text-muted-foreground text-sm leading-6">
-						在电脑的 OMP 中输入 <code>/web lan</code> 查看 9 位 PIN。此连接使用 HTTP，请仅在可信 Wi-Fi 下登录。
+				{!reconnect && (pinAccess || lanAccess) && <>
+					<p id="pin-help" className="text-muted-foreground text-sm leading-6">
+						{pinAccess ? <>请在电脑上输入 <code>/web</code>，核对完整地址后输入单独显示的一次性 PIN。域名中的数字不能登录。</>
+							: <>在电脑的 OMP 中输入 <code>/web lan</code> 查看 9 位 PIN。此连接使用 HTTP，请仅在可信 Wi-Fi 下登录。</>}
 					</p>
 					<input aria-label="9 位 PIN" type="text" inputMode="numeric" autoComplete="off" enterKeyHint="go"
-						aria-describedby="lan-help" aria-invalid={Boolean(error)} required maxLength={9} pattern="[0-9]{9}"
+						aria-describedby="pin-help" aria-invalid={Boolean(error)} required maxLength={9} pattern="[0-9]{9}"
 						disabled={busy} placeholder="9 位 PIN" dir="ltr"
 						className="bg-card border-input focus-visible:ring-ring h-14 w-full rounded-xl border px-4 text-center font-mono text-xl tracking-widest tabular-nums outline-none focus-visible:ring-2"
 						value={value} onChange={event => {
@@ -160,7 +158,7 @@ export function BrowserLogin({ checks, children }: Props) {
 							setValue(event.target.value.replace(/\D/g, ""));
 						}} />
 				</>}
-				{!reconnect && !lanAccess && <>
+				{!reconnect && !lanAccess && !pinAccess && <>
 					<p id="login-help" className="text-muted-foreground text-sm leading-6">
 						粘贴完整登录链接或访问 token。
 					</p>
@@ -189,7 +187,7 @@ export function BrowserLogin({ checks, children }: Props) {
 					<button className="bg-foreground text-background h-12 w-full rounded-xl" type="button"
 						onClick={() => location.reload()}>{localAccess || pinAccess ? "重新进入工作台" : "重新连接"}</button>
 				) : <>
-					<button type="submit" disabled={busy || (lanAccess && value.length !== 9)}
+					<button type="submit" disabled={busy || ((lanAccess || pinAccess) && value.length !== 9)}
 						className="bg-foreground text-background h-12 w-full rounded-xl font-medium disabled:opacity-60">
 						{busy ? "正在验证…" : "进入工作台"}
 					</button>

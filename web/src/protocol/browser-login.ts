@@ -1,6 +1,6 @@
 import { forgetLegacy, rememberLegacy } from "./legacy-credential";
 
-export type Credential = { kind: "token" | "lan-pin"; value: string };
+export type Credential = { kind: "token" | "lan-pin" | "cloud-pin"; value: string };
 const OLD_KEY = "herd.omp-ui.token";
 const browser = { "X-Herd-Browser": "1" };
 
@@ -80,9 +80,9 @@ export async function checkLogin(checks: LoginChecks) {
 
 export async function signIn(credential: Credential, modern: boolean, remember: boolean | null) {
 	const { value } = credential;
-	const lan = credential.kind === "lan-pin";
+	const pin = credential.kind === "lan-pin" || credential.kind === "cloud-pin";
 	const headers: Record<string, string> = { ...browser };
-	if (lan) {
+	if (pin) {
 		if (!modern || !/^\d{9}$/.test(value)) throw new Error("请输入 9 位数字 PIN。");
 		headers["X-Herd-Pin"] = value;
 	} else {
@@ -92,13 +92,14 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 	const response = await call(modern ? "/api/browser/login" : "/api/bootstrap", {
 		headers, method: modern ? "POST" : "GET",
 	});
-	if (lan && response.status === 429) {
+	if (pin && response.status === 429) {
 		const seconds = Number(response.headers.get("Retry-After"));
 		const wait = Number.isSafeInteger(seconds) && seconds > 0 ? `${seconds} 秒后` : "稍后";
 		throw new Error(`尝试次数过多，请${wait}再试。`);
 	}
 	if (response.status === 401) {
-		if (lan) throw new Error("PIN 错误或已更换。请在电脑上输入 /web lan 查看当前 PIN。");
+		if (credential.kind === "cloud-pin") throw new Error("一次性 PIN 错误或已失效。请在电脑上输入 /web 获取新码。");
+		if (pin) throw new Error("PIN 错误或已更换。请在电脑上输入 /web lan 查看当前 PIN。");
 		legacyStorage(null);
 		if (!modern && remember === null) await forgetLegacy().catch(() => {});
 		throw new Error("登录凭据无效，请核对登录链接或访问 token。");
@@ -108,7 +109,7 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 		? await readSession(await call("/api/bootstrap", { headers: browser }), null)
 		: await readSession(response, value);
 	if (!session) throw new Error("请允许此网站使用 Cookie 后重试。");
-	if (lan) return session;
+	if (pin) return session;
 	if (!modern && remember === true) {
 		try {
 			await rememberLegacy(value);

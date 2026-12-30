@@ -8,12 +8,13 @@ const unavailable = "当前没有可用的主会话，请在运行 omp 的终端
 const disconnected = "管理器连接已断开或会话已切换，请在当前主会话中重试。";
 
 function cloudAddress(snapshot) {
-	// Never print credentials, an old PIN from a pending state, or an arbitrary URL.
+	// Never print manager credentials, an old PIN from a pending state, or an arbitrary URL.
 	const match = typeof snapshot.url === "string" && /^https:\/\/(\d{9})\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i.exec(snapshot.url);
-	if (snapshot.state !== "online" || snapshot.enabled !== true || !match) {
-		return warn("未取得有效的九位 PIN 地址，请在本机工作台检查上云状态。");
+	if (snapshot.state !== "online" || snapshot.enabled !== true || !match ||
+		typeof snapshot.phonePin !== "string" || !/^\d{9}$/.test(snapshot.phonePin) || snapshot.phonePin === match[1]) {
+		return warn("未取得独立的九位 PIN 和地址，请检查管理器版本或在本机重试 /web。");
 	}
-	return info(`Herdchestra Web  ${snapshot.url}\nPIN  ${match[1]}\n知道地址即可操作工作台，请勿公开。输入 /web off 可关闭上云。`);
+	return info(`Herdchestra Web  ${snapshot.url}\n一次性 PIN  ${snapshot.phonePin}\n请核对手机上的完整地址后输入 PIN，2 分钟内有效。/web 重新生成，/web off 关闭上云。`);
 }
 
 function lanAddress(lan) {

@@ -64,6 +64,14 @@ export function browserAuth(request, url, sessions, bearer, { phone, direct, lan
 			cookie("", 0);
 			return reply(200);
 		}
+		if (phone) {
+			if (origin !== "https://" + url.host) return reply(403);
+			const next = sessions.loginPhone(url.host, request.headers.get("x-herd-pin"));
+			if (!next) return reply(401);
+			if (valid()) sessions.revoke(id);
+			cookie(next);
+			return reply(200);
+		}
 		if (lanPeer) {
 			const login = sessions.loginLan(lanPeer, request.headers.get("x-herd-pin"), url.host);
 			if (login.retryAfterMs) {

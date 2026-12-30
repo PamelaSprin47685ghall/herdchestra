@@ -16,9 +16,12 @@ export function createCloudAccess({ env = process.env } = {}) {
 		subscribe: station.subscribe,
 		snapshot: station.snapshot,
 		close: station.close,
-		async handle(request, { sessionId, bearer, lanDetails }) {
+		async handle(request, { sessionId, bearer, phonePairing, lanDetails }) {
 			const headers = { "cache-control": "private, no-store" };
-			const reply = state => Response.json(lanDetails ? { ...state, lan: lanDetails() } : state, { headers });
+			const reply = state => Response.json({
+				...state, lan: lanDetails?.(), canPair: Boolean(phonePairing),
+				phonePin: state.state === "online" ? phonePairing?.phonePin() : undefined,
+			}, { headers });
 			const origin = request.headers.get("origin");
 			if ((!bearer && !sessionId) || (origin && !matchesOrigin(origin, new URL(request.url)))) {
 				return new Response(null, { status: 403, headers });
@@ -29,7 +32,13 @@ export function createCloudAccess({ env = process.env } = {}) {
 			if (request.headers.get("content-type")?.split(";")[0] !== "application/json" ||
 				Number(request.headers.get("content-length")) > 1024) return new Response(null, { status: 400, headers });
 			const body = await request.json().catch(() => null);
+			if (typeof body?.renew === "string") {
+				const current = station.snapshot();
+				if (current.state === "online" && current.url === body.renew) phonePairing?.issuePhonePin();
+				return reply(current);
+			}
 			if (typeof body?.enabled !== "boolean") return new Response(null, { status: 400, headers });
+			if (body.enabled && station.snapshot().enabled) phonePairing?.issuePhonePin();
 			return reply(setEnabled(body.enabled));
 		},
 	};

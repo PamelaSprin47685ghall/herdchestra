@@ -3,7 +3,7 @@ import { wireCommands } from "../../src/ui/commands.mjs";
 
 // A private manager can publish on a different domain. The command should
 // neither derive the address from the local origin nor print stale URLs.
-const online = { state: "online", enabled: true, url: "https://123456789.cloud.example" };
+const online = { phonePin: "357913579", state: "online", enabled: true, url: "https://123456789.cloud.example" };
 const stale = "https://987654321.cloud.example";
 const connecting = { state: "connecting", enabled: true };
 const reconnecting = { state: "reconnecting", enabled: true, url: stale };
@@ -66,7 +66,7 @@ const lan = { urls: ["http://192.168.3.8:37421", "http://[fd00::8]:37421"], pin:
 
 for (const snapshot of [off, connecting, reconnecting, online, { enabled: false, state: "error" }]) {
 	test(`/web lan reads once without changing ${snapshot.state} cloud state`, async () => {
-		const pin = snapshot === online ? "123456789" : lan.pin;
+		const pin = lan.pin;
 		const { message, level, requests } = await run({ args: " lan ", snapshots: [{ ...snapshot, lan: { ...lan, pin } }] });
 		expect(requests).toEqual([read]);
 		expect(level).toBe("info");
@@ -114,7 +114,7 @@ test("/web waits through reconnecting, never repeats a write and prints the curr
 	expect(requests).toEqual([enable, read, read]);
 	expect(level).toBe("info");
 	expect(message).toContain(online.url);
-	expect(message.replaceAll(online.url, "")).toMatch(/PIN\D*123456789\b/i);
+	expect(message.replaceAll(online.url, "")).toMatch(/PIN\D*357913579\b/i);
 });
 
 test("/web off never enables an already disabled mapping", async () => {
@@ -136,6 +136,8 @@ for (const [label, options, expected, pattern] of [
 	["manager without cloud support", { snapshots: [{ status: 404 }] }, [enable], /管理器|支持|升级/],
 	["failed mapping with a stale address", { snapshots: [{ state: "error", enabled: false, url: stale }] }, [enable], /上云|失败|错误/],
 	["disabled from tray during startup", { snapshots: [connecting, off] }, [enable, read], /关闭|取消/],
+	["legacy address only", { snapshots: [{ ...online, phonePin: undefined }] }, [enable], /九位 PIN/],
+	["route as PIN", { snapshots: [{ ...online, phonePin: "123456789" }] }, [enable], /九位 PIN/],
 	["invalid six-digit hostname", { snapshots: [{ ...online, url: "https://123456.cloud.example" }] }, [enable], /地址|九位 PIN/],
 	["untrusted URL query", { snapshots: [{ ...online, url: online.url + "/?token=private" }] }, [enable], /地址|九位 PIN/],
 ]) {
