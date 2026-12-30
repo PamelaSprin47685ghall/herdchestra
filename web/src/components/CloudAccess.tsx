@@ -30,16 +30,16 @@ function CopyValue({ value, label, link }: { value: string; label: string; link?
 	</div>;
 }
 
-function CloudLink({ url, link }: { url: string; link: string }) {
+function CloudLink({ url, link, pin }: { url: string; link: string; pin: string }) {
 	const image = useMemo(() => {
-		const prefix = url.replace(/\/$/, "") + "/#pair=";
-		if (!/^https:\/\/\d{9}\.[a-z0-9.-]+\/?$/i.test(url) || !link.startsWith(prefix) ||
-			!/^[A-Za-z0-9_-]{43}$/.test(link.slice(prefix.length))) return null;
+		const address = /^https:\/\/(\d{9})\.[a-z0-9.-]+\/?$/i.exec(url);
+		if (!address || !/^\d{9}$/.test(pin) || pin === address[1] ||
+			link !== url.replace(/\/$/, "") + "/#pair=" + pin) return null;
 		const qr = qrcode(0, "M");
 		qr.addData(link);
 		qr.make();
 		return qr.createDataURL(5, 20);
-	}, [url, link]);
+	}, [url, link, pin]);
 	if (!image) return null;
 	return <>
 		<img alt="手机扫码登录工作台" src={image} className="mx-auto mt-4 max-w-full" />
@@ -110,10 +110,10 @@ export function CloudAccess() {
 				<p role="alert">{issue}</p>
 				<div className="net-actions"><button type="button" onClick={() => void update()}>刷新状态</button></div>
 			</> : cloud && <>
-				<p>扫码或打开登录链接即可进入。手动打开普通地址时输入 PIN。两种方式共用一次机会，2 分钟有效，输错 5 次失效。请勿转发或截图。</p>
+				<p>扫码或打开登录链接即可进入。手动打开普通地址时输入同一个九位 PIN。2 分钟内仅可使用一次，输错 5 次失效。请勿转发或截图。</p>
 				{cloud.message && <p role="status">{cloud.message}</p>}
 				{cloud.state === "online" && cloud.url && !saving && <>
-					{cloud.phoneLink && <CloudLink key={cloud.phoneLink} url={cloud.url} link={cloud.phoneLink} />}
+					{cloud.phonePin && cloud.phoneLink && <CloudLink key={cloud.phoneLink} url={cloud.url} link={cloud.phoneLink} pin={cloud.phonePin} />}
 					{cloud.canPair && !cloud.phonePin && <p role="status">本次配对已结束。要添加设备，请重新生成。</p>}
 					<CopyValue key={cloud.url} label="普通地址" value={cloud.url} />
 					{cloud.phonePin && <CopyValue key={cloud.phonePin} label="一次性 PIN" value={cloud.phonePin} />}

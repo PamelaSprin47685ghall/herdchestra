@@ -1,6 +1,6 @@
 import { forgetLegacy, rememberLegacy } from "./legacy-credential";
 
-export type Credential = { kind: "token" | "lan-pin" | "cloud-pin" | "cloud-link"; value: string };
+export type Credential = { kind: "token" | "lan-pin" | "cloud-pin"; value: string };
 const OLD_KEY = "herd.omp-ui.token";
 const browser = { "X-Herd-Browser": "1" };
 
@@ -83,10 +83,7 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 	const { value } = credential;
 	const pin = credential.kind === "lan-pin" || credential.kind === "cloud-pin";
 	const headers: Record<string, string> = { ...browser };
-	if (credential.kind === "cloud-link") {
-		if (!modern || !/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error("登录链接无效，请在电脑上输入 /web 获取新链接。");
-		headers["X-Herd-Cloud-Pair"] = value;
-	} else if (pin) {
+	if (pin) {
 		if (!modern || !/^\d{9}$/.test(value)) throw new Error("请输入 9 位数字 PIN。");
 		headers["X-Herd-Pin"] = value;
 	} else {
@@ -102,7 +99,6 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 		throw new Error(`尝试次数过多，请${wait}再试。`);
 	}
 	if (response.status === 401) {
-		if (credential.kind === "cloud-link") throw new Error("登录链接已失效，请在电脑上输入 /web 获取新链接或 PIN。");
 		if (credential.kind === "cloud-pin") throw new Error("一次性 PIN 错误或已失效。请在电脑上输入 /web 获取新码。");
 		if (pin) throw new Error("PIN 错误或已更换。请在电脑上输入 /web lan 查看当前 PIN。");
 		legacyStorage(null);
@@ -114,7 +110,7 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 		? await readSession(await call("/api/bootstrap", { headers: browser }), null)
 		: await readSession(response, value);
 	if (!session) throw new Error("请允许此网站使用 Cookie 后重试。");
-	if (pin || credential.kind === "cloud-link") return session;
+	if (pin) return session;
 	if (!modern && remember === true) {
 		try {
 			await rememberLegacy(value);

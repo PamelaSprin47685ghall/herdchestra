@@ -47,7 +47,7 @@ export function BrowserLogin({ checks, children, takePair }: Props) {
 				setError("未收到有效的会话 Cookie。请允许此网站使用 Cookie 后重试。");
 			} else if (pinAccess && cloudAccess && pair) {
 				legacyStorage(null);
-				setSession(await signIn({ kind: "cloud-link", value: pair }, supported, false));
+				setSession(await signIn({ kind: "cloud-pin", value: pair }, supported, false));
 			} else if (lan || pinAccess) {
 				legacyStorage(null);
 			} else if (credential) {

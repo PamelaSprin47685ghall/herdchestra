@@ -17,9 +17,7 @@ function cloudAddress(snapshot) {
 	}
 	const { phoneLink } = snapshot;
 	const url = new URL(snapshot.url);
-	const prefix = url.origin + "/#pair=";
-	if (typeof phoneLink !== "string" || !phoneLink.startsWith(prefix) ||
-		!/^[A-Za-z0-9_-]{43}$/.test(phoneLink.slice(prefix.length))) {
+	if (phoneLink !== url.origin + "/#pair=" + snapshot.phonePin) {
 		return warn("未取得有效的登录链接，请更新管理器并重试 /web。");
 	}
 	const qr = qrcode(0, "M");
@@ -29,7 +27,7 @@ function cloudAddress(snapshot) {
 		"扫码或打开一次性链接登录，请勿转发或截图。",
 		qr.createASCII(1, 4), phoneLink,
 		`手动登录  ${url.origin}/`, `一次性 PIN  ${snapshot.phonePin}`,
-		"两种方式共用一次机会，2 分钟有效。/web 换码，/web off 撤销。",
+		"链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web 换码，/web off 撤销。",
 	].join("\n"));
 }
 

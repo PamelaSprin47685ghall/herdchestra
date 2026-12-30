@@ -68,7 +68,7 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		const route = cloudHost.split(".")[0];
 		let pin;
 		do { pin = newPin(); } while (pin === route || pin === lanPin || pin === challenge?.pin);
-		challenge = { pin, link: secret(), until: now() + 120_000, attempts: 5 };
+		challenge = { pin, until: now() + 120_000, attempts: 5 };
 	}
 
 	// The relay's routing label is public. A reconnect to the same lease
@@ -89,14 +89,12 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	function phoneInvitation() {
 		if (challenge && now() >= challenge.until) challenge = undefined;
 		if (!challenge) return;
-		return { phonePin: challenge.pin, phoneLink: `https://${cloudHost}/#pair=${challenge.link}` };
+		return { phonePin: challenge.pin, phoneLink: `https://${cloudHost}/#pair=${challenge.pin}` };
 	}
 
-	function loginPhone(host, pin, link) {
+	function loginPhone(host, pin) {
 		if (!cloudHost || host !== cloudHost || !challenge || now() >= challenge.until) return;
-		// One challenge and attempt budget for both paths. Reject ambiguous requests.
-		const match = link == null ? pin === challenge.pin : pin == null && link === challenge.link;
-		if (!match) {
+		if (pin !== challenge.pin) {
 			if (--challenge.attempts === 0) challenge = undefined;
 			return;
 		}

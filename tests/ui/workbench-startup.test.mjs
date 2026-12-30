@@ -19,11 +19,11 @@ describe("workbench startup", () => {
 		await expect(checkLogin(checks(true, new Response(null, { status: 503 })))).rejects.toThrow();
 	});
 
-	test("cloud links use one dedicated header with no persistent or bearer login", async () => {
+	test("cloud PINs use one header with no persistent or bearer login", async () => {
 		const original = globalThis.fetch;
 		const calls = [];
-		const value = "A".repeat(43);
-		const login = (token = value) => signIn({ kind: "cloud-link", value: token }, true, true);
+		const value = "357913579";
+		const login = (pin = value) => signIn({ kind: "cloud-pin", value: pin }, true, true);
 		try {
 			const checks = Promise.allSettled([Response.json({ browserLogin: true, cloudAccess: true }), new Response(null, { status: 401 })]);
 			expect((await checkLogin(checks)).cloudAccess).toBe(true);
@@ -31,14 +31,15 @@ describe("workbench startup", () => {
 				calls.push({ path, method, headers, redirect });
 				return Response.json({ instances: [] });
 			};
-			await expect(login("123456789")).rejects.toThrow(/链接/);
+			await expect(login("A".repeat(43))).rejects.toThrow(/9 位/);
+			await expect(login("123456")).rejects.toThrow(/9 位/);
 			expect((await login()).token).toBeNull();
 			expect(calls).toEqual([
-				{ path: "/api/browser/login", method: "POST", redirect: "error", headers: { "X-Herd-Browser": "1", "X-Herd-Cloud-Pair": value } },
+				{ path: "/api/browser/login", method: "POST", redirect: "error", headers: { "X-Herd-Browser": "1", "X-Herd-Pin": value } },
 				{ path: "/api/bootstrap", method: undefined, redirect: "error", headers: { "X-Herd-Browser": "1" } },
 			]);
 			globalThis.fetch = async () => new Response(null, { status: 401 });
-			await expect(login()).rejects.toThrow(/链接已失效/);
+			await expect(login()).rejects.toThrow(/PIN 错误或已失效/);
 		} finally {
 			globalThis.fetch = original;
 		}

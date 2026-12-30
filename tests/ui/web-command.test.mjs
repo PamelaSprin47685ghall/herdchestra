@@ -3,7 +3,7 @@ import { wireCommands } from "../../src/ui/commands.mjs";
 
 // A private manager can publish on a different domain. The command should
 // neither derive the address from the local origin nor print stale URLs.
-const link = "https://123456789.cloud.example/#pair=" + "A".repeat(43);
+const link = "https://123456789.cloud.example/#pair=357913579";
 const online = { phoneLink: link, phonePin: "357913579", state: "online", enabled: true, url: "https://123456789.cloud.example" };
 const stale = "https://987654321.cloud.example";
 const connecting = { state: "connecting", enabled: true };
@@ -142,6 +142,7 @@ for (const [label, options, expected, pattern] of [
 	["disabled from tray during startup", { snapshots: [connecting, off] }, [enable, read], /关闭|取消/],
 	["legacy address only", { snapshots: [{ ...online, phonePin: undefined }] }, [enable], /九位 PIN/],
 	["route as PIN", { snapshots: [{ ...online, phonePin: "123456789" }] }, [enable], /九位 PIN/],
+	["different link PIN", { snapshots: [{ ...online, phoneLink: link.replace("357913579", "420681753") }] }, [enable], /链接/],
 	["mismatched link", { snapshots: [{ ...online, phoneLink: link.replace("cloud.", "other.") }] }, [enable], /链接/],
 	["malformed link", { snapshots: [{ ...online, phoneLink: link + "?more" }] }, [enable], /链接/],
 	["invalid six-digit hostname", { snapshots: [{ ...online, url: "https://123456.cloud.example" }] }, [enable], /地址|九位 PIN/],

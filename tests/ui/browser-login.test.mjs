@@ -39,52 +39,29 @@ describe("browser access", () => {
 		expect(() => parseCredential("https://123456789.cloud.example/")).toThrow();
 	});
 
-	test("cloud link and PIN share one host, redemption, expiry, rotation and failure budget", () => {
-		let time = 0;
-		const sessions = createBrowserSessions({ now: () => time });
+	test("cloud links contain exactly the displayed PIN and redeem it only once", () => {
+		const sessions = createBrowserSessions();
 		const host = "123456789.cloud.example";
-		const online = { enabled: true, state: "online", url: "https://" + host };
+		const url = "https://" + host;
+		sessions.syncCloud({ enabled: true, state: "online", url });
 		const issue = () => {
 			sessions.issuePhonePin();
 			const { phonePin, phoneLink } = sessions.phoneInvitation();
-			const link = new URL(phoneLink);
-			expect(link.origin).toBe(online.url);
-			expect(link.search).toBe("");
-			expect(link.hash).toMatch(/^#pair=[A-Za-z0-9_-]{43}$/);
-			return { pin: phonePin, token: link.hash.slice(6) };
+			expect(phonePin).toMatch(/^\d{9}$/);
+			expect(phonePin).not.toBe("123456789");
+			expect(phoneLink).toBe(url + "/#pair=" + phonePin);
+			const fragment = new URLSearchParams(new URL(phoneLink).hash.slice(1));
+			return { pin: phonePin, fromLink: fragment.get("pair") };
 		};
-		const redeem = ({ token }) => sessions.loginPhone(host, null, token);
-		sessions.syncCloud(online);
+		const stale = issue();
 		const first = issue();
-		expect(sessions.loginPhone("another.example", null, first.token)).toBeUndefined();
-		expect(sessions.loginPhone(host, first.pin, first.token)).toBeUndefined();
-		expect(sessions.loginPhone(host, first.token)).toBeUndefined();
-		expect(sessions.loginPhone(host, null, first.pin)).toBeUndefined();
-		const id = redeem(first);
-		expect(sessions.valid(id, host)).toBe(true);
+		expect(sessions.loginPhone(host, stale.fromLink)).toBeUndefined();
+		expect(sessions.loginPhone(host, first.fromLink)).toBeTruthy();
 		expect(sessions.loginPhone(host, first.pin)).toBeUndefined();
-		expect(redeem(first)).toBeUndefined();
+		expect(sessions.phoneInvitation()).toBeUndefined();
 		const second = issue();
 		expect(sessions.loginPhone(host, second.pin)).toBeTruthy();
-		expect(redeem(second)).toBeUndefined();
-		const stale = issue();
-		const fresh = issue();
-		expect(redeem(stale)).toBeUndefined();
-		expect(redeem(fresh)).toBeTruthy();
-		const expired = issue();
-		time += 120_000;
-		expect(redeem(expired)).toBeUndefined();
-		expect(sessions.phoneInvitation()).toBeUndefined();
-		const locked = issue();
-		for (let i = 0; i < 5; i++) sessions.loginPhone(host, i % 2 ? "wrong" : null, i % 2 ? null : "wrong");
-		expect(redeem(locked)).toBeUndefined();
-		expect(sessions.loginPhone(host, locked.pin)).toBeUndefined();
-		const pending = issue();
-		sessions.syncCloud({ enabled: false, state: "off" });
-		expect(sessions.valid(id, host)).toBe(false);
-		expect(redeem(pending)).toBeUndefined();
-		sessions.syncCloud(online);
-		expect(redeem(pending)).toBeUndefined();
+		expect(sessions.loginPhone(host, second.fromLink)).toBeUndefined();
 	});
 
 	test("cloud PIN is host-bound, short-lived, attempt-limited and revoked on shutdown", () => {
