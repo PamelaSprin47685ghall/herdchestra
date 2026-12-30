@@ -22,11 +22,23 @@ The package loads only the host extension by default. To try the browser workben
 
 ```sh
 git submodule update --init vendor/deer-flow
+git submodule update --init vendor/DeskDive
 bun install --frozen-lockfile
 (cd web && bun install --frozen-lockfile)
 bun run web:build
 omp -e "$PWD/src/ui/main.mjs"
 ```
+
+### DeskDive MCP auto-mount
+
+Herdchestra vendors [DeskDive](https://github.com/lymvista/DeskDive) at `vendor/DeskDive`. Build the release binary with Rust/Cargo (on Linux, append `-- --features wayland` for native Wayland support):
+
+```sh
+git submodule update --init vendor/DeskDive
+bun run build:deskdive
+```
+
+On `session_start` for non-child OMP sessions, Herdchestra resolves the DeskDive binary (`DESKDIVE_BIN`, `vendor/DeskDive/target/release/deskdive`, `PATH`, `~/.local/bin`, `~/.cargo/bin`) and automatically mounts it into the active session via `o2ctl mcp mount deskdive -- <binary> mcp` when not already mounted. If no binary or `o2ctl` is present, startup continues without error.
 
 Run `/web` in OMP and open the displayed address. The default is `http://127.0.0.1:37421/`. The six-digit pairing code expires after two minutes. Paired browsers can operate OMP. Downloads require separate read permissions as described below. Keep the listener on loopback unless you have set up trusted remote access.
 

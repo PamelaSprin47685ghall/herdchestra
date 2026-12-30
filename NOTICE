@@ -11,3 +11,9 @@ with, sponsored by, or endorsed by the DeerFlow project or its authors.
 Herdchestra is an integration workbench built for oh-my-pi (omp) that reuses
 DeerFlow's UI components and visual tokens under the MIT License.
 Third-party notices and full license text are included in THIRD_PARTY_NOTICES.
+
+DeskDive
+Copyright (c) DeskDive Authors
+
+This project vendors DeskDive as a git submodule (vendor/DeskDive)
+(https://github.com/lymvista/DeskDive), dual-licensed under MIT OR Apache-2.0.
