@@ -38,7 +38,7 @@ git submodule update --init vendor/DeskDive
 bun run build:deskdive
 ```
 
-On `session_start` for non-child OMP sessions, Herdchestra resolves the DeskDive binary (`DESKDIVE_BIN`, `vendor/DeskDive/target/release/deskdive`, `PATH`, `~/.local/bin`, `~/.cargo/bin`) and automatically mounts it into the active session via `o2ctl mcp mount deskdive -- <binary> mcp` when not already mounted. If no binary or `o2ctl` is present, startup continues without error.
+Herdchestra declares DeskDive in root `.mcp.json` using OMP's plugin MCP discovery contract (`omp-plugins`). OMP automatically resolves `./vendor/DeskDive/target/release/deskdive` relative to the plugin root and mounts the `deskdive` stdio MCP server when the plugin is loaded.
 
 Run `/web` in OMP and open the displayed address. The default is `http://127.0.0.1:37421/`. The six-digit pairing code expires after two minutes. Paired browsers can operate OMP. Downloads require separate read permissions as described below. Keep the listener on loopback unless you have set up trusted remote access.
 

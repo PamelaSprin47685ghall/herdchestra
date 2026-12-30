@@ -43,8 +43,6 @@ import { createScopeStation } from "./scope-station.mjs";
 import { createHindsightStation } from "./hindsight-station.mjs";
 import { createPageCurlStation } from "./pagecurl-station.mjs";
 import { createPageCurlController } from "./pagecurl-ticket.mjs";
-import { createDeskDiveMcpStation } from "./deskdive-mcp-station.mjs";
-import { createDeskDiveMcpController } from "./deskdive-mcp-ticket.mjs";
 import {
 	buildHindsightJsonSchema,
 	COMBINATION_SCHEMA,
@@ -183,15 +181,6 @@ export function activateHerd(pi, options = {}) {
 		onShow: (mgr, epoch, onReclaim) => { pageCurlController.show(mgr, epoch, onReclaim); },
 		onHide: (mgr) => { pageCurlController.hide(mgr); },
 		onDispose: (mgr) => { pageCurlController.dispose(mgr); },
-	});
-	const deskdiveMcpController = createDeskDiveMcpController(options.deskdiveMcp ?? {});
-	const deskdiveMcpStation = createDeskDiveMcpStation({
-		onMount: (mgr, epoch, spec) => {
-			deskdiveMcpController.mount(mgr, epoch, spec, (targetEpoch, result) => {
-				deskdiveMcpStation.reconcileMount(mgr, targetEpoch, result);
-			});
-		},
-		onDispose: (mgr) => { deskdiveMcpController.dispose(mgr); },
 	});
 	const broadcastFlushes = new WeakMap();
 
@@ -601,11 +590,7 @@ export function activateHerd(pi, options = {}) {
 		bind(e, c);
 	}
 
-	pi.on("session_start", (e, c) => {
-		bind(e, c);
-		const m = mgrOf(c);
-		if (!scopeStation.isChild(m)) deskdiveMcpStation.ensureMounted(m, options.deskdiveMcp);
-	});
+	pi.on("session_start", bind);
 	pi.on("before_agent_start", (e, c) => {
 		bind(e, c);
 		const s = sessionOf(c);
@@ -900,7 +885,6 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		cleanupBroadcastFlush(m);
 		releaseToolDescriptors(sessionOf(c));
-		deskdiveMcpStation.shutdownSession(m);
 		pageCurlStation.shutdownSession(m);
 		scopeStation.shutdownSession(m);
 	});
@@ -960,7 +944,6 @@ export function activateHerd(pi, options = {}) {
 		pinChildWireTools,
 		applyChildWireTools,
 		pageCurlStation,
-		deskdiveMcpStation,
 		status: status?.runtime ?? null,
 	};
 }
