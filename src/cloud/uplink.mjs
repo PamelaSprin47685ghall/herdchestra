@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { request } from "node:https";
 import { connect } from "node:net";
-import { io } from "socket.io-client";
+import { Fetch, io } from "socket.io-client";
 import { openEndpoint } from "./endpoint.mjs";
 import { bridge, VIDEO_TYPE } from "./video.mjs";
 
@@ -49,7 +49,7 @@ async function start() {
 		}
 	}
 	const control = io(base.origin, {
-		transports: ["polling"], upgrade: false, timeout: 10000,
+		transports: [Fetch], upgrade: false, timeout: 10000,
 		auth: { ...(local ? { token: env.HERD_CLOUD_TOKEN } : {}), secret: randomBytes(32).toString("base64url") },
 		reconnectionDelay: 1000, reconnectionDelayMax: 15000,
 	});

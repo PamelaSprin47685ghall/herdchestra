@@ -1,7 +1,7 @@
 // Per-OMP agent client that probes, optionally auto-spawns, and connects to the
 // standalone Herdchestra Web UI manager process.
 
-import { io } from "socket.io-client";
+import { Fetch, io } from "socket.io-client";
 import { randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, stat, unlink } from "node:fs/promises";
@@ -265,7 +265,7 @@ export async function createManagerClient(options = {}) {
 			}
 
 			const ws = io(url, {
-				path: "/agent/", transports: ["polling"], upgrade: false, forceNew: true, reconnection: false,
+				path: "/agent/", transports: [Fetch], upgrade: false, forceNew: true, reconnection: false,
 				extraHeaders: options.agentOnly ? {} : { Authorization: "Bearer " + token },
 			});
 			socket = ws;
