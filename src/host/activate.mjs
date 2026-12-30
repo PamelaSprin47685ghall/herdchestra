@@ -41,6 +41,8 @@ import {
 } from "../core/agent-proc-tools.mjs";
 import { createScopeStation } from "./scope-station.mjs";
 import { createHindsightStation } from "./hindsight-station.mjs";
+import { createPageCurlStation } from "./pagecurl-station.mjs";
+import { createPageCurlController } from "./pagecurl-ticket.mjs";
 import {
 	buildHindsightJsonSchema,
 	COMBINATION_SCHEMA,
@@ -54,6 +56,7 @@ import {
 	WAIT_TOOL_DESCRIPTION,
 	YIELD_TOOL_LABEL,
 	YIELD_TOOL_DESCRIPTION,
+	TERMINAL_RESULT,
 } from "./tool-augmentation.mjs";
 import { pinAppendOnlyHistory, pinTaskStructured, pinUnexpectedStopDetection } from "./cache-policy.mjs";
 import { pinToolDescriptors, releaseToolDescriptors } from "./tool-descriptors.mjs";
@@ -173,6 +176,12 @@ export function activateHerd(pi, options = {}) {
 		}
 	};
 	const hindsightStation = createHindsightStation({ trees, treePath, hindsight, onBroadcastRecorded: notifyBroadcastListeners });
+	const pageCurlController = createPageCurlController(options.pageCurl ?? {});
+	const pageCurlStation = createPageCurlStation({
+		onShow: (mgr, epoch, onReclaim) => { pageCurlController.show(mgr, epoch, onReclaim); },
+		onHide: (mgr) => { pageCurlController.hide(mgr); },
+		onDispose: (mgr) => { pageCurlController.dispose(mgr); },
+	});
 	const broadcastFlushes = new WeakMap();
 
 	function clearBroadcastFlushTimer(entry) {
@@ -505,6 +514,10 @@ export function activateHerd(pi, options = {}) {
 					t.execute = async function (id, args, signal, onUpdate, ctx) {
 						const effectiveCtx = ctx ?? c;
 						const callMgr = mgrOf(effectiveCtx);
+						const curlSkip = pageCurlStation.checkToolSkip(callMgr, t.name);
+						if (curlSkip.skip) {
+							return { content: [{ type: "text", text: curlSkip.reason }], isError: true };
+						}
 						const programmatic = Boolean(effectiveCtx?.programmatic);
 						const bypass = isRestrictedWriteBypass(t.name, args);
 						if (!bypass) {
@@ -677,6 +690,11 @@ export function activateHerd(pi, options = {}) {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
 		if (m) hindsightStation.observeBaseRevision(m);
+		const curlAbort = pageCurlStation.consumePendingAbort(m);
+		if (curlAbort.abort) {
+			s?.agent?.abort?.(TERMINAL_RESULT);
+			return undefined;
+		}
 		const payload = e?.payload;
 		const model = e?.model ?? s?.model;
 		if (!s || !payload) return;
@@ -716,6 +734,8 @@ export function activateHerd(pi, options = {}) {
 
 	pi.on("tool_call", (e, c) => {
 		const m = mgrOf(c);
+		const curlDecision = pageCurlStation.onToolCall(m, e.toolName);
+		if (curlDecision.skip) return { block: true, reason: curlDecision.reason };
 		const callArgs = e.args ?? e.input ?? {};
 		if (!isRestrictedWriteBypass(e.toolName, callArgs)) {
 			const gate = scopeStation.gateToolExecution(m, e.toolName, { programmatic: Boolean(e.programmatic ?? c?.programmatic) });
@@ -865,6 +885,7 @@ export function activateHerd(pi, options = {}) {
 		const m = mgrOf(c);
 		cleanupBroadcastFlush(m);
 		releaseToolDescriptors(sessionOf(c));
+		pageCurlStation.shutdownSession(m);
 		scopeStation.shutdownSession(m);
 	});
 
@@ -893,6 +914,7 @@ export function activateHerd(pi, options = {}) {
 	pi.on("agent_end", (_e, c) => {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
+		pageCurlStation.onAgentEnd(m);
 		if (scopeStation.isChild(m)) return undefined;
 		const settings = settingsOf(c);
 		if (settings) {
@@ -921,6 +943,7 @@ export function activateHerd(pi, options = {}) {
 		parentWireToolPrefix,
 		pinChildWireTools,
 		applyChildWireTools,
+		pageCurlStation,
 		status: status?.runtime ?? null,
 	};
 }

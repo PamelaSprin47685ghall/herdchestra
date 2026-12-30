@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "10.5.0",
+  "version": "10.6.0",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -42,7 +42,10 @@
     "web:build": "bun web/scripts/build.mjs",
     "web:typecheck": "cd web && bunx tsc --noEmit",
     "lint:ui": "eslint src/ui src/shared src/project-config.mjs tests/ui tests/architecture web/scripts",
-    "check:ui": "bun web/scripts/build.mjs --with-example && bun run web:typecheck && bun run lint:ui && bun test tests/ui tests/architecture"
+    "check:ui": "bun web/scripts/build.mjs --with-example && bun run web:typecheck && bun run lint:ui && bun test tests/ui tests/architecture",
+    "build:overlay": "gcc -O2 -Wall -Wextra -Werror -o src/host/overlay/deskdive-pagecurl src/host/overlay/pagecurl.c $(pkg-config --cflags --libs x11 xi xext xfixes xrender cairo) -lm",
+    "build:overlay:win": "gcc -O2 -Wall -Wextra -mwindows -o src/host/overlay/deskdive-pagecurl.exe src/host/overlay/pagecurl_win.c -lgdi32 -luser32 -lm",
+    "build:overlay:mac": "clang -O2 -Wall -Wextra -Werror -fobjc-arc -o src/host/overlay/deskdive-pagecurl src/host/overlay/pagecurl_mac.m -framework Cocoa -framework CoreGraphics -framework CoreFoundation -lm"
   },
   "optionalDependencies": {
     "@fontsource-variable/noto-serif-sc": "^5.3.2",
