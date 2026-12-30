@@ -84,7 +84,7 @@ export function capturePrefixPointer(sessionManager, liveMessages = null, exclud
 		}
 	}
 
-	let fallbackMessages = Array.isArray(liveMessages) ? liveMessages : null;
+	let fallbackMessages = Array.isArray(liveMessages) && liveMessages.length > 0 ? liveMessages : null;
 	if (!fallbackMessages) {
 		try {
 			const built = sessionManager?.buildSessionContext?.();
@@ -155,6 +155,14 @@ function entryToMessage(entry) {
 	if (entry.type === "message" && entry.message && typeof entry.message === "object") {
 		return entry.message;
 	}
+	if (entry.type === "branch_summary") {
+		return {
+			role: "branchSummary",
+			summary: entry.summary ?? "",
+			fromId: entry.fromId,
+			timestamp: typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp ?? 0,
+		};
+	}
 	if (entry.type === "custom_message") {
 		return {
 			role: "custom",
@@ -180,7 +188,7 @@ function buildContextFromJsonl(content, leafId = null) {
 	for (const entry of entries) {
 		if (typeof entry.id === "string" && entry.id !== "") {
 			byId.set(entry.id, entry);
-			if (entry.type === "message" || entry.type === "custom_message" || entry.type === "compaction") {
+			if (entry.type === "message" || entry.type === "custom_message" || entry.type === "compaction" || entry.type === "branch_summary") {
 				lastIdEntry = entry;
 			}
 		}
@@ -217,7 +225,7 @@ function buildContextFromJsonl(content, leafId = null) {
 					timestamp: typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp ?? 0,
 				};
 			}
-			if (typeof entry.firstKeptEntryId === "string") {
+			if (typeof entry.firstKeptEntryId === "string" && entry.firstKeptEntryId !== "") {
 				const keptIndex = ordered.findIndex((item) => item.id === entry.firstKeptEntryId);
 				startIndex = keptIndex >= 0 ? keptIndex : index + 1;
 			} else {

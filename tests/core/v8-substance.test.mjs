@@ -82,6 +82,42 @@ describe("V9 prefix-store disk byte-slice pointers", () => {
 		expect(ptr.kind).toBe("memory");
 		expect(ptr.messages.length).toBe(1);
 	});
+
+	test("materializes only the latest compaction summary and preserves branch_summary across multiple compactions", () => {
+		const dir = mkdtempSync(join(tmpdir(), "herd-v9-multicompact-"));
+		const file = join(dir, "parent.jsonl");
+		try {
+			const lines = [
+				{ type: "message", id: "m1", message: { role: "user", timestamp: 1, content: "old-1" } },
+				{ type: "compaction", id: "c1", parentId: "m1", summary: "summary-1", firstKeptEntryId: "", timestamp: 2 },
+				{ type: "message", id: "m2", parentId: "c1", message: { role: "user", timestamp: 3, content: "old-2" } },
+				{ type: "compaction", id: "c2", parentId: "m2", summary: "summary-2", firstKeptEntryId: "", timestamp: 4 },
+				{ type: "message", id: "m3", parentId: "c2", message: { role: "user", timestamp: 5, content: "kept-after-c2" } },
+				{ type: "compaction", id: "c3", parentId: "m3", summary: "summary-3", firstKeptEntryId: "m3", timestamp: 6 },
+				{ type: "message", id: "m4", parentId: "c3", message: { role: "user", timestamp: 7, content: "latest-user" } },
+				{ type: "branch_summary", id: "b1", parentId: "m4", summary: "branch-after-c3", timestamp: 8 },
+			].map((e) => JSON.stringify(e)).join("\n") + "\n";
+			writeFileSync(file, lines, "utf8");
+
+			const ptr = capturePrefixPointer({ flushSync() {}, getSessionFile: () => file, getLeafId: () => "b1" }, []);
+			const msgs = createPrefixMaterializer().materialize(ptr);
+			expect(msgs.map((m) => m.role === "compactionSummary" || m.role === "branchSummary" ? `${m.role}:${m.summary}` : m.content)).toEqual([
+				"compactionSummary:summary-3",
+				"kept-after-c2",
+				"latest-user",
+				"branchSummary:branch-after-c3",
+			]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("memory fallback ignores empty liveMessages array and reads buildSessionContext", () => {
+		const latest = [{ role: "compactionSummary", summary: "latest", timestamp: 10 }, { role: "user", timestamp: 11, content: "after" }];
+		const ptr = capturePrefixPointer({ buildSessionContext: () => ({ messages: latest }) }, []);
+		expect(ptr.kind).toBe("memory");
+		expect(ptr.messages).toEqual(latest);
+	});
 });
 
 describe("V9 disk-safe scope-ledger serialization & per-scope state-delta", () => {

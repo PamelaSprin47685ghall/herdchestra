@@ -362,6 +362,48 @@ describe("activateHerd integration (#1 + #2 + #7)", () => {
 		expect(postCtx.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["after compact"]);
 	});
 
+	test("does not falsely retire child prefix when echoed context starts with parent compactionSummary, and clears stale parent cache on parent compact", () => {
+		const handlers = new Map();
+		const pi = {
+			zod: z,
+			on: (evt, fn) => handlers.set(evt, fn),
+			registerTool: () => {},
+		};
+		activateHerd(pi, { trees: createTreeRegistry() });
+		let parentBuilt = [
+			{ role: "compactionSummary", timestamp: 1, summary: "summary-v1" },
+			{ role: "user", timestamp: 2, content: "parent-v1" },
+		];
+		const parentMgr = {
+			getSessionId: () => "p-multi",
+			buildSessionContext: () => ({ messages: parentBuilt }),
+		};
+		const childMgr = { getSessionId: () => "c-multi" };
+
+		handlers.get("session_start")({}, { sessionManager: parentMgr, session: { agent: { state: { tools: [] } } } });
+		handlers.get("context")({ messages: parentBuilt }, { sessionManager: parentMgr });
+
+		// Parent compacts again to summary-v2; session_compact clears stale parentMessagesByMgr.
+		parentBuilt = [
+			{ role: "compactionSummary", timestamp: 3, summary: "summary-v2" },
+			{ role: "user", timestamp: 4, content: "parent-v2" },
+		];
+		handlers.get("session_compact")({}, { sessionManager: parentMgr });
+
+		// Child spawned before parent emits its next context event must still get summary-v2.
+		handlers.get("session_start")({}, { sessionManager: childMgr, parentSessionManager: parentMgr, agent: { kind: "subagent" }, session: { agent: { kind: "subagent", state: { tools: [] } } } });
+		const turn1 = handlers.get("context")({ messages: [{ role: "user", timestamp: 5, content: "child-1" }] }, { sessionManager: childMgr });
+		expect(turn1.messages.filter((m) => m.role === "compactionSummary" || m.role === "user").map((m) => m.role === "compactionSummary" ? m.summary : m.content)).toEqual(["summary-v2", "parent-v2", "child-1"]);
+
+		// Turn 2 echoes the composed context including parent's compactionSummary -> must NOT retire prefix.
+		const turn2 = handlers.get("context")({ messages: [...parentBuilt, { role: "user", timestamp: 5, content: "child-1" }] }, { sessionManager: childMgr });
+		expect(turn2.messages.filter((m) => m.role === "compactionSummary" || m.role === "user").map((m) => m.role === "compactionSummary" ? m.summary : m.content)).toEqual(["summary-v2", "parent-v2", "child-1"]);
+
+		// Turn 3 passes only child's own messages -> inherited parent prefix must still be present.
+		const turn3 = handlers.get("context")({ messages: [{ role: "user", timestamp: 6, content: "child-2" }] }, { sessionManager: childMgr });
+		expect(turn3.messages.filter((m) => m.role === "compactionSummary" || m.role === "user").map((m) => m.role === "compactionSummary" ? m.summary : m.content)).toEqual(["summary-v2", "parent-v2", "child-2"]);
+	});
+
 	test("augments all runtime tools including todo and unknown tools and strips metadata on execute", () => {
 		const handlers = new Map();
 		const pi = {

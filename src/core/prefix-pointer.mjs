@@ -104,7 +104,7 @@ export function sameMessage(left, right) {
 	return sameContent(left.content, right.content);
 }
 
-function startsWithPrefix(messages, prefix) {
+export function startsWithPrefix(messages, prefix) {
 	if (!Array.isArray(prefix) || prefix.length === 0) return true;
 	if (!Array.isArray(messages) || messages.length < prefix.length) return false;
 	return (

@@ -15,7 +15,7 @@ import {
 	restoreScopeLedger,
 } from "../core/scope-ledger.mjs";
 import { createFlightState, resumeDispatch, decideStop } from "../core/flight.mjs";
-import { hasCompactionBoundary, composeChildContextMessages } from "../core/prefix-pointer.mjs";
+import { hasCompactionBoundary, composeChildContextMessages, startsWithPrefix } from "../core/prefix-pointer.mjs";
 import { composeWorkerReport } from "../core/worker-report.mjs";
 import { classifyTaskCall, formatSubscopeMovePrompt } from "../core/task-dispatch.mjs";
 import { planStateRecord, mergePersistedStateRecords } from "../core/state-delta.mjs";
@@ -144,7 +144,7 @@ export function createScopeStation({
 		if (resolvedParentMgr && resolvedParentMgr !== manager) {
 			childManagers.add(manager);
 			if (!childPrefixes.has(manager) && !retiredChildPrefixes.has(manager)) {
-				const parentMsgs = parentMessagesByMgr.get(resolvedParentMgr) ?? parentEntry?.messages ?? [];
+				const parentMsgs = parentMessagesByMgr.get(resolvedParentMgr) ?? parentEntry?.messages ?? null;
 				bindChildSession(resolvedParentMgr, manager, parentMsgs);
 			}
 			const parentSession = parentEntry?.session ?? registry?.sessions?.get(resolvedParentMgr) ?? null;
@@ -587,14 +587,14 @@ export function createScopeStation({
 		}
 		let sourceMessages = messages;
 		if (inherited) {
-			if (hasCompactionBoundary(messages)) {
+			const prefixMessages = materializer.materialize(inherited);
+			if (prefixMessages.length > 0 && startsWithPrefix(messages, prefixMessages)) {
+				sourceMessages = messages;
+			} else if (hasCompactionBoundary(messages)) {
 				childPrefixes.delete(m);
 				retiredChildPrefixes.add(m);
-			} else {
-				const prefixMessages = materializer.materialize(inherited);
-				if (prefixMessages.length > 0) {
-					sourceMessages = composeChildContextMessages(prefixMessages, messages);
-				}
+			} else if (prefixMessages.length > 0) {
+				sourceMessages = composeChildContextMessages(prefixMessages, messages);
 			}
 		}
 		if (m) parentMessagesByMgr.set(m, sourceMessages);
@@ -813,9 +813,19 @@ export function createScopeStation({
 	}
 
 	function retireChildPrefix(m) {
-		if (m) {
+		if (!m) return;
+		if (childPrefixes.has(m) || isChild(m)) {
 			childPrefixes.delete(m);
 			retiredChildPrefixes.add(m);
+			return;
+		}
+		parentMessagesByMgr.delete(m);
+		const ownFile = sessionFileOf(m);
+		if (ownFile && registry?.sessionsByFile?.has(ownFile)) {
+			const existing = registry.sessionsByFile.get(ownFile);
+			if (existing && "messages" in existing) {
+				registry.sessionsByFile.set(ownFile, { ...existing, messages: undefined });
+			}
 		}
 	}
 
