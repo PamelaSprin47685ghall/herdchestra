@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createInitialWebState } from "../../web/src/protocol/store";
+import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
 import { selectUsage } from "../../web/src/protocol/selectors";
 import { formatContextTooltip } from "../../web/src/lib/shell-view";
 
@@ -93,6 +93,16 @@ const usageMatrix = [
     percentKnown: false,
   },
 ];
+
+test("a saved conversation never borrows the prior session's context meter", () => {
+  const previous = reduceWebState(createInitialWebState(), { type: "snapshot", session: { id: "old" }, usage: { percent: 72 } });
+  const session = { id: "saved" };
+  const preview = reduceWebState(previous, { type: "snapshot", session, readOnlyHistory: true });
+  expect(selectUsage(previous).percent).toBe(72);
+  expect(selectUsage(preview).percentKnown).toBe(false);
+  const live = reduceWebState(preview, { type: "snapshot", session, usage: { percent: 0 } });
+  expect(selectUsage(live)).toMatchObject({ percentKnown: true, percent: 0 });
+});
 
 describe("context meter usage collisions (selectUsage)", () => {
   for (const row of usageMatrix) {

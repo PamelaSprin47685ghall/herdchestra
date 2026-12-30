@@ -46,7 +46,7 @@ test("submit, placeholder and shortcut help use the same defaults", () => {
 test("expanded history keeps the reply visible and honors manual or search pane selection", () => {
 	const page = { hasSteps: true, hasOutput: true, stepRunning: false, showAlongside: true };
 	expect(resolvePagePaneState(page)).toMatchObject({ stepsExpanded: true, bodyExpanded: true });
-	expect(resolvePagePaneState({ ...page, override: "body" }).stepsExpanded).toBe(false);
-	expect(resolvePagePaneState({ ...page, override: "steps" }).stepsExpanded).toBe(true);
+	expect(resolvePagePaneState({ ...page, override: { body: false } }).stepsExpanded).toBe(true);
+	expect(resolvePagePaneState({ ...page, override: { steps: false } })).toMatchObject({ stepsExpanded: false, bodyExpanded: true });
 	expect(resolvePagePaneState({ ...page, showAlongside: false }).stepsExpanded).toBe(false);
 });

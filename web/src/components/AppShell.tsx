@@ -50,6 +50,7 @@ import {
 import { describeClientError } from "../lib/shell-view";
 
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
+const PINNED_KEY = "herd.omp-ui.sidebar.pinnedOpen";
 
 const EMPTY_SUBAGENT_DRAFT: DraftState = { rev: 0, text: "", origin: "tui" };
 const EMPTY_QUEUE = { steering: [] as string[], followUp: [] as string[] };
@@ -61,12 +62,22 @@ const EMPTY_COMPLETION: CompletionState = {
 	enterAccepts: false,
 };
 
-function readSidebarOpen(): boolean {
-	try {
-		return localStorage.getItem(SIDEBAR_KEY) !== "false";
-	} catch {
-		return true;
-	}
+function useSidebarOpen(key: string) {
+	const [open, setOpen] = useState(() => {
+		try {
+			return localStorage.getItem(key) !== "false";
+		} catch {
+			return true;
+		}
+	});
+	useEffect(() => {
+		try {
+			localStorage.setItem(key, String(open));
+		} catch {
+			// Keep the in-memory choice when storage is unavailable.
+		}
+	}, [key, open]);
+	return [open, setOpen] as const;
 }
 
 function toastLevel(level: string): "info" | "success" | "warning" | "error" {
@@ -91,7 +102,8 @@ export default function Workbench({
 			toast.error("未能同步已读状态，请检查连接后重试。");
 		}
 	}, [client]);
-	const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarOpen);
+	const [sidebarOpen, setSidebarOpen] = useSidebarOpen(SIDEBAR_KEY);
+	const [pinnedOpen, setPinnedOpen] = useSidebarOpen(PINNED_KEY);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [mobileSidebar, setMobileSidebar] = useState(false);
 	const [pagerSlot, setPagerSlot] = useState<HTMLDivElement | null>(null);
@@ -130,14 +142,6 @@ export default function Workbench({
 	const openingRequests = useRef<Set<string>>(new Set());
 	const lastToast = useRef<{ key: string; at: number } | null>(null);
 	const lastCommandFailure = useRef<{ code: string | null; at: number } | null>(null);
-
-	useEffect(() => {
-		try {
-			localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "true" : "false");
-		} catch {
-			// Ignore storage refusal.
-		}
-	}, [sidebarOpen]);
 
 	useEffect(() => {
 		const batcher = createStreamBatcher({
@@ -685,11 +689,37 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
-	const resumeForSelection = useCallback(() => {
-		if (!liveId || openingRef.current || composerKeyRef.current !== liveId) return;
-		openingRef.current = { id: liveId, previousId: liveId, switched: false };
-		setOpening(liveId);
-		client.sendCommand("manager.open_session", { sessionId: liveId, fromPreview: true });
+	const replyId = state.meta.historyReplyId;
+	// A new effective model or effort can retry a previously declined hint.
+	const predictionScope = visibility?.predictionModel === "session" ? modelKey : visibility?.predictionModel;
+	const predict = useCallback(() => {
+		if (liveId && replyId && !openingRef.current && composerKeyRef.current === liveId)
+			send("composer.predict", { targetSessionId: liveId, replyId });
+	}, [liveId, replyId, send, predictionScope, visibility?.predictionEffort]);
+	// Let history paint first. Avoid starting an OMP for every row during
+	// rapid navigation, or while a background tab is still loading.
+	useEffect(() => {
+		if (!connected || !readOnly || !liveId || opening !== null) return;
+		let timer: number | undefined;
+		const schedule = () => {
+			window.clearTimeout(timer);
+			if (document.hidden) return;
+			timer = window.setTimeout(() => {
+				if (document.hidden || openingRef.current || composerKeyRef.current !== liveId) return;
+				// The user can retry via either selector or by sending a message.
+				void client.resumeSession(liveId, true).catch(() => {});
+			}, 250);
+		};
+		schedule();
+		document.addEventListener("visibilitychange", schedule);
+		return () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("visibilitychange", schedule);
+		};
+	}, [client, connected, liveId, opening, readOnly]);
+	const resumeForSelection = useCallback(async () => {
+		if (!liveId || openingRef.current || composerKeyRef.current !== liveId) throw new Error("会话已切换");
+		await client.resumeSession(liveId);
 	}, [client, liveId]);
 	const [branching, setBranching] = useState(false);
 	const branchPending = useRef(false);
@@ -802,6 +832,8 @@ export default function Workbench({
 					onOpen={(id) => void openSession(id)}
 					onRename={client.renameSession}
 					sessionList={sessionList}
+					pinnedOpen={pinnedOpen}
+					onPinnedOpenChange={setPinnedOpen}
 					onPlace={onPlace}
 					onMark={markSession}
 					onCloseInstance={closeInstance}
@@ -832,6 +864,8 @@ export default function Workbench({
 					onOpen={(id) => void openSession(id)}
 					onRename={client.renameSession}
 					sessionList={sessionList}
+					pinnedOpen={pinnedOpen}
+					onPinnedOpenChange={setPinnedOpen}
 					onPlace={onPlace}
 					onMark={markSession}
 					onCloseInstance={closeInstance}
@@ -981,6 +1015,8 @@ export default function Workbench({
 								: capabilities
 						}
 						queue={activeSubagent ? EMPTY_QUEUE : state.queue}
+						onPredict={activeSubagent || readOnly || opening || !replyId ? undefined : predict}
+						prediction={activeSubagent || readOnly ? null : state.meta.composerPrediction}
 						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
 						history={activeSubagent ? subagentPromptHistory : promptHistory}
 						onKeys={activeSubagent || readOnly ? ignore : handleKeys}

@@ -75,7 +75,8 @@ export function stableModels(
     normalized.every((entry, index) => {
       const old = previous[index];
       return sameModel(entry, old) && entry.name === old.name &&
-        entry.displayName === old.displayName && entry.label === old.label;
+        entry.displayName === old.displayName && entry.label === old.label &&
+        sameJsonValue(entry.predictionEfforts, old.predictionEfforts);
     })
   ) return previous;
   return normalized;

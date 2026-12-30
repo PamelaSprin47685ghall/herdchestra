@@ -194,7 +194,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 						: entry,
 				]),
 			);
-	const usage = snap.usage !== undefined ? normalizeUsage(snap.usage) : state.usage;
+	const usage = snap.usage !== undefined ? normalizeUsage(snap.usage) : sameSession ? state.usage : null;
 	const metaThinking = meta.thinkingLevel;
 	const snapThinking = snap.thinkingLevel;
 	const thinkingLevel =

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import type { Project } from "../lib/project-import";
@@ -18,6 +18,7 @@ import {
 	PinOffIcon,
 	PencilIcon,
 	FolderIcon,
+	FolderSearchIcon,
 	ClockIcon,
 	CpuIcon,
 	Loader2Icon,
@@ -44,9 +45,11 @@ import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, placement, onPlace, onRename, onClose, busy, unread, onMark }: {
+function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onClose, busy, unread, onMark }: {
 	session: SessionSummary;
 	modelLabel: string;
+	projectName?: string;
+	onLocate?: () => void;
 	placement: Placement;
 	onPlace: (next: Placement) => void;
 	unread: boolean;
@@ -56,6 +59,7 @@ function SessionActions({ session, modelLabel, placement, onPlace, onRename, onC
 	busy: boolean;
 }) {
 	const [confirming, setConfirming] = useState(false);
+	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
 	const pinned = placement === "pinned";
 	const archived = placement === "archived";
@@ -80,7 +84,20 @@ function SessionActions({ session, modelLabel, placement, onPlace, onRename, onC
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Content className="composer-menu session-menu" aria-label="会话操作"
+					onCloseAutoFocus={event => {
+						// Hand focus to the project after the menu releases its focus trap.
+						const locate = locateOnClose.current;
+						if (!locate) return;
+						locateOnClose.current = undefined;
+						event.preventDefault();
+						locate();
+					}}
 					sideOffset={4} align="end" collisionPadding={10}>
+					{onLocate && (
+						<Menu.Item className="composer-choice" onSelect={() => { locateOnClose.current = onLocate; }}>
+							<FolderSearchIcon />在侧栏定位项目
+						</Menu.Item>
+					)}
 					<Menu.Item className="composer-choice" onSelect={() => onPlace(pinned ? "normal" : "pinned")}>
 						<Pin />{pinned ? "取消置顶" : "置顶"}
 					</Menu.Item>
@@ -123,6 +140,17 @@ function SessionActions({ session, modelLabel, placement, onPlace, onRename, onC
 							<CpuIcon className="mt-px size-3.5 shrink-0" aria-hidden />
 							<span className="break-all"><span className="sr-only">模型 </span>{modelLabel || "未记录模型"}</span>
 						</div>
+						{projectName && (
+							<div className="flex items-start gap-2" data-slot="session-project-details">
+								<FolderIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+								<span className="min-w-0 break-all">
+									<span className="sr-only">项目 </span>{projectName}
+									{session.cwd && projectName !== session.cwd && (
+										<span className="block">{session.cwd}</span>
+									)}
+								</span>
+							</div>
+						)}
 						<div className="flex items-center gap-2 tabular-nums">
 							<ClockIcon className="size-3.5 shrink-0" aria-hidden />
 							<span>{stamp ? "更新于 " + stamp : "更新时间未知"}</span>
@@ -300,9 +328,13 @@ function RenameSessionForm({ session, save, cancel }: {
 	);
 }
 
+type SessionSection = "project" | "pinned" | "archived";
+
 type SidebarProps = {
 	onSearch: () => void;
 	sessionList: SessionList;
+	pinnedOpen: boolean;
+	onPinnedOpenChange: (open: boolean) => void;
 	onMark: (id: string, unread: boolean, revision?: string) => void;
 	onPlace: (id: string, next: Placement, busy: boolean) => void;
 	onCloseInstance: (id: string) => void;
@@ -410,6 +442,8 @@ function ProjectActions({ onNew, onFolders, onImport, cwds, management }: Pick<S
 export function SessionSidebarContent({
 	onSearch,
 	sessionList,
+	pinnedOpen,
+	onPinnedOpenChange,
 	onMark,
 	onPlace,
 	onCloseInstance,
@@ -441,14 +475,39 @@ export function SessionSidebarContent({
 	const [collapsed, setCollapsed] = useState(() => new Set<string>());
 	const [expanded, setExpanded] = useState(() => new Set<string>());
 	const [showArchived, setShowArchived] = useState(false);
-	const [editing, setEditing] = useState<string | null>(null);
+	const [editing, setEditing] = useState<{ id: string; section: SessionSection } | null>(null);
+	const [destination, setDestination] = useState<{ cwd: string }>();
+	const projectList = useRef<HTMLDivElement>(null);
+	const destinationHeader = useRef<HTMLButtonElement>(null);
 	const liveId = state.liveSession.session?.id ?? null;
 
-	const { pinned, archived, folders, busy } = useMemo(() => {
+	const { pinned, archived, folders, projectLabels, busy } = useMemo(() => {
 		const busy = busySessions(liveIds, busyIds, liveId, state.streaming);
 		return { ...groupSessions(state.sessions, sessionList, busy, startingInstances, projectCwds, management.byPath), busy };
 	}, [state.sessions, state.streaming, sessionList, liveId, liveIds, busyIds, startingInstances, projectCwds, management.byPath]);
 	const uniqueCwds = Array.from(new Set(availableCwds.filter(Boolean)));
+
+	function locateProject(cwd: string) {
+		if (management.byPath.get(cwd)?.archived) setShowProjectArchive(true);
+		setCollapsed(set => set.has(cwd) ? toggleFolder(set, cwd) : set);
+		setDestination({ cwd });
+	}
+
+	useLayoutEffect(() => {
+		if (!destination) return;
+		const list = projectList.current;
+		const header = destinationHeader.current;
+		if (!list || !header) return;
+		// Empty projects have a create button instead of a disclosure control.
+		const target = header.hasAttribute("aria-expanded") ? header : header.closest("section");
+		target?.focus({ preventScroll: true });
+		list.scrollTop += header.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+		const highlight = header.animate?.([
+			{ backgroundColor: "color-mix(in srgb, var(--brand) 22%, var(--sidebar))", offset: 0.4 },
+			{ backgroundColor: "transparent" },
+		], { duration: 1100, easing: "ease-out" });
+		return () => highlight?.cancel();
+	}, [destination]);
 
 	return (
 		<div data-slot="session-sidebar" className="bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col">
@@ -529,24 +588,28 @@ export function SessionSidebarContent({
 				</div>
 			)}
 
-			<div data-slot="session-list" className="min-h-0 flex-1 scroll-pt-8 overflow-y-auto px-2 pb-3 pointer-coarse:scroll-pt-10">
+			<div className="flex min-h-0 flex-1 flex-col">
 				{(() => {
 					const live = new Set(liveIds);
 					if (liveId && !state.meta.readOnlyHistory) live.add(liveId);
 					const archivedIds = new Set(sessionList.archived);
+					const pinnedIds = new Set(sessionList.pinned);
 					const hasPendingInteraction = state.openInteractions.length > 0;
 					const hasError = Object.keys(state.interactionErrors).length > 0;
 					const hasFailedSubagent = state.subagents.some((run) => run.status === "failed");
 
-					const renderSession = (session: SessionSummary, placement: Placement = "normal") => {
+					const renderSession = (session: SessionSummary, section: SessionSection = "project") => {
+						const placement: Placement = pinnedIds.has(session.id) ? "pinned" : archivedIds.has(session.id) ? "archived" : "normal";
 						const isLive = live.has(session.id);
 						const isBusy = busy.has(session.id);
 						const marker = sessionList.unread?.get(session.id);
-						if (onRename && editing === session.id) {
+						if (onRename && editing?.id === session.id && editing.section === section) {
 							return <RenameSessionForm key={session.id} session={session} save={onRename}
-								cancel={() => setEditing(id => id === session.id ? null : id)} />;
+								cancel={() => setEditing(current => current === editing ? null : current)} />;
 						}
 						const label = session.title || (refreshing ? "正在加载名称…" : "未命名会话");
+						const project = section === "project" ? undefined : projectLabels.get(session.cwd ?? "");
+						const destinationCwd = project?.destination;
 						const active = session.id === liveId;
 						const model = (active ? state.model ?? state.meta.model : null) ?? session.model;
 						const stamp = formatStamp(session.modified);
@@ -572,19 +635,32 @@ export function SessionSidebarContent({
 									aria-current={active ? "true" : undefined}
 									onClick={() => onOpen(session.id)}
 									title={label + "\n" + stamp + (session.cwd ? " · " + session.cwd : "") + "\nID：" + session.id}>
-									<span data-slot="session-title" className="min-w-0 flex-1 truncate text-sm leading-5">{label}</span>
+									<span className="flex min-w-0 flex-1 items-center gap-1.5">
+										<span data-slot="session-title" className="min-w-0 flex-1 truncate text-sm leading-5">{label}</span>
+										{section === "project" && placement === "pinned" && (
+											<PinIcon role="img" aria-label="已置顶" className="text-muted-foreground/70 size-3 shrink-0" />
+										)}
+										{project && (
+											<span data-slot="session-project" title={project.label}
+												className="bg-sidebar-foreground/5 text-muted-foreground max-w-[42%] truncate rounded px-1 text-[11px] leading-4">
+												<span className="sr-only">项目 </span>{project.label}
+											</span>
+										)}
+									</span>
 									{statusTag && <span className="shrink-0 whitespace-nowrap text-[10px] font-medium">{statusTag}</span>}
 									<Activity busy={isBusy} unread={Boolean(marker)} />
 								</button>
 								<SessionActions
 									session={session}
 									modelLabel={modelNickname(model, state.models)}
+									projectName={project?.name}
+									onLocate={destinationCwd ? () => locateProject(destinationCwd) : undefined}
 									placement={placement}
 									unread={Boolean(marker)}
 									onMark={() => onMark(session.id, !marker, marker?.revision)}
 									busy={isBusy}
 									onPlace={next => onPlace(session.id, next, isBusy)}
-									onRename={onRename ? () => setEditing(session.id) : undefined}
+									onRename={onRename ? () => setEditing({ id: session.id, section }) : undefined}
 									onClose={isLive ? () => onCloseInstance(session.id) : undefined}
 								/>
 							</div>
@@ -593,6 +669,7 @@ export function SessionSidebarContent({
 
 					const projectArchive = folders.filter(folder => folder.project?.archived);
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
+						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
 						const menu = project && management.canManage && connection === "connected" &&
 							<ProjectMenu project={project} apply={management.apply} onRename={() => setEditProject(project)} />;
 						const start = () => {
@@ -601,8 +678,8 @@ export function SessionSidebarContent({
 						};
 						if (!rows.length && !launches.length) {
 							return (
-								<section key={project?.projectId ?? cwd} aria-label={label} data-slot="session-folder" className={"flex items-center gap-1" + (index ? " mt-2" : "")}>
-									<button type="button" title={project?.archived ? cwd : "在 " + cwd + " 新建会话"}
+								<section key={project?.projectId ?? cwd} aria-label={label} tabIndex={-1} data-slot="session-folder" className={"flex items-center gap-1" + (index ? " mt-2" : "")}>
+									<button ref={headerRef} type="button" title={project?.archived ? cwd : "在 " + cwd + " 新建会话"}
 										aria-label={project?.archived ? label : "在 " + label + " 新建会话"}
 										disabled={project?.archived || !onNew || connection !== "connected"} onClick={start}
 										className="text-muted-foreground hover:bg-accent flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 pl-6 text-sm font-medium pointer-coarse:min-h-11">
@@ -621,7 +698,7 @@ export function SessionSidebarContent({
 						return (
 							<section key={project?.projectId ?? cwd} aria-label={label} data-slot="session-folder" className={index ? "mt-2" : undefined}>
 								<div className="text-muted-foreground flex items-center gap-1">
-									<button type="button" title={cwd || label} aria-expanded={open}
+									<button ref={headerRef} type="button" title={cwd || label} aria-expanded={open}
 										onClick={() => setCollapsed(set => toggleFolder(set, cwd))}
 										className="hover:bg-accent flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-sm leading-5 font-medium">
 										<ChevronRightIcon className={open ? "size-3 shrink-0 rotate-90" : "size-3 shrink-0"} />
@@ -640,7 +717,7 @@ export function SessionSidebarContent({
 									{menu}
 								</div>
 								{open && (
-									<div className="mt-2 flex flex-col gap-0.5 pl-3 pointer-coarse:mt-1.5">
+									<div className="mt-1.5 flex flex-col gap-0.5 pl-3 pointer-coarse:mt-1">
 										{launches.map(instance => (
 											<div key={instance.instanceId} aria-disabled="true" className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm">
 												<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
@@ -648,7 +725,7 @@ export function SessionSidebarContent({
 												<span className="shrink-0 text-xs">启动中</span>
 											</div>
 										))}
-										{(all ? rows : preview).map(row => renderSession(row, archivedIds.has(row.id) ? "archived" : "normal"))}
+										{(all ? rows : preview).map(row => renderSession(row))}
 										{hidden > 0 && (
 											<button type="button" aria-expanded={all} onClick={() => setExpanded(set => toggleFolder(set, cwd))}
 												className="text-muted-foreground hover:text-foreground self-start px-3 py-1.5 text-xs">
@@ -664,50 +741,68 @@ export function SessionSidebarContent({
 					return (
 						<>
 							{pinned.length > 0 && (
-								<section aria-label="置顶">
-									<p className="text-muted-foreground flex items-center gap-1.5 px-2 pt-2 pb-1 text-xs font-medium">
-										<PinIcon className="size-3" />置顶
-									</p>
-									<div className="flex flex-col gap-0.5 pl-3">
-										{pinned.map(session => renderSession(session, "pinned"))}
+								<section aria-label="置顶" className="flex max-h-[40%] min-h-0 flex-col border-b">
+									<h2 className="mx-2 mb-1 shrink-0">
+										<button type="button" aria-expanded={pinnedOpen} onClick={() => onPinnedOpenChange(!pinnedOpen)}
+											className="clearlooks-btn flex min-h-8 w-full cursor-pointer items-center gap-1.5 px-2 text-sm font-medium pointer-coarse:min-h-11">
+											<PinIcon className="size-3.5" />置顶
+											{!pinnedOpen && (
+												<>
+													<Activity busy={pinned.some(row => busy.has(row.id))}
+														unread={pinned.some(row => sessionList.unread?.has(row.id))} />
+													<span className="text-xs tabular-nums">{pinned.length}</span>
+												</>
+											)}
+											<ChevronRightIcon className={pinnedOpen ? "ml-auto size-3.5 rotate-90" : "ml-auto size-3.5"} />
+										</button>
+									</h2>
+									{pinnedOpen && (
+										<div className="mb-2 flex min-h-0 flex-col gap-0.5 overflow-y-auto pr-2 pl-5 *:shrink-0">
+											{pinned.map(session => renderSession(session, "pinned"))}
+										</div>
+									)}
+								</section>
+							)}
+							<div ref={projectList} data-slot="session-list" className="min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-3">
+								<section aria-label="Projects">
+									<div data-slot="projects-header" className="text-muted-foreground mb-3 flex min-h-8 items-center justify-between pl-2 pointer-coarse:mb-2">
+										<h2 className="text-base font-semibold">Projects</h2>
+										<ProjectActions onNew={onNew} onFolders={onFolders} onImport={onImport} cwds={uniqueCwds.filter(cwd => !management.byPath.get(cwd)?.archived)} management={management} />
 									</div>
+									{!folders.length && !pinned.length && !archived.length && (
+										<p className="text-muted-foreground px-3 py-6 text-center text-xs">
+											{onNew ? "还没有会话，点击上方的 + 开始。" : "在终端启动一个 Herdchestra 会话后，这里会列出会话。"}
+										</p>
+									)}
+									{folders.filter(folder => !folder.project?.archived).map(renderFolder)}
+									{projectArchive.length > 0 && (
+										<section aria-label="已归档项目" className="mt-3">
+											<button type="button" className="clearlooks-btn flex w-full items-center gap-1.5 px-2 py-2 text-xs"
+												aria-expanded={showProjectArchive} onClick={() => setShowProjectArchive(value => !value)}>
+												<ChevronRightIcon className={showProjectArchive ? "size-3 rotate-90" : "size-3"} />
+												已归档项目
+												{!showProjectArchive && <Activity busy={projectArchive.some(folder => folder.sessions.some(row => busy.has(row.id)))}
+													unread={projectArchive.some(folder => folder.sessions.some(row => sessionList.unread?.has(row.id)))} />}
+												<span className="ml-auto tabular-nums">{projectArchive.length}</span>
+											</button>
+											{showProjectArchive && projectArchive.map(renderFolder)}
+										</section>
+									)}
 								</section>
-							)}
-							<div data-slot="projects-header" className="bg-sidebar text-muted-foreground sticky top-0 z-10 mt-2 flex min-h-8 items-center justify-between pl-2">
-								<h2 className="text-xs font-semibold">Projects</h2>
-								<ProjectActions onNew={onNew} onFolders={onFolders} onImport={onImport} cwds={uniqueCwds.filter(cwd => !management.byPath.get(cwd)?.archived)} management={management} />
 							</div>
-							{!folders.length && !pinned.length && !archived.length && (
-								<p className="text-muted-foreground px-3 py-6 text-center text-xs">
-									{onNew ? "还没有会话，点击上方的 + 开始。" : "在终端启动一个 Herdchestra 会话后，这里会列出会话。"}
-								</p>
-							)}
-							{folders.filter(folder => !folder.project?.archived).map(renderFolder)}
-							{projectArchive.length > 0 && (
-								<section aria-label="已归档项目" className="mt-3">
-									<button type="button" className="clearlooks-btn flex w-full items-center gap-1.5 px-2 py-2 text-xs"
-										aria-expanded={showProjectArchive} onClick={() => setShowProjectArchive(value => !value)}>
-										<ChevronRightIcon className={showProjectArchive ? "size-3 rotate-90" : "size-3"} />
-										已归档项目
-										{!showProjectArchive && <Activity busy={projectArchive.some(folder => folder.sessions.some(row => busy.has(row.id)))}
-											unread={projectArchive.some(folder => folder.sessions.some(row => sessionList.unread?.has(row.id)))} />}
-										<span className="ml-auto tabular-nums">{projectArchive.length}</span>
-									</button>
-									{showProjectArchive && projectArchive.map(renderFolder)}
-								</section>
-							)}
 							{archived.length > 0 && (
-								<section aria-label="已归档" className="mt-3">
-									<button type="button" className="clearlooks-btn flex w-full items-center gap-1.5 px-2 py-2 text-xs"
-										aria-expanded={showArchived}
-										onClick={() => setShowArchived(open => !open)}>
-										<ChevronRightIcon className={showArchived ? "size-3 rotate-90" : "size-3"} />
-										已归档
-										{!showArchived && <Activity unread={archived.some(row => sessionList.unread?.has(row.id))} />}
-										<span className="ml-auto tabular-nums">{archived.length}</span>
-									</button>
+								<section aria-label="已归档" className="flex max-h-[35%] min-h-9 flex-col pointer-coarse:min-h-12">
+									<h2 className="mx-2 my-0.5 shrink-0">
+										<button type="button" aria-expanded={showArchived} onClick={() => setShowArchived(open => !open)}
+											className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-[0.8125rem] font-normal focus-visible:ring-2 pointer-coarse:min-h-11">
+											<ArchiveIcon className="size-3.5" />已归档
+											{!showArchived && <Activity unread={archived.some(row => sessionList.unread?.has(row.id))} />}
+											<span className="text-xs tabular-nums">{archived.length}</span>
+											<ChevronRightIcon className={showArchived ? "ml-auto size-3.5 rotate-90" : "ml-auto size-3.5"} />
+										</button>
+									</h2>
 									{showArchived && (
-										<div className="flex flex-col gap-0.5 pl-3">
+										<div className="mb-2 flex min-h-0 flex-col gap-0.5 overflow-y-auto pr-2 pl-5 *:shrink-0">
 											{archived.map(session => renderSession(session, "archived"))}
 										</div>
 									)}

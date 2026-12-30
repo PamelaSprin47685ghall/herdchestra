@@ -20,9 +20,10 @@ export type BridgeClient = {
   networkInfo(): { handshake: number | null; reconnects: number };
   dispose(): void;
   sendCommand(type: string, payload?: Record<string, unknown>): void;
+  resumeSession(sessionId: string, background?: boolean): Promise<void>;
   submitCommand(payload: Record<string, unknown>): Promise<void>;
   submitSubagentCommand(payload: Record<string, unknown>): Promise<void>;
-  saveModelVisibility(revision: number, keys: string[] | null): Promise<void>;
+  saveModelVisibility(revision: number, keys: string[] | null, predictionModel?: string, predictionEffort?: string): Promise<void>;
   syncSessionList(legacy: SessionList): Promise<void>;
   setUnread(sessionId: string, unread: boolean, revision?: string): Promise<void>;
   placeSession(sessionId: string, placement: Placement): Promise<void>;
@@ -65,6 +66,9 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
   let pending: unknown[] = [];
   let hydrated = false;
   let latestSnapshot: unknown = null;
+  let selectionVersion = 0;
+  // Only the selected preview can start an OMP. All its callers share one launch.
+  let preview: { id: string; attempted: boolean; ready?: Promise<unknown> } | undefined;
   let latestVisibility: unknown = null;
   let latestInstances: unknown = null;
   let latestSessionList: unknown = null;
@@ -77,9 +81,12 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
   };
   const commands = new Map<string, number>();
   const submissions = new Map<string, { settings: boolean; privateResult: boolean; resolve: (value?: unknown) => void; reject: (error: Error) => void; timer: number }>();
-  let historyRequest: { detached: boolean; id: string; resolve: (page: Record<string, unknown>) => void; reject: (error: Error) => void; timer: number } | null = null;
+  let historyRequest: { promise: Promise<Record<string, unknown>>; detached: boolean; id: string; resolve: (page: Record<string, unknown>) => void; reject: (error: Error) => void; timer: number } | null = null;
   const cancelHistory = () => { if (historyRequest) { const p = historyRequest; historyRequest = null; clearTimeout(p.timer); p.reject(new Error("历史请求已取消")); } };
   const rejectSubmissions = () => {
+    preview = undefined;
+    latestSnapshot = null;
+    selectionVersion++;
     cancelHistory();
     for (const entry of submissions.values()) { clearTimeout(entry.timer); entry.reject(new Error("连接断开，提交结果未知")); }
     submissions.clear();
@@ -97,10 +104,18 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
         latestSessionList = frame;
       } else if (isRecord(frame) && frame.type === "snapshot") {
         latestSnapshot = frame;
+        const id = isRecord(frame.session) ? frame.session.id : null;
+        if (frame.readOnlyHistory !== true || typeof id !== "string") preview = undefined;
+        else if (preview?.id !== id) preview = { id, attempted: false };
         if (listeners.size === 0) {
           pending = [frame];
           overflow = false;
         }
+      } else if (isRecord(frame) && frame.type === "manager.instance_gone") {
+        preview = undefined;
+        latestSnapshot = null;
+        selectionVersion++;
+        if (!listeners.size) pending = [frame];
       } else if (listeners.size === 0 && !overflow) {
         if (pending.length < 200) pending.push(frame);
         else {
@@ -332,7 +347,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
       settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
-      privateResult: type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
+      privateResult: type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
     try { socket!.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
@@ -340,27 +355,37 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     return promise;
   };
 
-  // A live selection is acknowledged only after its snapshot. Never replay an
-  // operation on a reconnected socket or a different conversation.
-  const withSession = async (type: string, payload: Record<string, unknown>, id: unknown) => {
-    const current = latestSnapshot;
-    if (id && isRecord(current) && current.readOnlyHistory === true) {
-      if (!isRecord(current.session) || current.session.id !== id) throw new Error("会话已切换");
-      const original = socket;
-      cancelHistory();
+  const startPreview = (current: NonNullable<typeof preview>) => {
+    if (current.ready) return current.ready;
+    current.attempted = true;
+    cancelHistory();
+    const ready = submitTracked("manager.open_session", { sessionId: current.id, fromPreview: true });
+    current.ready = ready;
+    // A failed launch may be retried explicitly, never in an automatic loop.
+    const clear = () => { current.ready = undefined; };
+    void ready.then(clear, clear);
+    return ready;
+  };
+
+  // A selection is acknowledged after its live snapshot. A newer selection
+  // wins even if its own snapshot hasn't arrived yet.
+  const withSession = async (type: string | null, payload: Record<string, unknown>, id: unknown) => {
+    if (id && preview) {
+      if (preview.id !== id) throw new Error("会话已切换");
+      const version = selectionVersion;
       try {
-        await submitTracked("manager.open_session", { sessionId: id, fromPreview: true });
+        await startPreview(preview);
       } catch (error) {
         // Even an uncertain open result precedes the actual message submission.
         if (type === "composer.submit") throw new Error("会话暂时无法恢复，消息尚未发出，请稍后重试。", { cause: error });
         throw error;
       }
       const live = latestSnapshot;
-      if (socket !== original || !isRecord(live) || live.readOnlyHistory || !isRecord(live.session) || live.session.id !== id) {
+      if (version !== selectionVersion || !isRecord(live) || live.readOnlyHistory || !isRecord(live.session) || live.session.id !== id) {
         throw new Error("未连接到目标会话，操作已取消");
       }
     }
-    return submitTracked(type, payload);
+    if (type) return submitTracked(type, payload);
   };
 
   const client: BridgeClient = {
@@ -379,7 +404,17 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       disconnect();
     },
     sendCommand(type, payload = {}) {
-      if (type === "manager.preview_session" || type === "manager.select" || type === "manager.open_session" || type === "manager.new_session") cancelHistory();
+      // A best-effort hint has no receipt, retries or visible pending state.
+      if (type === "composer.predict") {
+        try {
+          if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, payload }));
+        } catch { /* Connection transitions discard speculative work. */ }
+        return;
+      }
+      if (type === "manager.preview_session" || type === "manager.select" || type === "manager.open_session" || type === "manager.new_session") {
+        selectionVersion++;
+        cancelHistory();
+      }
       const { requestId, frame } = createCommandRequest(type, payload);
       // Interaction responses use their own request identity; the manager must
       // support commandId before they can have an independent receipt.
@@ -405,6 +440,19 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       if (tracked) emit({ type: "command.result", requestId, ok: false, code: "not_connected", message: "未连接，命令未发送" });
       else emit({ type: "client.error", code: "not_connected" });
     },
+    async resumeSession(sessionId, background = false) {
+      const current = preview;
+      if (!current || current.id !== sessionId) return;
+      if (background) {
+        // Do not interrupt a search or page read that started from the preview.
+        const version = selectionVersion;
+        while (historyRequest && preview === current && version === selectionVersion) {
+          await historyRequest.promise.catch(() => {});
+        }
+        if (preview !== current || version !== selectionVersion || current.attempted) return;
+      }
+      await withSession(null, {}, sessionId);
+    },
     requestHistory(before, { windowMode, search, searchIds, occurrence, signal, limit = 50 } = {}) {
       if (signal?.aborted) return Promise.reject(new Error("历史请求已取消"));
       if (historyRequest?.detached) cancelHistory();
@@ -412,22 +460,22 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       if (historyRequest) return Promise.reject(new Error("历史请求正在进行"));
       const { requestId, frame } = createCommandRequest("manager.history", { before, limit, windowMode, search, searchIds, occurrence });
       const abort = () => { if (historyRequest?.id === requestId) cancelHistory(); };
-      return new Promise<Record<string, unknown>>((resolve, reject) => {
-        signal?.addEventListener("abort", abort, { once: true });
-        const timer = window.setTimeout(() => {
-          if (historyRequest?.id === requestId) historyRequest = null;
-          reject(new Error("历史请求超时"));
-        }, 30000);
-        historyRequest = { id: requestId, detached: search !== undefined || windowMode !== undefined, resolve, reject, timer };
-        try { socket!.send(frame); } catch (error) {
-          historyRequest = null;
-          clearTimeout(timer);
-          reject(error instanceof Error ? error : new Error(String(error)));
-        }
-      }).finally(() => signal?.removeEventListener("abort", abort));
+      const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
+      signal?.addEventListener("abort", abort, { once: true });
+      const timer = window.setTimeout(() => {
+        if (historyRequest?.id === requestId) historyRequest = null;
+        reject(new Error("历史请求超时"));
+      }, 30000);
+      historyRequest = { promise, id: requestId, detached: search !== undefined || windowMode !== undefined, resolve, reject, timer };
+      try { socket.send(frame); } catch (error) {
+        historyRequest = null;
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+      return promise.finally(() => signal?.removeEventListener("abort", abort));
     },
-    async saveModelVisibility(revision, keys) {
-      await submitTracked("manager.set_model_visibility", { revision, keys });
+    async saveModelVisibility(revision, keys, predictionModel, predictionEffort) {
+      await submitTracked("manager.set_model_visibility", { revision, keys, predictionModel, predictionEffort });
     },
     async syncSessionList(legacy) {
       await submitTracked("manager.sync_session_list", legacy);

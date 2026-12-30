@@ -63,7 +63,7 @@ test("project UUID, display name and archive survive reconnects, with original d
 	expect(archived).toEqual([history[2]]);
 	expect(folders.map(item => item.label)).toEqual([displayName, "empty"]);
 	expect(folders[0].project.archived).toBe(true);
-	expect(folders[0].sessions).toEqual([history[0]]);
+	expect(folders[0].sessions).toEqual([history[0], history[1]]);
 	expect(folders[1].project.projectId).not.toBe(projectId);
 	expect(folders[1].project.archived).toBe(false);
 	expect(await (await call("restore", { projectId })).json()).toEqual({ projectId, cwd, displayName, archived: false });

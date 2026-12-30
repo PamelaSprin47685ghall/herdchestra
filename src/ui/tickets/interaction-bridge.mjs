@@ -158,6 +158,13 @@ export function createUiBridge({ station, getServer } = {}) {
 				// Draft mirroring is best-effort.
 			}
 		},
+		prediction(text) {
+			try {
+				station?.onTuiPredictionChanged?.(text);
+			} catch {
+				// A disconnected browser must not interrupt the native editor.
+			}
+		},
 		completion(input) {
 			try {
 				station?.onTuiCompletionChanged?.(input);

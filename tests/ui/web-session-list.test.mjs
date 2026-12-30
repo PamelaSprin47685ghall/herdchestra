@@ -110,10 +110,25 @@ describe("sidebar session organization", () => {
 		expect(first.pinned).toEqual(["b"]);
 		expect(groupSessions(rows, list, new Set(["b", "d"]))).toEqual({
 			pinned: [rows[2], rows[1]], archived: [],
-			folders: [{ cwd: "", label: "未指定目录", sessions: [rows[0], rows[3]], starting: [] }],
+			projectLabels: new Map([["", { name: "未指定目录", label: "未指定目录" }]]),
+			folders: [{ cwd: "", label: "未指定目录", sessions: rows, starting: [] }],
 		});
 		expect(groupSessions(rows.slice(1, 2), list, new Set()).pinned).toEqual([rows[1]]);
 		expect(db.apply(place("b", "normal")).list.pinned).toEqual(["c"]);
+	});
+
+	test("pinning retains a shared chronological row and never promotes an old folder", () => {
+		const items = [
+			{ id: "recent", cwd: "/a", modified: "2026-05-01" },
+			{ id: "older", cwd: "/a", modified: "2026-03-01" },
+			{ id: "other", cwd: "/b", modified: "2026-04-01" },
+		];
+		const list = { pinned: ["older", "other", "recent"], archived: [] };
+		const { pinned, folders } = groupSessions(items, list, new Set());
+		expect(folders).toEqual(groupSessions(items, initial, new Set()).folders);
+		expect(folders[0].sessions[0]).toBe(pinned[2]);
+		expect(folders[0].sessions[1]).toBe(pinned[0]);
+		expect(folders[1].sessions[0]).toBe(pinned[1]);
 	});
 
 	test("archive is reversible and never hides a running task", () => {
@@ -123,6 +138,7 @@ describe("sidebar session organization", () => {
 		expect(list).toEqual({ pinned: [], archived: ["a"] });
 		expect(groupSessions(rows, list, new Set(["a"]))).toEqual({
 			pinned: [], archived: [],
+			projectLabels: new Map([["", { name: "未指定目录", label: "未指定目录" }]]),
 			folders: [{ cwd: "", label: "未指定目录", sessions: rows, starting: [] }],
 		});
 		expect(groupSessions(rows, list, new Set()).archived).toEqual([rows[0]]);
@@ -152,8 +168,43 @@ describe("sidebar session organization", () => {
 		const list = { pinned: ["pin"], archived: ["archive"] };
 		expect(groupSessions(items, list, new Set(), [], [cwd])).toEqual({
 			pinned: [items[0]], archived: [items[1]],
-			folders: [{ cwd, label: "project", sessions: [], starting: [] }],
+			projectLabels: new Map([[cwd, { name: "project", label: "project", destination: cwd }]]),
+			folders: [{ cwd, label: "project", sessions: [items[0]], starting: [] }],
 		});
+	});
+
+	test("pinned and archived chats use the folder name, including renamed and historical projects", () => {
+		const cwd = "/work/app";
+		const items = [
+			{ id: "pin", cwd }, { id: "also", cwd }, { id: "archive", cwd: "/old/app" },
+			{ id: "normal", cwd: "/other/app" },
+			{ id: "win", cwd: "C:\\src\\demo" },
+		];
+		const list = { pinned: ["also", "pin"], archived: ["archive", "win"] };
+		const group = displayName => groupSessions(items, list, new Set(), [], [cwd].values(),
+			new Map([[cwd, { cwd, projectId: "p", archived: true, displayName }]]));
+		const { projectLabels, folders } = group("文档");
+		expect(projectLabels.get(cwd)).toEqual({ name: "文档", label: "文档", destination: cwd });
+		expect(projectLabels.get("/old/app")).toEqual({ name: "app", label: "/old/app" });
+		expect(projectLabels.get(items[4].cwd).label).toBe("demo");
+		expect(folders.map(folder => folder.label)).toEqual(["文档", "/other/app"]);
+		expect(folders[0].sessions).toEqual([items[1], items[0]]);
+		expect(group("app").projectLabels.get(cwd)).toEqual({ name: "app", label: "app · /work/app", destination: cwd });
+		expect(group(null).projectLabels.get(cwd).label).toBe(cwd);
+	});
+
+	test("project jumps only target matching sidebar folders, even with duplicate names or missing paths", () => {
+		const items = [
+			{ id: "pin", cwd: "/work/app" }, { id: "chat", cwd: "/work/app" },
+			{ id: "archive", cwd: "/old/app" }, { id: "unknown" }, { id: "other" },
+		];
+		const list = { pinned: ["pin", "unknown"], archived: ["archive"] };
+		const group = (starting = []) => groupSessions(items, list, new Set(), starting).projectLabels;
+		const labels = group();
+		expect(labels.get("/work/app").destination).toBe("/work/app");
+		expect(labels.get("/old/app").destination).toBeUndefined();
+		expect(labels.get("").destination).toBeUndefined();
+		expect(group([{ instanceId: "start", cwd: "/old/app" }]).get("/old/app").destination).toBe("/old/app");
 	});
 
 	test("folder order follows latest activity, not selection or running status", () => {

@@ -1,12 +1,16 @@
 import { selectModelKey } from "../protocol/selectors";
 import type { ModelRef, ServerFrame } from "../protocol/types";
 
-export type ModelVisibility = { revision: number; keys: string[] | null };
+export type ModelVisibility = { revision: number; keys: string[] | null; predictionModel?: string; predictionEffort?: string };
 
-export function parseVisibility({ revision, keys }: ServerFrame): ModelVisibility | undefined {
+export function parseVisibility({ revision, keys, predictionModel, predictionEffort }: ServerFrame): ModelVisibility | undefined {
 	if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return;
 	if (keys === null || (Array.isArray(keys) && keys.length && keys.every(key => typeof key === "string"))) {
-		return { revision, keys };
+		return {
+			revision, keys,
+			predictionModel: typeof predictionModel === "string" ? predictionModel : undefined,
+			predictionEffort: typeof predictionEffort === "string" ? predictionEffort : undefined,
+		};
 	}
 }
 

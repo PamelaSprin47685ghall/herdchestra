@@ -9,6 +9,7 @@
 // - Follower client probes before spawning and never spawns when `autoSpawn` is false
 // - `manager-main.mjs` is import-safe (no startup side effects)
 
+import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
 	chmodSync,
@@ -482,25 +483,70 @@ describe("shared model visibility", () => {
 	test("persists exact keys per manager and rejects invalid or stale changes", () => {
 		const options = { directory: makeTempDir("herd-visible-"), managerUrl: "test" };
 		const db = openModelVisibility(options);
+		const predictionModel = "session";
 		const keys = ["one/team/model", "two/model"];
 		try {
 			for (const bad of [[], ["model"], ["one/"], [1], ["a/m", "a/m"], "all", undefined]) {
 				expect(db.save({ revision: 0, keys: bad })).toBeNull();
 			}
-			expect(db.save({ revision: 0, keys })).toEqual({ saved: true, visibility: { revision: 1, keys } });
+			expect(db.save({ revision: 0, keys })).toEqual({ saved: true, visibility: { revision: 1, keys, predictionModel, predictionEffort: "auto" } });
 		} finally { db.close(); }
 		const restarted = openModelVisibility(options);
 		const other = openModelVisibility({ ...options, managerUrl: "other" });
 		try {
-			expect(restarted.read()).toEqual({ revision: 1, keys });
-			expect(other.read()).toEqual({ revision: 0, keys: null });
+			expect(restarted.read()).toEqual({ revision: 1, keys, predictionModel, predictionEffort: "auto" });
+			expect(other.read()).toEqual({ revision: 0, keys: null, predictionModel, predictionEffort: "auto" });
 			expect(restarted.save({ revision: 0, keys: null }).saved).toBe(false);
 			expect(restarted.read().keys).toEqual(keys);
-			expect(restarted.save({ revision: 1, keys: null }).visibility).toEqual({ revision: 2, keys: null });
+			expect(restarted.save({ revision: 1, keys: null }).visibility).toEqual({ revision: 2, keys: null, predictionModel, predictionEffort: "auto" });
 		} finally {
 			restarted.close();
 			other.close();
 		}
+	});
+
+	test("adding effort preserves the saved model and validates later changes", () => {
+		const options = { directory: makeTempDir("herd-prediction-legacy-"), managerUrl: "test" };
+		const predictionModel = "fixture-provider/group/model";
+		openModelVisibility(options).close();
+		const old = new Database(join(options.directory, readdirSync(options.directory).find(name => name.endsWith(".sqlite"))));
+		old.run("DROP TABLE history_effort");
+		old.run("UPDATE history_prediction SET model = ?", predictionModel);
+		old.run("UPDATE visibility SET revision = 1");
+		old.close();
+		const upgraded = openModelVisibility(options);
+		try {
+			expect(upgraded.save({ revision: 0, keys: null, predictionModel }).saved).toBe(false);
+			expect(upgraded.read()).toMatchObject({ revision: 1, predictionModel, predictionEffort: "auto" });
+			expect(upgraded.save({ revision: 1, keys: null, predictionModel: "session", predictionEffort: "high" })).toBeNull();
+			expect(upgraded.save({ revision: 1, keys: null, predictionModel, predictionEffort: "invalid" })).toBeNull();
+			expect(upgraded.save({ revision: 1, keys: null, predictionModel, predictionEffort: "low" }).saved).toBe(true);
+		} finally { upgraded.close(); }
+		const latest = openModelVisibility(options);
+		try {
+			expect(latest.read()).toMatchObject({ predictionModel, predictionEffort: "low" });
+			expect(latest.save({ revision: 2, keys: null }).visibility.predictionEffort).toBe("low");
+			expect(latest.save({ revision: 3, keys: null, predictionModel: "session" }).visibility.predictionEffort).toBe("auto");
+		} finally { latest.close(); }
+	});
+
+	test("history model persists across visibility-only edits, rollback clients and restarts", () => {
+		const options = { directory: makeTempDir("herd-prediction-"), managerUrl: "test" };
+		const db = openModelVisibility(options);
+		const predictionModel = "p/group/chat";
+		try {
+			for (const invalid of ["unknown", "", 10, "x/", null, "p/\n"]) {
+				expect(db.save({ revision: 0, keys: null, predictionModel: invalid })).toBeNull();
+			}
+			expect(db.save({ revision: 0, keys: null, predictionModel }).saved).toBe(true);
+			expect(db.save({ revision: 0, keys: null, predictionModel: "off" }).saved).toBe(false);
+			expect(db.save({ revision: 1, keys: ["q/other"] }).visibility.predictionModel).toBe(predictionModel);
+		} finally { db.close(); }
+		const again = openModelVisibility(options);
+		try {
+			expect(again.read().predictionModel).toBe(predictionModel);
+			expect(again.save({ revision: 2, keys: null, predictionModel: "off" }).visibility.predictionModel).toBe("off");
+		} finally { again.close(); }
 	});
 
 	test("all connected browsers receive changes without an agent, reconnect reads the latest selection", async () => {

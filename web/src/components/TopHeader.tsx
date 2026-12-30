@@ -413,8 +413,8 @@ export function TopHeader({
 						{loopBadge && <span className="tool-chip hidden shrink-0 xl:inline-flex">{loopBadge}</span>}
 						{tokens && <Tooltip>
 							<TooltipTrigger asChild>
-								<div className="flex cursor-default items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-background" tabIndex={0} aria-label={usageTooltipText}>
-									<span className="text-muted-foreground shrink-0 text-[10px] font-medium tabular-nums sm:hidden" style={compactUsageStyle} aria-hidden="true">{percentKnown ? `${usage.percent}%` : "—"}</span>
+								<div className={`${percentKnown ? "flex" : "hidden sm:flex"} cursor-default items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-background`} tabIndex={0} aria-label={usageTooltipText}>
+									{percentKnown && <span className="text-muted-foreground shrink-0 text-[10px] font-medium tabular-nums sm:hidden" style={compactUsageStyle} aria-hidden="true">{usage.percent}%</span>}
 									<span className="text-muted-foreground hidden shrink-0 text-[10px] lg:inline">上下文</span>
 									<div className="clearlooks-progress relative hidden h-4 w-20 overflow-hidden sm:block xl:w-24" role="meter" aria-label="上下文用量" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentKnown ? usage.percent : undefined} aria-valuetext={usageTooltipText}>
 										<div className={`clearlooks-progress-fill h-full rounded-[3px] transition-all ${meterFillClass}`} style={meterFillStyle} />

@@ -12,7 +12,6 @@ import {
 	bookmarkScrollLeft,
 	buildTurnPages,
 	computePageLayout,
-	computeThreePaneFocus,
 	nextPageOverride,
 	turnBookmarks,
 	resolvePagePaneState,
@@ -771,59 +770,44 @@ describe("Continuous conversation (turn bookmarks, steering, steps and replies)"
 		expect(computePageLayout({ hasSteps: false, stepsOpen: false, hasBody: true })).toEqual({ mode: "2-pane-body", panes: 2 });
 		// 3 栏默认：用户提问 + 正在工作(合拢) + 最终输出(展开)
 		expect(computePageLayout({ hasSteps: true, stepsOpen: false, hasBody: true })).toEqual({ mode: "3-pane-collapsed", panes: 3 });
-		// 3 栏(手动点开正在工作)：用户提问 + 正在工作(展开) + 最终输出(合拢)
+		// 3 栏：手动展开步骤不改变回复状态
 		expect(computePageLayout({ hasSteps: true, stepsOpen: true, hasBody: true })).toEqual({ mode: "3-pane-expanded", panes: 3 });
-		// 仅一栏赢家：手动切换只改变 focus，不改变 pane 数量
-		expect(computeThreePaneFocus({ hasSteps: true, hasBody: true, stepsOpen: false })).toBe("body");
-		expect(computeThreePaneFocus({ hasSteps: true, hasBody: true, stepsOpen: true })).toBe("steps");
-		expect(computeThreePaneFocus({ hasSteps: true, hasBody: false, stepsOpen: true })).toBeNull();
-		expect(computeThreePaneFocus({ hasSteps: false, hasBody: true, stepsOpen: true })).toBeNull();
 	});
 });
 
 describe("ConversationView 1/2/3-pane state machine & Clearlooks full-app sweep", () => {
-	test("resolvePagePaneState + nextPageOverride truth table guarantees strict 3-pane mutual exclusion and clean 2->3 auto-collapse", () => {
-		// 1 栏：仅用户提问
-		expect(resolvePagePaneState({ hasSteps: false, hasOutput: false, stepRunning: false })).toEqual({
-			panes: 1, mode: "1-pane", isThreePane: false, stepsExpanded: false, bodyExpanded: false, focus: null,
-		});
-		// 2 栏：无步骤仅输出
-		expect(resolvePagePaneState({ hasSteps: false, hasOutput: true, stepRunning: false })).toEqual({
-			panes: 2, mode: "2-pane-body", isThreePane: false, stepsExpanded: false, bodyExpanded: true, focus: null,
-		});
-		// 2 栏：运行中步骤（默认展开）
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: true })).toEqual({
-			panes: 2, mode: "2-pane-steps", isThreePane: false, stepsExpanded: true, bodyExpanded: false, focus: null,
-		});
-		// 2 栏：用户手动合拢运行中步骤
-		const collapsedRun = nextPageOverride({ target: "steps", nextOpen: false, hasOutput: false });
-		expect(collapsedRun).toBe("steps-closed");
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: true, override: collapsedRun })).toEqual({
-			panes: 2, mode: "2-pane-steps-collapsed", isThreePane: false, stepsExpanded: false, bodyExpanded: false, focus: null,
-		});
-		// 2 栏：纯步骤结束态仍占满第 2 栏（避免 400px 留白洞），用户仍可手动合拢
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false })).toEqual({
-			panes: 2, mode: "2-pane-steps", isThreePane: false, stepsExpanded: true, bodyExpanded: false, focus: null,
-		});
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: false, stepRunning: false, override: "steps-closed" }).stepsExpanded).toBe(false);
-		// 3 栏：最终输出到达（override=null, stepRunning=false）-> 步骤自动合拢、最终输出展开
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false })).toEqual({
-			panes: 3, mode: "3-pane-collapsed", isThreePane: true, stepsExpanded: false, bodyExpanded: true, focus: "body",
-		});
-		// 3 栏：用户人工点开「已执行」-> 步骤展开 + 最终输出合拢（互斥！）
-		const openSteps = nextPageOverride({ target: "steps", nextOpen: true, hasOutput: true });
-		expect(openSteps).toBe("steps");
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false, override: openSteps })).toEqual({
-			panes: 3, mode: "3-pane-expanded", isThreePane: true, stepsExpanded: true, bodyExpanded: false, focus: "steps",
-		});
-		// 3 栏：用户再点「已执行」合拢 OR 点「最终输出」展开 -> 两者均切回 最终输出展开 + 步骤合拢
-		expect(nextPageOverride({ target: "steps", nextOpen: false, hasOutput: true })).toBe("body");
-		expect(nextPageOverride({ target: "body", nextOpen: true, hasOutput: true })).toBe("body");
-		expect(resolvePagePaneState({ hasSteps: true, hasOutput: true, stepRunning: false, override: "body" })).toEqual({
-			panes: 3, mode: "3-pane-collapsed", isThreePane: true, stepsExpanded: false, bodyExpanded: true, focus: "body",
-		});
-		// 3 栏：用户点「最终输出」合拢 -> 自动把展开位交回步骤（绝不出现两栏同时合拢留白洞）
-		expect(nextPageOverride({ target: "body", nextOpen: false, hasOutput: true })).toBe("steps");
+	test("each section can open and close without changing the other, including search reveals", () => {
+		const page = { hasSteps: true, hasOutput: true, stepRunning: false };
+		for (const steps of [false, true]) {
+			for (const body of [false, true]) {
+				const initial = { steps, body };
+				for (const open of [false, true]) {
+					const change = target => resolvePagePaneState({ ...page, override: nextPageOverride(initial, target, open) });
+					expect(change("steps")).toMatchObject({ stepsExpanded: open, bodyExpanded: body });
+					expect(change("body")).toMatchObject({ stepsExpanded: steps, bodyExpanded: open });
+				}
+			}
+		}
+	});
+
+	test("only untouched sections follow streaming and completion defaults", () => {
+		const running = { hasSteps: true, hasOutput: false, stepRunning: true };
+		const streaming = { ...running, hasOutput: true };
+		const done = { ...streaming, stepRunning: false };
+		expect(resolvePagePaneState({ ...running, hasSteps: false })).toMatchObject({ stepsExpanded: false, bodyExpanded: false });
+		expect(resolvePagePaneState(running)).toMatchObject({ stepsExpanded: true, bodyExpanded: false });
+		expect(resolvePagePaneState(streaming)).toMatchObject({ stepsExpanded: true, bodyExpanded: true });
+		expect(resolvePagePaneState(done)).toMatchObject({ stepsExpanded: false, bodyExpanded: true });
+		expect(resolvePagePaneState({ ...done, hasOutput: false }).stepsExpanded).toBe(true);
+		const closed = nextPageOverride(undefined, "steps", false);
+		expect(resolvePagePaneState({ ...running, override: closed }).stepsExpanded).toBe(false);
+		expect(resolvePagePaneState({ ...streaming, override: closed })).toMatchObject({ stepsExpanded: false, bodyExpanded: true });
+		const reopened = nextPageOverride(closed, "steps", true);
+		expect(resolvePagePaneState({ ...done, override: reopened })).toMatchObject({ stepsExpanded: true, bodyExpanded: true });
+		const hideReply = nextPageOverride(undefined, "body", false);
+		expect(resolvePagePaneState({ ...streaming, override: hideReply })).toMatchObject({ stepsExpanded: true, bodyExpanded: false });
+		expect(resolvePagePaneState({ ...done, override: hideReply })).toMatchObject({ stepsExpanded: false, bodyExpanded: false });
+		expect(resolvePagePaneState({ ...done, hasSteps: false, override: hideReply }).bodyExpanded).toBe(false);
 	});
 
 	test("ProcessingSteps controlled mode never fires onOpenChange from mount/render effects", () => {

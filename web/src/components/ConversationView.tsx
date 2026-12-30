@@ -710,18 +710,17 @@ const ConversationTurn = memo(function ConversationTurn({
 		const cleanup = measure(node);
 		return () => { root.current = null; if (typeof cleanup === "function") cleanup(); };
 	}, [measure, root]);
-	// Keep the inner pane selection when a folded group unmounts its turns.
-	const [override, updateOverride] = useState<PageUserOverride>(() => overrides.get(page.id) ?? null);
-	const setOverride = (next: PageUserOverride) => {
+	// Preserve each section independently when folding or windowing unmounts the turn.
+	const [override, updateOverride] = useState(() => overrides.get(page.id));
+	const setPaneOpen = useCallback((target: keyof PageUserOverride, open: boolean) => {
+		const next = nextPageOverride(overrides.get(page.id), target, open);
 		overrides.set(page.id, next);
 		updateOverride(next);
-	};
+	}, [overrides, page.id]);
 	useLayoutEffect(() => {
 		if (!area || area === "prompt" || area === "excerpt") return;
-		const next = area === "step" ? "steps" : "body";
-		overrides.set(page.id, next);
-		updateOverride(next);
-	}, [area, searchTarget, overrides, page.id]);
+		setPaneOpen(area === "step" ? "steps" : "body", true);
+	}, [area, searchTarget, setPaneOpen]);
 	const proc = page.processing;
 	const liveHasStreamingStep = Boolean(proc && streaming && proc.hasStreamingStep);
 	const hasSteps = Boolean(proc && proc.totalSteps > 0);
@@ -755,13 +754,6 @@ const ConversationTurn = memo(function ConversationTurn({
 				.trim()
 				.slice(0, 72)
 		: "";
-
-	const handleStepsToggle = (nextOpen: boolean) => {
-		setOverride(nextPageOverride({ target: "steps", nextOpen, hasOutput: hasOutputPane }));
-	};
-	const handleBodyToggle = (nextOpen: boolean) => {
-		setOverride(nextPageOverride({ target: "body", nextOpen, hasOutput: hasOutputPane }));
-	};
 
 	const [tapped, setTapped] = useState<"prompt" | "reply" | null>(null);
 	useEffect(() => {
@@ -880,7 +872,7 @@ const ConversationTurn = memo(function ConversationTurn({
 				<ProcessingSteps
 					replyTime={clock}
 					findStep={stepKey}
-					readingDefaults={Boolean(showAlongside && !stepRunning && !override)}
+					readingDefaults={Boolean(showAlongside && !stepRunning && override?.steps === undefined)}
 					segments={proc.segments}
 					totalSteps={proc.totalSteps}
 					hasStreamingStep={liveHasStreamingStep}
@@ -889,7 +881,7 @@ const ConversationTurn = memo(function ConversationTurn({
 					tools={toolExecutions}
 					open={pane.stepsExpanded}
 					openClassName="shrink-0"
-					onOpenChange={handleStepsToggle}
+					onOpenChange={open => setPaneOpen("steps", open)}
 					onInspectSubagent={onInspectSubagent}
 				/>
 			)}
@@ -911,11 +903,11 @@ const ConversationTurn = memo(function ConversationTurn({
 								hasOutputError ? "bot-surface" : "text-foreground"
 							} ${pane.bodyExpanded ? (hasOutputError ? "border-b" : "border-b border-border/80") : ""}`}
 						>
-							{pane.isThreePane && !direct ? (
+							{!direct ? (
 								<button
 									type="button"
 									aria-expanded={pane.bodyExpanded}
-									onClick={() => handleBodyToggle(!pane.bodyExpanded)}
+									onClick={() => setPaneOpen("body", !pane.bodyExpanded)}
 									className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-2 text-left text-sm"
 									data-body-open={pane.bodyExpanded ? "true" : "false"}
 								>
@@ -947,22 +939,20 @@ const ConversationTurn = memo(function ConversationTurn({
 									{time && finished && <MessageTime timestamp={finished} label="回复时间" />}
 								</span>
 							)}
-							{pane.isThreePane && (
-								<button
-									type="button"
-									aria-label={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
-									title={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
-									aria-expanded={pane.bodyExpanded}
-									onClick={() => handleBodyToggle(!pane.bodyExpanded)}
-									className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center"
-								>
-									<ChevronDownIcon
-										className={`size-4 shrink-0 transition-transform ${
-											pane.bodyExpanded ? "rotate-180" : "rotate-0"
-										}`}
-									/>
-								</button>
-							)}
+							<button
+								type="button"
+								aria-label={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
+								title={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
+								aria-expanded={pane.bodyExpanded}
+								onClick={() => setPaneOpen("body", !pane.bodyExpanded)}
+								className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center"
+							>
+								<ChevronDownIcon
+									className={`size-4 shrink-0 transition-transform ${
+										pane.bodyExpanded ? "rotate-180" : "rotate-0"
+									}`}
+								/>
+							</button>
 						</div>
 						{pane.bodyExpanded && (
 							<div className="clearlooks-well min-w-0 space-y-3 px-4 py-3.5 [--steps-scroll-pad:0.875rem]">

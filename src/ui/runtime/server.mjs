@@ -298,6 +298,13 @@ export async function createManagerServer({
 		if (command.type === "manager.history" && typeof requestId === "string" && requestId) {
 			station.noteHistoryRequest(client, requestId, agent);
 		}
+		if (command.type === "composer.predict") {
+			// Only the manager's saved selection can route history to a model.
+			const { predictionModel = "session", predictionEffort = "auto" } = modelVisibility?.read() ?? {};
+			const { targetSessionId, replyId } = command;
+			if (!targetSessionId || client.preview) return;
+			return station.sendCommand(agent, client, { type: command.type, targetSessionId, replyId, predictionModel, predictionEffort });
+		}
 		station.sendCommand(agent, client, command);
 	}
 

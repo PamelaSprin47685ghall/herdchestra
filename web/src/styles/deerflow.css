@@ -1036,6 +1036,7 @@ button[data-page-number][data-page-loaded="false"]:not([data-primary]) {
 @media (pointer: coarse) {
   [data-slot="composer-content"] textarea { font-size: max(16px, var(--conversation-size)); line-height: max(24px, var(--conversation-leading)); }
 }
+[data-slot="composer-content"] textarea[data-prediction] { padding-inline-end: 6.5rem; }
 [data-slot="composer-content"] textarea::placeholder { color: var(--muted-foreground); }
 [data-slot="composer-content"] [data-align="block-end"] {
   padding: .25rem .6875rem .6875rem;

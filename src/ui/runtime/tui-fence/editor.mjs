@@ -202,6 +202,7 @@ export function bindComposerBridge({ composer, bridge, reactive, dispatch } = {}
 		remote: false,
 		disposed: false,
 		lastDraftSig: "",
+		lastPrediction: null,
 		lastCompletionSig: "",
 		lastCompletionAt: 0,
 		completionTimer: null,
@@ -279,6 +280,27 @@ export function bindComposerBridge({ composer, bridge, reactive, dispatch } = {}
 					return;
 				}
 				pushDraft();
+			});
+			// The native editor clears its placeholder only for a whole-message
+			// prediction. Its ghost can also be a word, a picker hint or a Tab
+			// label. Never forward those as a new message.
+			reactive.effect(() => {
+				if (state.disposed) return;
+				let prediction = null;
+				try {
+					const field = composer.field?.props?.();
+					const text = readComposerText(composer);
+					const suffix = field?.ghost;
+					if (typeof suffix === "string" && suffix && !composer.completing?.() &&
+						(text ? text + suffix === state.lastPrediction : field.placeholder == null)) {
+						prediction = text + suffix;
+					}
+				} catch {
+					// Older editors need not expose an inline hint.
+				}
+				if (prediction === state.lastPrediction) return;
+				state.lastPrediction = prediction;
+				state.bridge?.prediction?.(prediction);
 			});
 			let firstCompletion = true;
 			reactive.effect(() => {

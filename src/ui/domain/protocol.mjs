@@ -2,6 +2,7 @@
 // Pure synchronous domain module: zero I/O, zero async/await.
 
 const REQUIRED = {
+	"composer.predict": ["targetSessionId", "replyId"],
 	"composer.draft": ["text"],
 	"composer.submit": ["text"],
 	"subagent.open": ["subagentId"],

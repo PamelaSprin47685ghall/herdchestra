@@ -3,6 +3,7 @@
 // client, TUI fence) and forwards host lifecycle events and slash commands.
 // State decisions stay in BridgeStation/ManagerStation; async workflows in tickets.
 
+import { createHistoryPredictionTicket } from "./tickets/history-prediction.mjs";
 import { record } from "./runtime/diagnostics.mjs";
 import { createHostTickets } from "./tickets/host-tickets.mjs";
 import { createSubagentTickets } from "./tickets/subagent-tickets.mjs";
@@ -63,6 +64,7 @@ export async function shutdownRuntime(current, { deadlineMs = 2000 } = {}) {
 	if (!current) return;
 	current.tickets?.resetSubagentSubscriptions?.();
 	current.disposed = true;
+	current.station?.cancelPrediction?.();
 	current.modelCatalog?.dispose();
 	current.unsubscribeTitle?.();
 	await settleBoot(current.bootPromise, deadlineMs);
@@ -138,6 +140,11 @@ export function wireUiExtension(pi, env = {}) {
 			});
 			const subagentHub = createSubagentHub({ pi, record });
 			const tickets = {
+				historyPredictionTicket: createHistoryPredictionTicket({
+					ctx,
+					capture: () => runtimeRef.capture,
+					current: () => runtime === runtimeRef && !runtimeRef.disposed,
+				}),
 				...createHostTickets({
 					adapter,
 					pi,

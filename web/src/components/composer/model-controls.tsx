@@ -17,7 +17,7 @@ type ModelControlsProps = {
 	thinkingLevel: string | null;
 	thinkingLevels: string[];
 	disabled: boolean;
-	onResume?: () => void;
+	onResume?: () => Promise<void>;
 	onRefreshModels?: () => void;
 	onModel: (provider: string, modelId: string) => void;
 	onThinking: (level: string) => void;
@@ -56,22 +56,26 @@ function ChoiceMenu({ title, ariaLabel, options, value, disabled, onChange, onOp
 	value: string;
 	onChange: (key: string) => void;
 	onOpen?: () => void;
-	onResume?: () => void;
+	onResume?: () => Promise<void>;
 	empty?: string;
 	children: ReactNode;
 }) {
 	const mobile = useIsMobile();
 	const [open, setOpen] = useState(false);
+	const [failed, setFailed] = useState(false);
 	const changeOpen = (next: boolean) => {
 		setOpen(next);
-		if (next) onResume?.();
+		if (next && onResume) {
+			setFailed(false);
+			void onResume().catch(() => setFailed(true));
+		}
 	};
 	useEffect(() => {
 		if (open && !onResume) onOpen?.();
 	}, [open, onResume, onOpen]);
 	const hint = onResume ? (
 		<div role="status" className="text-muted-foreground flex items-center gap-2 p-3 text-sm">
-			{disabled ? <><Loader2Icon className="size-4 animate-spin" />正在加载…</> : "加载失败，请重新打开菜单重试。"}
+			{failed ? "加载失败，请重新打开菜单重试。" : <><Loader2Icon className="size-4 animate-spin" />正在加载…</>}
 		</div>
 	) : !options.length && empty ? <p className="text-muted-foreground max-w-64 p-3 text-sm">{empty}</p> : null;
 	const row = ({ key, label, detail }: Choice) => (

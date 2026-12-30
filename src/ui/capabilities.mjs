@@ -8,6 +8,7 @@ import { ticketResultOutcomes } from "./domain/ticket-result.mjs";
 const DRAFT_EVENT = "syncEditorDraft";
 
 const TICKET_BY_EVENT = {
+	historyPrediction: "historyPredictionTicket",
 	[DRAFT_EVENT]: "syncEditorDraftTicket",
 	submitComposer: "submitComposerTicket",
 	openSubagent: "openSubagentTicket",

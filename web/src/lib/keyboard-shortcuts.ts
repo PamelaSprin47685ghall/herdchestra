@@ -26,6 +26,8 @@ function composer(prefs: Interaction): Group {
 			{ action: `发送消息，运行中默认${deliveries[prefs.delivery]}`, keys: [shortcut] },
 			...(prefs.emptyStop ? [{ action: "运行中输入框为空时停止任务", keys: ["Enter"] }] : []),
 			{ action: "换行", keys: prefs.sendKey === "enter" ? ["Shift+Enter"] : ["Enter", "Shift+Enter"] },
+			{ action: "填入灰色输入建议", keys: ["Tab", "→"] },
+			{ action: "本次忽略输入建议", keys: ["Esc"] },
 			{ action: "浏览输入历史或恢复草稿", keys: ["↑", "↓"] },
 			{ action: "粘贴图片作为附件", keys: ["Mod+V"] },
 		],

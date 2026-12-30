@@ -134,10 +134,12 @@ type ComposerProps = {
 	hasError?: boolean;
 	capabilities: InstanceCapabilities | null;
 	queue: { steering: string[]; followUp: string[] };
+	prediction?: string | null;
+	onPredict?: () => void;
 	completion: CompletionState;
 	history?: string[];
 	busy?: boolean;
-	onResumeForSelection?: () => void;
+	onResumeForSelection?: () => Promise<void>;
 	hideModelControls?: boolean;
 	onKeys: (data: string) => void;
 	onDraft: (text: string) => void;
@@ -169,6 +171,9 @@ function ComposerForm({
 	connection,
 	blocked: unavailable,
 	onResumeForSelection,
+	prediction,
+	onPredict,
+	hasPendingInteraction,
 	completion: nativeCompletion,
 	history,
 	hideModelControls,
@@ -401,6 +406,42 @@ function ComposerForm({
 	const effectiveConnected =
 		connection !== undefined ? connection === "connected" : connected === true;
 	const dragActive = dragging && !blocked && !noAttachments;
+	const [dismissed, setDismissed] = useState<string | null>(null);
+	useEffect(() => setDismissed(null), [prediction]);
+	const readyForPrediction =
+		!blocked && !busy && !composing && effectiveConnected && !hasPendingInteraction &&
+		!excerpts.length && !attachments.length && !dragging && !completion.open &&
+		!queue.steering.length && !queue.followUp.length;
+	const requestPrediction = readyForPrediction && !prediction && !text && !draft.text ? onPredict : undefined;
+	useEffect(() => {
+		if (!requestPrediction) return;
+		let timer: number | undefined;
+		const schedule = () => {
+			window.clearTimeout(timer);
+			if (!document.hidden) timer = window.setTimeout(requestPrediction, 800);
+		};
+		schedule();
+		document.addEventListener("visibilitychange", schedule);
+		return () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("visibilitychange", schedule);
+		};
+	}, [requestPrediction]);
+	const offer = typeof prediction === "string" && prediction !== dismissed && readyForPrediction &&
+		!text && !draft.text ? prediction : null;
+
+	const acceptPrediction = () => {
+		const area = inputRef.current;
+		if (!offer || !area || area.value !== text) return;
+		userEdited.current = false;
+		setDismissed(offer);
+		controller.textInput.setInput(offer);
+		onDraft(offer);
+		area.focus({ preventScroll: true });
+		requestAnimationFrame(() => {
+			if (area.value === offer) area.setSelectionRange(offer.length, offer.length);
+		});
+	};
 
 	const appendFiles = (incoming: File[]) => {
 		if (noAttachments || blocked || incoming.length === 0) return;
@@ -585,15 +626,18 @@ function ComposerForm({
 						ref={inputRef}
 						aria-label="输入消息"
 						data-omp-completion="1"
+						data-prediction={offer ? "true" : undefined}
+						aria-description={offer ? "输入建议：" + offer + "。按 Tab 填入，按 Esc 忽略。" : undefined}
 						placeholder={
-							resolveComposerPlaceholder({
+							offer ?? resolveComposerPlaceholder({
 								working: busy,
 								canAttachments: !noAttachments,
 								preferences,
 								connection,
 							})
 						}
-						onChange={() => {
+						onChange={(event) => {
+							if (prediction && event.currentTarget.value) setDismissed(prediction);
 							setSelection(null);
 							userEdited.current = true;
 						}}
@@ -617,7 +661,18 @@ function ComposerForm({
 								if (event.key === "Enter") event.preventDefault();
 								return;
 							}
-							if (composing) return;
+							if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return;
+							if (offer && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+								const area = event.currentTarget;
+								const atEnd = area.selectionStart === text.length && area.selectionEnd === text.length;
+								if (event.key === "Escape" || (atEnd && (event.key === "Tab" || event.key === "ArrowRight"))) {
+									event.preventDefault();
+									event.stopPropagation();
+									if (event.key === "Escape") setDismissed(offer);
+									else acceptPrediction();
+									return;
+								}
+							}
 							const intent = composerEnter(event.nativeEvent, preferences, !hasContent, busy);
 							if (intent === "native") return;
 							event.preventDefault();
@@ -630,6 +685,21 @@ function ComposerForm({
 							}
 						}}
 					/>
+					{offer && (
+						<div data-slot="composer-prediction" className="absolute top-2.5 right-3 flex items-center gap-1 text-xs text-muted-foreground">
+							<button type="button" title="填入建议（Tab）" aria-label={`填入建议：${offer}`}
+								className="rounded border px-1.5 py-0.5 hover:bg-muted hover:text-foreground pointer-coarse:min-h-8"
+								onMouseDown={event => event.preventDefault()} onClick={acceptPrediction}>
+								<kbd className="hidden sm:inline pointer-coarse:sm:hidden">Tab</kbd>
+								<span className="sm:hidden pointer-coarse:sm:inline">填入</span>
+							</button>
+							<button type="button" aria-label="忽略输入建议" title="忽略输入建议（Esc）"
+								className="grid size-7 place-items-center rounded-md hover:bg-muted hover:text-foreground pointer-coarse:size-8"
+								onMouseDown={event => event.preventDefault()} onClick={() => setDismissed(offer)}>
+								<XIcon className="size-3.5" />
+							</button>
+						</div>
+					)}
 				</PromptInputBody>
 				<PromptInputFooter className="clearlooks-chrome border-border/75 flex-nowrap gap-1.5 border-t px-2 py-1.5">
 					<PromptInputTools data-slot="composer-actions" className="min-w-0 flex-1 flex-wrap gap-1 sm:flex-nowrap">
@@ -765,6 +835,8 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.hasError === b.hasError &&
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
+		a.prediction === b.prediction &&
+		a.onPredict === b.onPredict &&
 		a.completion === b.completion &&
 		a.onKeys === b.onKeys &&
 		a.onDraft === b.onDraft &&

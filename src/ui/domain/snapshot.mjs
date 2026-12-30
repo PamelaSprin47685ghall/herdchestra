@@ -3,6 +3,7 @@
 
 import { isRealUser } from "../../shared/transcript-groups.mjs";
 import { alignToTurnStart, TURN_ALIGN_LIMIT } from "./history-page.mjs";
+import { predictionEfforts } from "./prediction-effort.mjs";
 import { snapshotTelemetry } from "./telemetry.mjs";
 
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
@@ -154,6 +155,8 @@ export function compactModels(models) {
 						: "";
 		if (!provider && !id) continue;
 		const entry = { provider, id };
+		const efforts = predictionEfforts(model);
+		if (efforts.length) entry.predictionEfforts = efforts;
 		for (const key of ["name", "displayName", "label"]) {
 			if (typeof model[key] === "string" && model[key]) entry[key] = model[key];
 		}

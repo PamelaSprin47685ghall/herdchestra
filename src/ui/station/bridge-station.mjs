@@ -6,6 +6,7 @@
 // - Three-phase transitions: Compute -> Commit -> Tail-dispatch capability callback.
 
 import { isRealUser } from "../../shared/transcript-groups.mjs";
+import { historyAnchor, safePrediction } from "../domain/history-prediction.mjs";
 import { createReplyClock } from "../domain/reply-timing.mjs";
 import { isReply } from "../domain/session-activity.mjs";
 import { branchTitle, suggestedTitle } from "../domain/session-title.mjs";
@@ -180,6 +181,7 @@ const MAX_COMPLETION_ITEMS = 400;
 
 export function createClientCommandHandlers(transitions, dispatch) {
 	return {
+		"composer.predict": ({ payload }) => transitions.requestPrediction(payload),
 		"composer.draft": ({ clientId, payload }) => {
 			transitions.applyDraft({ source: "web", ...payload, clientId });
 		},
@@ -255,6 +257,7 @@ export function createUiBridgeStation(options) {
 			thinkingLevel: null,
 			modes: null,
 			busy: false,
+			composerPrediction: null,
 			replyRetryAttempt: null,
 			title: null,
 			setStatus: null,
@@ -420,7 +423,28 @@ export function createUiBridgeStation(options) {
 		return frame;
 	}
 
+	let predictionController;
+	function cancelPrediction() {
+		predictionController?.abort();
+		predictionController = undefined;
+		state.meta.historyReplyId = null;
+	}
+
+	function canPredict() {
+		return !state.meta.busy && !state.meta.composerPrediction && !state.streaming &&
+			!state.draft.text && !state.completion?.open && !pendingInteractions().length &&
+			!state.queue.steering.length && !state.queue.followUp.length;
+	}
+
+	function requestPrediction({ targetSessionId, replyId, predictionModel, predictionEffort }) {
+		if (!replyId || state.session.id !== targetSessionId || state.meta.historyReplyId !== replyId ||
+			predictionController || !canPredict()) return;
+		predictionController = new AbortController();
+		dispatch({ type: "historyPrediction", payload: { sessionId: targetSessionId, replyId, predictionModel, predictionEffort, signal: predictionController.signal } });
+	}
+
 	function switchSession(ctx) {
+		cancelPrediction();
 		const manager = ctx?.sessionManager;
 		state.session = {
 			id: manager?.getSessionId?.() ?? null,
@@ -440,6 +464,7 @@ export function createUiBridgeStation(options) {
 		state.telemetry = createTelemetryState();
 		state.streaming = null;
 		state.meta.busy = false;
+		state.meta.composerPrediction = null;
 		state.meta.replyRetryAttempt = null;
 		state.toolExecutions = {};
 		state.todoBudget = [];
@@ -779,6 +804,12 @@ export function createUiBridgeStation(options) {
 			return { ok: true };
 		},
 
+		onTuiPredictionChanged(text) {
+			const composerPrediction = state.meta.busy ? null : safePrediction(text);
+			if (composerPrediction) cancelPrediction();
+			if (composerPrediction !== state.meta.composerPrediction) return commitMeta({ composerPrediction });
+		},
+
 		onTuiCompletionChanged(input) {
 			const items = Array.isArray(input?.items)
 				? input.items.slice(0, MAX_COMPLETION_ITEMS).map((item) => ({
@@ -914,9 +945,12 @@ export function createUiBridgeStation(options) {
 		},
 
 		onSessionHydrate(session, entries) {
+			if (state.session.id && state.session.id !== session?.id) state.meta.composerPrediction = null;
 			state.session = { ...state.session, ...session, title: session?.title || branchTitle(entries) };
 			state.meta.title = state.session.title;
 			resetHistory(entries ?? []);
+			cancelPrediction();
+			state.meta.historyReplyId = session?.file ? historyAnchor(entries ?? [])?.id ?? null : null;
 			dispatch({ type: "snapshot", seq: state.seq ?? 0, payload: snapshot() });
 			return { ok: true };
 		},
@@ -964,7 +998,8 @@ export function createUiBridgeStation(options) {
 			// Only the host's run lifecycle can start a spinner. Persisting a reply
 			// can emit more message/tool events after agent_end.
 			if (event.type === "agent_start" && !state.meta.busy) {
-				commitMeta({ busy: true, replyElapsedMs: replyClock.elapsed() });
+				cancelPrediction();
+				commitMeta({ busy: true, composerPrediction: null, historyReplyId: null, replyElapsedMs: replyClock.elapsed() });
 			} else if (event.type === "agent_end") {
 				state.meta.busy = false;
 			}
@@ -1133,7 +1168,17 @@ export function createUiBridgeStation(options) {
 			return { ok: true, type };
 		},
 
+		cancelPrediction,
+
 		reconcileTicketResult(event, result) {
+			if (event.type === "historyPrediction") {
+				if (predictionController?.signal === event.payload.signal) {
+					predictionController = undefined;
+					const text = safePrediction(result?.text);
+					if (text && canPredict()) commitMeta({ composerPrediction: text });
+				}
+				return { outcomes: [] };
+			}
 			return commitTicketResult(commitMeta, event, result);
 		},
 
@@ -1178,6 +1223,7 @@ export function createUiBridgeStation(options) {
 
 	const clientCommandHandlers = createClientCommandHandlers(
 		{
+			requestPrediction,
 			applyDraft: station.applyDraft,
 			historyPage: station.historyPage,
 			submitComposer: station.submitComposer,

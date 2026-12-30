@@ -569,6 +569,8 @@ export function metaFromSnapshot(
   return {
     ...previous,
     ...raw,
+    historyReplyId: typeof raw.historyReplyId === "string" ? raw.historyReplyId : null,
+    composerPrediction: typeof raw.composerPrediction === "string" ? raw.composerPrediction : null,
     replyLocalStart: localReplyStart(raw.replyElapsedMs),
     model,
     thinkingLevel:

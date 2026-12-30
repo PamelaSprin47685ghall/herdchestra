@@ -105,6 +105,81 @@ async function withBridge(run) {
 	}
 }
 
+test("a background launch, both selectors and a first message share one open and wait for the live snapshot", async () => {
+	await withBridge(async (client, [ws]) => {
+		const sent = [];
+		ws.send = data => sent.push(JSON.parse(data));
+		ws.onopen();
+		const session = { id: "saved" };
+		ws.frame({ type: "snapshot", session, readOnlyHistory: true });
+		const background = client.resumeSession(session.id, true);
+		const selectors = [client.resumeSession(session.id), client.resumeSession(session.id)];
+		const submit = client.submitCommand({ text: "once", targetSessionId: session.id });
+		expect(sent.map(item => item.type)).toEqual(["manager.open_session"]);
+		expect(sent[0].payload).toMatchObject({ sessionId: session.id, fromPreview: true });
+		ws.frame({ type: "session.select", sessionId: session.id });
+		ws.frame({ type: "snapshot", session });
+		expect(sent).toHaveLength(1);
+		ws.frame({ type: "command.result", requestId: sent[0].payload.requestId, ok: true });
+		await Promise.all([background, ...selectors]);
+		await client.resumeSession(session.id, true);
+		expect(sent.map(item => item.type)).toEqual(["manager.open_session", "composer.submit"]);
+		ws.frame({ type: "command.result", requestId: sent[1].payload.requestId, ok: true });
+		await submit;
+	});
+});
+
+test("an unsuccessful background launch is quiet, with an explicit retry only", async () => {
+	await withBridge(async (client, [ws]) => {
+		const sent = [], results = [];
+		ws.send = data => sent.push(JSON.parse(data));
+		ws.onopen();
+		client.subscribe(frame => { if (frame?.type === "command.result") results.push(frame); });
+		const session = { id: "saved" };
+		ws.frame({ type: "snapshot", session, readOnlyHistory: true });
+		await client.resumeSession("different", true);
+		const background = client.resumeSession(session.id, true);
+		ws.frame({ type: "command.result", requestId: sent[0].payload.requestId, ok: false, code: "launch_failed" });
+		await expect(background).rejects.toThrow("launch_failed");
+		await client.resumeSession(session.id, true);
+		expect(sent).toHaveLength(1);
+		expect(results).toHaveLength(0);
+		const retry = client.resumeSession(session.id);
+		expect(sent[1].type).toBe("manager.open_session");
+		ws.frame({ type: "snapshot", session });
+		ws.frame({ type: "command.result", requestId: sent[1].payload.requestId, ok: true });
+		await retry;
+	});
+});
+
+test("background launch leaves a pending history read intact and yields to navigation before its snapshot", async () => {
+	await withBridge(async (client, [ws]) => {
+		const sent = [];
+		const opened = Promise.withResolvers();
+		ws.send = data => {
+			const command = JSON.parse(data);
+			sent.push(command);
+			if (command.type === "manager.open_session") opened.resolve();
+		};
+		ws.onopen();
+		const session = { id: "saved" };
+		ws.frame({ type: "snapshot", session, readOnlyHistory: true });
+		const page = client.requestHistory("oldest");
+		const start = client.resumeSession(session.id, true);
+		expect(sent.map(item => item.type)).toEqual(["manager.history"]);
+		ws.frame({ type: "history.page", requestId: sent[0].payload.requestId, messages: [] });
+		await Promise.all([page, opened.promise]);
+		expect(sent[1].type).toBe("manager.open_session");
+		const submit = client.submitCommand({ text: "stay", targetSessionId: session.id });
+		const outcomes = Promise.allSettled([start, submit]);
+		client.sendCommand("manager.preview_session", { sessionId: "next" });
+		ws.frame({ type: "snapshot", session });
+		ws.frame({ type: "command.result", requestId: sent[1].payload.requestId, ok: true });
+		expect((await outcomes).map(result => result.status)).toEqual(["rejected", "rejected"]);
+		expect(sent.map(item => item.type)).toEqual(["manager.history", "manager.open_session", "manager.preview_session"]);
+	});
+});
+
 test("sending from saved history waits for the matching live snapshot and only sends once", async () => {
 	await withBridge(async (client, [ws]) => {
 		const sent = [];

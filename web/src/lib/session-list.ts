@@ -91,19 +91,39 @@ export function groupSessions(
 		}
 		return rows;
 	};
-	const pinned = take(list.pinned);
+	// Pins are shortcuts. Keep the same row in its chronological project list.
+	const pinIds = new Set(list.pinned);
+	const pinned = Array.from(pinIds).flatMap(id => remaining.get(id) ?? []);
 	// Keep background work visible until it finishes, even when archived.
-	const archived = take(list.archived.filter(id => !busy.has(id)));
+	const archived = take(list.archived.filter(id => !pinIds.has(id) && !busy.has(id)));
+	// Paths with only archived history need labels but must not create phantom folders.
+	const projectPaths = Array.from(projects);
+	const paths = new Set(projectPaths);
+	for (const session of sessions) paths.add(session.cwd ?? "");
+	for (const instance of starting) paths.add(instance.cwd ?? "");
+	const projectLabels = new Map<string, { name: string; label: string; destination?: string }>();
+	const counts = new Map<string, number>();
+	for (const cwd of paths) {
+		const name = metadata?.get(cwd)?.displayName || dirLabel(cwd);
+		projectLabels.set(cwd, { name, label: name });
+		counts.set(name, (counts.get(name) ?? 0) + 1);
+	}
+	for (const [cwd, project] of projectLabels) {
+		if (cwd && (counts.get(project.name) ?? 0) > 1) {
+			project.label = metadata?.get(cwd)?.displayName ? project.name + " · " + cwd : cwd;
+		}
+	}
+
 	// Insertion order follows the newest row, independent of selection.
 	const byPath = new Map<string, Folder>();
-	const names = new Map<string, number>();
 	function folder(cwd = "") {
 		let group = byPath.get(cwd);
 		if (!group) {
 			const project = metadata?.get(cwd);
-			const label = project?.displayName || dirLabel(cwd);
-			names.set(label, (names.get(label) ?? 0) + 1);
-			group = { ...(project && { project }), cwd, label, sessions: [], starting: [] };
+			const entry = projectLabels.get(cwd)!;
+			// Some history has a label but no corresponding project in the sidebar.
+			if (cwd) entry.destination = cwd;
+			group = { ...(project && { project }), cwd, label: entry.label, sessions: [], starting: [] };
 			byPath.set(cwd, group);
 		}
 		return group;
@@ -112,12 +132,8 @@ export function groupSessions(
 	const ordered = Array.from(remaining.values()).sort((a, b) => modified(b) - modified(a) || a.id.localeCompare(b.id));
 	for (const session of ordered) folder(session.cwd ?? "").sessions.push(session);
 	// Append projects with no visible rows without disturbing activity order.
-	for (const cwd of projects) folder(cwd);
-	const folders = Array.from(byPath.values());
-	for (const group of folders) {
-		if (group.cwd && (names.get(group.label) ?? 0) > 1) group.label = group.project?.displayName ? group.label + " · " + group.cwd : group.cwd;
-	}
-	return { pinned, archived, folders };
+	for (const cwd of projectPaths) folder(cwd);
+	return { pinned, archived, folders: Array.from(byPath.values()), projectLabels };
 }
 
 // A bookmark for the same workbench. Never include pairing or login parameters.
