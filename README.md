@@ -18,7 +18,7 @@ Run `bun run test` (runs `bun test tests/core`).
 
 ## Optional web workbench
 
-The package loads only the host extension by default. To try the browser workbench from a checkout, use Bun 1.4.4 or later and an installed OMP executable.
+To try the browser workbench from a checkout, use Bun 1.4.4 or later and an installed OMP executable.
 
 ```sh
 git submodule update --init vendor/deer-flow
@@ -40,7 +40,25 @@ bun run build:deskdive
 
 Herdchestra declares DeskDive in root `.mcp.json` using OMP's plugin MCP discovery contract (`omp-plugins`). OMP automatically resolves `./vendor/DeskDive/target/release/deskdive` relative to the plugin root and mounts the `deskdive` stdio MCP server when the plugin is loaded.
 
-Run `/web` in OMP and open the displayed address. The default is `http://127.0.0.1:37421/`. The six-digit pairing code expires after two minutes. Paired browsers can operate OMP. Downloads require separate read permissions as described below. Keep the listener on loopback unless you have set up trusted remote access.
+### Open the workbench
+
+**On the computer running OMP**, click the tray icon or open `http://127.0.0.1:37421/`. Direct access from that computer also works through its own LAN address, without a PIN. This trusts **all users and programs on that computer**. Enable browser cookies.
+
+For other devices, use the interactive OMP main session:
+
+| Command | How to connect |
+| --- | --- |
+| `/web lan` | Shows the LAN addresses and current nine-digit PIN without enabling cloud access. On another device on the same subnet, open the HTTP address and enter the PIN. This works offline. |
+| `/web` | Enables [Herdchestra Cloud](#herdchestra-cloud). Open the printed HTTPS address directly. The LAN login now uses the same nine digits as the cloud hostname. |
+| `/web off` | Revokes an active cloud address, generates a fresh LAN PIN and signs out LAN devices. It does not turn off LAN access. |
+
+You can also find the LAN addresses and PIN on the computer under **设置 → 服务器共享 → 远程访问**. A PIN change ends existing LAN logins. A temporary cloud reconnect does not change the PIN.
+
+**Use LAN HTTP only on a trusted network.** The PIN and workbench traffic are not encrypted. By default the local manager also listens on private IPv4 and IPv6 unique local (ULA) addresses on the same port. To disable LAN access, set `HERD_OMP_UI_LAN=off` before starting the manager, then restart it if already running. Do not forward this port to the Internet.
+
+**Explicit remote managers and reverse proxies** still use a manager token. Configure the same strong, private `HERD_OMP_UI_TOKEN` on the manager and its OMP clients before startup. Enter it only in the login form of your trusted, encrypted endpoint. Never put it in a shared URL or proxy configuration. Point the proxy at the loopback listener and preserve the original `Host` (including port), `Origin` and forwarding indicators such as `X-Forwarded-For`. A transparent TCP forward to this port can grant local access to anyone who can reach the forward.
+
+Downloads require separate read permissions as described below.
 
 Saved conversations open immediately for reading. When a conversation stays selected in a visible tab for 250 ms, the workbench tries to resume OMP in the background. Sending a message or opening the model or thinking selector can start the same process sooner. If startup fails, you can keep reading and retry. You can also branch from a reply, search history, bookmark turns, fold steps and replies independently, attach files and customize reading preferences. Use Cmd/Ctrl+F to search the selected conversation or Cmd/Ctrl+K to search across conversations.
 
@@ -54,7 +72,7 @@ With a live OMP session selected, the workbench can save profile defaults and pr
 
 In **Model & thinking**, new Web conversations can use the last model across the active profile, the last model for this working directory, OMP's startup selection, or a fixed model. Project settings can inherit the global choice. Existing fixed roles remain in `modelRoles.default`. The Web-specific `herdchestra.newSessionModel` setting accepts `last` and `omp`. Without a strategy or fixed role the workbench follows the profile's last used model. The host records model IDs on committed user messages in a private SQLite store under the profile's `herdchestra-web/` directory. Opening history never applies this policy.
 
-For remote access, see [mobile pairing and private networks](MOBILE-SETUP.md) or [Cloudflare Tunnel and Access](CLOUDFLARE-SETUP.md). The Cloudflare guide compares automatic transport, HTTP/2 and an SSH jump host. Section 6 covers two computers sharing one jump host. See the [workbench guide](web/DESIGN.md) for UI details. These guides are in Chinese.
+For remote access, see [mobile and private network access](MOBILE-SETUP.md) or [Cloudflare Tunnel and Access](CLOUDFLARE-SETUP.md). The Cloudflare guide compares automatic transport, HTTP/2 and an SSH jump host. Section 6 covers two computers sharing one jump host. See the [workbench guide](web/DESIGN.md) for UI details. These guides are in Chinese.
 
 Run `bun run check:ui` to build the example, type-check, lint and run the UI and architecture tests.
 
@@ -64,9 +82,9 @@ Run `bun run check:ui` to build the example, type-check, lint and run the UI and
 
 For a source checkout, follow the [workbench setup](#optional-web-workbench) above. Run `bun install --frozen-lockfile` at the repository root (or `BUN_BE_BUN=1 omp install --frozen-lockfile`) to apply the pinned [lemon-tls patch](patches/lemon-tls@0.12.2.patch) for asynchronous signing. Plain `npm install` does not apply the patch. No Go toolchain or native TLS build is required.
 
-1. Choose **一键上云** in the tray or **设置 → 服务器共享 → 远程访问 → 一键上云** in the local workbench. Nothing is published at startup.
+1. Run `/web` in OMP. Once online, the command prints the address and PIN. Running it again shows the same PIN. The tray’s **一键上云** and the local workbench’s **设置 → 服务器共享 → 远程访问 → 一键上云** control the same address. Cloud access is off at startup.
 2. Open the exact HTTPS address shown on your computer in a phone browser with cookies enabled. The nine digits in the hostname are the PIN. There is no second login. A temporary outage reconnects to the same address.
-3. Choose **关闭上云** on the computer to revoke the address. Signing out on the phone does **not** revoke it. Enabling cloud access again generates a different PIN.
+3. Run `/web off` or choose **关闭上云** on the computer to revoke the address. Signing out on the phone does **not** revoke it. Enabling cloud access again generates a different PIN.
 
 **Anyone with the URL can operate the entire workbench**, not just a linked conversation. Keep it out of screenshots, logs and link previews. Registration is anonymous: another PIN under the same domain may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
 
@@ -74,7 +92,7 @@ For a source checkout, follow the [workbench setup](#optional-web-workbench) abo
 
 The phone's TLS 1.3 session ends on the computer. The relay forwards ciphertext and sees the cleartext handshake hellos, not application data or traffic keys. The computer receives the public certificate chain, never the wildcard private key. It requests a signature by connection ID. The relay checks ownership and permits one request per claimed connection. A separate signer reconstructs the TLS 1.3 server signature input from the observed hellos and the configured certificate and handshake profile. If the signer is unavailable, new phone connections fail rather than falling back to HTTP.
 
-The PIN is visible to the relay, DNS resolvers and observers of ordinary TLS SNI. Anyone who learns it can enter as a **separate client**. The relay also sees network addresses, timing and traffic sizes. On HND0, separate service accounts isolate the signer and relay, not the host administrator. If you cannot trust the operator or the network with the PIN, use [private networking and pairing](MOBILE-SETUP.md) instead. Local and Cloudflare entry points retain their login requirements.
+The PIN is visible to the relay, DNS resolvers and observers of ordinary TLS SNI. Anyone who learns it can enter as a **separate client**. The relay also sees network addresses, timing and traffic sizes. On HND0, separate service accounts isolate the signer and relay, not the host administrator. If you cannot trust the operator or the network with the PIN, use [private networking](MOBILE-SETUP.md) instead. Cloudflare Access does not protect a separately enabled PIN address.
 
 ### Run a Keyless relay (operators only)
 
@@ -125,7 +143,7 @@ Suggestions appear as gray text in the empty message field. Press Tab or tap the
 
 ### Read-only workspace files
 
-File operations are disabled by default. Pairing and OMP access alone do not enable them. The manager requires an explicit policy and a separate file reader. Only give the reader read-only mounts for approved project data. Keep browser logins, model credentials, OMP state and logs outside those mounts.
+File operations are disabled by default. Opening the workbench does not enable them. The manager requires an explicit policy and a separate file reader. Only give the reader read-only mounts for approved project data. Keep browser logins, model credentials, OMP state and logs outside those mounts.
 
 For a single Linux project, run the following under a supervisor alongside the manager. Use an absolute, canonical project path, a dedicated private socket directory outside the project, Bun and Bubblewrap. The helper maps the project to `/work/playground` inside the reader. OMP must use this same path in its own namespace.
 
@@ -140,13 +158,13 @@ export HERD_OMP_FILE_SOCKET=/run/workspace-files/reader.sock
 export HERD_OMP_FILE_ACCESS='{"roots":["/work/playground"],"browser":["browse","preview","download"],"bearer":[]}'
 ```
 
-The manager validates each live session's working directory against `roots`. The reader separately checks its mounted roots. A session inside a permitted subdirectory is confined to that subdirectory. The `browse` grant covers listing and filename search, `preview` grants image bytes, and `download` covers files, chat links and ZIPs. Browser grants apply to paired sessions. Bearer clients have a separate grant list. Missing grants deny access. Restart the services to apply changes. If the reader stops, file requests fail closed. OMP tools and conversation search are separate capabilities.
+The manager validates each live session's working directory against `roots`. The reader separately checks its mounted roots. A session inside a permitted subdirectory is confined to that subdirectory. The `browse` grant covers listing and filename search, `preview` grants image bytes, and `download` covers files, chat links and ZIPs. Browser grants apply to browser sessions, including local, LAN and cloud access. Bearer clients have a separate grant list. Missing grants deny access. Restart the services to apply changes. If the reader stops, file requests fail closed. OMP tools and conversation search are separate capabilities.
 
 ### Project permissions
 
 Project operations are disabled by default. Set `HERD_IMPORT_ROOT` to a dedicated absolute directory within an authorized root. The manager needs Python 3 and the file policy above. Listing and opening projects require `browse`. Creating, importing, renaming, archiving and restoring also require `projects`. The manager needs write access to the project directory for creation and import. Keep the separate reader's mount read-only.
 
-For example, to let paired browsers manage projects under a dedicated directory, set the following in the manager environment alongside `HERD_OMP_FILE_SOCKET`. This example leaves previews, downloads and bearer access disabled.
+For example, to let browsers manage projects under a dedicated directory, set the following in the manager environment alongside `HERD_OMP_FILE_SOCKET`. This example leaves previews, downloads and bearer access disabled.
 
 ```sh
 export HERD_IMPORT_ROOT=/work/playground/Projects

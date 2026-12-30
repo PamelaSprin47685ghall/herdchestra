@@ -62,8 +62,9 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		expect(instance.quitCalls).toBe(1);
 	});
 
-	test("adds quit menu item and triggers onQuit when provided", async () => {
-		let opened = 0;
+	test("opens only the local origin and keeps quit separate", async () => {
+		const opened = [];
+		const errors = [];
 		let quitCalls = 0;
 		let instance = null;
 		const adapter = createSystemTrayAdapter({
@@ -78,11 +79,12 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		});
 
 		const tray = createManagerTray({
-			url: "http://127.0.0.1:37421",
-			token: "secret-tok",
+			url: "http://127.0.0.1:37421/legacy/?token=secret-tok#old",
 			adapter,
-			openUrl: async () => {
-				opened += 1;
+			diagnostics: { record: (label, error) => errors.push([label, error.message]) },
+			openUrl: url => {
+				opened.push(url);
+				throw new Error("open failed: /?token=secret-tok");
 			},
 			onQuit: async () => {
 				quitCalls += 1;
@@ -95,7 +97,10 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		]);
 		instance.options.onClicked("quit");
 		expect(quitCalls).toBe(1);
-		expect(opened).toBe(0);
+		expect(opened).toEqual([]);
+		instance.options.onClicked("open");
+		expect(opened).toEqual(["http://127.0.0.1:37421/"]);
+		expect(errors).toEqual([["tray-open", "open failed: /?token=[redacted]"]]);
 		await tray.stop();
 	});
 
@@ -115,7 +120,7 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		}
 		const changes = [];
 		const tray = createManagerTray({
-			url: "http://127.0.0.1:37421", token: "local-only", adapter,
+			url: "http://127.0.0.1:37421", adapter,
 			cloud: {
 				snapshot: () => snapshot,
 				subscribe(fn) { watchers.add(fn); return () => watchers.delete(fn); },
@@ -135,7 +140,6 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 			publish({ enabled: true, state, url: state === "online" ? url : undefined, message: state === "error" ? expected : undefined });
 			expect(menu()[1].title).toContain(expected);
 			expect(JSON.stringify(menu()).includes(url)).toBe(state === "online");
-			expect(JSON.stringify(menu())).not.toContain("local-only");
 			const before = instance.menus.length;
 			publish({ ...snapshot });
 			expect(instance.menus).toHaveLength(before);
@@ -159,7 +163,6 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		});
 		const tray = createManagerTray({
 			url: "http://127.0.0.1:37421",
-			token: "secret-tok",
 			adapter,
 			diagnostics: { record: (label, err) => recorded.push({ label, message: err.message }) },
 		});

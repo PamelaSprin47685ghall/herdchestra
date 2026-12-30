@@ -1,3 +1,4 @@
+import "katex/dist/katex.css";
 import "@incremark/theme/styles.css";
 import "./styles/deerflow.css";
 import "./styles/network-diagnostics.css";

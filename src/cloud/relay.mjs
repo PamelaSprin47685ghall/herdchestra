@@ -7,7 +7,8 @@ import { pathToFileURL } from "node:url";
 import { Server } from "socket.io";
 import { inspectHello } from "./hello.mjs";
 import { bindSigning, publicChain } from "./relay-signing.mjs";
-import { createBudget, openRegistry } from "./registry.mjs";
+import { createBudget } from "../shared/peer-budget.mjs";
+import { openRegistry } from "./registry.mjs";
 import { bridge, VIDEO_TYPE } from "./video.mjs";
 
 const MAX_CONNECTIONS = 4096;

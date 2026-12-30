@@ -9,6 +9,7 @@ const mime = {
 	".svg": "image/svg+xml",
 	".woff2": "font/woff2",
 	".woff": "font/woff",
+	".ttf": "font/ttf",
 	".png": "image/png",
 	".ico": "image/x-icon",
 };
@@ -46,7 +47,7 @@ export function staticAsset(request, file) {
 		return new Response(Bun.file(file), { headers });
 	}
 
-	const immutable = /^(?:chunk-[a-z0-9]{8}\.js|.+-[a-f0-9]{16}\.(?:js|css|woff2?))$/.test(basename(file));
+	const immutable = /^(?:chunk-[a-z0-9]{8}\.js|.+-[a-f0-9]{16}\.(?:js|css|woff2?|ttf))$/.test(basename(file));
 	headers["cache-control"] = immutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
 	if (ext === ".js" || ext === ".css") {
 		headers.vary = "Accept-Encoding";

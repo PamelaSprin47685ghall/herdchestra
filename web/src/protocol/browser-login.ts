@@ -1,29 +1,22 @@
 import { forgetLegacy, rememberLegacy } from "./legacy-credential";
 
-export type Credential = { kind: "token" | "pair"; value: string };
+export type Credential = { kind: "token" | "lan-pin"; value: string };
 const OLD_KEY = "herd.omp-ui.token";
 const browser = { "X-Herd-Browser": "1" };
 
 function fromUrl(url: URL): Credential | null {
-	const pair = new URLSearchParams(url.hash.slice(1)).get("pair");
 	const token = url.searchParams.get("token");
-	if (pair) return { kind: "pair", value: pair };
 	return token ? { kind: "token", value: token } : null;
 }
 
-export function parseCredential(input: string, numeric: boolean): Credential {
+export function parseCredential(input: string): Credential {
 	const value = input.trim();
-	if (numeric) {
-		const code = value.replace(/[\s-]/g, "");
-		if (!/^\d{6}$/.test(code)) throw new Error("请输入 6 位数字配对码。");
-		return { kind: "pair", value: code };
-	}
 	if (/^https?:\/\//i.test(value)) {
 		let parsed;
 		try { parsed = fromUrl(new URL(value)); }
 		catch { throw new Error("请检查登录链接是否完整。"); }
 		if (parsed) return parsed;
-		throw new Error("链接中没有登录凭据，请复制 /web 给出的完整链接。");
+		throw new Error("链接中没有访问 token。上云地址请直接在浏览器打开。");
 	}
 	if (!value) throw new Error("请粘贴登录链接或 token。");
 	return { kind: "token", value };
@@ -32,9 +25,10 @@ export function parseCredential(input: string, numeric: boolean): Credential {
 export function initialCredential(): Credential | null {
 	const url = new URL(location.href);
 	const credential = fromUrl(url);
-	if (credential) {
+	const obsoleteFragment = new URLSearchParams(url.hash.slice(1)).has("pair");
+	if (url.searchParams.has("token") || obsoleteFragment) {
 		url.searchParams.delete("token");
-		if (credential.kind === "pair") url.hash = "";
+		if (obsoleteFragment) url.hash = "";
 		history.replaceState(history.state, "", url.pathname + url.search + url.hash);
 		return credential;
 	}
@@ -75,32 +69,46 @@ export async function checkLogin(checks: LoginChecks) {
 	const [health, login] = await checks;
 	if (health.status === "rejected") throw new Error("暂时连不上工作台，请检查网络后重试。");
 	if (!health.value.ok) throw new Error("管理器暂时不可用，请稍后重试。");
-	const modern = (await health.value.json()).browserLogin === true;
-	if (!modern) return { modern, session: null };
+	const capabilities = await health.value.json();
+	const modern = capabilities.browserLogin === true;
+	if (!modern) return { modern, localAccess: false, lanAccess: false, session: null };
 	if (login.status === "rejected") throw new Error("暂时连不上工作台，请检查网络后重试。");
-	return { modern, session: await readSession(login.value, null) };
+	const localAccess = capabilities.localAccess === true;
+	const lanAccess = !localAccess && capabilities.lanAccess === true;
+	return { modern, localAccess, lanAccess, session: await readSession(login.value, null) };
 }
 
 export async function signIn(credential: Credential, modern: boolean, remember: boolean | null) {
-	const { kind, value } = credential;
-	if (!modern && kind === "pair") throw new Error("当前管理器只支持登录链接或 token。");
+	const { value } = credential;
+	const lan = credential.kind === "lan-pin";
 	const headers: Record<string, string> = { ...browser };
-	if (kind === "pair") headers["X-Herd-Pair"] = value;
-	else headers.Authorization = "Bearer " + value;
-	if (remember) headers["X-Herd-Remember"] = "1";
+	if (lan) {
+		if (!modern || !/^\d{9}$/.test(value)) throw new Error("请输入 9 位数字 PIN。");
+		headers["X-Herd-Pin"] = value;
+	} else {
+		headers.Authorization = "Bearer " + value;
+		if (remember) headers["X-Herd-Remember"] = "1";
+	}
 	const response = await call(modern ? "/api/browser/login" : "/api/bootstrap", {
 		headers, method: modern ? "POST" : "GET",
 	});
+	if (lan && response.status === 429) {
+		const seconds = Number(response.headers.get("Retry-After"));
+		const wait = Number.isSafeInteger(seconds) && seconds > 0 ? `${seconds} 秒后` : "稍后";
+		throw new Error(`尝试次数过多，请${wait}再试。`);
+	}
 	if (response.status === 401) {
+		if (lan) throw new Error("PIN 错误或已更换。请在电脑上输入 /web lan 查看当前 PIN。");
 		legacyStorage(null);
 		if (!modern && remember === null) await forgetLegacy().catch(() => {});
-		throw new Error(kind === "pair" ? "配对码有误或已失效，请核对或重新运行 /web。" : "登录凭据无效，请重新运行 /web。");
+		throw new Error("登录凭据无效，请核对登录链接或访问 token。");
 	}
 	if (!response.ok) throw new Error("登录未完成，请稍后重试。");
 	const session = modern
 		? await readSession(await call("/api/bootstrap", { headers: browser }), null)
 		: await readSession(response, value);
-	if (!session) throw new Error("请允许此网站使用 Cookie，再运行 /web 获取新码。");
+	if (!session) throw new Error("请允许此网站使用 Cookie 后重试。");
+	if (lan) return session;
 	if (!modern && remember === true) {
 		try {
 			await rememberLegacy(value);

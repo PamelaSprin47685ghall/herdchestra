@@ -29,7 +29,9 @@ describe("remembered browsers", () => {
 		const temporary = first.open(host, false);
 		expect(first.valid(temporary, "other.test")).toBe(false);
 		expect(first.valid(temporary, host)).toBe(true);
-		const challenge = first.issue();
+		const phone = first.openPhone(null, host);
+		const local = first.openLocal(null, host);
+		expect(first.valid(local, host)).toBe(true);
 		first.close();
 
 		const files = readdirSync(options.directory);
@@ -37,12 +39,12 @@ describe("remembered browsers", () => {
 		const path = join(options.directory, files[0]);
 		if (process.getuid) expect(statSync(path).mode & 0o777).toBe(0o600);
 		const bytes = readFileSync(path);
-		for (const value of [remembered, temporary, challenge.link]) expect(bytes.includes(value)).toBe(false);
+		for (const value of [remembered, temporary, phone, local]) expect(bytes.includes(value)).toBe(false);
 
 		const second = openBrowserSessions(options);
 		try {
-			expect(second.redeem(challenge.code)).toBe(false);
-			expect(second.redeem(challenge.link)).toBe(false);
+			expect(second.valid(local, host)).toBe(false);
+			expect(second.valid(phone, host)).toBe(false);
 			expect(second.valid(temporary, host)).toBe(false);
 			time += REMEMBER_SECONDS * 1000 - 1;
 			expect(second.valid(remembered, "other.test")).toBe(false);
@@ -124,7 +126,7 @@ describe("remembered browsers", () => {
 		}
 		let server = await start(0);
 		const origin = server.url;
-		const browser = { origin, "x-herd-browser": "1" };
+		const browser = { origin, "x-herd-browser": "1", "x-forwarded-for": "192.0.2.1" };
 		const api = (cookie) => fetch(origin + "/api/bootstrap", { headers: { ...browser, cookie } });
 		const login = async (remember) => {
 			const res = await fetch(origin + "/api/browser/login", {

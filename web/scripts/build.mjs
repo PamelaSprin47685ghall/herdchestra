@@ -74,6 +74,7 @@ for (const name of readdirSync(DIST)) {
 }
 
 rmSync(path.join(DIST, "fonts"), { recursive: true, force: true });
+mkdirSync(path.join(DIST, "fonts"));
 
 const shimMap = {
 	"lib/utils": "lib/utils.ts",
@@ -98,6 +99,11 @@ const resolver = {
 	setup(build) {
 		build.onResolve({ filter: /.*/ }, (args) => {
 			const p = args.path;
+			// Bun otherwise embeds every KaTeX font format in the workbench CSS.
+			if (/^fonts\/KaTeX_[\w-]+\.(?:woff2?|ttf)$/.test(p)) {
+				copyFileSync(path.join(args.resolveDir, p), path.join(DIST, p));
+				return { path: `/dist/${p}`, external: true };
+			}
 			if (p.startsWith("node:")) return { path: p, external: true };
 			if (p.startsWith("@herd/deer-flow-ui/")) {
 				const key = "components/" + p.slice("@herd/deer-flow-ui/".length);

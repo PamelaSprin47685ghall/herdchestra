@@ -14,7 +14,7 @@ describe("separate manager and OMP runtime", () => {
 		try {
 			const read = path => fetch("http://localhost" + path, { unix: socket });
 			expect((await read("/api/manager/identity")).status).toBe(200);
-			for (const path of ["/", "/api/files", "/api/browser/pair", "/api/sessions", "/socket.io/"]) {
+			for (const path of ["/", "/api/files", "/api/browser/login", "/api/sessions", "/socket.io/"]) {
 				expect((await read(path)).status).toBe(404);
 			}
 			const path = "/agent/?EIO=4&transport=polling";

@@ -273,7 +273,7 @@ export function createStartRuntimeTicket({ record }) {
 					if (runtimeRef.disposed) return;
 					if (state === "connected" && host.agentOnly) {
 						runtimeRef.url = null;
-						runtimeRef.reason = "此会话使用隔离运行环境，请用管理器的配对工具获取配对码。";
+						runtimeRef.reason = "此会话使用隔离运行环境，请在管理器所在电脑的托盘打开工作台或启用上云。";
 					} else if (state === "connected") {
 						runtimeRef.url = `${host.managerUrl}/?token=${encodeURIComponent(host.token)}`;
 						runtimeRef.reason = null;

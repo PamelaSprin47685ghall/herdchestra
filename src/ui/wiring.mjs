@@ -103,10 +103,12 @@ export function wireUiExtension(pi, env = {}) {
 	// subagent's `session_start` replace the main runtime (freezing the web
 	// bridge for the rest of the process).
 	let runtime = null;
-	const status = () => {
-		if (runtime?.url) return { url: runtime.url, reason: null };
-		return { url: null, reason: runtime?.reason ?? STATUS_REASONS.noMainSession };
-	};
+	const status = () => ({
+		url: runtime?.url,
+		reason: runtime?.reason ?? STATUS_REASONS.noMainSession,
+		starting: runtime?.reason === STATUS_REASONS.starting,
+		binding: runtime?.station,
+	});
 	const onSessionStart = async (_event, ctx) => {
 		try {
 			if (!ctx || ctx.agent?.kind === "sub" || ctx.agent?.kind === "subagent") {
@@ -245,14 +247,5 @@ export function wireUiExtension(pi, env = {}) {
 		}
 	});
 
-	wireCommands({
-		pi,
-		getStatus: status,
-		getAdapter: () => runtime?.adapter,
-		onSessionResult: (result) => {
-			if (!result.ok) {
-				runtime?.station?.onNotify?.("会话操作未成功，请重试；若问题持续，请查看诊断信息。", "error");
-			}
-		},
-	});
+	wireCommands({ pi, getStatus: status });
 }

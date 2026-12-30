@@ -34,9 +34,9 @@ export function publishAssets(dist, example) {
 	const fontSheets = readdirSync(join(dist, "fonts"))
 		.filter(name => /^(?:fonts|sans|serif)\.css$/.test(name)).map(name => "fonts/" + name);
 	const shards = new Map();
-	for (const sheet of fontSheets) {
+	for (const sheet of [...fontSheets, "main.css"]) {
 		const fonts = join(dist, sheet);
-		const css = readFileSync(fonts, "utf8").replace(/\/dist\/(fonts\/[\w./-]+\.woff2?)\b/g, (_, name) => {
+		const css = readFileSync(fonts, "utf8").replace(/\/dist\/(fonts\/[\w./-]+\.(?:woff2?|ttf))\b/g, (_, name) => {
 			if (!shards.has(name)) {
 				const path = join(dist, name);
 				const hashed = version(name, readFileSync(path));

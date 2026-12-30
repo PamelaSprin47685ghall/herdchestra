@@ -5,7 +5,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { wireCommands } from "../../src/ui/commands.mjs";
 import { createCloudAccess } from "../../src/ui/runtime/cloud-access.mjs";
+import { createLanAccess } from "../../src/ui/runtime/lan-access.mjs";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 
 const relayMain = fileURLToPath(new URL("../../src/cloud/relay.mjs", import.meta.url));
@@ -77,6 +79,31 @@ async function waitForState(cloud, state) {
 	throw new Error(`Expected ${state}, got ${cloud.snapshot().state}`);
 }
 
+function webCommand(manager) {
+	let command;
+	wireCommands({
+		pi: { registerCommand(name, value) { if (name === "web") command = value; } },
+		getStatus: () => ({ url: `${manager.url}/?token=${manager.token}` }),
+	});
+	return async (args = "") => {
+		const notices = [];
+		const message = await command.handler(args, { ui: { notify: text => notices.push(text) } });
+		expect(notices).toContain(message);
+		for (const text of notices) {
+			expect(text).not.toContain(manager.token);
+			expect(text).not.toMatch(/#pair=|\?token=|配对码\s*\d{6}/);
+		}
+		return message;
+	};
+}
+
+function checkPin(message, url) {
+	expect(message).toContain(url);
+	const pin = new URL(url).hostname.split(".")[0];
+	expect(pin).toMatch(/^\d{9}$/);
+	expect(message.replaceAll(url, "")).toMatch(new RegExp(`\\b${pin}\\b`));
+}
+
 test("only the active PIN grants automatic phone access, including polling, across relay restarts", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "herd-cloud-access-"));
 	let relay, manager;
@@ -92,23 +119,52 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		} });
 		const token = crypto.randomUUID();
 		await writeFile(join(directory, "index.html"), "<title>Workbench</title>");
-		manager = await createManagerServer({ cloud, token, preferredPort: 0, staticDir: directory, idleTimeoutMs: null });
+		const lan = createLanAccess({ interfaces: () => [{ address: "127.0.0.2", cidr: "127.0.0.2/8" }] });
+		manager = await createManagerServer({ lan, cloud, token, preferredPort: 0, staticDir: directory, idleTimeoutMs: null });
 		const origin = manager.url;
+		const web = webCommand(manager);
 		const bearer = { authorization: `Bearer ${token}` };
 		const set = (enabled, headers = bearer) => fetch(origin + "/api/cloud", {
 			method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ enabled }),
 		});
 		const status = async () => (await fetch(origin + "/api/cloud", { headers: bearer })).json();
-		const login = await fetch(origin + "/api/browser/login", { method: "POST", headers: { ...browser, ...bearer, origin } });
-		const local = { ...browser, origin, cookie: login.headers.get("set-cookie").split(";")[0] };
-		for (const headers of [{}, { ...local, origin: "https://unrelated.invalid" }]) {
+		const entry = await fetch(origin);
+		const local = { ...browser, origin, cookie: entry.headers.get("set-cookie").split(";")[0] };
+		expect(local.cookie).toStartWith(`herd_local_${manager.port}=`);
+		for (const headers of [{}, { ...local, origin: "https://unrelated.invalid" }, { ...local, "x-forwarded-for": "192.0.2.1" }]) {
 			expect([401, 403]).toContain((await set(true, headers)).status);
 		}
-		expect(await status()).toMatchObject({ enabled: false, state: "off" });
-		expect((await set(true, local)).ok).toBe(true);
+		const initial = await status();
+		const lanUrl = `http://127.0.0.2:${manager.port}`;
+		expect(initial).toMatchObject({ enabled: false, state: "off", lan: { urls: [lanUrl] } });
+		const localInfo = await web("lan");
+		expect(localInfo).toContain(lanUrl);
+		expect(localInfo).toContain(initial.lan.pin);
+		expect(cloud.snapshot().state).toBe("off");
+		const onLan = (path, headers, body) => fetch(lanUrl + path, {
+			headers, body, method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(3000),
+		});
+		const login = pin => onLan("/api/browser/login", { ...browser, origin: lanUrl, "X-Herd-Pin": pin }, "");
+		async function lanSession(pin) {
+			const response = await login(pin);
+			expect(response.status).toBe(200);
+			return { ...browser, cookie: response.headers.get("set-cookie").split(";")[0] };
+		}
+		const offline = await lanSession(initial.lan.pin);
+		expect((await onLan("/api/bootstrap", offline)).status).toBe(200);
+		const enabled = await set(true, local);
+		expect(enabled.ok).toBe(true);
+		expect((await enabled.json()).lan.urls).toEqual([lanUrl]);
 		const { url } = await waitForState(cloud, "online");
 		expect(url).toMatch(/^https:\/\/\d{9}\.herd\.kw92\.cyou\/?$/);
-		expect(await status()).toMatchObject({ enabled: true, state: "online", url });
+		const pin = new URL(url).hostname.split(".")[0];
+		expect(await status()).toMatchObject({ enabled: true, state: "online", url, lan: { pin } });
+		expect((await onLan("/api/bootstrap", offline)).status).toBe(401);
+		expect((await login(initial.lan.pin)).status).toBe(401);
+		const tablet = await lanSession(pin);
+		await checkPolling(onLan, tablet, lanUrl);
+		checkPin(await web(), url);
+		expect((await fetch(origin + "/api/browser/pair", { method: "POST", headers: bearer })).status).toBe(404);
 		const { hostname, origin: publicOrigin } = new URL(url);
 		const visit = (path, headers = {}, body) => fetch(`https://${host}:${relay.port}${path}`, {
 			headers: { host: hostname, ...headers }, tls: { serverName: hostname, ca }, keepalive: false,
@@ -123,6 +179,10 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		expect(issued).not.toContain("Domain=");
 		const cookie = issued.split(";")[0];
 		const remote = { ...browser, cookie };
+		expect((await visit("/api/bootstrap", tablet)).status).toBe(401);
+		expect((await onLan("/api/bootstrap", remote)).status).toBe(401);
+		expect((await (await visit("/api/health")).json()).localAccess).not.toBe(true);
+		expect((await visit("/api/bootstrap", { ...browser, cookie: local.cookie })).status).toBe(401);
 		const api = await visit("/api/bootstrap", remote);
 		expect(api.status).toBe(200);
 		expect(await api.json()).toMatchObject({ instances: [] });
@@ -139,15 +199,37 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		await relay.stop();
 		const reconnecting = await waitForState(cloud, "reconnecting");
 		expect(reconnecting.url).toBeUndefined();
+		expect((await status()).lan.pin).toBe(pin);
+		expect(await web("lan")).toContain(pin);
+		expect((await onLan("/api/bootstrap", tablet)).status).toBe(200);
+		const offlineTablet = await lanSession(pin);
 		relay = await relayProcess(directory, control, { HERD_CLOUD_TOKEN: secret }, relay.controlPort);
 		expect((await waitForState(cloud, "online")).url).toBe(url);
+		expect((await onLan("/api/bootstrap", tablet)).status).toBe(200);
+		expect((await onLan("/api/bootstrap", offlineTablet)).status).toBe(200);
 		expect((await visit("/")).status).toBe(200);
-		expect((await set(false)).ok).toBe(true);
-		expect(await status()).toMatchObject({ state: "off", enabled: false });
+		expect(await web("off")).not.toContain(hostname);
+		const closed = await status();
+		expect(closed).toMatchObject({ state: "off", enabled: false });
+		expect(closed.lan.pin).not.toBe(pin);
+		expect(await web("lan")).toContain(closed.lan.pin);
+		expect((await login(pin)).status).toBe(401);
+		for (const headers of [tablet, offlineTablet]) expect((await onLan(poll, headers)).status).toBe(401);
+		const fresh = await lanSession(closed.lan.pin);
+		expect((await onLan("/api/bootstrap", fresh)).status).toBe(200);
 		await expect(visit("/")).rejects.toThrow();
-		expect((await set(true)).ok).toBe(true);
-		expect((await waitForState(cloud, "online")).url).not.toBe(url);
+		expect((await fetch(origin + "/api/bootstrap", { headers: local })).status).toBe(200);
+		const first = await web();
+		const next = await status();
+		expect(next.state).toBe("online");
+		expect(next.url).not.toBe(url);
+		expect(next.lan.pin).toBe(new URL(next.url).hostname.split(".")[0]);
+		expect((await onLan("/api/bootstrap", fresh)).status).toBe(401);
+		checkPin(first, next.url);
+		checkPin(await web(), next.url);
 		await expect(visit("/")).rejects.toThrow();
+		expect((await set(false, local)).ok).toBe(true);
+		expect(cloud.snapshot().state).toBe("off");
 	} finally {
 		await manager?.close();
 		await relay?.stop();
@@ -178,8 +260,11 @@ test("two empty profiles share only a public chain; new handshakes require the i
 			await writeFile(join(staticDir, "index.html"), `<title>${label}</title>`);
 			const manager = await createManagerServer({ cloud, token: crypto.randomUUID(), preferredPort: 0, staticDir, idleTimeoutMs: null });
 			managers.push(manager);
-			cloud.setEnabled(true);
-			const { hostname, origin } = new URL((await waitForState(cloud, "online")).url);
+			const message = await webCommand(manager)();
+			const current = cloud.snapshot();
+			expect(current.state).toBe("online");
+			checkPin(message, current.url);
+			const { hostname, origin } = new URL(current.url);
 			expect(hostname).toMatch(/^\d{9}\.herd\.kw92\.cyou$/);
 			const visit = (path, headers = {}, body) => fetch(`https://${host}:${relay.port}${path}`, {
 				headers: { host: hostname, ...headers }, tls: { serverName: hostname, ca },

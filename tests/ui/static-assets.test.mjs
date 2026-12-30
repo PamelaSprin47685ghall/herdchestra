@@ -13,7 +13,9 @@ function build(dir) {
 		"main.js": 'import{a}from"/dist/chunk-12345678.js";import("/dist/chunk-00000000.js");' + "a();".repeat(1024),
 		"chunk-12345678.js": 'import"/dist/chunk-abcdef01.js";export function a() {}',
 		"chunk-abcdef01.js": "export const x = 1;",
-		"main.css": ".main{}",
+		"main.css": "@font-face{font-family:KaTeX_Main;src:url(/dist/fonts/KaTeX_Main-Regular.woff2),url(/dist/fonts/KaTeX_Main-Regular.ttf)}",
+		"fonts/KaTeX_Main-Regular.woff2": "math woff2",
+		"fonts/KaTeX_Main-Regular.ttf": "math ttf",
 		"login.css": ".login{}",
 		"fonts/sans.css": 'src: url("/dist/fonts/test.woff2");',
 		"app.css": ".test{color:red}".repeat(256),
@@ -60,7 +62,18 @@ describe("static asset delivery", () => {
 			});
 			const home = await get("/", "br");
 			expect(home.headers.get("cache-control")).toBe("no-store");
-			const url = (await home.text()).match(/src="([^"]+)"/)[1];
+			const html = await home.text();
+			const url = html.match(/src="([^"]+)"/)[1];
+			const sheet = html.match(/href="(\/dist\/main-[a-f0-9]+\.css)"/)[1];
+			const css = await (await get(sheet, "identity")).text();
+			const fonts = [...css.matchAll(/url\(([^)]+\.(woff2|ttf))\)/g)];
+			expect(fonts.map(match => match[2])).toEqual(["woff2", "ttf"]);
+			for (const [, path, format] of fonts) {
+				const font = await get(path, "identity");
+				expect(font.headers.get("content-type")).toBe(`font/${format}`);
+				expect(font.headers.get("cache-control")).toContain("immutable");
+				expect(await font.text()).toBe(`math ${format}`);
+			}
 			for (const [accept, expected] of [["gzip, br", "br"], ["br;q=0.2, gzip", "gzip"], ["br;q=0, *;q=0.5", "gzip"], ["identity", null]]) {
 				const res = await get(url, accept);
 				expect(res.headers.get("content-type")).toContain("javascript");

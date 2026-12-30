@@ -16,20 +16,21 @@ export function createCloudAccess({ env = process.env } = {}) {
 		subscribe: station.subscribe,
 		snapshot: station.snapshot,
 		close: station.close,
-		async handle(request, { sessionId, bearer }) {
+		async handle(request, { sessionId, bearer, lanDetails }) {
 			const headers = { "cache-control": "private, no-store" };
+			const reply = state => Response.json(lanDetails ? { ...state, lan: lanDetails() } : state, { headers });
 			const origin = request.headers.get("origin");
 			if ((!bearer && !sessionId) || (origin && !matchesOrigin(origin, new URL(request.url)))) {
 				return new Response(null, { status: 403, headers });
 			}
-			if (request.method === "GET") return Response.json(station.snapshot(), { headers });
+			if (request.method === "GET") return reply(station.snapshot());
 			if (request.method !== "POST") return new Response(null, { status: 405, headers });
 			if (!origin && !bearer) return new Response(null, { status: 403, headers });
 			if (request.headers.get("content-type")?.split(";")[0] !== "application/json" ||
 				Number(request.headers.get("content-length")) > 1024) return new Response(null, { status: 400, headers });
 			const body = await request.json().catch(() => null);
 			if (typeof body?.enabled !== "boolean") return new Response(null, { status: 400, headers });
-			return Response.json(setEnabled(body.enabled), { headers });
+			return reply(setEnabled(body.enabled));
 		},
 	};
 }

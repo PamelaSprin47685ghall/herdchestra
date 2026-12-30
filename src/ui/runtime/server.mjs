@@ -10,7 +10,7 @@ import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
 import { createProjectImports } from "./project-imports.mjs";
 import { createWorkspaceFiles } from "./workspace-files.mjs";
-import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
+import { browserAuth, directBrowser, matchesOrigin, openLocalBrowser } from "./browser-auth.mjs";
 import { createBrowserSessions } from "../station/browser-sessions.mjs";
 import { resolve, sep, join } from "node:path";
 import { statSync } from "node:fs";
@@ -54,6 +54,7 @@ export async function createManagerServer({
 	fileEnv,
 	agentSocket,
 	cloud,
+	lan,
 	importRoot,
 	projects,
 	onListSessions,
@@ -65,6 +66,8 @@ export async function createManagerServer({
 	onClose,
 } = {}) {
 	const isLoopback = isLoopbackHost(hostname);
+	const localNetwork = isLoopback && !remoteOnly ? lan : null;
+	const lanDetails = localNetwork ? () => sessions.lanDetails(localNetwork.snapshot()) : undefined;
 	if (typeof token !== "string" || !token) {
 		throw new Error(
 			isLoopback
@@ -120,10 +123,13 @@ export async function createManagerServer({
 		closed = true;
 		disarmIdle();
 		clearInterval(expiryTimer);
+		unsubscribeLan?.();
+		const stopLan = localNetwork?.close();
 		probes.dispose();
 		globalSearch.close();
 		station.closeAll();
 		await polling.close();
+		await stopLan;
 		await cloud?.close();
 		try {
 			await onClose?.();
@@ -348,17 +354,30 @@ export async function createManagerServer({
 	}
 
 	const handlers = {
-		async fetch(request, host, phone = false) {
+		async fetch(request, host, { phone = false, network } = {}) {
 			let apiRequest = false;
 			try {
 				const url = new URL(request.url);
 				const path = url.pathname;
 				apiRequest = path.startsWith("/api/");
+				// These extra listeners serve the browser only. The existing loopback
+				// listener remains the sole endpoint for OMP and its shared token.
+				const lanPeer = network && !network.local ? network.address : undefined;
+				if (network) {
+					if (path.startsWith("/agent") || path.startsWith("/api/manager/") || (lanPeer && path === "/api/cloud")) {
+						return new Response(null, { status: 404 });
+					}
+					if (request.headers.has("authorization") || url.searchParams.has("token")) return new Response(null, { status: 403 });
+				}
 				if (path === "/api/manager/identity") {
 					return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
 				}
+				const entry = request.method === "GET" && (path === "/" || path === "/index.html");
+				const direct = network ? network.local : !phone && !remoteOnly && isLoopback &&
+					(entry || apiRequest || path === "/socket.io/") && directBrowser(request, url, host);
 				if (path === "/api/health") {
-					return Response.json({ ok: true, service: "herd-omp-ui-manager", version: 2, browserLogin: true });
+					return privateJson({ ok: true, service: "herd-omp-ui-manager", version: 2, browserLogin: true,
+						localAccess: direct, lanAccess: Boolean(lanPeer) });
 				}
 				if (path === "/favicon.ico") {
 					if (staticDir) {
@@ -373,7 +392,7 @@ export async function createManagerServer({
 				}
 
 				const bearer = request.headers.get("authorization") === `Bearer ${token}`;
-				const { response, sessionId } = browserAuth(request, url, sessions, bearer, phone);
+				const { response, sessionId } = browserAuth(request, url, sessions, bearer, { phone, direct, lanPeer });
 				if (response) return response;
 				const auth = bearer || url.searchParams.get("token") === token || sessionId;
 
@@ -413,7 +432,7 @@ export async function createManagerServer({
 					if (path === "/api/cloud") {
 						if (!cloud || remoteOnly) return new Response(null, { status: 404 });
 						if (!bearer && !sessionId) return new Response(null, { status: 401 });
-						return await cloud.handle(request, { sessionId, bearer });
+						return await cloud.handle(request, { sessionId, bearer, lanDetails: direct ? lanDetails : undefined });
 					}
 					if (path === "/api/network-history") {
 						const headers = { "Cache-Control": "private, no-store" };
@@ -484,7 +503,9 @@ export async function createManagerServer({
 						return new Response("not found", { status: 404 });
 					}
 				}
-				return staticAsset(request, file);
+				const asset = staticAsset(request, file);
+				if (entry && direct && asset.ok) openLocalBrowser(request, url, sessions, asset);
+				return asset;
 			} catch (error) {
 				report("manager-fetch", error);
 				if (apiRequest) {
@@ -547,7 +568,7 @@ export async function createManagerServer({
 	const polling = createManagerPolling(handlers.peers);
 	const server = Bun.serve({ hostname, port: preferredPort, fetch: handlers.fetch });
 	// This socket is mounted only in the isolated OMP runtime. The agent
-	// transport has no pairing, browser, management or file endpoints.
+	// transport has no browser, management or file endpoints.
 	let agentServer;
 	if (agentSocket) {
 		try {
@@ -571,7 +592,12 @@ export async function createManagerServer({
 
 	// Listener identity is out-of-band. Host and proxy headers cannot select
 	// the PIN cookie on the ordinary manager port.
-	cloud?.bind((request, host) => handlers.fetch(request, host, true), sessions);
+	cloud?.bind((request, host) => handlers.fetch(request, host, { phone: true }), sessions);
+	const unsubscribeLan = localNetwork && cloud?.subscribe(sessions.syncLanPin);
+	if (localNetwork) {
+		if (cloud) sessions.syncLanPin(cloud.snapshot());
+		localNetwork.bind(server.port, (request, host, network) => handlers.fetch(request, host, { network }));
+	}
 	const expiryTimer = setInterval(() => {
 		try {
 			sessions.expire();

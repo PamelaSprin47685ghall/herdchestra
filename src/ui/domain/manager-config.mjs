@@ -6,16 +6,16 @@
 //   and HERD_OMP_UI_TOKEN (required for non-loopback bind or remote client URL).
 // - Keeps legacy fallbacks for OMP_UI_PORT and OMP_UI_TOKEN.
 
+import { isIPv4 } from "node:net";
+
 export const DEFAULT_MANAGER_PORT = 37421;
 export const DEFAULT_MANAGER_URL = `http://127.0.0.1:${DEFAULT_MANAGER_PORT}`;
-
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 export function isLoopbackHost(hostname) {
 	if (typeof hostname !== "string") return false;
 	const normalized = hostname.trim().toLowerCase();
-	if (LOOPBACK_HOSTS.has(normalized)) return true;
-	return normalized.startsWith("127.");
+	if (normalized === "localhost" || normalized === "::1" || normalized === "[::1]") return true;
+	return normalized.startsWith("127.") && isIPv4(normalized);
 }
 
 export function formatHostForUrl(hostname) {

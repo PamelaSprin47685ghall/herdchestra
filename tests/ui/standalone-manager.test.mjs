@@ -275,6 +275,10 @@ describe("manager-config pure config parsing", () => {
 		expect(config.token).toBeNull();
 
 		expect(isLoopbackHost("127.0.0.1")).toBe(true);
+		expect(isLoopbackHost("127.0.1.2")).toBe(true);
+		expect(isLoopbackHost("127.example.test")).toBe(false);
+		expect(isLoopbackHost("127.0.0.1.example.test")).toBe(false);
+		expect(isLoopbackHost("127.0.0.256")).toBe(false);
 		expect(isLoopbackHost("localhost")).toBe(true);
 		expect(isLoopbackHost("::1")).toBe(true);
 		expect(isLoopbackHost("10.0.0.5")).toBe(false);

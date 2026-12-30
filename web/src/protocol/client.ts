@@ -44,7 +44,12 @@ export type BridgeClient = {
 };
 
 
-export function createCommandRequest(type: string, payload: Record<string, unknown> = {}, requestId = crypto.randomUUID()): { requestId: string; frame: string } {
+// HTTP LAN pages have getRandomValues but not the secure-context randomUUID API.
+function newRequestId() {
+  return crypto.getRandomValues(new Uint32Array(4)).join("-");
+}
+
+export function createCommandRequest(type: string, payload: Record<string, unknown> = {}, requestId = newRequestId()): { requestId: string; frame: string } {
   // Interaction requestId identifies the dialog, not the command. Keep it intact.
   const body = type === "interaction.respond" ? { ...payload, commandId: requestId } : { ...payload, requestId };
   return { requestId, frame: JSON.stringify({ type, ts: Date.now(), payload: body }) };
@@ -307,7 +312,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
 
   const submitTracked = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
     if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
-    const requestId = crypto.randomUUID();
+    const requestId = newRequestId();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {

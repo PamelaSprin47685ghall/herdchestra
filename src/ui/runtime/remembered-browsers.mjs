@@ -1,5 +1,5 @@
-// Only the standalone manager opens this private store. Challenges, temporary
-// logins and live Socket.IO sessions always belong to a single process.
+// Only the standalone manager opens this private store. Local and phone
+// sessions stay in memory, as do all live Socket.IO connections.
 import { createHash, createHmac } from "node:crypto";
 import { openPrivateDatabase } from "./private-database.mjs";
 import { createBrowserSessions, MAX_BROWSER_SESSIONS } from "../station/browser-sessions.mjs";

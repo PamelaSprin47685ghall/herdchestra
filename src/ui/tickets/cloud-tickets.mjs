@@ -22,7 +22,7 @@ function phoneHandler({ station, signal, handle, sessions }) {
 			return new Response(null, { status: 403 });
 		}
 		if (pathname === "/api/cloud" || pathname.startsWith("/agent") ||
-			pathname.startsWith("/api/manager/") || pathname === "/api/browser/pair" || pathname === "/api/browser/login") {
+			pathname.startsWith("/api/manager/") || pathname === "/api/browser/login") {
 			return new Response(null, { status: 404 });
 		}
 		const response = await handle(request, server);

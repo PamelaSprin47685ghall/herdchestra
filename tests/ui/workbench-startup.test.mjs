@@ -1,17 +1,75 @@
 import { describe, expect, test } from "bun:test";
-import { checkLogin } from "../../web/src/protocol/browser-login";
+import { checkLogin, signIn } from "../../web/src/protocol/browser-login";
 import { createBridgeClient } from "../../web/src/protocol/client";
 
 describe("workbench startup", () => {
 	test("reuses the authorized bootstrap and ignores anonymous or legacy bootstrap data", async () => {
-		const checks = (modern, response) => Promise.allSettled([Response.json({ browserLogin: modern }), response]);
+		const checks = (modern, response, flags = {}) => Promise.allSettled([Response.json({ browserLogin: modern, ...flags }), response]);
 		const instances = [{ instanceId: "active" }];
-		expect(await checkLogin(checks(true, Response.json({ instances })))).toEqual({
-			modern: true, session: { token: null, instances },
-		});
-		expect(await checkLogin(checks(true, new Response(null, { status: 401 })))).toEqual({ modern: true, session: null });
-		expect(await checkLogin(checks(false, Response.json({ instances })))).toEqual({ modern: false, session: null });
+		for (const [flags, localAccess, lanAccess] of [
+			[{}, false, false], [{ lanAccess: true }, false, true], [{ localAccess: true }, true, false],
+			[{ localAccess: true, lanAccess: true }, true, false],
+		]) {
+			expect(await checkLogin(checks(true, Response.json({ instances }), flags))).toEqual({
+				modern: true, localAccess, lanAccess, session: { token: null, instances },
+			});
+			expect(await checkLogin(checks(true, new Response(null, { status: 401 }), flags))).toEqual({ modern: true, localAccess, lanAccess, session: null });
+		}
+		expect(await checkLogin(checks(false, Response.json({ instances })))).toEqual({ modern: false, localAccess: false, lanAccess: false, session: null });
 		await expect(checkLogin(checks(true, new Response(null, { status: 503 })))).rejects.toThrow();
+	});
+
+	test("LAN login uses a nine-digit header only, honors cooldown and requires a working cookie", async () => {
+		const original = globalThis.fetch;
+		const calls = [];
+		let status = 401;
+		let authorized = false;
+		globalThis.fetch = async (path, { headers, method = "GET" }) => {
+			calls.push({ path, method, headers });
+			if (path === "/api/browser/login") return new Response(null, { status, headers: { "Retry-After": "37" } });
+			return authorized ? Response.json({ instances: ["desktop"] }) : new Response(null, { status: 401 });
+		};
+		try {
+			const login = value => signIn({ kind: "lan-pin", value }, true, true);
+			await expect(login("123456")).rejects.toThrow(/9 位/);
+			await expect(login("12345678X")).rejects.toThrow(/9 位/);
+			expect(calls).toEqual([]);
+			await expect(login("012345678")).rejects.toThrow(/PIN 错误/);
+			status = 429;
+			await expect(login("012345678")).rejects.toThrow(/37 秒/);
+			status = 200;
+			await expect(login("012345678")).rejects.toThrow(/Cookie/);
+			authorized = true;
+			expect(await login("012345678")).toEqual({ token: null, instances: ["desktop"] });
+			const post = { path: "/api/browser/login", method: "POST", headers: { "X-Herd-Browser": "1", "X-Herd-Pin": "012345678" } };
+			const get = { path: "/api/bootstrap", method: "GET", headers: { "X-Herd-Browser": "1" } };
+			expect(calls).toEqual([post, post, post, get, post, get]);
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
+	test("HTTP browsers without randomUUID can send commands and match out-of-order receipts", async () => {
+		await withBridge(async (client, [ws]) => {
+			ws.onopen();
+			const original = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
+			Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined });
+			try {
+				const receipts = [];
+				client.subscribe(frame => { if (frame?.type === "command.result") receipts.push(frame.requestId); });
+				client.sendCommand("manager.select", { instanceId: "desktop" });
+				const pending = client.syncSessionList({ pinned: [] });
+				const [selection, list] = ws.sent.map(frame => JSON.parse(frame).payload.requestId);
+				expect(selection).not.toEqual(list);
+				ws.frame({ type: "command.result", requestId: list, ok: true });
+				ws.frame({ type: "command.result", requestId: selection, ok: true });
+				await pending;
+				expect(receipts).toEqual([selection]);
+			} finally {
+				if (original) Object.defineProperty(crypto, "randomUUID", original);
+				else delete crypto.randomUUID;
+			}
+		});
 	});
 
 	test("overlaps catalog and socket, preserves manager state across a snapshot and refreshes only on demand", async () => {

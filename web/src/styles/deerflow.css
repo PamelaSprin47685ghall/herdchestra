@@ -800,6 +800,11 @@ button[data-page-number][data-page-loaded="false"]:not([data-primary]) {
 [data-slot="turn-page-body"] .incremark-block > .incremark-paragraph { margin-block: 0 .625rem; }
 [data-slot="turn-page-body"] .incremark-block > .incremark-list { margin-block: .3125rem .625rem; }
 [data-slot="turn-page-body"] .incremark-list-item { margin-block: .125rem; }
+[data-slot="turn-page-body"] .incremark-math-block {
+  /* The reply already supplies the page gutters. Leave the full line for formulas. */
+  margin-block: .75rem;
+  padding: .25rem 0;
+}
 [data-slot="code-content"], [data-slot="code-content"] :is(pre, code) {
   font-size: var(--code-size);
   line-height: 1.55;

@@ -16,19 +16,16 @@ function defaultOpenUrl(url) {
 	});
 }
 
-function scrubToken(text, token) {
-	return token ? String(text).split(token).join("[redacted]") : String(text);
-}
-
-export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud } = {}) {
-	const base = String(url ?? "").replace(/\/+$/, "");
-	const target = `${base}/?token=${encodeURIComponent(token ?? "")}`;
+export function createManagerTray({ url, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud } = {}) {
+	const target = `${new URL(url).origin}/`;
 	let handle = null;
 	let starting = null;
 	let generation = 0;
 
 	function record(label, error) {
-		const safe = new Error(scrubToken(error?.message ?? error, token));
+		const safe = new Error(String(error?.message ?? error)
+			.replace(/([?&]token=|Bearer\s+)[^\s&#]+/gi, "$1[redacted]")
+			.replace(/\b\d{9}\b/g, "[redacted]"));
 		try {
 			diagnostics?.record?.(label, safe);
 		} catch {

@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { checkLogin, legacyStorage, initialCredential, parseCredential, signIn, signOut, type LoginChecks, type LoginSession } from "../protocol/browser-login";
 
 export type BrowserSession = LoginSession & {
-	signOut: () => void;
+	signOut?: () => void;
 	expired: () => void;
 	onRemember?: () => void;
 };
@@ -22,7 +22,8 @@ export function BrowserLogin({ checks, children }: Props) {
 	const [saved, setSaved] = useState(false);
 	const canSaveLegacy = window.isSecureContext && "indexedDB" in window;
 	const [modern, setModern] = useState<boolean | null>(null);
-	const [numeric, setNumeric] = useState(true);
+	const [localAccess, setLocalAccess] = useState(false);
+	const [lanAccess, setLanAccess] = useState(false);
 	const [remember, setRemember] = useState(true);
 	const [value, setValue] = useState("");
 	const [error, setError] = useState("");
@@ -31,15 +32,19 @@ export function BrowserLogin({ checks, children }: Props) {
 	useEffect(() => {
 		const credential = initialCredential();
 		async function start() {
-			const { modern: supported, session: existing } = await checkLogin(checks);
+			const { modern: supported, session: existing, localAccess: direct, lanAccess: lan } = await checkLogin(checks);
 			setModern(supported);
-			setNumeric(supported);
-			setRemember(supported);
+			setLocalAccess(direct);
+			setLanAccess(lan);
+			setRemember(supported && !lan);
 			if (existing) {
 				legacyStorage(null);
 				setSession(existing);
-			} else if (pinAccess) {
+			} else if (direct || pinAccess) {
+				legacyStorage(null);
 				setError("未收到有效的会话 Cookie。请允许此网站使用 Cookie 后重试。");
+			} else if (lan) {
+				legacyStorage(null);
 			} else if (credential) {
 				const next = await signIn(credential, supported, supported ? true : null);
 				if (next.token && await readLegacy().catch(() => null) === next.token) {
@@ -62,11 +67,13 @@ export function BrowserLogin({ checks, children }: Props) {
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
-		if (busy || modern === null) return;
+		if (busy || modern === null || localAccess || pinAccess) return;
 		setBusy(true);
 		setError("");
 		try {
-			const next = await signIn(parseCredential(value, numeric), modern, remember);
+			const credential = lanAccess ? { kind: "lan-pin" as const, value } : parseCredential(value);
+			if (lanAccess) setValue("");
+			const next = await signIn(credential, modern, remember);
 			setValue("");
 			setSaved(remember);
 			setSession(next);
@@ -102,7 +109,8 @@ export function BrowserLogin({ checks, children }: Props) {
 	function expired() {
 		legacyStorage(null);
 		setSession(null);
-		setError(pinAccess ? "此浏览器的会话已失效。" : "登录已失效，请重新登录。");
+		setError(lanAccess ? "局域网会话已失效，请输入当前 PIN。"
+			: localAccess || pinAccess ? "此浏览器的会话已失效，请重新进入工作台。" : "登录已失效，请重新登录。");
 	}
 
 	async function leave() {
@@ -121,13 +129,13 @@ export function BrowserLogin({ checks, children }: Props) {
 	}
 
 	if (session) return children({
-		...session, signOut: leave, expired,
+		...session, signOut: localAccess ? undefined : leave, expired,
 		onRemember: !modern && canSaveLegacy && !saved ? saveBrowser : undefined,
 	});
-	const reconnect = pinAccess || modern === null;
+	const reconnect = localAccess || pinAccess || modern === null;
 	const heading = reconnect
 		? busy ? "正在连接工作台…" : pinAccess && !error ? "已退出此浏览器" : "连接未完成"
-		: numeric ? "输入配对码" : "登录工作台";
+		: lanAccess ? "局域网登录" : "登录工作台";
 
 	return (
 		<main className="bg-background text-foreground grid h-dvh place-items-center overflow-auto p-5">
@@ -137,25 +145,33 @@ export function BrowserLogin({ checks, children }: Props) {
 				</div>
 				<h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
 				{pinAccess && !busy && <p className="text-muted-foreground text-sm leading-6">
-					退出不会撤销 PIN。上云期间，任何人打开此地址都能直接进入工作台。要让地址失效，请在电脑上关闭上云。
+					退出不会撤销 PIN。上云期间，任何人打开此地址都能直接操作工作台。要让地址失效，请在电脑的 OMP 主会话输入 <code>/web off</code>。
 				</p>}
-				{!reconnect && <>
-					<p id="login-help" className="text-muted-foreground text-sm leading-6">
-						在电脑的 omp 终端运行 <code className="bg-muted rounded px-1.5 py-0.5">/web</code>，
-						{numeric ? "获取 6 位数字。配对码 2 分钟内有效，只能使用一次。" : "粘贴完整登录链接或访问 token。"}
+				{lanAccess && <>
+					<p id="lan-help" className="text-muted-foreground text-sm leading-6">
+						在电脑的 OMP 中输入 <code>/web lan</code> 查看 9 位 PIN。此连接使用 HTTP，请仅在可信 Wi-Fi 下登录。
 					</p>
-					<input key={numeric ? "code" : "token"} aria-label={numeric ? "配对码" : "登录链接或 token"}
-						type={numeric ? "text" : "password"} inputMode={numeric ? "numeric" : "text"}
-						autoComplete={numeric ? "one-time-code" : "current-password"}
-						autoCapitalize="none" spellCheck={false} enterKeyHint="go"
-						aria-describedby="login-help" aria-invalid={Boolean(error)} required
-						placeholder={numeric ? "000000" : "粘贴链接或 token"}
-						className={`bg-card border-input focus-visible:ring-ring h-14 w-full rounded-xl border px-4 outline-none focus-visible:ring-2 ${numeric ? "text-center font-mono text-2xl tracking-[.35em]" : "text-base"}`}
+					<input aria-label="9 位 PIN" type="text" inputMode="numeric" autoComplete="off" enterKeyHint="go"
+						aria-describedby="lan-help" aria-invalid={Boolean(error)} required maxLength={9} pattern="[0-9]{9}"
+						disabled={busy} placeholder="9 位 PIN" dir="ltr"
+						className="bg-card border-input focus-visible:ring-ring h-14 w-full rounded-xl border px-4 text-center font-mono text-xl tracking-widest tabular-nums outline-none focus-visible:ring-2"
 						value={value} onChange={event => {
 							setError("");
-							const raw = event.target.value;
-							if (numeric && /^https?:\/\//i.test(raw.trim())) setNumeric(false);
-							setValue(numeric && /^[\d\s-]+$/.test(raw) ? raw.replace(/[\s-]/g, "") : raw);
+							setValue(event.target.value.replace(/\D/g, ""));
+						}} />
+				</>}
+				{!reconnect && !lanAccess && <>
+					<p id="login-help" className="text-muted-foreground text-sm leading-6">
+						粘贴完整登录链接或访问 token。
+					</p>
+					<input aria-label="登录链接或 token" type="password" autoComplete="current-password"
+						autoCapitalize="none" spellCheck={false} enterKeyHint="go"
+						aria-describedby="login-help" aria-invalid={Boolean(error)} required
+						placeholder="粘贴链接或 token"
+						className="bg-card border-input focus-visible:ring-ring h-14 w-full rounded-xl border px-4 text-base outline-none focus-visible:ring-2"
+						value={value} onChange={event => {
+							setError("");
+							setValue(event.target.value);
 						}} />
 					{(modern || canSaveLegacy) && (
 						<label className="flex min-h-11 items-center gap-2 text-sm">
@@ -165,22 +181,18 @@ export function BrowserLogin({ checks, children }: Props) {
 						</label>
 					)}
 					{!modern && <p className="text-muted-foreground text-xs leading-5">
-						{remember ? "此管理器需要原 token。勾选后会将它加密保存在本机，限个人设备使用。" : "当前管理器尚不支持配对码。默认只在本标签页登录。"}
+						{remember ? "此管理器需要原 token。勾选后会将它加密保存在本机，限个人设备使用。" : "默认只在本标签页登录。"}
 					</p>}
 				</>}
 				{error && <p role="alert" className="text-destructive text-sm">{error}</p>}
 				{reconnect ? !busy && (
 					<button className="bg-foreground text-background h-12 w-full rounded-xl" type="button"
-						onClick={() => location.reload()}>{pinAccess ? "重新进入工作台" : "重新连接"}</button>
+						onClick={() => location.reload()}>{localAccess || pinAccess ? "重新进入工作台" : "重新连接"}</button>
 				) : <>
-					<button type="submit" disabled={busy}
+					<button type="submit" disabled={busy || (lanAccess && value.length !== 9)}
 						className="bg-foreground text-background h-12 w-full rounded-xl font-medium disabled:opacity-60">
 						{busy ? "正在验证…" : "进入工作台"}
 					</button>
-					{modern && <button type="button" disabled={busy} className="text-muted-foreground min-h-11 w-full text-sm"
-						onClick={() => { setNumeric(!numeric); setValue(""); setError(""); }}>
-						{numeric ? "使用登录链接或 token" : "使用 6 位配对码"}
-					</button>}
 				</>}
 			</form>
 		</main>

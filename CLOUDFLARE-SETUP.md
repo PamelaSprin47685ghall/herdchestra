@@ -1,6 +1,10 @@
 # 用 Cloudflare 远程访问 Herdchestra 工作台
 
-在自己的电脑上运行 OMP，出门后用手机浏览器打开 HTTPS 地址。手机无需安装 VPN 客户端，工作电脑也无需公网 IP。本文适用于支持 `/web` 和六位配对码的 Herdchestra 插件版。以下域名、邮箱、路径均为示例，请换成自己的值。
+在自己的电脑上运行 OMP，出门后用手机浏览器打开 HTTPS 地址。手机无需安装 VPN 客户端，工作电脑也无需公网 IP。以下域名、邮箱、路径均为示例，请换成自己的值。
+
+**本方案先通过 Cloudflare Access 验证邮箱，再用管理器令牌登录工作台。** 不使用九位 PIN。只在同一可信子网使用手机时，可先看[局域网直连](MOBILE-SETUP.md)，输入 `/web lan` 查看地址和 PIN，无需配置 Cloudflare。
+
+Cloudflare Access 不保护局域网直连和 `/web` 开启的公网地址。若只希望通过 Cloudflare 远程访问，先用 `/web off` 关闭已开启的公网地址，再设置 `HERD_OMP_UI_LAN=off` 并重启管理器。只关云会换掉局域网 PIN 并让已登录的局域网设备退出，不会关闭局域网入口。
 
 ## 1　怎么选线路
 
@@ -26,15 +30,15 @@ A 默认优先用 QUIC，无法建立 UDP 连接时可退回 HTTP/2。B 固定�
 ## 2　准备工作电脑
 
 1. 准备已在 Cloudflare 生效的域名、可管理 DNS 和 Zero Trust 的账号，以及能收到验证码的个人邮箱。只给要使用的线路分配新子域名，不覆盖已有站点。
-2. 在工作电脑上进入项目目录，启动已加载工作台扩展的 `omp`，在交互式主会话输入 `/web`。若需要临时加载，执行 `omp -e "/完整路径/Herdchestra/src/ui/main.mjs"` 后再输入 `/web`。保留这个会话，关闭电脑休眠。
-3. 在工作电脑执行下面的检查。若端口不同，把全文的 `37421` 换成 `/web` 实际显示的端口。看到 `ok` 和 `browserLogin` 都为 `true`，且 `service` 是 `herd-omp-ui-manager` 才继续。
+2. 用密码管理器为这台电脑生成并保管高强度随机令牌，在管理器和连接它的 OMP 的私有启动环境中设置相同的 `HERD_OMP_UI_TOKEN`。不要把令牌加入代理配置、链接或项目文件。若管理器已运行，先安全重启。进入项目目录，启动已加载工作台扩展的 `omp`。若需要临时加载，执行 `omp -e "/完整路径/Herdchestra/src/ui/main.mjs"`。保留这个会话，关闭电脑休眠。
+3. 本机点击托盘图标或打开 `http://127.0.0.1:37421/` 可直接进入，**同一台电脑上的其他用户和程序也能操作工作台**。若端口不同，把全文的 `37421` 换成实际监听端口。在工作电脑执行下面的检查。看到 `ok`、`browserLogin` 和 `localAccess` 都为 `true`，且 `service` 是 `herd-omp-ui-manager` 才继续。
 
 ```bash
 curl -fsS --max-time 5 http://127.0.0.1:37421/api/health
 ```
 
 4. 依照 [Cloudflare 下载说明](https://developers.cloudflare.com/tunnel/downloads/) 安装当前版 `cloudflared`。管理隧道的可信电脑和表中实际运行连接器的机器都需要安装。可在工作电脑上管理隧道。本文用 macOS / Linux 终端，跳板机使用 Linux 和 OpenSSH。以下示例均假设连接器能访问所在机器的回环地址，容器内的 `127.0.0.1` 通常指容器自身。
-5. 保持工作台仅监听回环地址。无需将工作台端口映射到公网。连接器需要能向 Cloudflare 发起出站连接，A 检查 UDP 和 TCP 7844，B、C 按示例检查 TCP 7844。参见 [连接预检](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/troubleshoot-tunnels/connectivity-prechecks/)。
+5. 连接器或 SSH 转发均使用工作台的**回环地址**，不要指向局域网 IP，也不要把工作台端口映射到公网。连接器需要能向 Cloudflare 发起出站连接，A 检查 UDP 和 TCP 7844，B、C 按示例检查 TCP 7844。参见 [连接预检](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/troubleshoot-tunnels/connectivity-prechecks/)。
 
 若要比较多条线路，可在首次启动 OMP **之前**按第 7 节设置监控变量。只用一条线路时跳过。
 
@@ -63,7 +67,7 @@ cloudflared tunnel list
 浏览器授权时选择自己的域名。记下每条隧道的 UUID 和生成的 `<UUID>.json` 路径。**此时先不创建 DNS 记录。**
 
 - `cert.pem` 能管理账号下的隧道，留在可信管理电脑。只把各自的 JSON 凭据经已核实主机身份的加密通道交给对应的连接器。C 的凭据交给跳板机上运行 C 的专用用户，工作电脑的 SSH 私钥始终留在工作电脑。
-- 凭据目录权限设为 `0700`，文件设为 `0600`。不要将证书、凭据、配对码、登录链接或浏览器数据发给别人或提交到仓库。详见 [Tunnel 凭据权限](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/tunnel-permissions/)。
+- 凭据目录权限设为 `0700`，文件设为 `0600`。不要将证书、凭据、管理器令牌、登录链接或浏览器数据发给别人或提交到仓库。详见 [Tunnel 凭据权限](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/tunnel-permissions/)。
 - A、B 请使用不同 UUID。若同一隧道下运行两个副本，访问者无法通过两个域名固定选择其中一个连接器。
 
 ## 4　仅 C 需要配置跳板机
@@ -113,7 +117,7 @@ ssh -NT -i "$HOME/.ssh/herd-c1" -o IdentitiesOnly=yes \
 
 保持此终端运行。按 [OpenSSH 的 -R 语法](https://man.openbsd.org/ssh.1#R)，左侧 `127.0.0.1:24986` 在跳板机监听，右侧 `127.0.0.1:37421` 由工作电脑访问。两端不能填反。
 
-**在跳板机的管理员终端**检查监听和转发。只应看到回环地址。若出现 `0.0.0.0`、`[::]` 或公网地址，立即停止转发并检查 `GatewayPorts`。健康响应应与第 2 节一致。
+**在跳板机的管理员终端**检查监听和转发。只应看到回环地址。若出现 `0.0.0.0`、`[::]` 或公网地址，立即停止转发并检查 `GatewayPorts`。带外部主机名的健康响应应显示 `ok: true`，但**不能有 `localAccess: true`**。
 
 ```bash
 ss -lnt 'sport = :24986'
@@ -154,7 +158,7 @@ ingress:
   - service: http_status:404
 ```
 
-最后的 `404` 用于拒绝未匹配的主机名。保持 [Access 令牌校验](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access)开启。转发整个站点，保留浏览器 `Origin`、`Cookie` 和 `X-Herd-Browser`。原样转发 `/socket.io/` 的 GET、POST 和查询参数，不缓存响应。`httpHostHeader` 填手机访问的主机名，不能填 `localhost`，否则可能影响配对和线路识别。
+最后的 `404` 用于拒绝未匹配的主机名。保持 [Access 令牌校验](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access)开启。转发整个站点，保留浏览器的 `Origin`、`Cookie`、`Authorization`、`X-Herd-Browser` 和代理的 `CF-Connecting-IP`、`X-Forwarded-For` 等转发标记。原样转发 `/socket.io/` 的 GET、POST 和查询参数，不缓存响应。**`httpHostHeader` 必须保留手机访问的域名，不得改写成回环地址或移除转发标记。** 否则外部请求可能被误认为本机直连。
 
 在每台机器上按需另开终端启动对应连接器。以下以 A 为例，B、C 将第一行分别改成 `name=herd-b` 或 `name=herd-c1`。
 
@@ -186,14 +190,14 @@ for path in / /api/bootstrap '/socket.io/?EIO=4&transport=polling'; do
 done
 ```
 
-邮箱验证模式下，未登录请求通常返回 `302` 并跳转至团队登录页。只有 `403` 不能证明 Access 已生效，因为模板也会返回 `403`。若登录前直接进入配对页、收到工作台数据或没有出现预期的登录页，先停在此步检查应用主机名和策略。
+邮箱验证模式下，未登录请求通常返回 `302` 并跳转至团队登录页。只有 `403` 不能证明 Access 已生效，因为模板也会返回 `403`。若验证邮箱前已看到工作台登录页或会话数据，先停在此步检查应用主机名和策略。
 
-### 5.3　接通工作台并用手机配对
+### 5.3　接通工作台并用手机登录
 
 1. 在对应 YAML 里只替换 `service: http_status:403` 这一行。例如 C 改成 `service: http://127.0.0.1:24986`。保持原有缩进，保留最后的 `404`。仅停止当前线路的前台进程，重新执行 5.1 的校验和启动命令。再做一次未登录检查。
 2. 在手机浏览器输入该线路的 HTTPS 地址，用白名单邮箱完成 Cloudflare 验证。已有有效的 Access 登录时可能自动通过。
-3. 在**目标工作电脑**的 OMP 主会话再次输入 `/web`，将最新六位配对码输入手机工作台。它与邮箱验证码分开使用，2 分钟内有效，只能使用一次。重新生成会使旧码失效。
-4. 个人设备可勾选「在此浏览器保持登录」。核对工作目录和会话，刷新后确认仍可使用。首次换域名或换浏览器可能需要再次配对，同一台电脑的不同入口应显示同一组会话。
+3. 在新的隐私窗口通过邮箱验证后，打开该域名的 `/api/health`，确认 `localAccess` 和 `lanAccess` 均不为 `true`。返回首页应看到工作台令牌登录页。如果直接看到会话或要求输入九位 PIN，请停止转发，检查回环目标、`httpHostHeader` 和转发标记。
+4. 确认是自己配置的 HTTPS 域名，再在工作台登录页输入第 2 节配置的管理器令牌。仅自己的可信设备可勾选「在此浏览器保持登录」。核对工作目录和会话，刷新后确认仍可使用。不同域名须分别登录，同一台电脑的不同入口应显示同一组会话。
 
 ## 6　一台跳板机连接两台不同的工作电脑
 
@@ -222,9 +226,9 @@ ssh -NT -i "$HOME/.ssh/herd-c2" -o IdentitiesOnly=yes \
 
 3. **跳板机**　分别检查两个端口，按第 5 节为 `herd-c2.yml` 配置新 UUID、JSON 路径、`hostname`、`httpHostHeader` 和 AUD。使用独立的连接器进程和服务名，先保留 `403`。如果手动指定了 metrics 端口，两进程也要各用一个回环端口。
 4. **管理电脑**　运行 `cloudflared tunnel route dns herd-c2 omp2-de.example.com`。按 5.2 验证邮箱拦截，再将第 2 条隧道的服务切到 `http://127.0.0.1:24988`。不要把两台电脑注册成同一个隧道的两个副本。
-5. **手机验收**　在两台电脑上各准备一个容易辨认的不同项目。分别打开两个地址，使用对应电脑生成的配对码，确认目录与会话归属。两个健康检查都会返回同一服务名，仅凭 `ok` 无法区分电脑。无任务运行时，可暂时停止电脑 2 的 SSH 转发，确认电脑 1 刷新后仍可使用，电脑 2 无法连接。恢复转发后再测一次。
+5. **手机验收**　在两台电脑上各准备一个容易辨认的不同项目。分别打开两个地址，使用各自独立的管理器令牌登录，确认目录与会话归属。两个健康检查都会返回同一服务名，仅凭 `ok` 无法区分电脑。无任务运行时，可暂时停止电脑 2 的 SSH 转发，确认电脑 1 刷新后仍可使用，电脑 2 无法连接。恢复转发后再测一次。
 
-**共享主机的限制**　`PermitListen` 限制账号能建立哪些监听，并不限制跳板机上的其他进程访问已有回环端口。不同 Unix 用户可以分隔密钥和文件，但不能隔离同一个网络空间的回环地址。若用户之间互不信任，优先使用两台独立虚拟机，分别运行 SSH 服务和连接器，且各自保留浏览器配对。不要把跳板机的普通账号隔离当作工作台授权。
+**共享主机的限制**　`PermitListen` 只限制账号能建立哪些监听，不限制跳板机上的其他进程访问已有回环端口。SSH 透明转发不添加代理标记；能访问该端口的人可能取得工作台的本机权限。**不要把工作台转发给有不可信用户的跳板机。** 不同 Unix 账号不能隔离同一网络空间内的回环地址。若用户之间互不信任，请分用独立的受信任虚拟机，分别运行 SSH 服务和连接器。
 
 **单独停用电脑 2**　先停 `herd-c2` 连接器，移除它的 DNS 记录，关闭电脑 2 的 SSH 转发。永久下线时撤销其专用公钥、隧道凭据及相关登录。确认外部入口已不可达后，最后移除专用 Access 应用。不要删除电脑 1 仍在用的策略或重启整台跳板机。
 
@@ -254,10 +258,10 @@ export HERD_OMP_NETWORK_HOSTS=omp2.example.com,omp2-h2.example.com,omp2-de.examp
 | 现象 | 按顺序检查 |
 | --- | --- |
 | 手机打不开邮箱页 | 比较 Wi-Fi 与移动网络，检查 DNS、证书、团队登录域名及浏览器限制。C 仍要经过 Cloudflare。 |
-| 登录前就显示配对页 | 立即停掉对应连接器，检查 Access 域名、路径和放行规则，恢复第 5 节的拒绝配置后重新验收。 |
+| 邮箱验证前已显示工作台登录页 | 立即停掉对应连接器，检查 Access 域名、路径和放行规则，恢复第 5 节的拒绝配置后重新验收。 |
 | 邮箱验证后仍为 403 | 检查允许的邮箱、是否已替换临时 `403`、团队名和该应用的 AUD，保留令牌校验。 |
 | 隧道离线或出现 1033 | 检查对应连接器进程、UUID、凭据权限和出站网络。A 可能已经回退到 HTTP/2。 |
 | 隧道正常但出现 502 | 在工作电脑检查 `37421`。C 再从跳板机检查 `24986` 或 `24988`，确认 SSH 转发仍在，且 YAML 服务地址和端口匹配。 |
 | SSH 提示远程端口转发失败 | 检查端口占用、当前账号的 `PermitListen` 以及命令中的绑定地址。不要通过放开公网监听解决。 |
-| 配对失败、连错电脑或反复掉线 | 逐项核对域名 → 隧道 UUID → 回环端口 → SSH 用户 → 工作电脑。确认 `Host`、`Origin` 和最新配对码。检查 `/socket.io/` 的 GET、POST 是否被缓存、提前中止或重定向到过期的 Access 登录页。 |
+| 工作台登录失败、连错电脑或反复掉线 | 逐项核对域名 → 隧道 UUID → 回环端口 → SSH 用户 → 工作电脑。确认 `Host`、`Origin`、`Authorization` 和转发标记已保留，管理器已加载正确令牌。检查 `/socket.io/` 的 GET、POST 是否被缓存、提前中止或重定向到过期的 Access 登录页。 |
 | 有一条线路需要回退 | 先用已验证的其他入口，再停有问题的连接器，恢复该线路之前的配置，逐项复验。保留 Access 防护及原工作台数据。 |

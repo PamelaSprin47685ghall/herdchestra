@@ -14,6 +14,7 @@ import { scanMachineSessions } from "./machine-catalog.mjs";
 import { sharedManagerToken } from "./manager-client.mjs";
 import { createManagerTray } from "./manager-tray.mjs";
 import { createCloudAccess } from "./cloud-access.mjs";
+import { createLanAccess } from "./lan-access.mjs";
 import { openNetworkHistory } from "./network-history.mjs";
 import { openModelVisibility } from "./model-visibility.mjs";
 import { openProjectRegistry } from "./project-registry.mjs";
@@ -160,7 +161,6 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			? createManagerTray({
 					cloud,
 					url: config.managerUrl,
-					token,
 					adapter: systemTray,
 					diagnostics,
 					onQuit: () => {
@@ -189,6 +189,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		networkHistory = openNetworkHistory({ directory, managerUrl: config.managerUrl, hosts: env.HERD_OMP_NETWORK_HOSTS });
 		server = await createManagerServer({
 			cloud,
+			lan: !remoteOnly && env.HERD_OMP_UI_LAN !== "off" ? createLanAccess() : undefined,
 			networkHistory,
 			hostname: config.hostname,
 			preferredPort: config.port,
