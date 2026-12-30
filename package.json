@@ -69,6 +69,7 @@
     "@socket.io/bun-engine": "^0.1.2",
     "@trayjs/trayjs": "^0.0.10",
     "lemon-tls": "0.12.2",
+    "qrcode-generator": "2.0.4",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "yazl": "3.3.1"

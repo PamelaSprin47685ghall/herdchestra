@@ -3,7 +3,8 @@ import { wireCommands } from "../../src/ui/commands.mjs";
 
 // A private manager can publish on a different domain. The command should
 // neither derive the address from the local origin nor print stale URLs.
-const online = { phonePin: "357913579", state: "online", enabled: true, url: "https://123456789.cloud.example" };
+const link = "https://123456789.cloud.example/#pair=" + "A".repeat(43);
+const online = { phoneLink: link, phonePin: "357913579", state: "online", enabled: true, url: "https://123456789.cloud.example" };
 const stale = "https://987654321.cloud.example";
 const connecting = { state: "connecting", enabled: true };
 const reconnecting = { state: "reconnecting", enabled: true, url: stale };
@@ -51,7 +52,8 @@ async function run({ args = "", snapshots = [], timeoutMs = 3000, authorized = t
 		});
 		const output = JSON.stringify([web.description, message, notices]);
 		expect(output).not.toContain(token);
-		expect(output).not.toMatch(/987654321|#pair=|\?token=|配对码|\/web local/);
+		expect(output).not.toMatch(/987654321|\?token=|配对码|\/web local/);
+		if (args.trim() || notices.at(-1)?.level !== "info") expect(output).not.toContain("#pair=");
 		expect(notices.at(-1)?.text).toBe(message);
 		return { message, level: notices.at(-1).level, requests };
 	} finally {
@@ -114,6 +116,8 @@ test("/web waits through reconnecting, never repeats a write and prints the curr
 	expect(requests).toEqual([enable, read, read]);
 	expect(level).toBe("info");
 	expect(message).toContain(online.url);
+	expect(message.split("\n")).toContain(link);
+	expect(message.split("\n").filter(line => /^[█▀▄ ]+$/.test(line)).length).toBeGreaterThan(16);
 	expect(message.replaceAll(online.url, "")).toMatch(/PIN\D*357913579\b/i);
 });
 
@@ -138,6 +142,8 @@ for (const [label, options, expected, pattern] of [
 	["disabled from tray during startup", { snapshots: [connecting, off] }, [enable, read], /关闭|取消/],
 	["legacy address only", { snapshots: [{ ...online, phonePin: undefined }] }, [enable], /九位 PIN/],
 	["route as PIN", { snapshots: [{ ...online, phonePin: "123456789" }] }, [enable], /九位 PIN/],
+	["mismatched link", { snapshots: [{ ...online, phoneLink: link.replace("cloud.", "other.") }] }, [enable], /链接/],
+	["malformed link", { snapshots: [{ ...online, phoneLink: link + "?more" }] }, [enable], /链接/],
 	["invalid six-digit hostname", { snapshots: [{ ...online, url: "https://123456.cloud.example" }] }, [enable], /地址|九位 PIN/],
 	["untrusted URL query", { snapshots: [{ ...online, url: online.url + "/?token=private" }] }, [enable], /地址|九位 PIN/],
 ]) {

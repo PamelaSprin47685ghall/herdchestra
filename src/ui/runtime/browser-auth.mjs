@@ -66,7 +66,8 @@ export function browserAuth(request, url, sessions, bearer, { phone, direct, lan
 		}
 		if (phone) {
 			if (origin !== "https://" + url.host) return reply(403);
-			const next = sessions.loginPhone(url.host, request.headers.get("x-herd-pin"));
+			const next = sessions.loginPhone(url.host, request.headers.get("x-herd-pin"),
+				request.headers.get("x-herd-cloud-pair"));
 			if (!next) return reply(401);
 			if (valid()) sessions.revoke(id);
 			cookie(next);

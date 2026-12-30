@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLoopbackHost } from "../domain/manager-config.mjs";
@@ -14,7 +15,22 @@ function cloudAddress(snapshot) {
 		typeof snapshot.phonePin !== "string" || !/^\d{9}$/.test(snapshot.phonePin) || snapshot.phonePin === match[1]) {
 		return warn("未取得独立的九位 PIN 和地址，请检查管理器版本或在本机重试 /web。");
 	}
-	return info(`Herdchestra Web  ${snapshot.url}\n一次性 PIN  ${snapshot.phonePin}\n请核对手机上的完整地址后输入 PIN，2 分钟内有效。/web 重新生成，/web off 关闭上云。`);
+	const { phoneLink } = snapshot;
+	const url = new URL(snapshot.url);
+	const prefix = url.origin + "/#pair=";
+	if (typeof phoneLink !== "string" || !phoneLink.startsWith(prefix) ||
+		!/^[A-Za-z0-9_-]{43}$/.test(phoneLink.slice(prefix.length))) {
+		return warn("未取得有效的登录链接，请更新管理器并重试 /web。");
+	}
+	const qr = qrcode(0, "M");
+	qr.addData(phoneLink);
+	qr.make();
+	return info([
+		"扫码或打开一次性链接登录，请勿转发或截图。",
+		qr.createASCII(1, 4), phoneLink,
+		`手动登录  ${url.origin}/`, `一次性 PIN  ${snapshot.phonePin}`,
+		"两种方式共用一次机会，2 分钟有效。/web 换码，/web off 撤销。",
+	].join("\n"));
 }
 
 function lanAddress(lan) {

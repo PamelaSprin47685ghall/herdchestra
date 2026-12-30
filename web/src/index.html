@@ -25,6 +25,18 @@
     <meta name="font-serif" content="/dist/fonts/serif.css" />
     <link rel="modulepreload" href="/dist/main.js" />
     <script type="module">
+      // Strip the one-use credential before loading the app or waiting for the network.
+      let pair = new URLSearchParams(location.hash.slice(1)).get("pair");
+      if (pair !== null) history.replaceState(history.state, "", location.pathname + location.search);
+      // A pasted link may change only the fragment of an already open login page.
+      window.addEventListener("hashchange", () => {
+        if (new URLSearchParams(location.hash.slice(1)).has("pair")) location.reload();
+      });
+      const takePair = () => {
+        const value = pair;
+        pair = null;
+        return value;
+      };
       // Overlap login checks with the React download. Keep responses local
       // to this navigation and omit the referrer on legacy login links.
       const probe = async (path, headers) => fetch(path, {
@@ -36,7 +48,7 @@
         probe("/api/bootstrap", { "X-Herd-Browser": "1" }),
       ]);
       const { mount } = await import("/dist/main.js");
-      mount(checks);
+      mount(checks, takePair);
     </script>
     <link rel="stylesheet" href="/dist/login.css" />
     <meta name="workbench-style" content="/dist/app.css" />

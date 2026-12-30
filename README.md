@@ -49,7 +49,7 @@ For other devices, use the interactive OMP main session:
 | Command | How to connect |
 | --- | --- |
 | `/web lan` | Shows the LAN addresses and current nine-digit PIN without enabling cloud access. On another device on the same subnet, open the HTTP address and enter the PIN. This works offline. |
-| `/web` | Enables [Herdchestra Cloud](#herdchestra-cloud). Verify the HTTPS address and enter the separate one-time PIN. The LAN PIN rotates independently. |
+| `/web` | Enables [Herdchestra Cloud](#herdchestra-cloud). Scan the QR code or open the one-time link. Enter the separate PIN only when using the plain HTTPS address. The LAN PIN rotates independently. |
 | `/web off` | Revokes an active cloud address, generates a fresh LAN PIN and signs out LAN devices. It does not turn off LAN access. |
 
 You can also find the LAN addresses and PIN on the computer under **设置 → 服务器共享 → 远程访问**. A PIN change ends existing LAN logins. A temporary cloud reconnect does not change the PIN.
@@ -82,17 +82,17 @@ Run `bun run check:ui` to build the example, type-check, lint and run the UI and
 
 For a source checkout, follow the [workbench setup](#optional-web-workbench) above. Run `bun install --frozen-lockfile` at the repository root (or `BUN_BE_BUN=1 omp install --frozen-lockfile`) to apply the pinned [lemon-tls patch](patches/lemon-tls@0.12.2.patch) for asynchronous signing. Plain `npm install` does not apply the patch. No Go toolchain or native TLS build is required.
 
-1. Run `/web` in OMP. Once online, the command prints the address and PIN. Running it again replaces the pending PIN without signing out paired phones. The tray’s **一键上云** and the local workbench’s **设置 → 服务器共享 → 远程访问 → 一键上云** control the same address. Cloud access is off at startup.
-2. Open the exact HTTPS address shown on your computer in a phone browser with cookies enabled. Enter the separate nine-digit PIN within two minutes. One successful login or five incorrect attempts consume it. In the local workbench, choose **生成新 PIN** for another device. Reconnecting to the same address keeps existing browser sessions.
-3. Run `/web off` or choose **关闭上云** on the computer to revoke the address. This signs out all phones and cancels any pending PIN. Signing out on a phone ends only its session. A new login requires a fresh PIN.
+1. Run `/web` in OMP. Once online, the command prints a QR code, a clickable login link, the plain HTTPS address and a separate nine-digit PIN. Running it again replaces the pending link and PIN without signing out paired phones. The tray’s **一键上云** and the local workbench’s **设置 → 服务器共享 → 远程访问 → 一键上云** control the same address. Cloud access is off at startup.
+2. With cookies enabled, **scan the QR code or open the full link** to sign in immediately. If your terminal wraps the code, use **远程访问** on the computer. Alternatively, open the plain HTTPS address, verify the hostname and type the PIN. The two methods share one login, a two-minute lifetime and a five-error limit. Choose **生成新链接和 PIN** to add another device. A brief reconnect keeps existing sessions.
+3. Run `/web off` or choose **关闭上云** on the computer to revoke the address. This signs out all phones and cancels any pending link and PIN. Signing out on a phone ends only its session. A new login requires a fresh invitation.
 
-**A paired phone can operate the entire workbench**, including other conversations. Keep the PIN private. Registration is anonymous and other subdomains may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
+**A paired phone can operate the entire workbench**, including other conversations. Keep the QR code, full link and PIN private. Avoid screenshots, link previews and shared terminals. Registration is anonymous and other subdomains may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
 
 ### What Keyless TLS protects
 
 The phone's TLS 1.3 session ends on the computer. The relay forwards ciphertext and sees the cleartext handshake hellos, not application data or traffic keys. The computer receives the public certificate chain, never the wildcard private key. It requests a signature by connection ID. The relay checks ownership and permits one request per claimed connection. A separate signer reconstructs the TLS 1.3 server signature input from the observed hellos and the configured certificate and handshake profile. If the signer is unavailable, new phone connections fail rather than falling back to HTTP.
 
-The relay, DNS resolvers and observers of ordinary TLS SNI can see the routing hostname. The manager generates the login PIN separately and receives it inside the TLS connection. The relay also sees network addresses, timing and traffic sizes. On HND0, separate service accounts isolate the signer and relay. You still need to trust the operator and verify the exact address. Cloudflare Access does not protect this separate cloud endpoint. For private access, see [private networking](MOBILE-SETUP.md).
+The relay, DNS resolvers and observers of ordinary TLS SNI can see the routing hostname. The manager generates a separate PIN and an independent 256-bit random token. The QR code is generated locally from the full HTTPS link. Its `#pair` fragment is removed from the address bar at startup. The browser submits the token or PIN in a same-origin HTTPS POST, then uses a temporary HttpOnly cookie. The relay also sees network addresses, timing and traffic sizes. On HND0, separate service accounts isolate the signer and relay. You still need to trust the operator and verify the exact address. Cloudflare Access does not protect this separate cloud endpoint. For private access, see [private networking](MOBILE-SETUP.md).
 
 ### Run a Keyless relay (operators only)
 

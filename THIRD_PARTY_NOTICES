@@ -21,6 +21,13 @@ https://github.com/can1357/oh-my-pi
 Used for: underlying runtime host.
 
 --------------------------------------------------------------------------------
+qrcode-generator
+Copyright (c) 2009 Kazuhiko Arase
+https://github.com/kazuhikoarase/qrcode-generator
+
+Used for generating pairing codes locally in the terminal and workbench.
+
+--------------------------------------------------------------------------------
 yazl
 Copyright (c) 2014 Josh Wolfe
 https://github.com/thejoshwolfe/yazl

@@ -13,10 +13,11 @@ export type BrowserSession = LoginSession & {
 
 type Props = {
 	checks: LoginChecks;
+	takePair?: () => string | null;
 	children: (session: BrowserSession) => ReactNode;
 };
 
-export function BrowserLogin({ checks, children }: Props) {
+export function BrowserLogin({ checks, children, takePair }: Props) {
 	const pinAccess = isPinAddress(location);
 	const [session, setSession] = useState<LoginSession | null>(null);
 	const [saved, setSaved] = useState(false);
@@ -30,9 +31,10 @@ export function BrowserLogin({ checks, children }: Props) {
 	const [busy, setBusy] = useState(true);
 
 	useEffect(() => {
+		const pair = takePair?.();
 		const credential = initialCredential();
 		async function start() {
-			const { modern: supported, session: existing, localAccess: direct, lanAccess: lan } = await checkLogin(checks);
+			const { modern: supported, session: existing, localAccess: direct, cloudAccess, lanAccess: lan } = await checkLogin(checks);
 			setModern(supported);
 			setLocalAccess(direct);
 			setLanAccess(lan);
@@ -43,6 +45,9 @@ export function BrowserLogin({ checks, children }: Props) {
 			} else if (direct) {
 				legacyStorage(null);
 				setError("未收到有效的会话 Cookie。请允许此网站使用 Cookie 后重试。");
+			} else if (pinAccess && cloudAccess && pair) {
+				legacyStorage(null);
+				setSession(await signIn({ kind: "cloud-link", value: pair }, supported, false));
 			} else if (lan || pinAccess) {
 				legacyStorage(null);
 			} else if (credential) {
@@ -63,7 +68,7 @@ export function BrowserLogin({ checks, children }: Props) {
 			}
 		}
 		void start().catch(e => setError(e.message)).finally(() => setBusy(false));
-	}, [checks, pinAccess]);
+	}, [checks, pinAccess, takePair]);
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
@@ -146,7 +151,7 @@ export function BrowserLogin({ checks, children }: Props) {
 				<h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
 				{!reconnect && (pinAccess || lanAccess) && <>
 					<p id="pin-help" className="text-muted-foreground text-sm leading-6">
-						{pinAccess ? <>请在电脑上输入 <code>/web</code>，核对完整地址后输入单独显示的一次性 PIN。域名中的数字不能登录。</>
+						{pinAccess ? <>请核对电脑上 <code>/web</code> 显示的地址，再输入一次性 PIN。也可以直接扫描二维码或打开登录链接。</>
 							: <>在电脑的 OMP 中输入 <code>/web lan</code> 查看 9 位 PIN。此连接使用 HTTP，请仅在可信 Wi-Fi 下登录。</>}
 					</p>
 					<input aria-label="9 位 PIN" type="text" inputMode="numeric" autoComplete="off" enterKeyHint="go"

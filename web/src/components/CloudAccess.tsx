@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import qrcode from "qrcode-generator";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cloud, CloudOff, Copy } from "lucide-react";
 
 const labels = {
 	off: "已关闭", connecting: "连接中", reconnecting: "正在重连", online: "已上线", error: "上云失败",
 };
 type Snapshot = {
-	enabled: boolean; state: keyof typeof labels; url?: string; canPair?: boolean; phonePin?: string; message?: string;
+	enabled: boolean; state: keyof typeof labels; url?: string; canPair?: boolean; phonePin?: string; phoneLink?: string; message?: string;
 	lan?: { urls: string[]; pin?: string };
 };
 
-function CopyValue({ value, label }: { value: string; label: string }) {
+function CopyValue({ value, label, link }: { value: string; label: string; link?: boolean }) {
 	const [note, setNote] = useState("");
 	async function copy() {
 		try {
@@ -20,12 +21,30 @@ function CopyValue({ value, label }: { value: string; label: string }) {
 		}
 	}
 	return <div className="net-actions">
-		<strong className="min-w-0 flex-1 select-all font-mono text-sm" dir="ltr">{value}</strong>
+		{link ? <a href={value} target="_blank" rel="noreferrer noopener" className="min-w-0 flex-1 break-all font-mono text-sm underline" dir="ltr">{value}</a>
+			: <strong className="min-w-0 flex-1 select-all font-mono text-sm" dir="ltr">{value}</strong>}
 		<button type="button" onClick={copy}>
 			{note === "已复制" ? <Check size={16} /> : <Copy size={16} />}复制{label}
 		</button>
 		<span role="status">{note}</span>
 	</div>;
+}
+
+function CloudLink({ url, link }: { url: string; link: string }) {
+	const image = useMemo(() => {
+		const prefix = url.replace(/\/$/, "") + "/#pair=";
+		if (!/^https:\/\/\d{9}\.[a-z0-9.-]+\/?$/i.test(url) || !link.startsWith(prefix) ||
+			!/^[A-Za-z0-9_-]{43}$/.test(link.slice(prefix.length))) return null;
+		const qr = qrcode(0, "M");
+		qr.addData(link);
+		qr.make();
+		return qr.createDataURL(5, 20);
+	}, [url, link]);
+	if (!image) return null;
+	return <>
+		<img alt="手机扫码登录工作台" src={image} className="mx-auto mt-4 max-w-full" />
+		<CopyValue label="登录链接" value={link} link />
+	</>;
 }
 
 export function CloudAccess() {
@@ -91,13 +110,15 @@ export function CloudAccess() {
 				<p role="alert">{issue}</p>
 				<div className="net-actions"><button type="button" onClick={() => void update()}>刷新状态</button></div>
 			</> : cloud && <>
-				<p>在手机上核对完整地址后输入一次性 PIN。每个 PIN 仅用于一台设备，2 分钟内有效，输错 5 次失效。</p>
+				<p>扫码或打开登录链接即可进入。手动打开普通地址时输入 PIN。两种方式共用一次机会，2 分钟有效，输错 5 次失效。请勿转发或截图。</p>
 				{cloud.message && <p role="status">{cloud.message}</p>}
 				{cloud.state === "online" && cloud.url && !saving && <>
-					<CopyValue key={cloud.url} label="地址" value={cloud.url} />
+					{cloud.phoneLink && <CloudLink key={cloud.phoneLink} url={cloud.url} link={cloud.phoneLink} />}
+					{cloud.canPair && !cloud.phonePin && <p role="status">本次配对已结束。要添加设备，请重新生成。</p>}
+					<CopyValue key={cloud.url} label="普通地址" value={cloud.url} />
 					{cloud.phonePin && <CopyValue key={cloud.phonePin} label="一次性 PIN" value={cloud.phonePin} />}
 					<div className="net-actions">
-						{cloud.canPair ? <button type="button" onClick={() => void update(undefined, cloud.url)}>生成新 PIN</button>
+						{cloud.canPair ? <button type="button" onClick={() => void update(undefined, cloud.url)}>生成新链接和 PIN</button>
 							: <p>请在管理器所在电脑上输入 <code>/web</code> 生成一次性 PIN。</p>}
 					</div>
 				</>}

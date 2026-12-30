@@ -377,7 +377,7 @@ export async function createManagerServer({
 					(entry || apiRequest || path === "/socket.io/") && directBrowser(request, url, host);
 				if (path === "/api/health") {
 					return privateJson({ ok: true, service: "herd-omp-ui-manager", version: 2, browserLogin: true,
-						localAccess: direct, lanAccess: Boolean(lanPeer) });
+						localAccess: direct, lanAccess: Boolean(lanPeer), cloudAccess: phone });
 				}
 				if (path === "/favicon.ico") {
 					if (staticDir) {

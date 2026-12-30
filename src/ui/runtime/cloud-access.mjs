@@ -20,7 +20,7 @@ export function createCloudAccess({ env = process.env } = {}) {
 			const headers = { "cache-control": "private, no-store" };
 			const reply = state => Response.json({
 				...state, lan: lanDetails?.(), canPair: Boolean(phonePairing),
-				phonePin: state.state === "online" ? phonePairing?.phonePin() : undefined,
+				...(state.state === "online" && phonePairing?.phoneInvitation()),
 			}, { headers });
 			const origin = request.headers.get("origin");
 			if ((!bearer && !sessionId) || (origin && !matchesOrigin(origin, new URL(request.url)))) {

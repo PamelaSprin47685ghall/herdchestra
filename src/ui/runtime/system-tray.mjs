@@ -53,7 +53,7 @@ function buildMenuItems(tooltip, includeQuit, cloud) {
 		const status = {
 			connecting: "正在上云…",
 			reconnecting: "云连接已断开，正在重连…",
-			online: `用 /web 获取一次性 PIN · ${url}`,
+			online: `用 /web 或本机设置扫码登录 · ${url}`,
 			error: message || "上云失败，请检查云服务配置",
 		}[state];
 		if (status) items.push({ id: "cloud-status", title: status, enabled: false });

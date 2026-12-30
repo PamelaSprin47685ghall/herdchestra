@@ -39,10 +39,10 @@ function ConnectedWorkbench(session: BrowserSession) {
 	return client ? <Workbench {...session} client={client} /> : null;
 }
 
-export function mount(checks: LoginChecks) {
+export function mount(checks: LoginChecks, takePair?: () => string | null) {
 	const root = document.getElementById("root");
 	if (root) createRoot(root).render(
-		<BrowserLogin checks={checks}>{session => (
+		<BrowserLogin checks={checks} takePair={takePair}>{session => (
 			<Deferred label="工作台"><ConnectedWorkbench {...session} /></Deferred>
 		)}</BrowserLogin>,
 	);

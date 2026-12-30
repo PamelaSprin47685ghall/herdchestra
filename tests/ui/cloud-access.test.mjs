@@ -91,13 +91,22 @@ function webCommand(manager) {
 		expect(notices).toContain(message);
 		for (const text of notices) {
 			expect(text).not.toContain(manager.token);
-			expect(text).not.toMatch(/#pair=|\?token=|配对码\s*\d{6}/);
+			expect(text).not.toMatch(/\?token=|配对码\s*\d{6}/);
 		}
 		return message;
 	};
 }
 
+function linkToken(message, url) {
+	const link = message.split("\n").find(line => line.startsWith(new URL(url).origin + "/#pair="));
+	expect(link).toBeTruthy();
+	const token = new URL(link).hash.slice(6);
+	expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+	return token;
+}
+
 function checkPin(message, url) {
+	linkToken(message, url);
 	expect(message).toContain(url);
 	const pin = /PIN\s+(\d{9})\b/.exec(message)?.[1];
 	expect(pin).toMatch(/^\d{9}$/);
@@ -187,7 +196,10 @@ test("only one-time pairing grants phone access, including polling, across relay
 		expect((await login(initial.lan.pin)).status).toBe(401);
 		const tablet = await lanSession(pin);
 		await checkPolling(onLan, tablet, lanUrl);
-		const code = checkPin(await web(), url);
+		const message = await web();
+		const code = checkPin(message, url);
+		const link = linkToken(message, url);
+		expect((await status()).phoneLink).toBe(new URL(url).origin + "/#pair=" + link);
 		expect(code).not.toBe(renewed.phonePin);
 		expect(code).not.toBe(pin);
 		expect((await status()).phonePin).toBe(code);
@@ -208,6 +220,8 @@ test("only one-time pairing grants phone access, including polling, across relay
 		}
 		const issued = await pairPhone(visit, publicOrigin, code);
 		expect((await status()).phonePin).toBeUndefined();
+		expect((await status()).phoneLink).toBeUndefined();
+		expect((await visit("/api/browser/login", { ...browser, origin: publicOrigin, "X-Herd-Cloud-Pair": link }, "")).status).toBe(401);
 		expect(issued).toMatch(/; Secure(?:;|$)/i);
 		expect(issued).toContain("HttpOnly");
 		expect(issued).not.toContain("Domain=");
@@ -313,7 +327,14 @@ test("two empty profiles share only a public chain; new handshakes require the i
 			const page = await visit("/");
 			expect(await page.text()).toBe(`<title>${label}</title>`);
 			expect(page.headers.has("set-cookie")).toBe(false);
-			const issued = await pairPhone(visit, origin, code);
+			const link = linkToken(message, current.url);
+			const login = headers => visit("/api/browser/login", { ...browser, origin, ...headers }, "");
+			expect((await login({ "X-Herd-Pair": link })).status).toBe(401);
+			const response = await login({ "X-Herd-Cloud-Pair": link });
+			expect(response.status).toBe(200);
+			expect((await login({ "X-Herd-Pin": code })).status).toBe(401);
+			expect((await login({ "X-Herd-Cloud-Pair": link })).status).toBe(401);
+			const issued = response.headers.get("set-cookie");
 			expect(issued).toMatch(/^__Host-/);
 			expect(issued).toMatch(/; Secure(?:;|$)/i);
 			expect(issued).toMatch(/; Path=\/(?:;|$)/i);
