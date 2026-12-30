@@ -64,6 +64,10 @@ typedef struct {
     HHOOK mouse_hook;
     HHOOK kbd_hook;
     HANDLE stdin_thread;
+    HWND saved_hwnd;
+    bool has_preview;
+    double last_preview_ms;
+    uint32_t preview_px[144 * 144];
 
     bool no_grab;
     bool active;
@@ -182,6 +186,19 @@ static void render_page_curl(App *app) {
                 double b = 0.22 + 0.26 * f - (0.13 + 0.26 * f) * d;
                 double a = 0.72 + 0.12 * h - 0.32 * d;
                 blend_px(dst, r, g, b, a * cov);
+
+                if (app->has_preview && h > 0.04) {
+                    double max_dim = s > 1.0 ? s : 1.0;
+                    int sx = (int)(px * 144.0 / max_dim);
+                    int sy = (int)(py * 144.0 / max_dim);
+                    if (sx >= 0 && sx < 144 && sy >= 0 && sy < 144) {
+                        uint32_t p = app->preview_px[sy * 144 + sx];
+                        double pr = (double)((p >> 16) & 0xffU) / 255.0;
+                        double pg = (double)((p >> 8) & 0xffU) / 255.0;
+                        double pb = (double)(p & 0xffU) / 255.0;
+                        blend_px(dst, pr, pg, pb, fmin(0.88, h * 0.88) * cov);
+                    }
+                }
 
                 /* Cool ambient radial glow */
                 double gd = clamp01(hypot(px, py) / (s * 0.78));
@@ -347,10 +364,88 @@ static void install_hooks(App *app) {
     }
 }
 
+static void save_foreground_window(App *app) {
+    HWND fg = GetForegroundWindow();
+    app->saved_hwnd = (fg && fg != app->hwnd) ? fg : NULL;
+}
+
+static void restore_foreground_window(App *app) {
+    HWND target = app->saved_hwnd;
+    app->saved_hwnd = NULL;
+    if (target && IsWindow(target)) {
+        if (IsIconic(target)) {
+            ShowWindow(target, SW_RESTORE);
+        }
+        SetForegroundWindow(target);
+    }
+}
+
+static void refresh_preview_win(App *app) {
+    if (!app->saved_hwnd || !IsWindow(app->saved_hwnd) || IsIconic(app->saved_hwnd)) {
+        app->has_preview = false;
+        return;
+    }
+    double t = now_ms();
+    if (app->has_preview && (t - app->last_preview_ms) < 120.0) return;
+    app->last_preview_ms = t;
+
+    RECT rc;
+    if (!GetClientRect(app->saved_hwnd, &rc)) return;
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+
+    HDC src_dc = CreateCompatibleDC(NULL);
+    if (!src_dc) return;
+    HBITMAP src_bmp = CreateCompatibleBitmap(app->mem_dc, w, h);
+    if (!src_bmp) { DeleteDC(src_dc); return; }
+    HBITMAP old_src = (HBITMAP)SelectObject(src_dc, src_bmp);
+
+    BOOL ok = PrintWindow(app->saved_hwnd, src_dc, 2 /* PW_RENDERFULLCONTENT */);
+    if (!ok) {
+        HDC win_dc = GetDC(app->saved_hwnd);
+        if (win_dc) {
+            ok = BitBlt(src_dc, 0, 0, w, h, win_dc, 0, 0, SRCCOPY);
+            ReleaseDC(app->saved_hwnd, win_dc);
+        }
+    }
+
+    if (ok) {
+        BITMAPINFO pbmi;
+        memset(&pbmi, 0, sizeof(pbmi));
+        pbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        pbmi.bmiHeader.biWidth = 144;
+        pbmi.bmiHeader.biHeight = -144;
+        pbmi.bmiHeader.biPlanes = 1;
+        pbmi.bmiHeader.biBitCount = 32;
+        pbmi.bmiHeader.biCompression = BI_RGB;
+        HDC dst_dc = CreateCompatibleDC(NULL);
+        if (dst_dc) {
+            uint32_t *bits = NULL;
+            HBITMAP dst_bmp = CreateDIBSection(dst_dc, &pbmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+            if (dst_bmp && bits) {
+                HBITMAP old_dst = (HBITMAP)SelectObject(dst_dc, dst_bmp);
+                SetStretchBltMode(dst_dc, HALFTONE);
+                StretchBlt(dst_dc, 0, 0, 144, 144, src_dc, 0, 0, w, h, SRCCOPY);
+                memcpy(app->preview_px, bits, sizeof(app->preview_px));
+                app->has_preview = true;
+                SelectObject(dst_dc, old_dst);
+            }
+            if (dst_bmp) DeleteObject(dst_bmp);
+            DeleteDC(dst_dc);
+        }
+    }
+
+    SelectObject(src_dc, old_src);
+    DeleteObject(src_bmp);
+    DeleteDC(src_dc);
+}
+
 static void set_active(App *app, bool active) {
     if (active == app->active) return;
     app->active = active;
     if (active) {
+        save_foreground_window(app);
         app->is_hovering = false;
         app->hover = 0.0;
         app->last_esc_ms = 0.0;
@@ -377,6 +472,9 @@ static void set_active(App *app, bool active) {
             ShowWindow(app->hwnd, SW_HIDE);
             app->visible = false;
         }
+        app->has_preview = false;
+        app->last_preview_ms = 0.0;
+        restore_foreground_window(app);
     }
 }
 
@@ -388,6 +486,7 @@ static void finish_app(App *app, bool reclaim, const char *reason) {
         ShowWindow(app->hwnd, SW_HIDE);
         app->visible = false;
     }
+    restore_foreground_window(app);
     char msg[128];
     if (reclaim) {
         snprintf(msg, sizeof(msg), "{\"event\":\"reclaim\",\"reason\":\"%s\"}", reason);
@@ -458,6 +557,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_app.curl += g_app.curl_vel * dt;
                 if (g_app.curl < 48.0) g_app.curl = 48.0;
                 if (g_app.curl > 168.0) g_app.curl = 168.0;
+                if (g_app.is_hovering && g_app.hover > 0.04) {
+                    refresh_preview_win(&g_app);
+                }
                 render_page_curl(&g_app);
             }
             return 0;
@@ -532,6 +634,8 @@ int main(int argc, char **argv) {
         WS_POPUP, 0, 0, WIN_SIZE, WIN_SIZE,
         NULL, NULL, hinst, NULL);
     if (!g_app.hwnd) return 1;
+    /* Exclude overlay from desktop capture so Agent screenshots stay clean. */
+    SetWindowDisplayAffinity(g_app.hwnd, 0x00000011 /* WDA_EXCLUDEFROMCAPTURE */);
 
     HDC screen_dc = GetDC(NULL);
     g_app.mem_dc = CreateCompatibleDC(screen_dc);

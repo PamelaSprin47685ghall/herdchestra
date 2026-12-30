@@ -4,7 +4,7 @@
     "deskdive": {
       "type": "stdio",
       "command": "./vendor/DeskDive/target/release/deskdive",
-      "args": ["mcp"],
+      "args": ["mcp", "--headless"],
       "cwd": "."
     }
   }

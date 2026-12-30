@@ -95,6 +95,11 @@ typedef struct {
     bool active;
     bool mapped;
     bool discard_stdin_line;
+    Atom atom_net_active_window;
+    Window saved_focus_win;
+    bool has_saved_focus;
+    cairo_surface_t *preview_surf;
+    double last_preview_ms;
 
     /* Spring animation state */
     double curl;        /* current fold size (px) */
@@ -284,6 +289,22 @@ static void draw_page_curl(App *app) {
     cairo_fill_preserve(cr);
     cairo_pattern_destroy(under);
 
+    if (app->preview_surf && h > 0.04) {
+        int pw = cairo_image_surface_get_width(app->preview_surf);
+        int ph = cairo_image_surface_get_height(app->preview_surf);
+        if (pw > 0 && ph > 0) {
+            cairo_save(cr);
+            cairo_clip_preserve(cr);
+            double scale_x = top_x / (double)pw;
+            double scale_y = left_y / (double)ph;
+            double sc = fmax(scale_x, scale_y);
+            cairo_scale(cr, sc, sc);
+            cairo_set_source_surface(cr, app->preview_surf, 0.0, 0.0);
+            cairo_paint_with_alpha(cr, fmin(0.88, h * 0.88));
+            cairo_restore(cr);
+        }
+    }
+
     /* Subtle cool ambient glow inside the corner */
     cairo_pattern_t *glow = cairo_pattern_create_radial(
         0, 0, 2.0, 0, 0, s * 0.78);
@@ -407,6 +428,143 @@ static void trigger_nudge(App *app, double impulse) {
     app->flash = fmin(1.0, app->flash + 0.78);
 }
 
+static int ignore_x_error(Display *dpy, XErrorEvent *ev) {
+    (void)dpy;
+    (void)ev;
+    return 0;
+}
+
+static void save_active_window(App *app) {
+    app->saved_focus_win = None;
+    app->has_saved_focus = false;
+    if (app->atom_net_active_window != None) {
+        Atom actual_type = None;
+        int actual_format = 0;
+        unsigned long nitems = 0, bytes_after = 0;
+        unsigned char *prop = NULL;
+        if (XGetWindowProperty(app->dpy, app->root, app->atom_net_active_window,
+                               0, 1, False, XA_WINDOW, &actual_type, &actual_format,
+                               &nitems, &bytes_after, &prop) == Success && prop) {
+            if (actual_type == XA_WINDOW && actual_format == 32 && nitems == 1) {
+                Window w = *(Window *)prop;
+                if (w != None && w != app->win && w != app->root) {
+                    app->saved_focus_win = w;
+                    app->has_saved_focus = true;
+                }
+            }
+            XFree(prop);
+        }
+    }
+    if (!app->has_saved_focus) {
+        Window focused = None;
+        int revert = RevertToParent;
+        if (XGetInputFocus(app->dpy, &focused, &revert) && focused != None &&
+            focused != PointerRoot && focused != app->win && focused != app->root) {
+            app->saved_focus_win = focused;
+            app->has_saved_focus = true;
+        }
+    }
+}
+
+static void restore_active_window(App *app) {
+    if (!app->has_saved_focus || app->saved_focus_win == None) return;
+    Window target = app->saved_focus_win;
+    app->saved_focus_win = None;
+    app->has_saved_focus = false;
+    XErrorHandler prev = XSetErrorHandler(ignore_x_error);
+    if (app->atom_net_active_window != None) {
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = target;
+        ev.xclient.message_type = app->atom_net_active_window;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = 2;
+        ev.xclient.data.l[1] = CurrentTime;
+        ev.xclient.data.l[2] = 0;
+        XSendEvent(app->dpy, app->root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    XRaiseWindow(app->dpy, target);
+    XSetInputFocus(app->dpy, target, RevertToParent, CurrentTime);
+    XSync(app->dpy, False);
+    XSetErrorHandler(prev);
+}
+
+static void destroy_preview(App *app) {
+    if (app->preview_surf) {
+        cairo_surface_destroy(app->preview_surf);
+        app->preview_surf = NULL;
+    }
+    app->last_preview_ms = 0.0;
+}
+
+static void refresh_preview(App *app) {
+    if (!app->has_saved_focus || app->saved_focus_win == None) return;
+    double t = now_ms();
+    if (app->preview_surf && (t - app->last_preview_ms) < 120.0) return;
+    app->last_preview_ms = t;
+
+    XErrorHandler prev = XSetErrorHandler(ignore_x_error);
+    XWindowAttributes wa;
+    memset(&wa, 0, sizeof(wa));
+    Status ok = XGetWindowAttributes(app->dpy, app->saved_focus_win, &wa);
+    if (!ok || wa.map_state != IsViewable || wa.width <= 0 || wa.height <= 0) {
+        XSetErrorHandler(prev);
+        destroy_preview(app);
+        return;
+    }
+    XImage *img = XGetImage(app->dpy, app->saved_focus_win, 0, 0,
+                            (unsigned int)wa.width, (unsigned int)wa.height,
+                            AllPlanes, ZPixmap);
+    XSetErrorHandler(prev);
+    if (!img) return;
+
+    const int tw = 144;
+    const int th = 144;
+    if (!app->preview_surf) {
+        app->preview_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+    }
+    if (cairo_surface_status(app->preview_surf) != CAIRO_STATUS_SUCCESS) {
+        XDestroyImage(img);
+        destroy_preview(app);
+        return;
+    }
+    cairo_surface_flush(app->preview_surf);
+    unsigned char *dst_data = cairo_image_surface_get_data(app->preview_surf);
+    int dst_stride = cairo_image_surface_get_stride(app->preview_surf);
+    unsigned long rm = img->red_mask ? img->red_mask : 0x00ff0000UL;
+    unsigned long gm = img->green_mask ? img->green_mask : 0x0000ff00UL;
+    unsigned long bm = img->blue_mask ? img->blue_mask : 0x000000ffUL;
+    int rs = 0, gs = 0, bs = 0;
+    while (rs < 32 && ((rm >> rs) & 1UL) == 0) rs++;
+    while (gs < 32 && ((gm >> gs) & 1UL) == 0) gs++;
+    while (bs < 32 && ((bm >> bs) & 1UL) == 0) bs++;
+    unsigned long rmax = rm >> rs;
+    unsigned long gmax = gm >> gs;
+    unsigned long bmax = bm >> bs;
+    if (rmax == 0) rmax = 255;
+    if (gmax == 0) gmax = 255;
+    if (bmax == 0) bmax = 255;
+
+    for (int y = 0; y < th; ++y) {
+        int sy = (int)((long long)y * wa.height / th);
+        if (sy >= wa.height) sy = wa.height - 1;
+        uint32_t *row = (uint32_t *)(dst_data + y * dst_stride);
+        for (int x = 0; x < tw; ++x) {
+            int sx = (int)((long long)x * wa.width / tw);
+            if (sx >= wa.width) sx = wa.width - 1;
+            unsigned long p = XGetPixel(img, sx, sy);
+            uint32_t r = (uint32_t)(((p & rm) >> rs) * 255UL / rmax);
+            uint32_t g = (uint32_t)(((p & gm) >> gs) * 255UL / gmax);
+            uint32_t b = (uint32_t)(((p & bm) >> bs) * 255UL / bmax);
+            row[x] = (0xffU << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    cairo_surface_mark_dirty(app->preview_surf);
+    XDestroyImage(img);
+}
+
 static void set_active(App *app, bool active) {
     if (active == app->active) return;
     app->active = active;
@@ -414,6 +572,7 @@ static void set_active(App *app, bool active) {
     app->last_nudge_ms = 0.0;
     app->is_hovering = false;
     if (active) {
+        save_active_window(app);
         if (!app->mapped) {
             XMapRaised(app->dpy, app->win);
             app->mapped = true;
@@ -431,6 +590,8 @@ static void set_active(App *app, bool active) {
             XUnmapWindow(app->dpy, app->win);
             app->mapped = false;
         }
+        destroy_preview(app);
+        restore_active_window(app);
         XFlush(app->dpy);
     }
 }
@@ -565,6 +726,7 @@ int main(int argc, char **argv) {
     }
     app.screen = DefaultScreen(app.dpy);
     app.root = RootWindow(app.dpy, app.screen);
+    app.atom_net_active_window = XInternAtom(app.dpy, "_NET_ACTIVE_WINDOW", False);
 
     if (!init_xi2(&app) || !create_overlay_window(&app)) {
         XCloseDisplay(app.dpy);
@@ -641,6 +803,9 @@ int main(int argc, char **argv) {
             if (app.curl < 48.0) app.curl = 48.0;
             if (app.curl > 168.0) app.curl = 168.0;
 
+            if (app.is_hovering && app.hover > 0.04) {
+                refresh_preview(&app);
+            }
             draw_page_curl(&app);
         }
     }
@@ -650,6 +815,8 @@ int main(int argc, char **argv) {
         XUnmapWindow(app.dpy, app.win);
         app.mapped = false;
     }
+    restore_active_window(&app);
+    destroy_preview(&app);
 
     if (want_reclaim) {
         char msg[128];

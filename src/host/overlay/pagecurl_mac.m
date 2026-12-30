@@ -59,6 +59,7 @@ static void emit_json(const char *line) {
 }
 
 @interface PageCurlState : NSObject
+@property(nonatomic, assign) CGImageRef previewImage;
 @property(nonatomic, assign) double curl;
 @property(nonatomic, assign) double curlVel;
 @property(nonatomic, assign) double flash;
@@ -134,6 +135,17 @@ static void emit_json(const char *line) {
                                 underCenter, (CGFloat)(s * 0.92),
                                 kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
     CGGradientRelease(underGrad);
+
+    if (st && st.previewImage && h > 0.04) {
+        CGContextSaveGState(ctx);
+        CGContextSetAlpha(ctx, (CGFloat)fmin(0.88, h * 0.88));
+        CGFloat maxDim = (CGFloat)fmax(topX, leftY);
+        CGRect dstRect = CGRectMake(0, 0, maxDim, maxDim);
+        CGContextTranslateCTM(ctx, 0, maxDim);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        CGContextDrawImage(ctx, dstRect, st.previewImage);
+        CGContextRestoreGState(ctx);
+    }
 
     /* Subtle cool ambient glow inside the corner */
     CGFloat glowColors[8] = {
@@ -326,6 +338,9 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     char _stdinBuf[512];
     size_t _stdinLen;
     BOOL _stdinOverflow;
+    NSRunningApplication *_savedApp;
+    CGWindowID _savedWindowID;
+    double _lastPreviewMs;
 }
 
 - (instancetype)init {
@@ -379,6 +394,7 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     [_window setHasShadow:NO];
     [_window setLevel:NSScreenSaverWindowLevel];
     [_window setIgnoresMouseEvents:YES];
+    [_window setSharingType:NSWindowSharingNone];
     [_window setCollectionBehavior:
         NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorStationary |
@@ -495,6 +511,20 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     if (_state.curl < 48.0) _state.curl = 48.0;
     if (_state.curl > 168.0) _state.curl = 168.0;
 
+    if (_state.isHovering && _state.hover > 0.04 && _savedWindowID != kCGNullWindowID) {
+        if (!_state.previewImage || (now - _lastPreviewMs) >= 120.0) {
+            _lastPreviewMs = now;
+            CGImageRef img = CGWindowListCreateImage(
+                CGRectNull,
+                kCGWindowListOptionIncludingWindow,
+                _savedWindowID,
+                kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+            if (img) {
+                if (_state.previewImage) CGImageRelease(_state.previewImage);
+                _state.previewImage = img;
+            }
+        }
+    }
     [_view setNeedsDisplay:YES];
 }
 
@@ -516,6 +546,36 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     if (active == _state.active) return;
     _state.active = active;
     if (active) {
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t myPid = getpid();
+        _savedApp = (front && front.processIdentifier != myPid) ? front : nil;
+        _savedWindowID = kCGNullWindowID;
+        _lastPreviewMs = 0.0;
+        if (_savedApp) {
+            CFArrayRef wins = CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID);
+            if (wins) {
+                CFIndex count = CFArrayGetCount(wins);
+                for (CFIndex i = 0; i < count; ++i) {
+                    CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(wins, i);
+                    CFNumberRef pidRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
+                    CFNumberRef layerRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowLayer);
+                    CFNumberRef idRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowNumber);
+                    int pid = 0, layer = -1;
+                    uint32_t wid = 0;
+                    if (pidRef && layerRef && idRef &&
+                        CFNumberGetValue(pidRef, kCFNumberIntType, &pid) &&
+                        CFNumberGetValue(layerRef, kCFNumberIntType, &layer) &&
+                        CFNumberGetValue(idRef, kCFNumberSInt32Type, &wid) &&
+                        pid == _savedApp.processIdentifier && layer == 0) {
+                        _savedWindowID = (CGWindowID)wid;
+                        break;
+                    }
+                }
+                CFRelease(wins);
+            }
+        }
         _state.curl = kBaseCurl * 0.65;
         _state.curlVel = 420.0;
         _state.flash = 0.55;
@@ -536,6 +596,20 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         [self stopAnimTimer];
         [self disableTap];
         [_window orderOut:nil];
+        [self restoreSavedApp];
+    }
+}
+
+- (void)restoreSavedApp {
+    NSRunningApplication *target = _savedApp;
+    _savedApp = nil;
+    _savedWindowID = kCGNullWindowID;
+    if (_state.previewImage) {
+        CGImageRelease(_state.previewImage);
+        _state.previewImage = NULL;
+    }
+    if (target && !target.terminated) {
+        [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
     }
 }
 
@@ -550,6 +624,7 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     }
     [self disableTap];
     [_window orderOut:nil];
+    [self restoreSavedApp];
     emit_json(jsonLine);
     if (_stdinSource) { dispatch_source_cancel(_stdinSource); _stdinSource = nil; }
     if (_sigIntSource) { dispatch_source_cancel(_sigIntSource); _sigIntSource = nil; }
