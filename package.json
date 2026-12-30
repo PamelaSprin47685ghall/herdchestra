@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "10.7.0",
+  "version": "10.7.1",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -11,12 +11,14 @@
   "types": "./src/index.d.mts",
   "omp": {
     "extensions": [
-      "./src/host/main.mjs"
+      "./src/host/main.mjs",
+      "./src/ui/main.mjs"
     ]
   },
   "pi": {
     "extensions": [
-      "./src/host/main.mjs"
+      "./src/host/main.mjs",
+      "./src/ui/main.mjs"
     ]
   },
   "files": [
