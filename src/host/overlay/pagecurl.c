@@ -98,7 +98,15 @@ typedef struct {
     Atom atom_net_active_window;
     Window saved_focus_win;
     bool has_saved_focus;
+    Window preview_win;
+    bool preview_mapped;
+    int preview_x;
+    int preview_y;
+    int preview_w;
+    int preview_h;
     cairo_surface_t *preview_surf;
+    cairo_t *preview_cr;
+    double last_motion_ms;
     double last_preview_ms;
 
     /* Spring animation state */
@@ -119,12 +127,6 @@ static void emit_json(const char *line) {
     fputs(line, stdout);
     fputc('\n', stdout);
     fflush(stdout);
-}
-
-static bool hit_triangle(const App *app, double rx, double ry) {
-    if (rx < 0 || ry < 0) return false;
-    double reach = app->curl * 1.12;
-    return (rx + ry) <= reach;
 }
 
 static void set_window_hints(App *app) {
@@ -288,22 +290,6 @@ static void draw_page_curl(App *app) {
     cairo_set_source(cr, under);
     cairo_fill_preserve(cr);
     cairo_pattern_destroy(under);
-
-    if (app->preview_surf && h > 0.04) {
-        int pw = cairo_image_surface_get_width(app->preview_surf);
-        int ph = cairo_image_surface_get_height(app->preview_surf);
-        if (pw > 0 && ph > 0) {
-            cairo_save(cr);
-            cairo_clip_preserve(cr);
-            double scale_x = top_x / (double)pw;
-            double scale_y = left_y / (double)ph;
-            double sc = fmax(scale_x, scale_y);
-            cairo_scale(cr, sc, sc);
-            cairo_set_source_surface(cr, app->preview_surf, 0.0, 0.0);
-            cairo_paint_with_alpha(cr, fmin(0.88, h * 0.88));
-            cairo_restore(cr);
-        }
-    }
 
     /* Subtle cool ambient glow inside the corner */
     cairo_pattern_t *glow = cairo_pattern_create_radial(
@@ -492,17 +478,58 @@ static void restore_active_window(App *app) {
 }
 
 static void destroy_preview(App *app) {
+    if (app->preview_mapped && app->preview_win != None) {
+        XUnmapWindow(app->dpy, app->preview_win);
+        app->preview_mapped = false;
+    }
+    if (app->preview_cr) {
+        cairo_destroy(app->preview_cr);
+        app->preview_cr = NULL;
+    }
     if (app->preview_surf) {
         cairo_surface_destroy(app->preview_surf);
         app->preview_surf = NULL;
     }
+    if (app->preview_win != None) {
+        XDestroyWindow(app->dpy, app->preview_win);
+        app->preview_win = None;
+    }
+    app->preview_w = 0;
+    app->preview_h = 0;
     app->last_preview_ms = 0.0;
+}
+
+static void set_window_clickthrough(App *app, Window win) {
+    Atom wm_type = XInternAtom(app->dpy, "_NET_WM_WINDOW_TYPE", False);
+    Atom wm_type_notif = XInternAtom(app->dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
+    XChangeProperty(app->dpy, win, wm_type, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)&wm_type_notif, 1);
+    Atom wm_state = XInternAtom(app->dpy, "_NET_WM_STATE", False);
+    Atom states[3] = {
+        XInternAtom(app->dpy, "_NET_WM_STATE_ABOVE", False),
+        XInternAtom(app->dpy, "_NET_WM_STATE_STICKY", False),
+        XInternAtom(app->dpy, "_NET_WM_STATE_SKIP_TASKBAR", False),
+    };
+    XChangeProperty(app->dpy, win, wm_state, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)states, 3);
+    XserverRegion region = XFixesCreateRegion(app->dpy, NULL, 0);
+    XFixesSetWindowShapeRegion(app->dpy, win, ShapeInput, 0, 0, region);
+    XFixesDestroyRegion(app->dpy, region);
+}
+
+static void set_window_opacity(App *app, Window win, double alpha) {
+    if (alpha < 0.0) alpha = 0.0;
+    if (alpha > 1.0) alpha = 1.0;
+    unsigned long val = (unsigned long)(alpha * 4294967295.0);
+    Atom atom = XInternAtom(app->dpy, "_NET_WM_WINDOW_OPACITY", False);
+    XChangeProperty(app->dpy, win, atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&val, 1);
 }
 
 static void refresh_preview(App *app) {
     if (!app->has_saved_focus || app->saved_focus_win == None) return;
     double t = now_ms();
-    if (app->preview_surf && (t - app->last_preview_ms) < 120.0) return;
+    if (app->preview_mapped && (t - app->last_preview_ms) < 120.0) return;
     app->last_preview_ms = t;
 
     XErrorHandler prev = XSetErrorHandler(ignore_x_error);
@@ -514,55 +541,95 @@ static void refresh_preview(App *app) {
         destroy_preview(app);
         return;
     }
+    int sx = 0, sy = 0;
+    Window child = None;
+    XTranslateCoordinates(app->dpy, app->saved_focus_win, app->root, 0, 0, &sx, &sy, &child);
     XImage *img = XGetImage(app->dpy, app->saved_focus_win, 0, 0,
                             (unsigned int)wa.width, (unsigned int)wa.height,
                             AllPlanes, ZPixmap);
     XSetErrorHandler(prev);
     if (!img) return;
 
-    const int tw = 144;
-    const int th = 144;
-    if (!app->preview_surf) {
-        app->preview_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
-    }
-    if (cairo_surface_status(app->preview_surf) != CAIRO_STATUS_SUCCESS) {
-        XDestroyImage(img);
-        destroy_preview(app);
-        return;
-    }
-    cairo_surface_flush(app->preview_surf);
-    unsigned char *dst_data = cairo_image_surface_get_data(app->preview_surf);
-    int dst_stride = cairo_image_surface_get_stride(app->preview_surf);
-    unsigned long rm = img->red_mask ? img->red_mask : 0x00ff0000UL;
-    unsigned long gm = img->green_mask ? img->green_mask : 0x0000ff00UL;
-    unsigned long bm = img->blue_mask ? img->blue_mask : 0x000000ffUL;
-    int rs = 0, gs = 0, bs = 0;
-    while (rs < 32 && ((rm >> rs) & 1UL) == 0) rs++;
-    while (gs < 32 && ((gm >> gs) & 1UL) == 0) gs++;
-    while (bs < 32 && ((bm >> bs) & 1UL) == 0) bs++;
-    unsigned long rmax = rm >> rs;
-    unsigned long gmax = gm >> gs;
-    unsigned long bmax = bm >> bs;
-    if (rmax == 0) rmax = 255;
-    if (gmax == 0) gmax = 255;
-    if (bmax == 0) bmax = 255;
-
-    for (int y = 0; y < th; ++y) {
-        int sy = (int)((long long)y * wa.height / th);
-        if (sy >= wa.height) sy = wa.height - 1;
-        uint32_t *row = (uint32_t *)(dst_data + y * dst_stride);
-        for (int x = 0; x < tw; ++x) {
-            int sx = (int)((long long)x * wa.width / tw);
-            if (sx >= wa.width) sx = wa.width - 1;
-            unsigned long p = XGetPixel(img, sx, sy);
-            uint32_t r = (uint32_t)(((p & rm) >> rs) * 255UL / rmax);
-            uint32_t g = (uint32_t)(((p & gm) >> gs) * 255UL / gmax);
-            uint32_t b = (uint32_t)(((p & bm) >> bs) * 255UL / bmax);
-            row[x] = (0xffU << 24) | (r << 16) | (g << 8) | b;
+    if (app->preview_win == None || app->preview_w != wa.width || app->preview_h != wa.height ||
+        app->preview_x != sx || app->preview_y != sy) {
+        if (app->preview_win == None || app->preview_w != wa.width || app->preview_h != wa.height) {
+            destroy_preview(app);
+            XSetWindowAttributes attrs;
+            memset(&attrs, 0, sizeof(attrs));
+            attrs.colormap = app->cmap;
+            attrs.background_pixel = 0;
+            attrs.border_pixel = 0;
+            attrs.override_redirect = True;
+            attrs.save_under = True;
+            unsigned long mask = CWColormap | CWBackPixel | CWBorderPixel | CWOverrideRedirect | CWSaveUnder;
+            app->preview_win = XCreateWindow(
+                app->dpy, app->root,
+                sx, sy, (unsigned int)wa.width, (unsigned int)wa.height,
+                0, app->depth, InputOutput, app->visual, mask, &attrs);
+            set_window_clickthrough(app, app->preview_win);
+            app->preview_surf = cairo_xlib_surface_create(
+                app->dpy, app->preview_win, app->visual, wa.width, wa.height);
+            app->preview_cr = cairo_create(app->preview_surf);
+            app->preview_w = wa.width;
+            app->preview_h = wa.height;
+        } else {
+            XMoveWindow(app->dpy, app->preview_win, sx, sy);
         }
+        app->preview_x = sx;
+        app->preview_y = sy;
     }
-    cairo_surface_mark_dirty(app->preview_surf);
+
+    if (app->preview_cr) {
+        cairo_surface_t *src = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, wa.width, wa.height);
+        if (cairo_surface_status(src) == CAIRO_STATUS_SUCCESS) {
+            unsigned char *dst_data = cairo_image_surface_get_data(src);
+            int dst_stride = cairo_image_surface_get_stride(src);
+            unsigned long rm = img->red_mask ? img->red_mask : 0x00ff0000UL;
+            unsigned long gm = img->green_mask ? img->green_mask : 0x0000ff00UL;
+            unsigned long bm = img->blue_mask ? img->blue_mask : 0x000000ffUL;
+            int rs = 0, gs = 0, bs = 0;
+            while (rs < 32 && ((rm >> rs) & 1UL) == 0) rs++;
+            while (gs < 32 && ((gm >> gs) & 1UL) == 0) gs++;
+            while (bs < 32 && ((bm >> bs) & 1UL) == 0) bs++;
+            unsigned long rmax = rm >> rs;
+            unsigned long gmax = gm >> gs;
+            unsigned long bmax = bm >> bs;
+            if (rmax == 0) rmax = 255;
+            if (gmax == 0) gmax = 255;
+            if (bmax == 0) bmax = 255;
+
+            for (int y = 0; y < wa.height; ++y) {
+                uint32_t *row = (uint32_t *)(dst_data + y * dst_stride);
+                for (int x = 0; x < wa.width; ++x) {
+                    unsigned long p = XGetPixel(img, x, y);
+                    uint32_t r = (uint32_t)(((p & rm) >> rs) * 255UL / rmax);
+                    uint32_t g = (uint32_t)(((p & gm) >> gs) * 255UL / gmax);
+                    uint32_t b = (uint32_t)(((p & bm) >> bs) * 255UL / bmax);
+                    row[x] = (0xffU << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+            cairo_surface_mark_dirty(src);
+            cairo_set_operator(app->preview_cr, CAIRO_OPERATOR_SOURCE);
+            cairo_set_source_surface(app->preview_cr, src, 0.0, 0.0);
+            cairo_paint(app->preview_cr);
+            cairo_set_operator(app->preview_cr, CAIRO_OPERATOR_OVER);
+            cairo_set_line_width(app->preview_cr, 3.0);
+            cairo_set_source_rgba(app->preview_cr, 0.48, 0.78, 1.0, 0.72);
+            cairo_rectangle(app->preview_cr, 1.5, 1.5, wa.width - 3.0, wa.height - 3.0);
+            cairo_stroke(app->preview_cr);
+            cairo_surface_flush(app->preview_surf);
+        }
+        cairo_surface_destroy(src);
+    }
     XDestroyImage(img);
+
+    if (!app->preview_mapped && app->preview_win != None) {
+        XMapRaised(app->dpy, app->preview_win);
+        XRaiseWindow(app->dpy, app->win);
+        app->preview_mapped = true;
+    }
+    set_window_opacity(app, app->preview_win, 0.90);
+    XFlush(app->dpy);
 }
 
 static void set_active(App *app, bool active) {
@@ -598,20 +665,16 @@ static void set_active(App *app, bool active) {
 
 static void handle_xi_event(App *app, XIDeviceEvent *ev, bool *want_reclaim, const char **reclaim_reason) {
     if (!app->active) return;
-    double rx = ev->root_x;
-    double ry = ev->root_y;
-    bool inside = hit_triangle(app, rx, ry);
 
     switch (ev->evtype) {
         case XI_Motion:
-            app->is_hovering = inside;
-            if (!inside) {
-                trigger_nudge(app, 28.0);
-            }
+            app->is_hovering = true;
+            app->last_motion_ms = now_ms();
+            trigger_nudge(app, 28.0);
             break;
         case XI_ButtonPress:
             app->last_esc_ms = 0.0;
-            if (inside && ev->detail == 1) {
+            if (ev->detail == 1) {
                 *want_reclaim = true;
                 *reclaim_reason = "click";
             } else {
@@ -803,8 +866,13 @@ int main(int argc, char **argv) {
             if (app.curl < 48.0) app.curl = 48.0;
             if (app.curl > 168.0) app.curl = 168.0;
 
+            if (app.is_hovering && (t - app.last_motion_ms) > 1200.0) {
+                app.is_hovering = false;
+            }
             if (app.is_hovering && app.hover > 0.04) {
                 refresh_preview(&app);
+            } else if (!app.is_hovering && app.preview_mapped && app.hover < 0.05) {
+                destroy_preview(&app);
             }
             draw_page_curl(&app);
         }

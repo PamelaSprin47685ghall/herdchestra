@@ -65,9 +65,11 @@ typedef struct {
     HHOOK kbd_hook;
     HANDLE stdin_thread;
     HWND saved_hwnd;
+    HWND preview_hwnd;
+    bool preview_visible;
+    double last_motion_ms;
     bool has_preview;
     double last_preview_ms;
-    uint32_t preview_px[144 * 144];
 
     bool no_grab;
     bool active;
@@ -187,19 +189,6 @@ static void render_page_curl(App *app) {
                 double a = 0.72 + 0.12 * h - 0.32 * d;
                 blend_px(dst, r, g, b, a * cov);
 
-                if (app->has_preview && h > 0.04) {
-                    double max_dim = s > 1.0 ? s : 1.0;
-                    int sx = (int)(px * 144.0 / max_dim);
-                    int sy = (int)(py * 144.0 / max_dim);
-                    if (sx >= 0 && sx < 144 && sy >= 0 && sy < 144) {
-                        uint32_t p = app->preview_px[sy * 144 + sx];
-                        double pr = (double)((p >> 16) & 0xffU) / 255.0;
-                        double pg = (double)((p >> 8) & 0xffU) / 255.0;
-                        double pb = (double)(p & 0xffU) / 255.0;
-                        blend_px(dst, pr, pg, pb, fmin(0.88, h * 0.88) * cov);
-                    }
-                }
-
                 /* Cool ambient radial glow */
                 double gd = clamp01(hypot(px, py) / (s * 0.78));
                 blend_px(dst, 0.45, 0.74, 1.0, (0.20 + 0.22 * h + 0.30 * f) * (1.0 - gd) * cov);
@@ -302,22 +291,18 @@ static LRESULT CALLBACK low_level_mouse_proc(int nCode, WPARAM wParam, LPARAM lP
         if (ms->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) {
             return CallNextHookEx(g_app.mouse_hook, nCode, wParam, lParam);
         }
-        bool inside = hit_triangle(&g_app, (double)ms->pt.x, (double)ms->pt.y);
         if (wParam == WM_MOUSEMOVE) {
-            g_app.is_hovering = inside;
-            if (!inside) trigger_nudge(&g_app, 28.0);
+            g_app.is_hovering = true;
+            g_app.last_motion_ms = now_ms();
+            trigger_nudge(&g_app, 28.0);
             return 1;
         }
         if (wParam == WM_LBUTTONDOWN) {
-            if (inside) {
-                if (!g_app.reclaim_emitted) {
-                    g_app.reclaim_emitted = true;
-                    g_app.reclaim_reason = "click";
-                    PostMessage(g_app.hwnd, WM_APP_CMD_RECLAIM, 0, 0);
-                }
-                return 1;
+            if (!g_app.reclaim_emitted) {
+                g_app.reclaim_emitted = true;
+                g_app.reclaim_reason = "click";
+                PostMessage(g_app.hwnd, WM_APP_CMD_RECLAIM, 0, 0);
             }
-            trigger_nudge(&g_app, 180.0);
             return 1;
         }
         trigger_nudge(&g_app, 120.0);
@@ -380,65 +365,62 @@ static void restore_foreground_window(App *app) {
     }
 }
 
+static void hide_preview_win(App *app) {
+    if (app->preview_hwnd && app->preview_visible) {
+        ShowWindow(app->preview_hwnd, SW_HIDE);
+        app->preview_visible = false;
+    }
+    app->has_preview = false;
+    app->last_preview_ms = 0.0;
+}
+
 static void refresh_preview_win(App *app) {
     if (!app->saved_hwnd || !IsWindow(app->saved_hwnd) || IsIconic(app->saved_hwnd)) {
-        app->has_preview = false;
+        hide_preview_win(app);
         return;
     }
     double t = now_ms();
-    if (app->has_preview && (t - app->last_preview_ms) < 120.0) return;
+    if (app->preview_visible && (t - app->last_preview_ms) < 120.0) return;
     app->last_preview_ms = t;
 
     RECT rc;
-    if (!GetClientRect(app->saved_hwnd, &rc)) return;
+    if (!GetWindowRect(app->saved_hwnd, &rc)) return;
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
-    HDC src_dc = CreateCompatibleDC(NULL);
-    if (!src_dc) return;
-    HBITMAP src_bmp = CreateCompatibleBitmap(app->mem_dc, w, h);
-    if (!src_bmp) { DeleteDC(src_dc); return; }
-    HBITMAP old_src = (HBITMAP)SelectObject(src_dc, src_bmp);
-
-    BOOL ok = PrintWindow(app->saved_hwnd, src_dc, 2 /* PW_RENDERFULLCONTENT */);
-    if (!ok) {
-        HDC win_dc = GetDC(app->saved_hwnd);
-        if (win_dc) {
-            ok = BitBlt(src_dc, 0, 0, w, h, win_dc, 0, 0, SRCCOPY);
-            ReleaseDC(app->saved_hwnd, win_dc);
-        }
+    if (!app->preview_hwnd) {
+        app->preview_hwnd = CreateWindowEx(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            "STATIC", "", WS_POPUP,
+            rc.left, rc.top, w, h, NULL, NULL, GetModuleHandle(NULL), NULL);
+        if (!app->preview_hwnd) return;
+        SetWindowDisplayAffinity(app->preview_hwnd, 0x00000011 /* WDA_EXCLUDEFROMCAPTURE */);
+    } else {
+        SetWindowPos(app->preview_hwnd, HWND_TOPMOST, rc.left, rc.top, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
-    if (ok) {
-        BITMAPINFO pbmi;
-        memset(&pbmi, 0, sizeof(pbmi));
-        pbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        pbmi.bmiHeader.biWidth = 144;
-        pbmi.bmiHeader.biHeight = -144;
-        pbmi.bmiHeader.biPlanes = 1;
-        pbmi.bmiHeader.biBitCount = 32;
-        pbmi.bmiHeader.biCompression = BI_RGB;
-        HDC dst_dc = CreateCompatibleDC(NULL);
-        if (dst_dc) {
-            uint32_t *bits = NULL;
-            HBITMAP dst_bmp = CreateDIBSection(dst_dc, &pbmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
-            if (dst_bmp && bits) {
-                HBITMAP old_dst = (HBITMAP)SelectObject(dst_dc, dst_bmp);
-                SetStretchBltMode(dst_dc, HALFTONE);
-                StretchBlt(dst_dc, 0, 0, 144, 144, src_dc, 0, 0, w, h, SRCCOPY);
-                memcpy(app->preview_px, bits, sizeof(app->preview_px));
-                app->has_preview = true;
-                SelectObject(dst_dc, old_dst);
+    HDC dst_dc = GetDC(app->preview_hwnd);
+    if (dst_dc) {
+        BOOL ok = PrintWindow(app->saved_hwnd, dst_dc, 2 /* PW_RENDERFULLCONTENT */);
+        if (!ok) {
+            HDC src_dc = GetWindowDC(app->saved_hwnd);
+            if (src_dc) {
+                BitBlt(dst_dc, 0, 0, w, h, src_dc, 0, 0, SRCCOPY);
+                ReleaseDC(app->saved_hwnd, src_dc);
             }
-            if (dst_bmp) DeleteObject(dst_bmp);
-            DeleteDC(dst_dc);
         }
+        ReleaseDC(app->preview_hwnd, dst_dc);
     }
-
-    SelectObject(src_dc, old_src);
-    DeleteObject(src_bmp);
-    DeleteDC(src_dc);
+    BYTE alpha = (BYTE)(fmin(0.90, app->hover * 0.90) * 255.0);
+    SetLayeredWindowAttributes(app->preview_hwnd, 0, alpha, LWA_ALPHA);
+    if (!app->preview_visible) {
+        ShowWindow(app->preview_hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(app->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        app->preview_visible = true;
+    }
+    app->has_preview = true;
 }
 
 static void set_active(App *app, bool active) {
@@ -472,8 +454,7 @@ static void set_active(App *app, bool active) {
             ShowWindow(app->hwnd, SW_HIDE);
             app->visible = false;
         }
-        app->has_preview = false;
-        app->last_preview_ms = 0.0;
+        hide_preview_win(app);
         restore_foreground_window(app);
     }
 }
@@ -486,6 +467,7 @@ static void finish_app(App *app, bool reclaim, const char *reason) {
         ShowWindow(app->hwnd, SW_HIDE);
         app->visible = false;
     }
+    hide_preview_win(app);
     restore_foreground_window(app);
     char msg[128];
     if (reclaim) {
@@ -557,8 +539,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_app.curl += g_app.curl_vel * dt;
                 if (g_app.curl < 48.0) g_app.curl = 48.0;
                 if (g_app.curl > 168.0) g_app.curl = 168.0;
+                if (g_app.is_hovering && (now - g_app.last_motion_ms) > 1200.0) {
+                    g_app.is_hovering = false;
+                }
                 if (g_app.is_hovering && g_app.hover > 0.04) {
                     refresh_preview_win(&g_app);
+                } else if (!g_app.is_hovering && g_app.preview_visible && g_app.hover < 0.05) {
+                    hide_preview_win(&g_app);
                 }
                 render_page_curl(&g_app);
             }

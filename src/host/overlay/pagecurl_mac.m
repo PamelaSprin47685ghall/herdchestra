@@ -136,17 +136,6 @@ static void emit_json(const char *line) {
                                 kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
     CGGradientRelease(underGrad);
 
-    if (st && st.previewImage && h > 0.04) {
-        CGContextSaveGState(ctx);
-        CGContextSetAlpha(ctx, (CGFloat)fmin(0.88, h * 0.88));
-        CGFloat maxDim = (CGFloat)fmax(topX, leftY);
-        CGRect dstRect = CGRectMake(0, 0, maxDim, maxDim);
-        CGContextTranslateCTM(ctx, 0, maxDim);
-        CGContextScaleCTM(ctx, 1.0, -1.0);
-        CGContextDrawImage(ctx, dstRect, st.previewImage);
-        CGContextRestoreGState(ctx);
-    }
-
     /* Subtle cool ambient glow inside the corner */
     CGFloat glowColors[8] = {
         0.45, 0.74, 1.0, 0.20 + 0.22 * h + 0.30 * f,
@@ -340,6 +329,10 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     BOOL _stdinOverflow;
     NSRunningApplication *_savedApp;
     CGWindowID _savedWindowID;
+    CGRect _savedWindowBounds;
+    NSWindow *_previewWindow;
+    NSImageView *_previewView;
+    double _lastMotionMs;
     double _lastPreviewMs;
 }
 
@@ -511,6 +504,9 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     if (_state.curl < 48.0) _state.curl = 48.0;
     if (_state.curl > 168.0) _state.curl = 168.0;
 
+    if (_state.isHovering && (now - _lastMotionMs) > 1200.0) {
+        _state.isHovering = NO;
+    }
     if (_state.isHovering && _state.hover > 0.04 && _savedWindowID != kCGNullWindowID) {
         if (!_state.previewImage || (now - _lastPreviewMs) >= 120.0) {
             _lastPreviewMs = now;
@@ -522,10 +518,57 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
             if (img) {
                 if (_state.previewImage) CGImageRelease(_state.previewImage);
                 _state.previewImage = img;
+                [self updatePreviewWindowWithImage:img];
             }
         }
+        if (_previewWindow) {
+            [_previewWindow setAlphaValue:(CGFloat)fmin(0.90, _state.hover * 0.90)];
+            if (![_previewWindow isVisible]) {
+                [_previewWindow orderFrontRegardless];
+                [_window orderFrontRegardless];
+            }
+        }
+    } else if (_previewWindow && [_previewWindow isVisible] && _state.hover < 0.05) {
+        [_previewWindow orderOut:nil];
     }
     [_view setNeedsDisplay:YES];
+}
+
+- (void)updatePreviewWindowWithImage:(CGImageRef)img {
+    if (!img) return;
+    NSScreen *mainScreen = [NSScreen mainScreen];
+    CGFloat screenH = mainScreen ? mainScreen.frame.size.height : 1080.0;
+    CGRect b = _savedWindowBounds;
+    if (b.size.width <= 0 || b.size.height <= 0) return;
+    NSRect frame = NSMakeRect(b.origin.x, screenH - b.origin.y - b.size.height, b.size.width, b.size.height);
+    if (!_previewWindow) {
+        _previewWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                     styleMask:NSWindowStyleMaskBorderless
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+        [_previewWindow setOpaque:NO];
+        [_previewWindow setBackgroundColor:[NSColor clearColor]];
+        [_previewWindow setHasShadow:YES];
+        [_previewWindow setLevel:NSScreenSaverWindowLevel - 1];
+        [_previewWindow setIgnoresMouseEvents:YES];
+        [_previewWindow setSharingType:NSWindowSharingNone];
+        [_previewWindow setCollectionBehavior:
+            NSWindowCollectionBehaviorCanJoinAllSpaces |
+            NSWindowCollectionBehaviorStationary |
+            NSWindowCollectionBehaviorIgnoresCycle |
+            NSWindowCollectionBehaviorFullScreenAuxiliary];
+        _previewView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        [_previewView setImageScaling:NSImageScaleAxesIndependently];
+        [_previewView setWantsLayer:YES];
+        _previewView.layer.borderWidth = 2.0;
+        _previewView.layer.borderColor = [[NSColor colorWithRed:0.48 green:0.78 blue:1.0 alpha:0.72] CGColor];
+        [_previewWindow setContentView:_previewView];
+    } else {
+        [_previewWindow setFrame:frame display:NO];
+        [_previewView setFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    }
+    NSImage *nsImg = [[NSImage alloc] initWithCGImage:img size:frame.size];
+    [_previewView setImage:nsImg];
 }
 
 - (void)triggerNudge:(double)impulse {
@@ -570,6 +613,10 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
                         CFNumberGetValue(idRef, kCFNumberSInt32Type, &wid) &&
                         pid == _savedApp.processIdentifier && layer == 0) {
                         _savedWindowID = (CGWindowID)wid;
+                        CFDictionaryRef boundsDict = (CFDictionaryRef)CFDictionaryGetValue(info, kCGWindowBounds);
+                        if (boundsDict) {
+                            CGRectMakeWithDictionaryRepresentation(boundsDict, &_savedWindowBounds);
+                        }
                         break;
                     }
                 }
@@ -604,6 +651,9 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     NSRunningApplication *target = _savedApp;
     _savedApp = nil;
     _savedWindowID = kCGNullWindowID;
+    if (_previewWindow) {
+        [_previewWindow orderOut:nil];
+    }
     if (_state.previewImage) {
         CGImageRelease(_state.previewImage);
         _state.previewImage = NULL;
@@ -673,28 +723,18 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         return event;
     }
 
-    CGPoint loc = CGEventGetLocation(event);
-    double rx = loc.x - _screenOriginX;
-    double ry = loc.y - _screenTopY;
-    BOOL inside = [self hitTriangleAtX:rx y:ry];
-
     switch (type) {
         case kCGEventMouseMoved:
         case kCGEventLeftMouseDragged:
         case kCGEventRightMouseDragged:
         case kCGEventOtherMouseDragged:
-            _state.isHovering = inside;
-            if (!inside) {
-                [self triggerNudge:28.0];
-            }
+            _state.isHovering = YES;
+            _lastMotionMs = now_ms();
+            [self triggerNudge:28.0];
             return NULL;
 
         case kCGEventLeftMouseDown:
-            if (inside) {
-                [self reclaimWithReason:"click"];
-            } else {
-                [self triggerNudge:180.0];
-            }
+            [self reclaimWithReason:"click"];
             return NULL;
 
         case kCGEventRightMouseDown:
