@@ -43,6 +43,7 @@ import { createScopeStation } from "./scope-station.mjs";
 import { createHindsightStation } from "./hindsight-station.mjs";
 import { createPageCurlStation } from "./pagecurl-station.mjs";
 import { createPageCurlController } from "./pagecurl-ticket.mjs";
+import { unfoldDeskDiveTools } from "./deskdive-unfold.mjs";
 import {
 	buildHindsightJsonSchema,
 	COMBINATION_SCHEMA,
@@ -689,6 +690,7 @@ export function activateHerd(pi, options = {}) {
 	pi.on("before_provider_request", (e, c) => {
 		const s = sessionOf(c);
 		const m = mgrOf(c);
+		if (s) unfoldDeskDiveTools(s);
 		if (m) hindsightStation.observeBaseRevision(m);
 		const curlAbort = pageCurlStation.consumePendingAbort(m);
 		if (curlAbort.abort) {

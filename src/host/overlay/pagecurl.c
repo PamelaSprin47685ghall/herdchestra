@@ -420,9 +420,13 @@ static int ignore_x_error(Display *dpy, XErrorEvent *ev) {
     return 0;
 }
 
-static void save_active_window(App *app) {
+static void clear_saved_focus(App *app) {
     app->saved_focus_win = None;
     app->has_saved_focus = false;
+}
+
+static void save_active_window(App *app) {
+    clear_saved_focus(app);
     if (app->atom_net_active_window != None) {
         Atom actual_type = None;
         int actual_format = 0;
@@ -455,8 +459,7 @@ static void save_active_window(App *app) {
 static void restore_active_window(App *app) {
     if (!app->has_saved_focus || app->saved_focus_win == None) return;
     Window target = app->saved_focus_win;
-    app->saved_focus_win = None;
-    app->has_saved_focus = false;
+    clear_saved_focus(app);
     XErrorHandler prev = XSetErrorHandler(ignore_x_error);
     if (app->atom_net_active_window != None) {
         XEvent ev;
@@ -658,7 +661,9 @@ static void set_active(App *app, bool active) {
             app->mapped = false;
         }
         destroy_preview(app);
-        restore_active_window(app);
+        /* "hide" is an automatic dismiss (e.g. agent turn ended). Only an
+         * explicit user reclaim restores the pre-overlay foreground window. */
+        clear_saved_focus(app);
         XFlush(app->dpy);
     }
 }
@@ -883,8 +888,12 @@ int main(int argc, char **argv) {
         XUnmapWindow(app.dpy, app.win);
         app.mapped = false;
     }
-    restore_active_window(&app);
     destroy_preview(&app);
+    if (want_reclaim) {
+        restore_active_window(&app);
+    } else {
+        clear_saved_focus(&app);
+    }
 
     if (want_reclaim) {
         char msg[128];

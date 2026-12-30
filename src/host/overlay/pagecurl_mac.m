@@ -643,14 +643,23 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         [self stopAnimTimer];
         [self disableTap];
         [_window orderOut:nil];
-        [self restoreSavedApp];
+        /* Automatic hide must never steal focus; only explicit reclaim restores it. */
+        [self clearSavedApp];
     }
 }
 
 - (void)restoreSavedApp {
     NSRunningApplication *target = _savedApp;
+    [self clearSavedApp];
+    if (target && !target.terminated) {
+        [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+    }
+}
+
+- (void)clearSavedApp {
     _savedApp = nil;
     _savedWindowID = kCGNullWindowID;
+    _savedWindowBounds = CGRectZero;
     if (_previewWindow) {
         [_previewWindow orderOut:nil];
     }
@@ -658,12 +667,9 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         CGImageRelease(_state.previewImage);
         _state.previewImage = NULL;
     }
-    if (target && !target.terminated) {
-        [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-    }
 }
 
-- (void)finishWithJson:(const char *)jsonLine {
+- (void)finishWithJson:(const char *)jsonLine restoreFocus:(BOOL)restoreFocus {
     if (_exiting) return;
     _exiting = YES;
     _state.active = NO;
@@ -674,7 +680,11 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     }
     [self disableTap];
     [_window orderOut:nil];
-    [self restoreSavedApp];
+    if (restoreFocus) {
+        [self restoreSavedApp];
+    } else {
+        [self clearSavedApp];
+    }
     emit_json(jsonLine);
     if (_stdinSource) { dispatch_source_cancel(_stdinSource); _stdinSource = nil; }
     if (_sigIntSource) { dispatch_source_cancel(_sigIntSource); _sigIntSource = nil; }
@@ -694,14 +704,14 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
     dispatch_async(dispatch_get_main_queue(), ^{
         char msg[128];
         snprintf(msg, sizeof(msg), "{\"event\":\"reclaim\",\"reason\":\"%s\"}", [reasonStr UTF8String]);
-        [self finishWithJson:msg];
+        [self finishWithJson:msg restoreFocus:YES];
     });
 }
 
 - (void)closeWithReason:(const char *)reason {
     char msg[128];
     snprintf(msg, sizeof(msg), "{\"event\":\"closed\",\"reason\":\"%s\"}", reason);
-    [self finishWithJson:msg];
+    [self finishWithJson:msg restoreFocus:NO];
 }
 
 - (CGEventRef)handleTapEvent:(CGEventRef)event type:(CGEventType)type {

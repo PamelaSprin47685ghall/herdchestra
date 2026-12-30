@@ -3,8 +3,8 @@
   "mcpServers": {
     "deskdive": {
       "type": "stdio",
-      "command": "./vendor/DeskDive/target/release/deskdive",
-      "args": ["mcp", "--headless"],
+      "command": "bun",
+      "args": ["./src/host/deskdive-stdio-wrapper.mjs"],
       "cwd": "."
     }
   }

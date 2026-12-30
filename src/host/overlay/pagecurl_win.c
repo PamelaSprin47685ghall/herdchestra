@@ -354,9 +354,13 @@ static void save_foreground_window(App *app) {
     app->saved_hwnd = (fg && fg != app->hwnd) ? fg : NULL;
 }
 
+static void clear_foreground_window(App *app) {
+    app->saved_hwnd = NULL;
+}
+
 static void restore_foreground_window(App *app) {
     HWND target = app->saved_hwnd;
-    app->saved_hwnd = NULL;
+    clear_foreground_window(app);
     if (target && IsWindow(target)) {
         if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
@@ -455,7 +459,8 @@ static void set_active(App *app, bool active) {
             app->visible = false;
         }
         hide_preview_win(app);
-        restore_foreground_window(app);
+        /* Hide is an automatic dismiss; only explicit reclaim restores focus. */
+        clear_foreground_window(app);
     }
 }
 
@@ -468,7 +473,11 @@ static void finish_app(App *app, bool reclaim, const char *reason) {
         app->visible = false;
     }
     hide_preview_win(app);
-    restore_foreground_window(app);
+    if (reclaim) {
+        restore_foreground_window(app);
+    } else {
+        clear_foreground_window(app);
+    }
     char msg[128];
     if (reclaim) {
         snprintf(msg, sizeof(msg), "{\"event\":\"reclaim\",\"reason\":\"%s\"}", reason);
