@@ -19,7 +19,7 @@
   C → 跳板机上的 cloudflared → SSH 反向转发 ───┘
 ```
 
-A 默认优先用 QUIC，无法建立 UDP 连接时可退回 HTTP/2。B 固定的是 **cloudflared 到 Cloudflare** 这一段，浏览器仍通过 WebSocket 使用工作台。C 改变了 Cloudflare 到工作电脑的路径，多一次中转也可能更慢。如果连邮箱登录页都打不开，先排查手机到 Cloudflare 的连接。参见 [Tunnel 协议选项](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)。
+A 默认优先用 QUIC，无法建立 UDP 连接时可退回 HTTP/2。B 固定的是 **cloudflared 到 Cloudflare** 这一段。三条线路的浏览器与工作台都只用 Socket.IO 长轮询，不升级到 WebSocket。C 改变了 Cloudflare 到工作电脑的路径，多一次中转也可能更慢。如果连邮箱登录页都打不开，先排查手机到 Cloudflare 的连接。参见 [Tunnel 协议选项](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)。
 
 **两台电脑共用跳板机时先看第 6 节**，再按表分别配置。只开 A 或 B 可跳过第 4、6 节。
 
@@ -43,7 +43,7 @@ curl -fsS --max-time 5 http://127.0.0.1:37421/api/health
 ### 在 Cloudflare 控制台配置 Access
 
 1. 打开 **Zero Trust → Integrations → Identity providers**，如未启用 **One-time PIN**，选择 **Add new identity provider** 添加[邮箱验证码登录](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)。
-2. 进入 **Access controls → Applications**，为每个启用的域名分别创建[自托管应用](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)。选择 **Self-hosted and private → Add public hostname**，填写完整的主机名，路径留空，让首页、`/api/*` 和 `/ws` 都受保护。
+2. 进入 **Access controls → Applications**，为每个启用的域名分别创建[自托管应用](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)。选择 **Self-hosted and private → Add public hostname**，填写完整的主机名，路径留空，让首页、`/api/*` 和 `/socket.io/` 都受保护。
 3. 添加 [Allow 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)，规则选 **Include → Emails**，只填本人邮箱，例如 `me@example.com`。登录方式只选 One-time PIN，会话时长可设为 24 小时。访问人员完全相同的应用可复用该策略。不要允许 Everyone、整个邮箱后缀或 Bypass。
 4. 保存后记录团队名和每个应用各自的 [Application Audience (AUD) Tag](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#get-your-aud-tag)。团队网址若为 `my-team.cloudflareaccess.com`，团队名只填 `my-team`。在各应用的 **Edit → Additional settings** 查看 AUD。确认没有其他按路径放行的应用。
 
@@ -154,7 +154,7 @@ ingress:
   - service: http_status:404
 ```
 
-最后的 `404` 用于拒绝未匹配的主机名。保持 [Access 令牌校验](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access)开启。转发整个站点，保留浏览器 `Origin`，不要改写 `/ws` 路径。`httpHostHeader` 填手机访问的主机名，不能填 `localhost`，否则可能影响配对和线路识别。
+最后的 `404` 用于拒绝未匹配的主机名。保持 [Access 令牌校验](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access)开启。转发整个站点，保留浏览器 `Origin`、`Cookie` 和 `X-Herd-Browser`。原样转发 `/socket.io/` 的 GET、POST 和查询参数，不缓存响应。`httpHostHeader` 填手机访问的主机名，不能填 `localhost`，否则可能影响配对和线路识别。
 
 在每台机器上按需另开终端启动对应连接器。以下以 A 为例，B、C 将第一行分别改成 `name=herd-b` 或 `name=herd-c1`。
 
@@ -181,7 +181,7 @@ cloudflared tunnel route dns herd-c1 omp-de.example.com
 
 ```bash
 host=omp.example.com
-for path in / /api/bootstrap /ws; do
+for path in / /api/bootstrap '/socket.io/?EIO=4&transport=polling'; do
   curl --max-time 15 -sS -o /dev/null -w "$path %{http_code}\n" "https://$host$path"
 done
 ```
@@ -244,8 +244,8 @@ export HERD_OMP_NETWORK_HOSTS=omp2.example.com,omp2-h2.example.com,omp2-de.examp
 
 - **仅一个入口**时不要设置该变量，在「设置 → 网络诊断」手动测试。自动比较只接受两个或三个不同的主机名。不要填 `https://` 或路径，非默认端口须保留。
 - **按顺序标记**。两个入口依次显示为 A、B，即使第二个走跳板机，界面仍标作 B。已有 A、B 时把 C 追加到末尾。不要重排或混填另一台电脑的域名，否则同一标签下会混入不同线路的历史。
-- **同条件比较**。手机在同一网络下依次打开各入口，登录后各保持前台几分钟。工作台每 30 秒通过 WebSocket 采样，切到后台暂停。去「设置 → 网络诊断」比较 24 小时、7 天、30 天和累计的延迟、抖动、超时、断线及样本量。
-- **看清统计范围**。每台工作电脑独立汇总。邮箱页打不开、WebSocket 建立前的失败不会进入这组统计。没有样本不代表没有故障。升级时保留原管理器地址、域名顺序和该电脑自己的 `~/.omp/herd-omp-ui/browsers/` 数据目录，两台电脑不要共用登录库或会话目录。
+- **同条件比较**。手机在同一网络下依次打开各入口，登录后各保持前台几分钟。工作台每 30 秒通过 Socket.IO 长轮询采样，切到后台暂停。去「设置 → 网络诊断」比较 24 小时、7 天、30 天和累计的延迟、抖动、超时、断线及样本量。
+- **看清统计范围**。每台工作电脑独立汇总。邮箱页打不开、工作台会话建立前的失败不会进入这组统计。没有样本不代表没有故障。升级时保留原管理器地址、域名顺序和该电脑自己的 `~/.omp/herd-omp-ui/browsers/` 数据目录，两台电脑不要共用登录库或会话目录。
 
 ## 8　长期运行和排查
 
@@ -259,5 +259,5 @@ export HERD_OMP_NETWORK_HOSTS=omp2.example.com,omp2-h2.example.com,omp2-de.examp
 | 隧道离线或出现 1033 | 检查对应连接器进程、UUID、凭据权限和出站网络。A 可能已经回退到 HTTP/2。 |
 | 隧道正常但出现 502 | 在工作电脑检查 `37421`。C 再从跳板机检查 `24986` 或 `24988`，确认 SSH 转发仍在，且 YAML 服务地址和端口匹配。 |
 | SSH 提示远程端口转发失败 | 检查端口占用、当前账号的 `PermitListen` 以及命令中的绑定地址。不要通过放开公网监听解决。 |
-| 配对失败、连错电脑或反复掉线 | 逐项核对域名 → 隧道 UUID → 回环端口 → SSH 用户 → 工作电脑。确认 `Host`、`Origin`、`/ws` 升级和最新配对码。 |
+| 配对失败、连错电脑或反复掉线 | 逐项核对域名 → 隧道 UUID → 回环端口 → SSH 用户 → 工作电脑。确认 `Host`、`Origin` 和最新配对码。检查 `/socket.io/` 的 GET、POST 是否被缓存、提前中止或重定向到过期的 Access 登录页。 |
 | 有一条线路需要回退 | 先用已验证的其他入口，再停有问题的连接器，恢复该线路之前的配置，逐项复验。保留 Access 防护及原工作台数据。 |

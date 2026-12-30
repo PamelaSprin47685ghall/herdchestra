@@ -20,7 +20,7 @@ function scrubToken(text, token) {
 	return token ? String(text).split(token).join("[redacted]") : String(text);
 }
 
-export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics } = {}) {
+export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud } = {}) {
 	const base = String(url ?? "").replace(/\/+$/, "");
 	const target = `${base}/?token=${encodeURIComponent(token ?? "")}`;
 	let handle = null;
@@ -54,6 +54,15 @@ export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUr
 		}
 	}
 
+	function changeCloud(enabled) {
+		if (!handle) return;
+		try {
+			cloud.setEnabled(enabled);
+		} catch (error) {
+			record("tray-cloud", error);
+		}
+	}
+
 	async function start() {
 		if (handle) return;
 		if (starting) return starting;
@@ -63,6 +72,7 @@ export function createManagerTray({ url, token, adapter, openUrl = defaultOpenUr
 				const created = await adapter.create({
 					tooltip: "Herdchestra Web",
 					onClick: open,
+					...(cloud ? { cloud, onCloud: changeCloud } : {}),
 					...(typeof onQuit === "function" ? { onQuit: quit } : {}),
 				});
 				if (generation !== currentGeneration) {

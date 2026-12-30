@@ -63,30 +63,68 @@ describe("workbench startup", () => {
 		});
 	});
 
-	test("revocation while loading cancels the catalog and stops reconnection", async () => {
+	test.each(["connect_error", "disconnect"])("revocation on %s cancels the catalog and stops reconnection", async event => {
 		await withBridge(async (client, sockets, requests) => {
-			sockets[0].onclose({ code: 4401 });
-			expect(client.state).toBe("unauthorized");
+			if (event === "disconnect") sockets[0].onopen();
+			const revoked = Promise.withResolvers();
+			client.subscribe((_, state) => { if (state === "unauthorized") revoked.resolve(); });
+			sockets[0].emit(event);
+			await revoked.promise;
 			expect(requests[0].options.signal.aborted).toBe(true);
 			client.reconnect();
 			expect(sockets).toHaveLength(1);
+		}, 401);
+	});
+
+	test("loss during submission does not replay a draft or accept stale responses on reconnect", async () => {
+		await withBridge(async (client, sockets) => {
+			const offline = Promise.withResolvers();
+			const frames = [];
+			client.subscribe((frame, state) => {
+				if (state === "offline") offline.resolve();
+				if (frame) frames.push(frame);
+			});
+			const first = sockets[0];
+			first.onopen();
+			const submit = client.submitCommand({ text: "once" });
+			first.emit("disconnect");
+			await expect(submit).rejects.toThrow("提交结果未知");
+			await offline.promise;
+			await expect(client.submitCommand({ text: "offline" })).rejects.toThrow("未发送");
+			client.reconnect();
+			sockets[1].onopen();
+			first.frame({ type: "snapshot", session: { id: "old" } });
+			expect(frames).toEqual([]);
+			expect(first.sent).toHaveLength(1);
+			expect(sockets[1].sent).toEqual([]);
 		});
 	});
 });
 
-async function withBridge(run) {
+async function withBridge(run, authStatus = 200) {
 	const requests = [];
 	const sockets = [];
+	function openSocket() {
+		const handlers = new Map();
+		const peer = {
+			connected: false,
+			sent: [],
+			on(event, listener) { handlers.set(event, listener); },
+			emit(event, data) { handlers.get(event)(data); },
+			onopen() { this.connected = true; this.emit("connect"); },
+			frame(value) { this.emit("message", JSON.stringify(value)); },
+			send(data) { this.sent.push(data); },
+			disconnect() { this.connected = false; this.closed = true; },
+		};
+		sockets.push(peer);
+		return peer;
+	}
 	const globals = {
 		window: { setTimeout },
 		location: { origin: "http://localhost" },
-		WebSocket: class {
-			constructor() { sockets.push(this); }
-			frame(value) { this.onmessage({ data: JSON.stringify(value) }); }
-			close() { this.closed = true; }
-		},
 		fetch: async (path, options) => {
 			requests.push({ path, options });
+			if (path === "/api/bootstrap") return new Response(null, { status: authStatus });
 			return Response.json([{ id: requests.length }]);
 		},
 	};
@@ -94,7 +132,7 @@ async function withBridge(run) {
 	let client;
 	try {
 		Object.assign(globalThis, globals);
-		client = createBridgeClient(null);
+		client = createBridgeClient(null, openSocket);
 		await run(client, sockets, requests);
 	} finally {
 		client?.dispose();

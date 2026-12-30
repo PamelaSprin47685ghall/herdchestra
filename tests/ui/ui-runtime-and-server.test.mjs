@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isAllowedSubagentFile, readSubagentTranscript } from "../../src/ui/runtime/subagent-reader.mjs";
+import { io } from "socket.io-client";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import { scanMachineSessions } from "../../src/ui/runtime/machine-catalog.mjs";
 import {
@@ -117,7 +118,7 @@ describe("ui/runtime/subagent-reader security boundary & resilience", () => {
 	});
 });
 
-describe("ui/runtime/server real HTTP + WebSocket auth & /api/subagent-transcript", () => {
+describe("ui/runtime/server real HTTP + Socket.IO auth & /api/subagent-transcript", () => {
 	test("enforces auth, origin check, manager identity, static traversal guard, and agent-registered subagent transcript access", async () => {
 		const staticDir = join(rootTmp, "static-web");
 		const subDir = join(rootTmp, "agent-subagents");
@@ -165,21 +166,18 @@ describe("ui/runtime/server real HTTP + WebSocket auth & /api/subagent-transcrip
 			expect(await idRes.json()).toEqual({ name: "herd-omp-ui-manager", product: "herdchestra" });
 			expect((await (await fetch(`${server.url}/api/health`)).json()).ok).toBe(true);
 
-			// Unauthorized API & WS probes rejected with 401
+			// Unauthorized API & polling probes rejected with 401
 			expect((await fetch(`${server.url}/api/bootstrap`)).status).toBe(401);
 			expect((await fetch(`${server.url}/api/sessions`)).status).toBe(401);
 			expect((await fetch(`${server.url}/api/subagent-transcript?file=${encodeURIComponent(registeredSubFile)}`)).status).toBe(401);
-			expect((await fetch(`${server.url}/ws`)).status).toBe(401);
+			const poll = server.url + "/socket.io/?transport=polling&EIO=4";
+			expect((await fetch(poll)).status).toBe(401);
 
-			// Cross-origin WS upgrade rejected with 403
-			const badOrigin = await fetch(`${server.url}/ws?token=${token}`, {
-				headers: {
-					Origin: "https://evil.example",
-					Upgrade: "websocket",
-					Connection: "Upgrade",
-					"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
-					"Sec-WebSocket-Version": "13",
-				},
+			const headers = { Authorization: "Bearer " + token };
+			expect((await fetch(poll.replace("polling", "websocket"), { headers })).status).toBe(400);
+			expect((await fetch(poll, { headers: { ...headers, Upgrade: "websocket", Connection: "Upgrade" } })).status).toBe(400);
+			const badOrigin = await fetch(poll, {
+				headers: { ...headers, Origin: "https://evil.example" },
 			});
 			expect(badOrigin.status).toBe(403);
 
@@ -202,12 +200,10 @@ describe("ui/runtime/server real HTTP + WebSocket auth & /api/subagent-transcrip
 				(await fetch(`${server.url}/api/subagent-transcript?file=/etc/passwd`, { headers: authHeader })).status,
 			).toBe(403);
 
-			// Connect agent over WS and announce subagent sessionFile
-			agentWs = new WebSocket(`ws://127.0.0.1:${server.port}/agent?token=${token}`);
-			await new Promise((res, rej) => {
-				agentWs.onopen = res;
-				agentWs.onerror = rej;
-			});
+			// Connect agent and announce subagent sessionFile.
+			const options = { transports: ["polling"], upgrade: false, reconnection: false, forceNew: true, extraHeaders: headers };
+			agentWs = io(server.url, { ...options, path: "/agent/" });
+			await new Promise((res, rej) => agentWs.once("connect", res).once("connect_error", rej));
 			agentWs.send(
 				JSON.stringify({
 					type: "agent.register",
@@ -226,18 +222,18 @@ describe("ui/runtime/server real HTTP + WebSocket auth & /api/subagent-transcrip
 				}),
 			);
 
-			// Connect browser over WS and verify manager.instances frame arrives
-			browserWs = new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${token}`);
+			// Connect browser and verify manager.instances frame arrives.
+			browserWs = io(server.url, options);
 			const instancesFrame = await new Promise((res, rej) => {
 				const timer = setTimeout(() => rej(new Error("timeout waiting for manager.instances")), 5000);
-				browserWs.onmessage = (event) => {
-					const data = JSON.parse(String(event.data));
+				browserWs.on("message", raw => {
+					const data = JSON.parse(raw);
 					if (data.type === "manager.instances" && data.instances.length === 1) {
 						clearTimeout(timer);
 						res(data);
 					}
-				};
-				browserWs.onerror = rej;
+				});
+				browserWs.on("connect_error", rej);
 			});
 			expect(instancesFrame.instances[0].instanceId).toBe("inst-srv-1");
 

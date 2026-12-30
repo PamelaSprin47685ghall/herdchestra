@@ -27,6 +27,8 @@ const STARTUP_TIMEOUT_MS = 3_000;
 const DESTROY_TIMEOUT_MS = 1_500;
 const OPEN_MENU_ID = "open";
 const QUIT_MENU_ID = "quit";
+const CLOUD_ON = "cloud-on";
+const CLOUD_OFF = "cloud-off";
 
 // One sequential loop per live tray. Never rebuild the menu on a theme change.
 async function followTheme(tray, current, read, signal, interval) {
@@ -44,8 +46,19 @@ async function followTheme(tray, current, read, signal, interval) {
 	}
 }
 
-function buildMenuItems(tooltip, includeQuit = false) {
+function buildMenuItems(tooltip, includeQuit, cloud) {
 	const items = [{ id: OPEN_MENU_ID, title: tooltip || "打开 Herdchestra Web" }];
+	if (cloud) {
+		const { enabled, state, message, url } = cloud;
+		const status = {
+			connecting: "正在上云…",
+			reconnecting: "云连接已断开，正在重连…",
+			online: `仅限可信设备 · ${url}`,
+			error: message || "上云失败，请检查云服务配置",
+		}[state];
+		if (status) items.push({ id: "cloud-status", title: status, enabled: false });
+		items.push(enabled ? { id: CLOUD_OFF, title: "关闭上云并撤销 PIN" } : { id: CLOUD_ON, title: "一键上云" });
+	}
 	if (includeQuit) {
 		items.push({ id: QUIT_MENU_ID, title: "退出 Herdchestra" });
 	}
@@ -74,11 +87,10 @@ export function createSystemTrayAdapter({
 	const read = async (signal) => readTheme(platform, signal);
 	const watchers = new WeakMap();
 	return {
-		async create({ tooltip = "Herdchestra Web", onClick, onQuit } = {}) {
+		async create({ tooltip = "Herdchestra Web", onClick, onQuit, cloud, onCloud } = {}) {
 			const Tray = await loadTray();
 			const initial = follow ? ICONS[await read().catch(() => undefined)] : undefined;
 			const selected = icon ?? initial ?? (platform === "darwin" ? MAC_ICON : ICONS.auto);
-			const menuItems = buildMenuItems(tooltip, typeof onQuit === "function");
 			let tray;
 			return await new Promise((resolve, reject) => {
 				let settled = false;
@@ -107,18 +119,30 @@ export function createSystemTrayAdapter({
 						onClicked: (id) => {
 							if (id === OPEN_MENU_ID) onClick?.();
 							else if (id === QUIT_MENU_ID) onQuit?.();
+							else if (id === CLOUD_ON || id === CLOUD_OFF) onCloud?.(id === CLOUD_ON);
 						},
 					});
 					tray.once("ready", () => {
-						try {
-							tray.setMenu?.(menuItems);
-						} catch {
-							// Keep the tray alive even if the initial menu push fails.
-						}
 						settle(() => {
+							const controller = new AbortController();
+							watchers.set(tray, controller);
+							let lastMenu;
+							function refresh() {
+								if (controller.signal.aborted) return;
+								const items = buildMenuItems(tooltip, typeof onQuit === "function", cloud?.snapshot());
+								// Some Linux panels cache menu IDs. Rebuild only when the visible items change.
+								const key = JSON.stringify(items);
+								if (key === lastMenu) return;
+								try {
+									tray.setMenu?.(items);
+									lastMenu = key;
+								} catch {
+									// Keep the icon alive when the desktop rejects the update.
+								}
+							}
+							refresh();
+							if (cloud) controller.signal.addEventListener("abort", cloud.subscribe(refresh), { once: true });
 							if (follow && typeof tray.setIcon === "function") {
-								const controller = new AbortController();
-								watchers.set(tray, controller);
 								void followTheme(tray, selected, read, controller.signal, themeIntervalMs).catch(() => {
 									// Closing the tray aborts the pending sleep.
 								});

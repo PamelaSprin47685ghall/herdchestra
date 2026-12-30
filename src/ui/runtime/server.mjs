@@ -1,9 +1,10 @@
 // Machine-local manager server: HTTP/static serving, token & origin authentication,
-// WebSocket framing, and thin frame dispatch to ManagerStation and manager tickets
+// Socket.IO long polling, and thin frame dispatch to ManagerStation and manager tickets
 // (plus subagent transcript reads guarded by the allowed-directory policy).
 // Mutable state lives in ManagerStation; async workflows live in tickets/manager-tickets.mjs.
 
 import { staticAsset } from "./static-assets.mjs";
+import { createManagerPolling } from "./manager-polling.mjs";
 import { createNetworkProbes } from "./network-probes.mjs";
 import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
@@ -52,6 +53,7 @@ export async function createManagerServer({
 	remoteOnly = false,
 	fileEnv,
 	agentSocket,
+	cloud,
 	importRoot,
 	projects,
 	onListSessions,
@@ -93,7 +95,6 @@ export async function createManagerServer({
 	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
 	const downloads = createDownloadTickets();
 	const workspaceFiles = createWorkspaceFiles(station, downloads, fileEnv);
-	let nextClient = 0;
 	let idleTimer = null;
 	let closed = false;
 	let quitPromise = null;
@@ -122,6 +123,8 @@ export async function createManagerServer({
 		probes.dispose();
 		globalSearch.close();
 		station.closeAll();
+		await polling.close();
+		await cloud?.close();
 		try {
 			await onClose?.();
 		} catch (error) {
@@ -345,7 +348,7 @@ export async function createManagerServer({
 	}
 
 	const handlers = {
-		async fetch(request, host) {
+		async fetch(request, host, phone = false) {
 			let apiRequest = false;
 			try {
 				const url = new URL(request.url);
@@ -370,25 +373,19 @@ export async function createManagerServer({
 				}
 
 				const bearer = request.headers.get("authorization") === `Bearer ${token}`;
-				const { response, sessionId } = browserAuth(request, url, sessions, bearer);
+				const { response, sessionId } = browserAuth(request, url, sessions, bearer, phone);
 				if (response) return response;
 				const auth = bearer || url.searchParams.get("token") === token || sessionId;
 
-				if (agentSocket && path === "/agent") return new Response("not found", { status: 404 });
-				if (path === "/ws" || path === "/agent") {
-					if (!auth) return new Response("unauthorized", { status: 401 });
+				if (path === "/agent/" || path === "/socket.io/") {
+					const agent = path === "/agent/";
+					if (agent && agentSocket) return new Response("not found", { status: 404 });
+					if (!bearer && (agent || !sessionId)) return new Response("unauthorized", { status: 401 });
 					const origin = request.headers.get("origin");
-					if (origin && !matchesOrigin(origin, url)) {
+					if (origin && (agent || !matchesOrigin(origin, url))) {
 						return new Response("forbidden origin", { status: 403 });
 					}
-					if (
-						host.upgrade(request, {
-							data: { sessionId, sessionHost: url.host, kind: path === "/agent" ? "agent" : "browser", id: `c${++nextClient}` },
-						})
-					) {
-						return;
-					}
-					return new Response("upgrade failed", { status: 400 });
+					return await polling.handle(request, host, url, agent ? "agent" : "browser", sessionId);
 				}
 
 				if (path.startsWith("/api/")) {
@@ -412,6 +409,11 @@ export async function createManagerServer({
 						if (!bearer && !sessionId) return Response.json({ message: "请先登录工作台。" }, { status: 401 });
 						if (remoteOnly) return Response.json({ message: "远端管理器不支持浏览本机目录。" }, { status: 403 });
 						return await workspaceFiles(request, path, sessionId);
+					}
+					if (path === "/api/cloud") {
+						if (!cloud || remoteOnly) return new Response(null, { status: 404 });
+						if (!bearer && !sessionId) return new Response(null, { status: 401 });
+						return await cloud.handle(request, { sessionId, bearer });
 					}
 					if (path === "/api/network-history") {
 						const headers = { "Cache-Control": "private, no-store" };
@@ -498,10 +500,13 @@ export async function createManagerServer({
 				return new Response("server error", { status: 500 });
 			}
 		},
-		websocket: {
+		peers: {
 			open(ws) {
 				try {
-					if (ws.data.sessionId) sessions.attach(ws.data.sessionId, ws);
+					if (ws.data.sessionId) {
+						if (!sessions.valid(ws.data.sessionId, ws.data.sessionHost)) return ws.close(4401);
+						sessions.attach(ws.data.sessionId, ws);
+					}
 					if (ws.data.kind === "browser") {
 						const client = station.openBrowser(ws);
 						probes.open(ws);
@@ -532,14 +537,15 @@ export async function createManagerServer({
 						if (client) station.disconnectBrowser(client);
 						return;
 					}
-					if (station.disconnectAgent(ws).idle) armIdle();
+					if (station.disconnectAgent(ws).idle && !closed) armIdle();
 				} catch (error) {
 					report("manager-disconnect", error);
 				}
 			},
 		},
 	};
-	const server = Bun.serve({ hostname, port: preferredPort, ...handlers });
+	const polling = createManagerPolling(handlers.peers);
+	const server = Bun.serve({ hostname, port: preferredPort, fetch: handlers.fetch });
 	// This socket is mounted only in the isolated OMP runtime. The agent
 	// transport has no pairing, browser, management or file endpoints.
 	let agentServer;
@@ -547,15 +553,14 @@ export async function createManagerServer({
 		try {
 			agentServer = Bun.serve({
 				unix: agentSocket,
-				websocket: handlers.websocket,
 				fetch(request, host) {
-					const path = new URL(request.url).pathname;
-					if (request.method !== "GET" || request.headers.has("origin")) return new Response(null, { status: 403 });
-					if (path === "/api/manager/identity") return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
-					if (path !== "/agent") return new Response(null, { status: 404 });
-					if (!host.upgrade(request, { data: { kind: "agent", id: `c${++nextClient}` } })) {
-						return new Response(null, { status: 400 });
+					const url = new URL(request.url);
+					if (request.headers.has("origin")) return new Response(null, { status: 403 });
+					if (url.pathname === "/api/manager/identity" && request.method === "GET") {
+						return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
 					}
+					if (url.pathname !== "/agent/") return new Response(null, { status: 404 });
+					return polling.handle(request, host, url, "agent");
 				},
 			});
 		} catch (error) {
@@ -564,6 +569,9 @@ export async function createManagerServer({
 		}
 	}
 
+	// Listener identity is out-of-band. Host and proxy headers cannot select
+	// the PIN cookie on the ordinary manager port.
+	cloud?.bind((request, host) => handlers.fetch(request, host, true), sessions);
 	const expiryTimer = setInterval(() => {
 		try {
 			sessions.expire();

@@ -1,3 +1,4 @@
+import { io, type Socket } from "socket.io-client";
 import type { SessionSummary, SubagentTranscriptResponse, UiMessage } from "./types";
 import type { Placement, SessionList } from "../lib/session-list";
 import { trackSocketConnections, watchNetworkSocket } from "../lib/network-diagnostics";
@@ -49,7 +50,7 @@ export function createCommandRequest(type: string, payload: Record<string, unkno
   return { requestId, frame: JSON.stringify({ type, ts: Date.now(), payload: body }) };
 }
 
-export function createBridgeClient(legacyToken: string | null): BridgeClient {
+export function createBridgeClient(legacyToken: string | null, openSocket = io): BridgeClient {
   const headers: Record<string, string> = legacyToken
     ? { Authorization: `Bearer ${legacyToken}` }
     : { "X-Herd-Browser": "1" };
@@ -57,7 +58,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     (frame: unknown, state: ConnectionState) => void
   >();
   let state: ConnectionState = "connecting";
-  let socket: WebSocket | null = null;
+  let socket: Socket | null = null;
   const network = trackSocketConnections();
   let stopNetwork: (() => void) | undefined;
   let attempt = 0;
@@ -152,13 +153,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     socket = null;
     rejectSubmissions();
     rejectCommands();
-    if (old) {
-      try {
-        old.close();
-      } catch {
-        // Already closed.
-      }
-    }
+    old?.disconnect();
   };
 
   const invalidate = () => {
@@ -167,66 +162,49 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     changeState("unauthorized");
   };
 
-  const probeAuth = async (): Promise<boolean | null> => {
+  const probeAuth = async () => {
     try {
       const response = await fetch("/api/bootstrap", {
-        headers, cache: "no-store",
+        headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
       });
-      if (response.status === 401) {
-        if (!closed) invalidate();
-        return false;
-      }
-      return true;
+      return response.status !== 401;
     } catch {
       // The server may be restarting; an unreachable probe is not a bad token.
-      return null;
+      return true;
     }
   };
 
   const connect = () => {
-    if (closed) return;
-    if (
-      socket &&
-      (socket.readyState === WebSocket.OPEN ||
-        socket.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
-    }
+    if (closed || socket) return;
     changeState(attempt > 0 ? "reconnecting" : "connecting");
-    const url = new URL("/ws", location.origin);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    if (legacyToken) url.searchParams.set("token", legacyToken);
     const started = performance.now();
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(url);
-    } catch {
-      scheduleReconnect();
-      return;
-    }
-    socket = ws;
+    // A fresh manager per attempt prevents replaying commands after a disconnect.
+    const peer = openSocket(location.origin, {
+      path: "/socket.io/", transports: ["polling"], upgrade: false,
+      forceNew: true, reconnection: false, extraHeaders: headers,
+    });
+    socket = peer;
 
-    ws.onopen = () => {
-      if (socket !== ws) return;
+    peer.on("connect", () => {
+      if (socket !== peer) return;
       network.opened(performance.now() - started);
       attempt = 0;
       changeState("connected");
-
-    };
-    ws.onmessage = (event) => {
-      if (socket !== ws) return;
+    });
+    peer.on("message", (data: string) => {
+      if (socket !== peer) return;
       try {
-        const frame = JSON.parse(String(event.data));
+        const frame = JSON.parse(data);
         if (isRecord(frame) && frame.type === "manager.session_renamed" && initialCatalog) {
           discardCatalog();
         }
         if (isRecord(frame) && frame.type === "network.ready") {
-          stopNetwork ??= watchNetworkSocket(ws);
+          stopNetwork ??= watchNetworkSocket(peer);
           return;
         }
         if (isRecord(frame) && frame.type === "network.probe") {
-          if (stopNetwork && !document.hidden && Number.isSafeInteger(frame.seq) && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "network.pong", seq: frame.seq }));
+          if (stopNetwork && !document.hidden && Number.isSafeInteger(frame.seq) && peer.connected) {
+            peer.send(JSON.stringify({ type: "network.pong", seq: frame.seq }));
           }
           return;
         }
@@ -264,33 +242,20 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       } catch {
         // A malformed frame is dropped; the snapshot on reconnect repairs state.
       }
-    };
-    ws.onclose = (event) => {
-      if (socket !== ws) return;
-      discardCatalog();
-      stopNetwork?.();
-      stopNetwork = undefined;
-      socket = null;
-      rejectSubmissions();
-      rejectCommands();
+    });
+    const lost = () => {
+      if (socket !== peer) return;
+      disconnect();
       if (closed) return;
-      if (event.code === 4401 || event.code === 1008) {
-        invalidate();
-        return;
-      }
-      // Browsers surface a rejected WebSocket handshake (HTTP 401) as 1006,
-      // never as a useful auth code. Probe with the HTTP API so a
-      // bad token stops the reconnect loop instead of retrying forever.
+      // Transport failures do not reliably distinguish revocation from network loss.
       void probeAuth().then((authorized) => {
-        if (closed) return;
-        if (authorized === false) return;
-        changeState("offline");
-        scheduleReconnect();
+        if (closed || socket) return;
+        if (authorized) scheduleReconnect();
+        else invalidate();
       });
     };
-    ws.onerror = () => {
-      // `onclose` follows and owns reconnection.
-    };
+    peer.on("connect_error", lost);
+    peer.on("disconnect", lost);
   };
 
   const scheduleReconnect = () => {
@@ -341,7 +306,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
   };
 
   const submitTracked = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("未连接，未发送"));
+    if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
     const requestId = crypto.randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
@@ -350,7 +315,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       privateResult: type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
-    try { socket!.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
+    try { socket.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
     catch (error) { clearTimeout(timer); submissions.delete(requestId); reject(error); }
     return promise;
   };
@@ -407,7 +372,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       // A best-effort hint has no receipt, retries or visible pending state.
       if (type === "composer.predict") {
         try {
-          if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, payload }));
+          if (socket?.connected) socket.send(JSON.stringify({ type, payload }));
         } catch { /* Connection transitions discard speculative work. */ }
         return;
       }
@@ -420,7 +385,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
       // support commandId before they can have an independent receipt.
       const tracked = type !== "interaction.respond" && type !== "draft.update" && type !== "surface.keys" && type !== "manager.history";
       if (tracked) emit({ type: "command.pending", requestId, command: type });
-      if (socket && socket.readyState === WebSocket.OPEN) {
+      if (socket?.connected) {
         try {
           if (tracked) {
             const timer = window.setTimeout(() => {
@@ -456,7 +421,7 @@ export function createBridgeClient(legacyToken: string | null): BridgeClient {
     requestHistory(before, { windowMode, search, searchIds, occurrence, signal, limit = 50 } = {}) {
       if (signal?.aborted) return Promise.reject(new Error("历史请求已取消"));
       if (historyRequest?.detached) cancelHistory();
-      if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("未连接，未发送"));
+      if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
       if (historyRequest) return Promise.reject(new Error("历史请求正在进行"));
       const { requestId, frame } = createCommandRequest("manager.history", { before, limit, windowMode, search, searchIds, occurrence });
       const abort = () => { if (historyRequest?.id === requestId) cancelHistory(); };

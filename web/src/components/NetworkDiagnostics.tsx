@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, Check, Copy, Square } from "lucide-react";
 import type { BridgeClient, ConnectionState } from "../protocol/client";
-import { measureHealth, NETWORK_SAMPLES, parseNetworkResult, summarizeNetwork, type NetworkResult } from "../lib/network-diagnostics";
+import { diagnosticHost, measureHealth, NETWORK_SAMPLES, parseNetworkResult, summarizeNetwork, type NetworkResult } from "../lib/network-diagnostics";
 import { NetworkHistory } from "./NetworkHistory";
 
 const labels: Record<ConnectionState, string> = {
@@ -24,7 +24,7 @@ export function NetworkDiagnostics({ client }: { client: BridgeClient }) {
 	const stats = summarizeNetwork(samples);
 	const socket = client.networkInfo();
 	const date = result ? new Date(result.at).toLocaleString() : "";
-	const host = location.host;
+	const host = diagnosticHost(location.host);
 
 	function stop(message = "") {
 		active.current?.abort();
@@ -74,7 +74,7 @@ export function NetworkDiagnostics({ client }: { client: BridgeClient }) {
 			host + " · " + date,
 			"工作台请求  平均 " + ms(stats.average) + "  波动 " + ms(stats.jitter) + "  最慢 " + ms(stats.slowest),
 			"失败 " + stats.failed + "/" + samples.length + "  样本(ms) " + samples.map(n => n ?? "×").join(", "),
-			"WebSocket " + labels[connection] + "  最近建连 " + ms(socket.handshake) + "  本页近一小时重连 " + socket.reconnects + " 次",
+			"Socket.IO 长轮询 " + labels[connection] + "  最近建连 " + ms(socket.handshake) + "  本页近一小时重连 " + socket.reconnects + " 次",
 		].join("\n");
 		try { await navigator.clipboard.writeText(text); setCopied(true); setNote(""); }
 		catch { setNote("无法复制，可截屏保存结果。"); }
@@ -120,13 +120,13 @@ export function NetworkDiagnostics({ client }: { client: BridgeClient }) {
 			{stats.failed > 0 && <p>× 表示请求失败或超过 6 秒。请检查网络及登录状态。</p>}
 		</div>
 		<p>耗时包含浏览器到工作台的 HTTP 请求和响应，不含模型推理。波动是相邻成功请求耗时差的平均绝对值。</p>
-		<div className="net-heading"><strong>WebSocket 实时连接</strong>
+		<div className="net-heading"><strong>Socket.IO 长轮询</strong>
 			{connection === "offline" && <button type="button" onClick={() => client.reconnect()}>立即重连</button>}
 		</div>
 		<dl className="net-stats">
 			<div><dt>最近建连</dt><dd>{ms(socket.handshake)}</dd></div>
 			<div><dt>本页近一小时重连</dt><dd>{socket.reconnects} 次</dd></div>
 		</dl>
-		<p>建连时间只计 WebSocket 握手。重连统计从本页打开后开始，刷新页面会清零。</p>
+		<p>建连时间从首次轮询请求开始，到 Socket.IO 连接成功为止。刷新页面会清零重连统计。</p>
 	</div>;
 }

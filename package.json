@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "10.7.6",
+  "version": "10.8.0",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -23,6 +23,7 @@
   },
   "files": [
     ".mcp.json",
+    "patches/",
     "src/",
     "resources/",
     "web/dist/",
@@ -37,6 +38,9 @@
     "bun": ">=1.4.4"
   },
   "scripts": {
+    "cloud:relay": "bun --no-env-file src/cloud/relay.mjs",
+    "cloud:signer": "bun --no-env-file src/cloud/signer.mjs",
+    "test:cloud": "bun test tests/cloud",
     "test": "bun test tests/core",
     "check": "bun test tests/core",
     "test:ui": "bun test tests/ui",
@@ -62,7 +66,14 @@
     "zod": "^4"
   },
   "dependencies": {
+    "@socket.io/bun-engine": "^0.1.2",
     "@trayjs/trayjs": "^0.0.10",
+    "lemon-tls": "0.12.2",
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1",
     "yazl": "3.3.1"
+  },
+  "patchedDependencies": {
+    "lemon-tls@0.12.2": "patches/lemon-tls@0.12.2.patch"
   }
 }

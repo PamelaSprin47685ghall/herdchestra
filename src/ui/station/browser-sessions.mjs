@@ -9,6 +9,7 @@ const secret = () => randomBytes(32).toString("base64url");
 export function createBrowserSessions({ now = Date.now } = {}) {
 	let challenge = null;
 	const sessions = new Map();
+	const phones = new Set();
 
 	function issue() {
 		const code = String(randomInt(1_000_000)).padStart(6, "0");
@@ -31,6 +32,7 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		const session = sessions.get(id);
 		if (!session) return;
 		sessions.delete(id);
+		phones.delete(id);
 		for (const ws of session.sockets) ws.close(4401, "signed out");
 	}
 
@@ -59,8 +61,20 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		for (const [id, session] of sessions) if (session.until <= now()) revoke(id);
 	}
 
+	// PIN logins are temporary and can only be reused at the phone listener.
+	// Cap them separately so page loads cannot evict all local browsers.
+	function openPhone(current, host) {
+		if (phones.has(current) && valid(current, host)) return current;
+		if (phones.size >= 32) revoke(phones.values().next().value);
+		const id = open(host, false);
+		phones.add(id);
+		return id;
+	}
+
 	return {
-		issue, redeem, open, valid, revoke, expire,
+		issue, redeem, open, valid, revoke, expire, openPhone,
+		isPhone(id) { return phones.has(id); },
+		closePhones() { for (const id of phones) revoke(id); },
 		restore(id, host, until) { register(id, host, until, true); },
 		metadata(id) {
 			const session = sessions.get(id);

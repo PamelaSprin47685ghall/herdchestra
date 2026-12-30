@@ -72,9 +72,21 @@ export function trackSocketConnections() {
 	};
 }
 
-export function watchNetworkSocket(socket: WebSocket) {
+const pinLabel = /^\d{9}\./;
+
+// For copy and login guidance only. The server still authenticates every request.
+export function isPinAddress({ protocol, hostname }: Pick<URL, "protocol" | "hostname">) {
+	return protocol === "https:" && pinLabel.test(hostname);
+}
+
+export function diagnosticHost(host: string) {
+	// The nine-digit subdomain grants access. Never copy it into a diagnostic report.
+	return host.replace(pinLabel, "***.");
+}
+
+export function watchNetworkSocket(socket: { connected: boolean; send(data: string): void }) {
 	const announce = (visible: boolean) => {
-		if (socket.readyState === WebSocket.OPEN) {
+		if (socket.connected) {
 			socket.send(JSON.stringify({ type: "network.visibility", visible }));
 		}
 	};

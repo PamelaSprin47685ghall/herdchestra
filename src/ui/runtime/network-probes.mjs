@@ -1,4 +1,4 @@
-// Each probe travels on an existing authenticated workbench WebSocket.
+// Each probe travels on the authenticated workbench Socket.IO session.
 // Only the manager measures time. The browser echoes a sequence number.
 export function createNetworkProbes(history, send, report, {
 	clock = () => performance.now(), schedule = setTimeout, cancel = clearTimeout,

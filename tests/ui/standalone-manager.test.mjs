@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { createManagerClient } from "../../src/ui/runtime/manager-client.mjs";
 import { openModelVisibility } from "../../src/ui/runtime/model-visibility.mjs";
 import { openSessionList } from "../../src/ui/runtime/session-list.mjs";
+import { io } from "socket.io-client";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import {
 	consumeLaunchContext,
@@ -166,22 +167,20 @@ function findFilesNamed(root, filename) {
 	return found;
 }
 
-function wsBaseUrl(server) {
-	return server.url.replace(/^http/, "ws");
-}
-
-function connectWs(url) {
-	const ws = new WebSocket(url);
+function connect(server, path = "/socket.io/") {
+	const ws = io(server.url, {
+		path, transports: ["polling"], upgrade: false, reconnection: false, forceNew: true,
+		extraHeaders: { Authorization: "Bearer " + server.token },
+	});
 	const frames = [];
 	const waiters = [];
 	const opened = new Promise((resolve, reject) => {
-		ws.onopen = () => resolve();
-		ws.onerror = (error) => reject(error ?? new Error("WebSocket error"));
+		ws.once("connect", resolve).once("connect_error", reject);
 	});
-	ws.onmessage = (event) => {
+	ws.on("message", raw => {
 		let frame;
 		try {
-			frame = JSON.parse(String(event.data));
+			frame = JSON.parse(raw);
 		} catch {
 			return;
 		}
@@ -193,7 +192,7 @@ function connectWs(url) {
 			clearTimeout(waiter.timer);
 			waiter.resolve(frame);
 		}
-	};
+	});
 	function waitForFrame(predicate, timeoutMs = 3000, label = "frame") {
 		const existing = frames.find(predicate);
 		if (existing) return Promise.resolve(existing);
@@ -398,7 +397,7 @@ describe("createManagerServer dedicated vs ephemeral lifecycle", () => {
 			await delay(300);
 			expect(await isReachable(server.url)).toBe(true);
 
-			agent = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			agent = connect(server, "/agent/");
 			await agent.opened;
 			agent.ws.send(
 				JSON.stringify({
@@ -446,7 +445,7 @@ describe("createManagerServer dedicated vs ephemeral lifecycle", () => {
 		});
 		let agent;
 		try {
-			agent = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			agent = connect(server, "/agent/");
 			await agent.opened;
 			agent.ws.send(
 				JSON.stringify({
@@ -554,8 +553,7 @@ describe("shared model visibility", () => {
 		const server = await createManagerServer({
 			preferredPort: 0, token: crypto.randomUUID(), modelVisibility, onClose: modelVisibility.close,
 		});
-		const connect = () => connectWs(wsBaseUrl(server) + "/ws?token=" + server.token);
-		const desktop = connect(), mobile = connect();
+		const desktop = connect(server), mobile = connect(server);
 		const read = (peer, revision) => peer.waitForFrame(f => f.type === "manager.model_visibility" && f.revision === revision);
 		const save = (peer, revision, keys) => {
 			const requestId = crypto.randomUUID();
@@ -570,7 +568,7 @@ describe("shared model visibility", () => {
 			expect((await save(desktop, 0, keys)).ok).toBe(true);
 			for (const peer of [desktop, mobile]) expect((await read(peer, 1)).keys).toEqual(keys);
 			expect((await save(mobile, 0, null)).code).toBe("settings_changed");
-			reconnected = connect();
+			reconnected = connect(server);
 			await reconnected.opened;
 			expect((await read(reconnected, 1)).keys).toEqual(keys);
 			expect((await save(mobile, 1, null)).ok).toBe(true);
@@ -590,8 +588,7 @@ describe("shared sidebar", () => {
 		const server = await createManagerServer({
 			preferredPort: 0, token: crypto.randomUUID(), sessionList, onClose: sessionList.close,
 		});
-		const connect = endpoint => connectWs(wsBaseUrl(server) + "/" + endpoint + "?token=" + server.token);
-		const desktop = connect("ws"), mobile = connect("ws"), agent = connect("agent"), other = connect("agent");
+		const desktop = connect(server), mobile = connect(server), agent = connect(server, "/agent/"), other = connect(server, "/agent/");
 		const mark = (peer, unread, revision) => peer.ws.send(JSON.stringify({
 			type: "manager.set_unread", payload: { requestId: crypto.randomUUID(), sessionId: "b", unread, revision },
 		}));
@@ -621,9 +618,8 @@ describe("shared sidebar", () => {
 		const server = await createManagerServer({
 			preferredPort: 0, token: crypto.randomUUID(), sessionList, onClose: sessionList.close,
 		});
-		const connect = () => connectWs(wsBaseUrl(server) + "/ws?token=" + server.token);
-		const desktop = connect();
-		const mobile = connect();
+		const desktop = connect(server);
+		const mobile = connect(server);
 		const send = async (peer, type, payload) => {
 			const requestId = crypto.randomUUID();
 			peer.ws.send(JSON.stringify({ type, payload: { ...payload, requestId } }));
@@ -647,7 +643,7 @@ describe("shared sidebar", () => {
 			expect(latest(mobile)).toBe(before);
 			await mobile.close();
 			await place(desktop, "b", "pinned");
-			reconnected = connect();
+			reconnected = connect(server);
 			await reconnected.opened;
 			await sync(reconnected);
 			expect(latest(reconnected)).toMatchObject({ pinned: ["b", "a"], archived: [] });
@@ -697,7 +693,7 @@ describe("remote manager boundary", () => {
 				`Expected empty sessions or clear unsupported error, got status=${sessionsRes.status} body=${JSON.stringify(sessionsBody)}`,
 			).toBe(true);
 
-			agent = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			agent = connect(server, "/agent/");
 			await agent.opened;
 			agent.ws.send(
 				JSON.stringify({
@@ -725,7 +721,7 @@ describe("remote manager boundary", () => {
 			);
 			expect([403, 501]).toContain(transcriptRes.status);
 
-			browser = connectWs(`${wsBaseUrl(server)}/ws?token=${token}`);
+			browser = connect(server);
 			await browser.opened;
 			browser.ws.send(
 				JSON.stringify({
@@ -1131,8 +1127,8 @@ describe("manager.quit and server.quit", () => {
 		let agentB;
 		let browser;
 		try {
-			agentA = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
-			agentB = connectWs(`${wsBaseUrl(server)}/agent?token=${token}`);
+			agentA = connect(server, "/agent/");
+			agentB = connect(server, "/agent/");
 			await Promise.all([agentA.opened, agentB.opened]);
 			agentA.ws.send(
 				JSON.stringify({
@@ -1155,7 +1151,7 @@ describe("manager.quit and server.quit", () => {
 				agentB.waitForFrame((frame) => frame.type === "manager.registered"),
 			]);
 
-			browser = connectWs(`${wsBaseUrl(server)}/ws?token=${token}`);
+			browser = connect(server);
 			await browser.opened;
 			browser.ws.send(JSON.stringify({ type: "manager.quit", requestId: "qa-quit-1" }));
 

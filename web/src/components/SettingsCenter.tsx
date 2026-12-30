@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Users, SlidersHorizontal, Activity, ListFilter, Blocks, BookOpen, Keyboard, ChevronLeft, ChevronRight, Cpu, History, Palette, RotateCcw, X } from "lucide-react";
+import { Users, SlidersHorizontal, Activity, Cloud, ListFilter, Blocks, BookOpen, Keyboard, ChevronLeft, ChevronRight, Cpu, History, Palette, RotateCcw, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@herd/deer-flow-ui/ui/dialog";
 import type { useAppearance } from "../hooks/use-appearance";
 import { defaults } from "../lib/appearance";
@@ -11,9 +11,11 @@ import { ProjectSettings, type ProjectProps } from "./ProjectSettings";
 import { ModelVisibilitySettings } from "./ModelVisibilitySettings";
 import type { ModelVisibility } from "../lib/model-visibility";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
+import { CloudAccess } from "./CloudAccess";
 
 const pages = {
 	visibility: { label: "模型列表", Icon: ListFilter },
+	cloud: { label: "远程访问", Icon: Cloud },
 	network: { label: "网络诊断", Icon: Activity },
 	appearance: { label: "外观", Icon: Palette },
 	reading: { label: "对话与阅读", Icon: BookOpen },
@@ -67,6 +69,7 @@ export default function SettingsCenter({ appearance, preferences, catalog, visib
 				{link("interaction")}
 				{link("network")}
 				<h3>服务器共享</h3>
+				{link("cloud")}
 				{link("visibility")}
 				{(["global", "project"] as const).map(target => <div key={target}>
 					<h3>{target === "global" ? "全局默认值" : "项目设置"}</h3>
@@ -79,7 +82,7 @@ export default function SettingsCenter({ appearance, preferences, catalog, visib
 			</nav>
 			<section className="settings-detail" aria-label={pages[page].label}>
 				<header>
-					<button type="button" className="settings-mobile" aria-label="返回设置分类" disabled={saving} onClick={() => { setIndex(true); if (page === "network") setPage("appearance"); }}>
+					<button type="button" className="settings-mobile" aria-label="返回设置分类" disabled={saving} onClick={() => { setIndex(true); if (page === "network" || page === "cloud") setPage("appearance"); }}>
 						<ChevronLeft size={22} />
 					</button>
 					<h2>{pages[page].label}</h2>
@@ -90,10 +93,11 @@ export default function SettingsCenter({ appearance, preferences, catalog, visib
 				{page === "visibility" && <ModelVisibilitySettings models={catalog} visibility={visibility} refresh={refresh}
 					client={project.client} connected={project.connected} saving={saving} setSaving={setSaving} />}
 				{page === "network" && <NetworkDiagnostics client={project.client} />}
+				{page === "cloud" && <CloudAccess />}
 				{page === "appearance" && <AppearanceSettings {...appearance} />}
 				{(page === "reading" || page === "interaction") && <PreferenceSettings {...preferences} page={page} />}
 				<ProjectSettings key={JSON.stringify([project.sessionId, project.directory])}
-					{...project} scope={scope} page={local || page === "network" || page === "visibility" ? null : page} saving={saving} setSaving={setSaving} />
+					{...project} scope={scope} page={local || page === "network" || page === "cloud" || page === "visibility" ? null : page} saving={saving} setSaving={setSaving} />
 			</section>
 		</DialogContent>
 	</Dialog>;

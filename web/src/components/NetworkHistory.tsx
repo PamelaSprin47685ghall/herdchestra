@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { BridgeClient } from "../protocol/client";
 import { isRecord } from "../protocol/guards";
+import { diagnosticHost } from "../lib/network-diagnostics";
 
 const periods = { "24h": "24 小时", "7d": "7 天", "30d": "30 天", all: "累计" } as const;
 type Period = keyof typeof periods;
@@ -57,7 +58,7 @@ function Comparison(data: History) {
 	if (period === "all") rows.push(["开始记录", line => when(line.first)]);
 	rows.push(["最近记录", line => when(line.last)]);
 	return <>
-		<table data-count={lines.length} aria-label="各线路的 WebSocket 质量">
+		<table data-count={lines.length} aria-label="各线路的 Socket.IO 长轮询质量">
 			<thead><tr><th scope="col">指标</th>{lines.map(line => <th scope="col" key={line.route}>
 				<span data-route={line.route}><span className="nh-prefix">线路 </span>{line.route}</span>
 				{location.host === line.host && <small>当前</small>}
@@ -71,7 +72,7 @@ function Comparison(data: History) {
 			{lines.every(line => line.last == null) ? "暂无记录" : "线路 " + lines.filter(line => line.last == null).map(line => line.route).join("、") + " 暂无记录"}。在对应入口打开工作台并保持在前台，即可自动采样。
 		</p>}
 		<Trend {...data} />
-		<div className="nh-hosts">{lines.map(line => <span key={line.route} data-route={line.route}>{line.route} · {line.host}</span>)}</div>
+		<div className="nh-hosts">{lines.map(line => <span key={line.route} data-route={line.route}>{line.route} · {diagnosticHost(line.host)}</span>)}</div>
 	</>;
 }
 
@@ -131,7 +132,7 @@ export function NetworkHistory({ client }: { client: BridgeClient }) {
 		{data && <Comparison {...data} />}
 		<details>
 			<summary>统计方式与隐私</summary>
-			<p>工作台按入口汇总所有已登录的前台页面。每 30 秒用现有 WebSocket 测一次往返时间，超过 8 秒计为超时。抖动是同一连接相邻成功样本的耗时差绝对值的平均值。</p>
+			<p>工作台按入口汇总所有已登录的前台页面。每 30 秒用现有 Socket.IO 长轮询连接测一次往返时间，超过 8 秒计为超时。抖动是同一连接相邻成功样本的耗时差绝对值的平均值。</p>
 			<p>断线只统计管理器观察到的前台异常断开。正常关闭、主动退出和后台暂停不计入。未连上工作台的请求无法统计。比较次数时请同时看样本量。</p>
 			<p>最近 30 天保留分钟汇总，累计从启用时起按全部样本计算。只保存线路、时间与统计量，不记录消息、IP 或设备标识。</p>
 		</details>

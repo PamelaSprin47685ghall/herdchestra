@@ -1,6 +1,6 @@
 /**
  * Canonical runtime narrowing for the untrusted wire. Everything from
- * `/ws` and `/api/*` enters through these guards, then the reducer works with
+ * `/socket.io/` and `/api/*` enters through these guards, then the reducer works with
  * typed views.
  */
 

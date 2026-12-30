@@ -3,8 +3,9 @@
   "mcpServers": {
     "deskdive": {
       "type": "stdio",
-      "command": "bun",
-      "args": ["./src/host/deskdive-stdio-wrapper.mjs"],
+      "command": "omp",
+      "env": { "BUN_BE_BUN": "1" },
+      "args": ["--no-env-file", "./src/host/deskdive-stdio-wrapper.mjs"],
       "cwd": "."
     }
   }

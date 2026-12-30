@@ -41,6 +41,7 @@ import {
 } from "@herd/deer-flow-ui/ui/sheet";
 import { busySessions, dirLabel, folderPreview, groupSessions, sessionLink, type Placement, type SessionList, type StartingSession } from "../lib/session-list";
 import { modelNickname } from "../lib/model-display";
+import { isPinAddress } from "../lib/network-diagnostics";
 import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
@@ -66,9 +67,11 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	const Pin = pinned ? PinOffIcon : PinIcon;
 	const Archive = archived ? ArchiveRestoreIcon : ArchiveIcon;
 	const copyLink = async () => {
+		const pinAccess = isPinAddress(location);
+		if (pinAccess && !window.confirm("链接包含访问 PIN。获得链接的人可以操作整个工作台，不仅是此会话。确认复制吗？")) return;
 		try {
 			await navigator.clipboard.writeText(sessionLink(new URL(location.href), session.id));
-			toast.success("已复制会话链接，打开时需要登录工作台");
+			toast.success(pinAccess ? "已复制含 PIN 的链接，请仅发送给可信设备。" : "已复制会话链接，打开时需要登录工作台");
 		} catch {
 			toast.error("无法复制，请检查浏览器的剪贴板权限。");
 		}

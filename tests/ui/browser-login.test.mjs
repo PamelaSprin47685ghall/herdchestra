@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createBrowserSessions } from "../../src/ui/station/browser-sessions.mjs";
+import { io } from "socket.io-client";
+import { browserAuth } from "../../src/ui/runtime/browser-auth.mjs";
+import { createCloudAccess } from "../../src/ui/runtime/cloud-access.mjs";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import { wireCommands } from "../../src/ui/commands.mjs";
 import { parseCredential } from "../../web/src/protocol/browser-login.ts";
@@ -33,7 +36,45 @@ describe("browser pairing", () => {
 		expect(parseCredential("https://example.test/#pair=abc", false)).toEqual({ kind: "pair", value: "abc" });
 	});
 
-	test("/web to browser session, API and WS, then revoke on logout", async () => {
+	test("PIN browsers stay separate from ordinary logins on the same host", () => {
+		const sessions = createBrowserSessions();
+		const host = "123456789.cloud.example";
+		const local = sessions.open(host, true);
+		const phone = sessions.openPhone(null, host);
+		expect(sessions.openPhone(phone, host)).toBe(phone);
+		const auth = (cookie, pin, hostname = host, logout = false) => {
+			const url = new URL(`http://${hostname}${logout ? "/api/browser/logout" : "/api/bootstrap"}`);
+			const headers = { origin: `https://${hostname}`, "x-herd-browser": "1", cookie };
+			const request = new Request(url, { method: logout ? "POST" : "GET", headers });
+			return browserAuth(request, url, sessions, false, pin);
+		};
+		const cookie = `herd_browser_default=${local}; __Host-herd_browser=${phone}`;
+		expect(auth(cookie, false).sessionId).toBe(local);
+		expect(auth(cookie, true).sessionId).toBe(phone);
+		expect(auth(cookie, true, "987654321.cloud.example").sessionId).toBeNull();
+		expect(auth(`herd_browser_default=${phone}`, false).sessionId).toBeNull();
+		expect(auth(`__Host-herd_browser=${local}`, true).sessionId).toBeNull();
+		const logout = auth(cookie, true, host, true).response;
+		expect(logout.headers.get("set-cookie")).toMatch(/^__Host-herd_browser=;.*Path=\/; Max-Age=0; Secure/);
+		expect(auth(cookie, true).sessionId).toBeNull();
+		const reopened = sessions.openPhone(phone, host);
+		expect(reopened).not.toBe(phone);
+		sessions.closePhones();
+		expect(sessions.valid(reopened, host)).toBe(false);
+		expect(auth(cookie, false).sessionId).toBe(local);
+	});
+
+	test("incomplete self-hosting configuration does not silently register on the public service", () => {
+		for (const env of [{ HERD_CLOUD_TOKEN: "local" }, { HERD_CLOUD_KEY: "key", HERD_CLOUD_CERT: "chain" }]) {
+			const cloud = createCloudAccess({ env });
+			cloud.bind(null, createBrowserSessions());
+			expect(cloud.setEnabled(true)).toMatchObject({ state: "error", enabled: false });
+			expect(cloud.snapshot().message).toContain("HERD_CLOUD_TOKEN");
+			cloud.close();
+		}
+	});
+
+	test("/web to browser session, API and polling, then revoke on logout", async () => {
 		const token = crypto.randomUUID();
 		const server = await createManagerServer({ preferredPort: 0, token });
 		const origin = server.url;
@@ -63,12 +104,26 @@ describe("browser pairing", () => {
 			expect((await api({ cookie })).status).toBe(401);
 			expect((await api({ ...headers, origin: "null" })).status).toBe(401);
 			expect((await post("pair", headers)).status).toBe(403);
-			expect((await fetch(origin + "/agent", { headers })).status).toBe(401);
-			const ws = new WebSocket(origin.replace("http", "ws") + "/ws", { headers: { cookie, origin } });
-			await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-			const closed = new Promise(resolve => { ws.onclose = e => resolve(e.code); });
+			const poll = "/socket.io/?transport=polling&EIO=4";
+			expect((await fetch(origin + "/agent/?transport=polling&EIO=4", { headers })).status).toBe(401);
+			expect((await fetch(origin + poll, { headers: { cookie, origin } })).status).toBe(401);
+			expect((await fetch(origin + poll, { headers: { ...headers, origin: "null" } })).status).toBe(401);
+			const opening = await fetch(origin + poll, { headers: { cookie, "x-herd-browser": "1" } });
+			const { sid, upgrades } = JSON.parse((await opening.text()).slice(1));
+			expect(upgrades).toEqual([]);
+			const postSid = (path, h) => fetch(origin + path + "&sid=" + sid, { method: "POST", body: "40", headers: h });
+			const bearer = { authorization: "Bearer " + token };
+			expect((await postSid(poll, bearer)).status).toBe(400);
+			expect((await postSid(poll.replace("socket.io", "agent"), bearer)).status).toBe(400);
+			expect((await postSid(poll, headers)).status).toBe(200);
+			const ws = io(origin, { transports: ["polling"], upgrade: false, reconnection: false, forceNew: true, extraHeaders: { ...browser, cookie } });
+			await new Promise((resolve, reject) => ws.once("connect", resolve).once("connect_error", reject));
+			const closed = new Promise(resolve => ws.once("disconnect", resolve));
 			expect((await post("logout", headers)).status).toBe(200);
-			expect(await closed).toBe(4401);
+			// An outstanding poll receives CLOSE; a new one is rejected with HTTP 401.
+			await closed;
+			expect(ws.connected).toBe(false);
+			expect((await postSid(poll, headers)).status).toBe(401);
 			expect((await api(headers)).status).toBe(401);
 			const viaToken = await post("login", { ...browser, authorization: "Bearer " + token });
 			expect(viaToken.status).toBe(200);

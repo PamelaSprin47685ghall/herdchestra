@@ -1,5 +1,19 @@
 # 用手机连接自己电脑上的 OMP
 
+## 一键上云：无需配置证书
+
+使用已打包的工作台时，上云直接复用 OMP 内置的 Bun，**不用另装 Bun 或 Node.js**。升级后请重启管理器和 OMP。默认公共服务允许匿名注册，无需账号、令牌、证书文件、域名或入站端口。
+
+只有从源码安装时才需要按[工作台安装步骤](README.md#optional-web-workbench)准备依赖和构建网页。根目录的 `bun install --frozen-lockfile` 也可以用 `BUN_BE_BUN=1 omp install --frozen-lockfile` 执行。不要用 `npm install` 代替，它不会应用 TLS 补丁。
+
+1. 在电脑托盘点「一键上云」，或进入本机工作台的「设置 → 服务器共享 → 远程访问」，点「一键上云」。
+2. 用手机浏览器打开**自己电脑上显示的完整 HTTPS 地址**，允许 Cookie。无需输入六位配对码。保持电脑唤醒；短暂断网后会用原地址重连。
+3. 在电脑点「关闭上云」才会撤销地址。只在手机上退出，仍可用原地址进入。再次开启会换一个 PIN。
+
+**域名中的九位数字就是 PIN。** 知道地址就能操作整个工作台。不要公开链接或截图，也不要把地址发给会自动预览链接的服务。其他九位子域可以由陌生人注册，请勿在陌生页面输入凭据。手机与电脑之间使用 TLS 1.3，但中继、DNS 解析方以及能看到普通 SNI 的网络观察者都可能看到 PIN。详见 [Keyless TLS 的保护范围](README.md#what-keyless-tls-protects)。不希望公开 PIN 给这些参与方时，请改用下方的私网方案。
+
+## 其他方式：SSH 或私网配对
+
 适用于带六位配对码的 Herdchestra Web 工作台。电脑运行 OMP，手机浏览器操作同一个工作台。只用自己的电脑、手机和网络，无需加入同事的网络，也不要求安装 Tailscale。
 
 > **希望只用手机浏览器从外网访问？** 有自己的域名时，参阅 [Cloudflare 三种线路与共享跳板机配置](CLOUDFLARE-SETUP.md)。其中第 6 节介绍如何让两台电脑共用一台跳板机。下文的 A、B 只指本页的 SSH 和私网方案。
@@ -65,7 +79,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:47421:127.0.0.1:37421 myuser@10.
 适合电脑长期在线、手机经常访问的情况。已有内网 HTTPS 网关时，可直接按下面的要求设置。没有域名或可信证书时，优先用 A。
 
 - 为工作台分配独立域名，让手机在私网内把它解析到电脑的私网地址。证书需覆盖这个域名并受手机信任。
-- 代理与 OMP 运行在同一台电脑、同一网络环境中。把整个站点转发到 `http://127.0.0.1:37421`，保留浏览器原始 `Host`（包括非默认端口）和 `Origin`，支持 `/ws` 的 WebSocket 升级。
+- 代理与 OMP 运行在同一台电脑、同一网络环境中。把整个站点转发到 `http://127.0.0.1:37421`，保留浏览器原始 `Host`（包括非默认端口）、`Origin`、`Cookie` 和 `X-Herd-Browser`。工作台只用 Socket.IO 长轮询，不升级到 WebSocket。原样转发 `/socket.io/` 的 GET、POST 和查询参数，不缓存响应。
 - 只允许自己的设备从私网访问 HTTPS 端口。保持 OMP 监听回环地址，不把工作台端口或 SSH 端口映射到公网。
 
 **Caddy 2 示例**　已有网关可跳过此例。独立运行 Caddy 时，创建名为 `Caddyfile` 的文件。替换示例域名、绑定 IP、证书链和私钥路径。私钥只留在电脑上。
@@ -91,7 +105,7 @@ caddy run --config ./Caddyfile --adapter caddyfile
 
 手机连上私网后，用浏览器打开 **`https://omp.example.com:8443/`**，域名换成自己的。出现证书警告时先检查域名和证书信任链，不要跳过警告。
 
-Caddy 官方说明涵盖 [监听地址](https://caddyserver.com/docs/caddyfile/directives/bind)、[证书文件](https://caddyserver.com/docs/caddyfile/directives/tls)、[WebSocket 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) 和 [启动命令](https://caddyserver.com/docs/command-line)。
+Caddy 官方说明涵盖 [监听地址](https://caddyserver.com/docs/caddyfile/directives/bind)、[证书文件](https://caddyserver.com/docs/caddyfile/directives/tls)、[反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) 和 [启动命令](https://caddyserver.com/docs/command-line)。
 
 ## 3　配对并验证
 
@@ -102,7 +116,7 @@ Caddy 官方说明涵盖 [监听地址](https://caddyserver.com/docs/caddyfile/d
 
 **网络诊断**　在「设置 → 网络诊断」中可手动测试当前站点。若同一工作台有两个或三个入口，可在管理器启动环境中设置 `HERD_OMP_NETWORK_HOSTS=one.example.com,two.example.com,three.example.com`。按顺序对应线路 A、B、C。双线路只填前两项。扩展时将第三个地址追加到末尾，保留 A、B 的历史。填写实际 Host（含非默认端口），反向代理应保留该值。升级时保留配置、线路顺序、管理器地址和共享浏览器目录。未配置时不自动采集，未列出的本机地址仅可查看对比。
 
-已登录的前台页面每 30 秒通过工作台 WebSocket 测一次往返延迟。每个页面独立采样，按线路汇总。切到后台暂停，相邻成功探测的耗时差用于计算抖动。8 秒未响应记为超时，管理器观察到的前台异常断开另计，不包括工作台连接建立前的故障。使用频率不同，比较断线次数时请同时看样本量。
+已登录的前台页面每 30 秒通过工作台的 Socket.IO 长轮询测一次往返延迟。每个页面独立采样，按线路汇总。切到后台暂停，相邻成功探测的耗时差用于计算抖动。8 秒未响应记为超时，管理器观察到的前台异常断开另计，不包括工作台连接建立前的故障。使用频率不同，比较断线次数时请同时看样本量。
 
 可查看最近 24 小时、7 天、30 天的对比和趋势，或查看启用以来的累计值。空白表示没有样本。管理器在私有浏览器目录中的 `network-*.sqlite` 保留最近 30 天的分钟汇总和独立的长期累计，跨重启保留。统计不保存消息、设备标识或 IP。手动测试只保存在当前浏览器，不计入自动统计。
 
@@ -138,7 +152,7 @@ Caddy 官方说明涵盖 [监听地址](https://caddyserver.com/docs/caddyfile/d
 | 电脑也打不开 | 保持 OMP 运行，按 `/web` 显示的地址访问。默认可在电脑打开 `http://127.0.0.1:37421/api/health`，应看到 `ok` 和 `browserLogin` 为 `true`。 |
 | 电脑正常，手机打不开 | 例如 A 在手机打开 `http://127.0.0.1:47421/api/health`。A 检查 SSH 转发是否仍在运行、端口是否填反。B 检查私网路由、DNS、证书和防火墙。 |
 | 手机能看页面，配对失败 | 重新生成六位码，只用最新的一次。B 检查代理是否保留带端口的 `Host` 和原始 `Origin`。 |
-| 登录后一直断线 | 检查电脑是否休眠、OMP 是否仍在运行。A 检查后台 SSH，B 检查 `/ws` 是否允许 WebSocket 升级。 |
+| 登录后一直断线 | 检查电脑是否休眠、OMP 是否仍在运行。A 检查后台 SSH，B 检查 `/socket.io/` 的 GET 和 POST 是否都能通过，代理是否提前中止等待中的 GET。 |
 | 只有在家能用 | 连接私网后改用电脑的私网地址。普通家庭局域网 IP 在外面未必可达。 |
 
 ### 在远程电脑上打开或新建项目

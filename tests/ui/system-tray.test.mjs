@@ -99,6 +99,57 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		await tray.stop();
 	});
 
+	test("cloud menu follows the live PIN, revokes it on close, and stops watching on teardown", async () => {
+		let instance;
+		const adapter = createSystemTrayAdapter({
+			platform: "darwin",
+			loadTray: async () => class extends FakeTray {
+				constructor(options) { super(options); instance = this; }
+			},
+		});
+		let snapshot = { enabled: false, state: "off" };
+		const watchers = new Set();
+		function publish(value) {
+			snapshot = value;
+			for (const fn of watchers) fn();
+		}
+		const changes = [];
+		const tray = createManagerTray({
+			url: "http://127.0.0.1:37421", token: "local-only", adapter,
+			cloud: {
+				snapshot: () => snapshot,
+				subscribe(fn) { watchers.add(fn); return () => watchers.delete(fn); },
+				setEnabled(enabled) {
+					changes.push(enabled);
+					publish({ enabled, state: enabled ? "connecting" : "off" });
+				},
+			},
+		});
+		await tray.start();
+		const menu = () => instance.menus.at(-1);
+		const click = title => instance.options.onClicked(menu().find(item => item.title.includes(title)).id);
+		click("一键上云");
+		expect(menu()[1].title).toContain("正在上云");
+		const url = "https://123456789.herd.kw92.cyou";
+		for (const [state, expected] of [["online", url], ["reconnecting", "正在重连"], ["error", "无法连接"]]) {
+			publish({ enabled: true, state, url: state === "online" ? url : undefined, message: state === "error" ? expected : undefined });
+			expect(menu()[1].title).toContain(expected);
+			expect(JSON.stringify(menu()).includes(url)).toBe(state === "online");
+			expect(JSON.stringify(menu())).not.toContain("local-only");
+			const before = instance.menus.length;
+			publish({ ...snapshot });
+			expect(instance.menus).toHaveLength(before);
+		}
+		publish({ enabled: true, state: "online", url });
+		click("关闭上云");
+		expect(changes).toEqual([true, false]);
+		expect(menu().map(item => item.title)).toEqual(["Herdchestra Web", "一键上云"]);
+		await tray.stop();
+		expect(watchers.size).toBe(0);
+		click("一键上云");
+		expect(changes).toEqual([true, false]);
+	});
+
 	test("surfaces missing @trayjs/trayjs cleanly without crashing createManagerTray", async () => {
 		const recorded = [];
 		const adapter = createSystemTrayAdapter({

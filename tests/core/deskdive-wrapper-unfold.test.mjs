@@ -102,6 +102,7 @@ describe("deskdive-stdio-wrapper", () => {
 			}
 		});
 		let spawnCount = 0;
+		const handshakes = [];
 		const wrapper = createDeskDiveWrapper({
 			input,
 			output,
@@ -110,6 +111,7 @@ describe("deskdive-stdio-wrapper", () => {
 				const idx = ++spawnCount;
 				return makeFakeChild((proc, msg) => {
 					if (msg.method === "initialize") {
+						handshakes.push([idx, msg.jsonrpc]);
 						proc.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }) + "\n");
 					} else if (msg.method === "tools/call" && msg.params?.name === "desktop_observe") {
 						if (idx === 1) {
@@ -128,6 +130,7 @@ describe("deskdive-stdio-wrapper", () => {
 		wrapper.handleClientMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "desktop_observe", arguments: {} } });
 		await new Promise((r) => setTimeout(r, 80));
 		expect(spawnCount).toBe(2);
+		expect(handshakes).toEqual([[1, "2.0"], [2, "2.0"]]);
 		const obsReply = outLines.find((m) => m.id === 2);
 		expect(obsReply?.result?.content?.[0]?.text).toBe("observed-fresh");
 	});

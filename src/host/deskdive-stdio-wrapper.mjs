@@ -168,13 +168,13 @@ export function createDeskDiveWrapper(options = {}) {
 		});
 	}
 
-	async function ensureInitialized() {
-		if (child) return child;
+	async function ensureInitialized(firstHandshake = false) {
 		if (initPromise) return initPromise;
+		if (child) return child;
 		initPromise = (async () => {
 			const proc = spawnChild();
-			if (savedInitReq) {
-				await sendInternal(proc, { method: savedInitReq.method, params: savedInitReq.params });
+			if (!firstHandshake && savedInitReq) {
+				await sendInternal(proc, savedInitReq);
 				if (savedInitializedNotif) {
 					writeToChild(proc, savedInitializedNotif);
 				}
@@ -262,7 +262,7 @@ export function createDeskDiveWrapper(options = {}) {
 	function handleClientMessage(msg) {
 		if (!msg || typeof msg !== "object") return;
 		if (msg.method === "initialize") {
-			savedInitReq = { method: msg.method, params: msg.params };
+			savedInitReq = msg;
 		} else if (msg.method === "notifications/initialized") {
 			savedInitializedNotif = msg;
 		}
@@ -274,7 +274,7 @@ export function createDeskDiveWrapper(options = {}) {
 		if (hasId) {
 			pendingClient.set(msg.id, { msg, retried: false });
 		}
-		void ensureInitialized().then((proc) => {
+		void ensureInitialized(msg.method === "initialize").then((proc) => {
 			if (!writeToChild(proc, msg) && hasId) {
 				pendingClient.delete(msg.id);
 				writeToClient({
@@ -335,5 +335,6 @@ const isMain = (() => {
 })();
 
 if (isMain) {
+	delete process.env.BUN_BE_BUN;
 	createDeskDiveWrapper().start();
 }

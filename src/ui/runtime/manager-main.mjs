@@ -13,6 +13,7 @@ import { consumeLaunchContext, createLaunchContext, pruneLaunchContexts, removeL
 import { scanMachineSessions } from "./machine-catalog.mjs";
 import { sharedManagerToken } from "./manager-client.mjs";
 import { createManagerTray } from "./manager-tray.mjs";
+import { createCloudAccess } from "./cloud-access.mjs";
 import { openNetworkHistory } from "./network-history.mjs";
 import { openModelVisibility } from "./model-visibility.mjs";
 import { openProjectRegistry } from "./project-registry.mjs";
@@ -153,9 +154,11 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				launch: isolatedLaunch ?? createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
 			});
 
+	const cloud = remoteOnly ? null : createCloudAccess({ env });
 	const tray =
 		!remoteOnly && env?.HERD_OMP_UI_TRAY !== "off"
 			? createManagerTray({
+					cloud,
 					url: config.managerUrl,
 					token,
 					adapter: systemTray,
@@ -185,6 +188,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		sessionList = openSessionList({ directory, managerUrl: config.managerUrl });
 		networkHistory = openNetworkHistory({ directory, managerUrl: config.managerUrl, hosts: env.HERD_OMP_NETWORK_HOSTS });
 		server = await createManagerServer({
+			cloud,
 			networkHistory,
 			hostname: config.hostname,
 			preferredPort: config.port,

@@ -1,6 +1,7 @@
 // Per-OMP agent client that probes, optionally auto-spawns, and connects to the
 // standalone Herdchestra Web UI manager process.
 
+import { io } from "socket.io-client";
 import { randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, stat, unlink } from "node:fs/promises";
@@ -190,7 +191,7 @@ export async function createManagerClient(options = {}) {
 	let revision = 0;
 	const clients = new Set();
 	const send = (frame) => {
-		if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+		if (socket?.connected) socket.send(JSON.stringify(frame));
 	};
 	const report = (label, error) => diagnostics?.record?.(label, error);
 	const status = (state, reason) => options.onStatus?.(state, reason);
@@ -263,12 +264,15 @@ export async function createManagerClient(options = {}) {
 				return;
 			}
 
-			const endpoint = `${url.replace(/^http/, "ws")}/agent`;
-			const ws = new WebSocket(options.agentOnly ? endpoint : `${endpoint}?token=${encodeURIComponent(token)}`);
+			const ws = io(url, {
+				path: "/agent/", transports: ["polling"], upgrade: false, forceNew: true, reconnection: false,
+				extraHeaders: options.agentOnly ? {} : { Authorization: "Bearer " + token },
+			});
 			socket = ws;
-			ws.onopen = async () => {
+			ws.on("connect", async () => {
 				try {
 					const snapshot = (await options.onBootstrap?.()) ?? {};
+					if (socket !== ws || !ws.connected || closed) return;
 					send({
 						type: "agent.register",
 						instanceId,
@@ -284,10 +288,10 @@ export async function createManagerClient(options = {}) {
 					status("error", "本地 Web 管理器注册失败，正在重试；请稍后再次输入 /web。");
 					ws.close();
 				}
-			};
-			ws.onmessage = (event) => {
+			});
+			ws.on("message", raw => {
 				try {
-					const frame = JSON.parse(String(event.data));
+					const frame = JSON.parse(raw);
 					if (frame.type === "manager.registered" && frame.instanceId === instanceId) {
 						status("connected");
 					} else if (frame.type === "manager.command") {
@@ -337,18 +341,22 @@ export async function createManagerClient(options = {}) {
 				} catch (error) {
 					report("manager-message", error);
 				}
-			};
-			ws.onerror = (error) => {
-				report("manager-socket", error);
-				status("error", "无法连接本地 Web 管理器（可能是认证失败或端口被占用），正在重试；请稍后再次输入 /web。");
-			};
-			ws.onclose = () => {
+			});
+			function retry(error) {
+				if (socket !== ws || closed) return;
+				socket = null;
+				ws.close();
 				disconnectAll();
-				if (!closed) {
+				if (error) {
+					report("manager-socket", error);
+					status("error", "无法连接本地 Web 管理器（可能是认证失败或端口被占用），正在重试；请稍后再次输入 /web。");
+				} else {
 					status("disconnected", "本地 Web 管理器连接已断开，正在重试；请稍后再次输入 /web。");
-					reconnectTimer = setTimeout(() => void connect(), 500);
 				}
-			};
+				if (!closed) reconnectTimer = setTimeout(() => void connect(), 500);
+			}
+			ws.on("connect_error", retry);
+			ws.on("disconnect", () => retry());
 		} catch (error) {
 			report("manager-connect", error);
 			const detail = error instanceof Error ? error.message : String(error ?? "");

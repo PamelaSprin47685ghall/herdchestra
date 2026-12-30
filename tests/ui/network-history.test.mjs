@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openNetworkHistory } from "../../src/ui/runtime/network-history.mjs";
 import { createNetworkProbes } from "../../src/ui/runtime/network-probes.mjs";
+import { io } from "socket.io-client";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 
 const day = 86400000;
@@ -162,21 +163,21 @@ test("the manager probes a visible authenticated browser and records its actual 
 		preferredPort: 0, token, idleTimeoutMs: null,
 		networkHistory: { ...f.db, route(host) { actual = host; return "B"; } },
 	});
-	const ws = new WebSocket(manager.url.replace("http:", "ws:") + "/ws", {
-		headers: { Authorization: "Bearer " + token, Origin: manager.url },
+	const ws = io(manager.url, {
+		transports: ["polling"], upgrade: false, reconnection: false, forceNew: true,
+		extraHeaders: { Authorization: "Bearer " + token, Origin: manager.url },
 	});
 	try {
 		const received = await new Promise((resolve, reject) => {
-			ws.onerror = () => reject(new Error("socket failed"));
-			ws.onmessage = e => {
-				const frame = JSON.parse(e.data);
+			ws.on("connect_error", reject);
+			ws.on("message", raw => {
+				const frame = JSON.parse(raw);
 				if (frame.type === "network.ready") ws.send(JSON.stringify({ type: "network.visibility", visible: true }));
 				if (frame.type === "network.probe") {
-					ws.send(JSON.stringify({ type: "network.pong", seq: frame.seq, route: "A", latency: 100000 }));
-					ws.close(1000);
+					ws.send(JSON.stringify({ type: "network.pong", seq: frame.seq, route: "A", latency: 100000 }), () => ws.close());
 				}
-			};
-			ws.onclose = () => resolve(f.db.read("all").lines);
+			});
+			ws.on("disconnect", () => resolve(f.db.read("all").lines));
 		});
 		expect(actual).toBe(new URL(manager.url).host);
 		expect(received[0].samples).toBe(0);

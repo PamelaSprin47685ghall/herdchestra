@@ -14,10 +14,19 @@ describe("separate manager and OMP runtime", () => {
 		try {
 			const read = path => fetch("http://localhost" + path, { unix: socket });
 			expect((await read("/api/manager/identity")).status).toBe(200);
-			for (const path of ["/", "/api/files", "/api/browser/pair", "/api/sessions", "/ws"]) {
+			for (const path of ["/", "/api/files", "/api/browser/pair", "/api/sessions", "/socket.io/"]) {
 				expect((await read(path)).status).toBe(404);
 			}
-			expect((await fetch(server.url + "/agent")).status).toBe(404);
+			const path = "/agent/?EIO=4&transport=polling";
+			expect((await fetch(server.url + path)).status).toBe(404);
+			const { sid, upgrades } = JSON.parse((await (await read(path)).text()).slice(1));
+			expect(upgrades).toEqual([]);
+			const poll = path + "&sid=" + sid;
+			const post = body => fetch("http://localhost" + poll, { unix: socket, method: "POST", body });
+			expect((await post("40")).status).toBe(200);
+			expect(await (await read(poll)).text()).toStartWith("40");
+			await post('42["message",' + JSON.stringify(JSON.stringify({ type: "agent.register", instanceId: "iso", session: { id: "local" } })) + ']');
+			expect(await (await read(poll)).text()).toContain("manager.registered");
 		} finally {
 			await server.close();
 			rmSync(dir, { recursive: true, force: true });

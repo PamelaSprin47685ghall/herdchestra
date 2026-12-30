@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBrowserSessions } from "../../src/ui/runtime/remembered-browsers.mjs";
+import { io } from "socket.io-client";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
 import { MAX_BROWSER_SESSIONS, REMEMBER_SECONDS } from "../../src/ui/station/browser-sessions.mjs";
 
@@ -141,12 +142,15 @@ describe("remembered browsers", () => {
 			server = await start(port);
 			expect((await api(cookie)).status).toBe(200);
 			expect((await api(temporary)).status).toBe(401);
-			const ws = new WebSocket(origin.replace("http", "ws") + "/ws", { headers: { cookie, origin } });
-			await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-			const closed = new Promise(resolve => { ws.onclose = event => resolve(event.code); });
+			const ws = io(origin, { transports: ["polling"], upgrade: false, reconnection: false, forceNew: true, extraHeaders: { ...browser, cookie } });
+			await new Promise((resolve, reject) => ws.once("connect", resolve).once("connect_error", reject));
+			const closed = new Promise(resolve => ws.once("disconnect", resolve));
 			const logout = await fetch(origin + "/api/browser/logout", { method: "POST", headers: { ...browser, cookie } });
 			expect(logout.status).toBe(200);
-			expect(await closed).toBe(4401);
+			// An outstanding poll receives CLOSE; a new one is rejected with HTTP 401.
+			await closed;
+			expect(ws.connected).toBe(false);
+			expect((await api(cookie)).status).toBe(401);
 			await server.close();
 			server = await start(port);
 			expect((await api(cookie)).status).toBe(401);

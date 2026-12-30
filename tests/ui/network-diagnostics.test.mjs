@@ -1,7 +1,24 @@
 import { expect, test } from "bun:test";
 import {
-	measureHealth, parseNetworkResult, summarizeNetwork, trackSocketConnections,
+	diagnosticHost, isPinAddress, measureHealth, parseNetworkResult, summarizeNetwork, trackSocketConnections,
 } from "../../web/src/lib/network-diagnostics.ts";
+
+test("PIN link guidance only applies to HTTPS with a nine-digit first label", () => {
+	for (const [url, expected] of [
+		["https://012345678.herd.kw92.cyou/?session=test", true],
+		["https://123456789.example.org:444", true],
+		["http://123456789.example.org", false],
+		["https://local.123456789.example.org", false],
+		["https://1234567890.example.org", false],
+		["https://127.0.0.1:37421/?session=123456789", false],
+	]) expect(isPinAddress(new URL(url))).toBe(expected);
+});
+
+test("diagnostics keep the site but omit the access PIN", () => {
+	expect(diagnosticHost("012345678.herd.kw92.cyou")).toBe("***.herd.kw92.cyou");
+	expect(diagnosticHost("123456789.example.org:443")).toBe("***.example.org:443");
+	expect(diagnosticHost("127.0.0.1:37421")).toBe("127.0.0.1:37421");
+});
 
 test("latency ignores failed requests and only compares consecutive successes", () => {
 	expect(summarizeNetwork([20, 50, null, 150, 130])).toEqual({ average: 88, jitter: 25, slowest: 150, failed: 1 });

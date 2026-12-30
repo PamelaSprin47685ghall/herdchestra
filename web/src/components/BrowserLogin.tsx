@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { readLegacy, rememberLegacy } from "../protocol/legacy-credential";
+import { isPinAddress } from "../lib/network-diagnostics";
 import { BrandMark } from "./BrandMark";
 import { toast } from "sonner";
 import { checkLogin, legacyStorage, initialCredential, parseCredential, signIn, signOut, type LoginChecks, type LoginSession } from "../protocol/browser-login";
@@ -16,6 +17,7 @@ type Props = {
 };
 
 export function BrowserLogin({ checks, children }: Props) {
+	const pinAccess = isPinAddress(location);
 	const [session, setSession] = useState<LoginSession | null>(null);
 	const [saved, setSaved] = useState(false);
 	const canSaveLegacy = window.isSecureContext && "indexedDB" in window;
@@ -36,6 +38,8 @@ export function BrowserLogin({ checks, children }: Props) {
 			if (existing) {
 				legacyStorage(null);
 				setSession(existing);
+			} else if (pinAccess) {
+				setError("未收到有效的会话 Cookie。请允许此网站使用 Cookie 后重试。");
 			} else if (credential) {
 				const next = await signIn(credential, supported, supported ? true : null);
 				if (next.token && await readLegacy().catch(() => null) === next.token) {
@@ -54,7 +58,7 @@ export function BrowserLogin({ checks, children }: Props) {
 			}
 		}
 		void start().catch(e => setError(e.message)).finally(() => setBusy(false));
-	}, [checks]);
+	}, [checks, pinAccess]);
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
@@ -98,7 +102,7 @@ export function BrowserLogin({ checks, children }: Props) {
 	function expired() {
 		legacyStorage(null);
 		setSession(null);
-		setError("登录已失效，请重新登录。");
+		setError(pinAccess ? "此浏览器的会话已失效。" : "登录已失效，请重新登录。");
 	}
 
 	async function leave() {
@@ -120,6 +124,10 @@ export function BrowserLogin({ checks, children }: Props) {
 		...session, signOut: leave, expired,
 		onRemember: !modern && canSaveLegacy && !saved ? saveBrowser : undefined,
 	});
+	const reconnect = pinAccess || modern === null;
+	const heading = reconnect
+		? busy ? "正在连接工作台…" : pinAccess && !error ? "已退出此浏览器" : "连接未完成"
+		: numeric ? "输入配对码" : "登录工作台";
 
 	return (
 		<main className="bg-background text-foreground grid h-dvh place-items-center overflow-auto p-5">
@@ -127,10 +135,11 @@ export function BrowserLogin({ checks, children }: Props) {
 				<div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
 					<BrandMark size={40} /> Herdchestra
 				</div>
-				<h1 className="text-2xl font-semibold tracking-tight">
-					{modern === null ? (busy ? "正在连接工作台…" : "连接未完成") : numeric ? "输入配对码" : "登录工作台"}
-				</h1>
-				{modern !== null && <>
+				<h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
+				{pinAccess && !busy && <p className="text-muted-foreground text-sm leading-6">
+					退出不会撤销 PIN。上云期间，任何人打开此地址都能直接进入工作台。要让地址失效，请在电脑上关闭上云。
+				</p>}
+				{!reconnect && <>
 					<p id="login-help" className="text-muted-foreground text-sm leading-6">
 						在电脑的 omp 终端运行 <code className="bg-muted rounded px-1.5 py-0.5">/web</code>，
 						{numeric ? "获取 6 位数字。配对码 2 分钟内有效，只能使用一次。" : "粘贴完整登录链接或访问 token。"}
@@ -160,9 +169,9 @@ export function BrowserLogin({ checks, children }: Props) {
 					</p>}
 				</>}
 				{error && <p role="alert" className="text-destructive text-sm">{error}</p>}
-				{modern === null ? !busy && (
+				{reconnect ? !busy && (
 					<button className="bg-foreground text-background h-12 w-full rounded-xl" type="button"
-						onClick={() => location.reload()}>重新连接</button>
+						onClick={() => location.reload()}>{pinAccess ? "重新进入工作台" : "重新连接"}</button>
 				) : <>
 					<button type="submit" disabled={busy}
 						className="bg-foreground text-background h-12 w-full rounded-xl font-medium disabled:opacity-60">

@@ -58,6 +58,63 @@ For remote access, see [mobile pairing and private networks](MOBILE-SETUP.md) or
 
 Run `bun run check:ui` to build the example, type-check, lint and run the UI and architecture tests.
 
+## Herdchestra Cloud
+
+**The packaged workbench needs only OMP with its bundled Bun runtime.** The manager reuses its own executable with `BUN_BE_BUN=1`. Cloud access requires no separate Bun or Node.js installation, account, relay token, local certificate, DNS change or inbound port. Restart the manager and its OMP clients after upgrading.
+
+For a source checkout, follow the [workbench setup](#optional-web-workbench) above. Run `bun install --frozen-lockfile` at the repository root (or `BUN_BE_BUN=1 omp install --frozen-lockfile`) to apply the pinned [lemon-tls patch](patches/lemon-tls@0.12.2.patch) for asynchronous signing. Plain `npm install` does not apply the patch. No Go toolchain or native TLS build is required.
+
+1. Choose **一键上云** in the tray or **设置 → 服务器共享 → 远程访问 → 一键上云** in the local workbench. Nothing is published at startup.
+2. Open the exact HTTPS address shown on your computer in a phone browser with cookies enabled. The nine digits in the hostname are the PIN. There is no second login. A temporary outage reconnects to the same address.
+3. Choose **关闭上云** on the computer to revoke the address. Signing out on the phone does **not** revoke it. Enabling cloud access again generates a different PIN.
+
+**Anyone with the URL can operate the entire workbench**, not just a linked conversation. Keep it out of screenshots, logs and link previews. Registration is anonymous: another PIN under the same domain may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
+
+### What Keyless TLS protects
+
+The phone's TLS 1.3 session ends on the computer. The relay forwards ciphertext and sees the cleartext handshake hellos, not application data or traffic keys. The computer receives the public certificate chain, never the wildcard private key. It requests a signature by connection ID. The relay checks ownership and permits one request per claimed connection. A separate signer reconstructs the TLS 1.3 server signature input from the observed hellos and the configured certificate and handshake profile. If the signer is unavailable, new phone connections fail rather than falling back to HTTP.
+
+The PIN is visible to the relay, DNS resolvers and observers of ordinary TLS SNI. Anyone who learns it can enter as a **separate client**. The relay also sees network addresses, timing and traffic sizes. On HND0, separate service accounts isolate the signer and relay, not the host administrator. If you cannot trust the operator or the network with the PIN, use [private networking and pairing](MOBILE-SETUP.md) instead. Local and Cloudflare entry points retain their login requirements.
+
+### Run a Keyless relay (operators only)
+
+Use a dedicated domain for anonymous tenant content. Replace `cloud.example.org` below with your domain and point it and `*.cloud.example.org` directly at the relay (DNS only). On the computer, set `HERD_CLOUD_DOMAIN=cloud.example.org` and `HERD_CLOUD_URL=https://cloud.example.org:9443` to select this deployment instead of the default `https://herd.kw92.cyou:9443`.
+
+Install with `bun install --frozen-lockfile`. Run the following as **two separate services** on a Unix host with Bun and a private shared group. Leave `HERD_CLOUD_TOKEN` unset. Obtain two independent certificates: one for the fixed uplink host and one with **only** `*.cloud.example.org` as its DNS SAN and an ECDSA P-256 key. Use a PEM chain with the leaf first. Keep the wildcard key readable only by the signer. Give the signer ownership of `/run/herd-signer` (0750, shared group); the relay needs access to its Unix socket (0660), not write access to the directory.
+
+```sh
+# Signer: socket, public chain, private key, base domain
+bun run cloud:signer /run/herd-signer/sign.sock /etc/herd-relay/phones.pem \
+  /etc/herd-signer/phones.key cloud.example.org
+```
+
+```sh
+# Relay: start after the signer. This configuration enables anonymous registration.
+export HERD_CLOUD_DOMAIN=cloud.example.org
+export HERD_RELAY_SIGNER=/run/herd-signer/sign.sock
+export HERD_RELAY_CHAIN=/etc/herd-relay/phones.pem
+export HERD_RELAY_DIRECTORY=/var/lib/herd-relay  # persistent, private, writable by the service
+export HERD_RELAY_CERT=/etc/herd-relay/control-fullchain.pem
+export HERD_RELAY_KEY=/etc/herd-relay/control-key.pem
+bun run cloud:relay
+```
+
+Renew both certificates outside the application. After rotating the wildcard chain, restart the signer and then the relay with the same new public chain. After rotating just the control certificate, restart the relay. Use DNS-01 for a public wildcard certificate. Do not issue public certificates per PIN: certificate transparency logs would expose the PIN. Registration never changes DNS, and the application needs no DNS provider API key.
+
+Run one relay instance. Expose TCP 443 (phone, no TLS termination) and TCP 9443 (HTTPS control and duplex carriers). Grant the service permission to bind a low port or redirect to a high `HERD_RELAY_PORT`; `HERD_RELAY_HOST` and `HERD_RELAY_CONTROL_PORT` override the listen address and uplink port. For an existing local HTTPS server, `HERD_RELAY_FALLBACK_HOSTS` is a comma-separated allowlist of exact SNI names sent unchanged to `127.0.0.1:HERD_RELAY_FALLBACK_PORT`. Keep that listener separate from the relay. The backend sees a loopback peer, not the original client: do not use this option for sites that authorize by source address. Preserve `leases.sqlite` across deployments so a retired PIN cannot be reassigned to another computer.
+
+Each phone connection gets one dedicated full-duplex HTTP/1.1 POST. Both directions use chunked `video/mp2t` private-data transport, following the [tcp-ocean framing](https://github.com/PamelaSprin47685ghall/tcp-ocean/blob/39666152546071cdbe77fdba644a95487cfe27ad/src/Tbt.Carrier/HttpVideo.fs#L1-L49), with no link aggregation or guaranteed network priority. Do not buffer either body. Browser, OMP and relay control sessions use only Socket.IO long polling. The relay limits wrong PINs to 12 per minute and new PINs to six per ten minutes per source IPv4 or IPv6 /64, with global limits. Reconnection does not spend the new-PIN budget. These in-memory limits reset on relay restart; they are not volumetric DDoS protection.
+
+On hosts without [Bun CPU support](https://bun.com/docs/installation#cpu-requirements), the server programs also run with Node.js 22.13+: `node src/cloud/signer.mjs` with the same four arguments and `node src/cloud/relay.mjs`. This choice is independent of the computer running OMP.
+
+Run `bun run test:cloud` and `bun test tests/ui/cloud-access.test.mjs` with OpenSSL available for temporary test certificates. The tests use isolated local listeners.
+
+### Private relay with local keys (optional)
+
+For a trusted private deployment only, omit `HERD_RELAY_SIGNER` and `HERD_RELAY_CHAIN` on the relay and set a strong `HERD_CLOUD_TOKEN` there. Keep the control certificate and relay directory settings above. On the computer, point `HERD_CLOUD_URL` and `HERD_CLOUD_DOMAIN` at your private relay and explicitly set **all three** of `HERD_CLOUD_TOKEN` (same registration secret, not the OMP token), `HERD_CLOUD_CERT` (wildcard chain path) and `HERD_CLOUD_KEY` (matching private key path). Restrict key and token access to their owner. Never share a wildcard key with untrusted users.
+
+For the public service, unset those three variables and remove any private URL/domain overrides before restarting the manager. Old files under `~/.omp/herd-omp-ui/` no longer select a mode. A partial credential configuration fails instead of silently publishing to a public relay.
+
 ### Historical input suggestions
 
 Opening a saved conversation can trigger an additional model request to generate a missing suggestion. This can incur provider charges. In Settings → Model list, choose the model for these requests or disable them. The manager stores this choice for all browsers, independently of the model checkboxes. The default follows the active OMP session model. A fixed model can use a specific effort from its declared levels. An unavailable fixed model skips backfill. An unavailable effort reverts to automatic. Native OMP suggestions still use the active chat model.
