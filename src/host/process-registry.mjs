@@ -4,6 +4,7 @@
 // wire-prefix frames, and the default shared-ledger registry.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isSubagentSession } from "../shared/session-kind.mjs";
 import { createTreeRegistry } from "./shared-ledger.mjs";
 
 const REGISTRY_KEY = Symbol.for("herdchestra.v10.process-registry");
@@ -46,7 +47,9 @@ export function isRestrictedWriteBypass(toolName, args) {
 
 export function parentSessionFileOf(manager) {
 	try {
-		const raw = manager?.getHeader?.()?.parentSession;
+		const header = manager?.getHeader?.();
+		if (!isSubagentSession(header)) return null;
+		const raw = header.parentSession;
 		if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
 	} catch {
 		// Ignore malformed headers.

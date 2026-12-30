@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/lib/utils": ["./deerflow/shims/lib/utils.ts"],
+      "@/lib/ime": ["./deerflow/shims/lib/ime.ts"],
+      "@/core/clipboard": ["./deerflow/shims/core/clipboard.ts"],
+      "@/core/i18n/hooks": ["./deerflow/shims/core/i18n/hooks.ts"],
+      "@/core/uploads": ["./deerflow/shims/core/uploads.ts"],
+      "@/core/streamdown/plugins": ["./deerflow/shims/core/streamdown/plugins.ts"],
+      "@/core/streamdown/preprocess": ["./deerflow/shims/core/streamdown/preprocess.ts"],
+      "@herd/deer-flow-ui/*": ["./.deer-flow-src/components/*"],
+      "@/*": ["./.deer-flow-src/*"]
+    }
+  },
+  "include": ["src", "deerflow/shims"]
+}

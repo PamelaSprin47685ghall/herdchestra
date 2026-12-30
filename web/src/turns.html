@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Herdchestra · 本地对话示例</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-light.svg" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/dist/brand/herdchestra-icon-dark.svg" media="(prefers-color-scheme: dark)" />
+    <link rel="stylesheet" href="/dist/fonts/fonts.css" />
+    <link rel="stylesheet" href="/dist/app.css" />
+    <link rel="stylesheet" href="/dist/main.css" />
+    <style>
+      body { background: var(--sidebar); }
+      main { margin-inline: auto; }
+      main[data-narrow="true"] { width: min(100%, 432px); box-shadow: 0 0 0 1px var(--border); }
+      header > button { display: grid; place-items: center; width: 2rem; height: 2rem; }
+      header > button { flex-shrink: 0; }
+      header .demo-run { margin-inline-start: auto; display: flex; gap: .25rem; align-items: center; width: auto; height: 1.875rem; padding: 0 .5rem; font-size: 12px; color: var(--muted-foreground); }
+      header .demo-run + .demo-run { margin-inline-start: 0; }
+      header .demo-run:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--secondary); color: var(--foreground); }
+      .demo-answer { justify-content: center; overflow-wrap: anywhere; max-height: 20dvh; overflow-y: auto; }
+      @container workspace (max-width: 29rem) {
+        header .demo-run { padding-inline: .375rem; }
+        header .demo-label svg { display: none; }
+      }
+      @container workspace (max-width: 27rem) { header .demo-label { display: none; } }
+      @container workspace (max-width: 23rem) { header .demo-run { padding-inline: .125rem; } }
+      @media (max-width: 510px) { .demo-width { display: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/dist/turns.js"></script>
+  </body>
+</html>

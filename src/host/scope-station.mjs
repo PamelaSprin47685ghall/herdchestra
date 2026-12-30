@@ -70,6 +70,7 @@ const sourceOf = (m) => m?.getSessionId?.() ?? "root";
 const branchOf = (m) => (typeof m?.getBranch === "function" ? m.getBranch() ?? [] : []);
 
 export function createScopeStation({
+	initialMode = defaultHerdMode(),
 	trees,
 	treePath = null,
 	registry = null,
@@ -78,7 +79,7 @@ export function createScopeStation({
 } = {}) {
 	let scopeLedger = createScopeLedger();
 	let flightState = createFlightState();
-	let herdMode = defaultHerdMode();
+	let herdMode = normalizeHerdMode(initialMode);
 	let rootManager = null;
 	let lastPersistedSnapshot = null;
 	let stateSeq = 0;

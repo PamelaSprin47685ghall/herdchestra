@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="Herdchestra · petrol · dark transparent">
+  <style>
+    @media (max-width:64px) { .gap {stroke-width:4.4} .eye {r:3.1px} }
+    @media (max-width:40px) { .gap {stroke-width:6} .eye {r:3.7px} }
+    @media (max-width:26px) { .gap {stroke-width:7.5} .eye {display:none} }
+    @media (max-width:18px) { .gap {stroke-width:8} }
+  </style>
+  <defs>
+    <linearGradient id="mid" x2="0.67" y2="1">
+      <stop stop-color="#389EB5"/><stop offset="1" stop-color="#63C7C5"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0.67" y2="1">
+      <stop stop-color="#F4FAFE"/><stop offset="1" stop-color="#DCEFF2"/>
+    </linearGradient>
+    <clipPath id="body"><rect width="114" height="140"/></clipPath>
+    <path id="middle" d="M50 122V88C50 67 66 51 87 51C107 51 119 63 121 79C122 95 133 94 137 82C138 78 144 79 143 84C141 97 134 104 123 104Q114 104 108 99V122Q108 129 101 129H96Q89 129 89 122V109A10 10 0 0 0 69 109V122Q69 129 62 129H57Q50 129 50 122Z"/>
+    <path id="elephant" d="M50 122V88C50 67 66 51 87 51C107 51 119 63 121 79C122 87 125 90 129 90C133 90 136 87 136 82V80A3.5 3.5 0 0 1 143 80V84C143 96 134 105 122 105Q114 105 108 99V122Q108 129 101 129H96Q89 129 89 122V109A10 10 0 0 0 69 109V122Q69 129 62 129H57Q50 129 50 122Z"/>
+    <mask id="cut-back" maskUnits="userSpaceOnUse" x="-10" y="-10" width="180" height="180">
+      <rect x="-10" y="-10" width="180" height="180" fill="white"/>
+      <use href="#middle" transform="translate(-12 -8)" fill="black" stroke="black" stroke-width="3.6" class="gap"/>
+      <use href="#elephant" fill="black" stroke="black" stroke-width="3.6" class="gap"/>
+    </mask>
+    <mask id="cut-mid" maskUnits="userSpaceOnUse" x="-10" y="-10" width="180" height="180">
+      <rect x="-10" y="-10" width="180" height="180" fill="white"/>
+      <use href="#elephant" fill="black" stroke="black" stroke-width="3.6" class="gap"/>
+    </mask>
+  </defs>
+  <g transform="translate(-26 -23) scale(1.26)">
+    <g mask="url(#cut-back)">
+      <use href="#elephant" clip-path="url(#body)" transform="translate(-24 -16)" fill="#326D93"/>
+    </g>
+    <g mask="url(#cut-mid)">
+      <use href="#middle" transform="translate(-12 -8)" fill="url(#mid)"/>
+    </g>
+    <use href="#elephant" fill="url(#front)"/>
+    <path d="M98 69C95 57 74 62 74 76C74 84 81 94 89 94C97 94 100 76 98 69Z" fill="url(#mid)"/>
+    <circle class="eye" cx="108" cy="79" r="2.45" fill="#142B37"/>
+  </g>
+</svg>

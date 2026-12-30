@@ -1,0 +1,44 @@
+@import "tailwindcss" source(none);
+@source "../components/BrowserLogin.tsx";
+@source "../components/BrandMark.tsx";
+@source "../components/Deferred.tsx";
+@custom-variant dark (&:is(.dark *));
+
+/* A small standalone entry. The workbench supplies its own theme after login. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-input: var(--input);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --background: oklch(.996 .0007 260);
+    --foreground: oklch(.245 .009 260);
+    --card: white;
+    --input: oklch(.88 .004 260);
+    --muted: oklch(.97 .004 260);
+    --muted-foreground: oklch(.502 .014 260);
+    --destructive: oklch(.577 .245 27.325);
+    --ring: oklch(.58 .18 255);
+  }
+  :root.dark {
+    color-scheme: dark;
+    --background: oklch(.24 .006 260);
+    --foreground: oklch(.985 0 0);
+    --card: oklch(.286 .006 260);
+    --input: oklch(1 0 0 / 15%);
+    --muted: oklch(.269 .006 260);
+    --muted-foreground: oklch(.708 0 0);
+    --destructive: oklch(.704 .191 22.216);
+    --ring: oklch(.74 .16 255);
+  }
+  body { background: var(--background); color: var(--foreground); }
+  button:enabled { cursor: pointer; }
+}

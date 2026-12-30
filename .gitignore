@@ -1,5 +1,8 @@
 node_modules/
 .agents/
+web/node_modules
+web/dist/
+web/.deer-flow-src
 *.log
 .DS_Store
 .omp/
