@@ -573,8 +573,8 @@ describe("ui/wiring per-binding runtime isolation", () => {
 			await main.emit("session_start", {}, makeCtx("main", "main-session"));
 			await sub.emit("session_start", {}, makeCtx("sub", "sub-session"));
 
-			const mainMessage = await main.commands.get("web").handler("", { ui: { notify() {} } });
-			const subMessage = await sub.commands.get("web").handler("", { ui: { notify() {} } });
+			const mainMessage = await main.commands.get("web").handler("wan", { ui: { notify() {} } });
+			const subMessage = await sub.commands.get("web").handler("wan", { ui: { notify() {} } });
 			expect(mainMessage).not.toContain("子代理会话");
 			expect(subMessage).toContain("子代理会话");
 		} finally {

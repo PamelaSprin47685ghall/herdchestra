@@ -39,10 +39,10 @@ test("same port, distinct listeners: authority, forwarding and actual peer deter
 		const url = `http://${first.address}:${loopback.port}`;
 		expect(lan.snapshot()).toEqual([url, `http://${second.address}:${loopback.port}`]);
 		expect(await (await get(loopback.url)).text()).toBe("main");
-		expect(await (await get(url, { origin: url })).json()).toEqual({ local: false, address: "127.0.0.1" });
+		expect(await (await get(url, { origin: url })).json()).toEqual({ address: "127.0.0.1" });
 		for (const addr of [first.address, second.address, "127.0.0.4"]) {
 			const raw = await from(loopback.port, addr);
-			expect(raw).toContain(JSON.stringify({ local: addr !== "127.0.0.4", address: addr }));
+			expect(raw).toContain(JSON.stringify({ address: addr }));
 		}
 		for (const headers of [{ host: `localhost:${loopback.port}` }, { host: `${second.address}:${loopback.port}` },
 			{ host: first.address }, { origin: loopback.url.origin }, { "sec-fetch-site": "cross-site" },
@@ -80,7 +80,7 @@ test("address changes retry occupied ports, retire departed interfaces and enfor
 		await until(() => !lan.snapshot().includes(two) && lan.snapshot().includes(one));
 		await expect(get(two)).rejects.toThrow();
 		expect((await get(one)).status).toBe(403);
-		expect(await from(loopback.port, second.address)).toContain(JSON.stringify({ local: false, address: second.address }));
+		expect(await from(loopback.port, second.address)).toContain(JSON.stringify({ address: second.address }));
 		addresses = [];
 		await until(() => !lan.snapshot().length);
 		await expect(get(one)).rejects.toThrow();

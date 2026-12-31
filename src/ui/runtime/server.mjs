@@ -10,7 +10,7 @@ import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
 import { createProjectImports } from "./project-imports.mjs";
 import { createWorkspaceFiles } from "./workspace-files.mjs";
-import { browserAuth, directBrowser, matchesOrigin, openLocalBrowser } from "./browser-auth.mjs";
+import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
 import { createBrowserSessions } from "../station/browser-sessions.mjs";
 import { resolve, sep, join } from "node:path";
 import { statSync } from "node:fs";
@@ -41,7 +41,7 @@ function isRegularFile(target) {
 
 export async function createManagerServer({
 	hostname = "127.0.0.1",
-	preferredPort = 37421,
+	preferredPort = 0,
 	sessions = createBrowserSessions(),
 	sessionList,
 	modelVisibility,
@@ -67,7 +67,7 @@ export async function createManagerServer({
 } = {}) {
 	const isLoopback = isLoopbackHost(hostname);
 	const localNetwork = isLoopback && !remoteOnly ? lan : null;
-	const lanDetails = localNetwork ? () => sessions.lanDetails(localNetwork.snapshot()) : undefined;
+	const lanDetails = localNetwork ? () => ({ ...sessions.lanDetails(localNetwork.snapshot()), enabled: localNetwork.isEnabled?.() ?? true }) : undefined;
 	if (typeof token !== "string" || !token) {
 		throw new Error(
 			isLoopback
@@ -362,7 +362,7 @@ export async function createManagerServer({
 				apiRequest = path.startsWith("/api/");
 				// These extra listeners serve the browser only. The existing loopback
 				// listener remains the sole endpoint for OMP and its shared token.
-				const lanPeer = network && !network.local ? network.address : undefined;
+				const lanPeer = network ? network.address : undefined;
 				if (network) {
 					if (path.startsWith("/agent") || path.startsWith("/api/manager/") || (lanPeer && path === "/api/cloud")) {
 						return new Response(null, { status: 404 });
@@ -372,12 +372,9 @@ export async function createManagerServer({
 				if (path === "/api/manager/identity") {
 					return Response.json({ name: "herd-omp-ui-manager", product: "herdchestra" });
 				}
-				const entry = request.method === "GET" && (path === "/" || path === "/index.html");
-				const direct = network ? network.local : !phone && !remoteOnly && isLoopback &&
-					(entry || apiRequest || path === "/socket.io/") && directBrowser(request, url, host);
 				if (path === "/api/health") {
 					return privateJson({ ok: true, service: "herd-omp-ui-manager", version: 2, browserLogin: true,
-						localAccess: direct, lanAccess: Boolean(lanPeer), cloudAccess: phone });
+						localAccess: false, lanAccess: Boolean(lanPeer), cloudAccess: phone });
 				}
 				if (path === "/favicon.ico") {
 					if (staticDir) {
@@ -392,7 +389,7 @@ export async function createManagerServer({
 				}
 
 				const bearer = request.headers.get("authorization") === `Bearer ${token}`;
-				const { response, sessionId } = browserAuth(request, url, sessions, bearer, { phone, direct, lanPeer });
+				const { response, sessionId } = browserAuth(request, url, sessions, bearer, { phone, lanPeer });
 				if (response) return response;
 				const auth = bearer || url.searchParams.get("token") === token || sessionId;
 
@@ -432,9 +429,11 @@ export async function createManagerServer({
 					if (path === "/api/cloud") {
 						if (!cloud || remoteOnly) return new Response(null, { status: 404 });
 						if (!bearer && !sessionId) return new Response(null, { status: 401 });
+						const localPair = !phone && !lanPeer && Boolean(sessionId);
 						return await cloud.handle(request, {
-							sessionId, bearer, lanDetails: direct ? lanDetails : undefined,
-							phonePairing: direct || bearer ? sessions : undefined,
+							sessionId, bearer, lanDetails: localPair || bearer ? lanDetails : undefined,
+							lanToggle: localPair || bearer ? localNetwork : undefined,
+							phonePairing: localPair || bearer ? sessions : undefined,
 						});
 					}
 					if (path === "/api/network-history") {
@@ -507,7 +506,6 @@ export async function createManagerServer({
 					}
 				}
 				const asset = staticAsset(request, file);
-				if (entry && direct && asset.ok) openLocalBrowser(request, url, sessions, asset);
 				return asset;
 			} catch (error) {
 				report("manager-fetch", error);
@@ -619,6 +617,7 @@ export async function createManagerServer({
 		hostname,
 		url: `http://${displayHost}:${server.port}`,
 		token,
+		issueTrayPin: () => sessions.issueTrayPin(),
 		close,
 		quit: (requestId) => requestQuit(requestId),
 	};

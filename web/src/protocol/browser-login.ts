@@ -100,7 +100,7 @@ export async function signIn(credential: Credential, modern: boolean, remember: 
 	}
 	if (response.status === 401) {
 		if (credential.kind === "cloud-pin") throw new Error("一次性 PIN 错误或已失效。请在电脑上输入 /web 获取新码。");
-		if (pin) throw new Error("PIN 错误或已更换。请在电脑上输入 /web lan 查看当前 PIN。");
+		if (pin) throw new Error("配对码错误或已失效。请从系统托盘重新打开，或输入 /web lan 查看当前配对码。");
 		legacyStorage(null);
 		if (!modern && remember === null) await forgetLegacy().catch(() => {});
 		throw new Error("登录凭据无效，请核对登录链接或访问 token。");

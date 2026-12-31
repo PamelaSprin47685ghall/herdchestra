@@ -147,9 +147,11 @@ test("only one-time pairing grants phone access, including polling, across relay
 			method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ enabled }),
 		});
 		const status = async () => (await fetch(origin + "/api/cloud", { headers: bearer })).json();
-		const entry = await fetch(origin);
+		const entry = await fetch(origin + "/api/browser/login", {
+			method: "POST", headers: { ...browser, origin, "X-Herd-Pin": manager.issueTrayPin() },
+		});
 		const local = { ...browser, origin, cookie: entry.headers.get("set-cookie").split(";")[0] };
-		expect(local.cookie).toStartWith(`herd_local_${manager.port}=`);
+		expect(local.cookie).toStartWith(`herd_browser_${manager.port}=`);
 		for (const headers of [{}, { ...local, origin: "https://unrelated.invalid" }, { ...local, "x-forwarded-for": "192.0.2.1" }]) {
 			expect([401, 403]).toContain((await set(true, headers)).status);
 		}
@@ -194,7 +196,7 @@ test("only one-time pairing grants phone access, including polling, across relay
 		expect((await login(initial.lan.pin)).status).toBe(401);
 		const tablet = await lanSession(pin);
 		await checkPolling(onLan, tablet, lanUrl);
-		const message = await web();
+		const message = await web("wan");
 		const code = checkPin(message, url);
 		const fromLink = linkPin(message, url);
 		expect((await status()).phoneLink).toBe(new URL(url).origin + "/#pair=" + fromLink);
@@ -259,7 +261,7 @@ test("only one-time pairing grants phone access, including polling, across relay
 		expect(logout.status).toBe(200);
 		expect((await visit("/")).headers.has("set-cookie")).toBe(false);
 		expect((await visit("/api/bootstrap", remote)).status).toBe(401);
-		expect(await web("off")).not.toContain(hostname);
+		expect(await web("wan off")).not.toContain(hostname);
 		const closed = await status();
 		expect(closed).toMatchObject({ state: "off", enabled: false });
 		expect(closed.lan.pin).not.toBe(pin);
@@ -271,14 +273,14 @@ test("only one-time pairing grants phone access, including polling, across relay
 		expect((await onLan("/api/bootstrap", fresh)).status).toBe(200);
 		await expect(visit("/")).rejects.toThrow();
 		expect((await fetch(origin + "/api/bootstrap", { headers: local })).status).toBe(200);
-		const first = await web();
+		const first = await web("wan");
 		const next = await status();
 		expect(next.state).toBe("online");
 		expect(next.url).not.toBe(url);
 		expect(next.lan.pin).not.toBe(new URL(next.url).hostname.split(".")[0]);
 		expect((await onLan("/api/bootstrap", fresh)).status).toBe(401);
 		checkPin(first, next.url);
-		checkPin(await web(), next.url);
+		checkPin(await web("wan"), next.url);
 		await expect(visit("/")).rejects.toThrow();
 		expect((await set(false, local)).ok).toBe(true);
 		expect(cloud.snapshot().state).toBe("off");
@@ -312,7 +314,7 @@ test("two empty profiles share only a public chain; new handshakes require the i
 			await writeFile(join(staticDir, "index.html"), `<title>${label}</title>`);
 			const manager = await createManagerServer({ cloud, token: crypto.randomUUID(), preferredPort: 0, staticDir, idleTimeoutMs: null });
 			managers.push(manager);
-			const message = await webCommand(manager)();
+			const message = await webCommand(manager)("wan");
 			const current = cloud.snapshot();
 			expect(current.state).toBe("online");
 			const code = checkPin(message, current.url);

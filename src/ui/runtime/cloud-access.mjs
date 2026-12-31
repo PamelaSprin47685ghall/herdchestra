@@ -16,7 +16,7 @@ export function createCloudAccess({ env = process.env } = {}) {
 		subscribe: station.subscribe,
 		snapshot: station.snapshot,
 		close: station.close,
-		async handle(request, { sessionId, bearer, phonePairing, lanDetails }) {
+		async handle(request, { sessionId, bearer, phonePairing, lanDetails, lanToggle }) {
 			const headers = { "cache-control": "private, no-store" };
 			const reply = state => Response.json({
 				...state, lan: lanDetails?.(), canPair: Boolean(phonePairing),
@@ -36,6 +36,11 @@ export function createCloudAccess({ env = process.env } = {}) {
 				const current = station.snapshot();
 				if (current.state === "online" && current.url === body.renew) phonePairing?.issuePhonePin();
 				return reply(current);
+			}
+			if (typeof body?.lanEnabled === "boolean") {
+				lanToggle?.setEnabled?.(body.lanEnabled);
+				if (!body.lanEnabled) phonePairing?.closeLan?.();
+				if (typeof body?.enabled !== "boolean") return reply(station.snapshot());
 			}
 			if (typeof body?.enabled !== "boolean") return new Response(null, { status: 400, headers });
 			if (body.enabled && station.snapshot().enabled) phonePairing?.issuePhonePin();

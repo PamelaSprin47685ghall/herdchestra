@@ -13,12 +13,12 @@ function cloudAddress(snapshot) {
 	const match = typeof snapshot.url === "string" && /^https:\/\/(\d{9})\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i.exec(snapshot.url);
 	if (snapshot.state !== "online" || snapshot.enabled !== true || !match ||
 		typeof snapshot.phonePin !== "string" || !/^\d{9}$/.test(snapshot.phonePin) || snapshot.phonePin === match[1]) {
-		return warn("未取得独立的九位 PIN 和地址，请检查管理器版本或在本机重试 /web。");
+		return warn("未取得独立的九位 PIN 和地址，请检查管理器版本或在本机重试 /web wan。");
 	}
 	const { phoneLink } = snapshot;
 	const url = new URL(snapshot.url);
 	if (phoneLink !== url.origin + "/#pair=" + snapshot.phonePin) {
-		return warn("未取得有效的登录链接，请更新管理器并重试 /web。");
+		return warn("未取得有效的登录链接，请更新管理器并重试 /web wan。");
 	}
 	const qr = qrcode(0, "M");
 	qr.addData(phoneLink);
@@ -27,7 +27,7 @@ function cloudAddress(snapshot) {
 		"扫码或打开一次性链接登录，请勿转发或截图。",
 		qr.createASCII(1, 4), phoneLink,
 		`手动登录  ${url.origin}/`, `一次性 PIN  ${snapshot.phonePin}`,
-		"链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web 换码，/web off 撤销。",
+		"链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web wan 换码，/web wan off 或 /web off 撤销。",
 	].join("\n"));
 }
 
@@ -40,13 +40,16 @@ function lanAddress(lan) {
 	}) : [];
 	if (!urls.length) return warn("未发现可用的局域网地址，请检查本机网络和局域网监听设置。");
 	if (typeof lan.pin !== "string" || !/^\d{9}$/.test(lan.pin)) return warn("未取得有效的局域网九位 PIN，请重试 /web lan。");
-	return info(`局域网地址\n${urls.join("\n")}\nPIN  ${lan.pin}\n其他设备打开地址后输入 PIN。仅在可信局域网使用 HTTP。`);
+	const links = urls.map(origin => `${origin}/#pair=${lan.pin}`);
+	return info(`局域网登录链接\n${links.join("\n")}\n手动登录  ${urls.join(" / ")}\nPIN  ${lan.pin}\n仅在可信局域网使用 HTTP，请勿转发或截图。`);
 }
 
 export async function webCommandTicket(action, getStatus, cancel, timeoutMs) {
-	if (action !== "" && action !== "lan" && action !== "off") {
-		return warn("用法：/web 上云并显示九位 PIN，/web lan 仅查看局域网地址和 PIN，/web off 关闭上云。");
+	const normalized = action.replace(/\s+/g, " ").trim();
+	if (!["lan", "lan off", "wan", "wan off", "off"].includes(normalized)) {
+		return warn("用法：/web lan 开启局域网并打印配对 URL，/web lan off 关闭局域网，/web wan 开启上云并打印云 URL，/web wan off 关闭上云，/web off 全部关闭。");
 	}
+	const isLan = normalized === "lan" || normalized === "lan off";
 	const deadline = AbortSignal.timeout(timeoutMs);
 	const signal = cancel ? AbortSignal.any([cancel, deadline]) : deadline;
 	try {
@@ -64,7 +67,7 @@ export async function webCommandTicket(action, getStatus, cancel, timeoutMs) {
 		}
 		const managerUrl = status.url;
 		const target = new URL(managerUrl);
-		if (action === "lan" && !isLoopbackHost(target.hostname)) return warn("请在管理器所在电脑的本机主会话中输入 /web lan。");
+		if (isLan && !isLoopbackHost(target.hostname)) return warn(`请在管理器所在电脑的本机主会话中输入 /web ${normalized}。`);
 		const token = target.searchParams.get("token");
 		if (!token || !["http:", "https:"].includes(target.protocol)) return warn("缺少管理器授权，请重新连接工作台。");
 		const endpoint = new URL("/api/cloud", target);
@@ -75,9 +78,14 @@ export async function webCommandTicket(action, getStatus, cancel, timeoutMs) {
 		};
 		// Mutate once. Polling only observes the shared tray/browser state, so a
 		// concurrent shutdown can never turn into another activation.
-		let request = action === "lan" ? { headers } : {
+		const body = normalized === "lan" ? { lanEnabled: true }
+			: normalized === "lan off" ? { lanEnabled: false }
+			: normalized === "wan" ? { enabled: true }
+			: normalized === "wan off" ? { enabled: false }
+			: { enabled: false, lanEnabled: false };
+		let request = {
 			method: "POST", headers: { ...headers, "Content-Type": "application/json" },
-			body: JSON.stringify({ enabled: action !== "off" }),
+			body: JSON.stringify(body),
 		};
 		for (;;) {
 			const response = await fetch(endpoint, { ...request, signal, redirect: "error", cache: "no-store" });
@@ -87,9 +95,13 @@ export async function webCommandTicket(action, getStatus, cancel, timeoutMs) {
 			const data = await response.json();
 			signal.throwIfAborted();
 			if (!connected()) return warn(disconnected);
-			if (action === "lan") return lanAddress(data.lan);
-			if (action === "off") return data.state === "off" && data.enabled === false
+			if (normalized === "lan") return lanAddress(data.lan);
+			if (normalized === "lan off") return data.lan?.enabled === false
+				? info("已关闭局域网并撤销 PIN。") : warn("未能确认已关闭局域网，请在本机工作台检查状态。");
+			if (normalized === "wan off") return data.state === "off" && data.enabled === false
 				? info("已关闭上云，原地址已失效。") : warn("未能确认已关闭上云，请在本机工作台检查状态。");
+			if (normalized === "off") return data.state === "off" && data.enabled === false
+				? info("已关闭局域网与上云，原地址与 PIN 已失效。") : warn("未能确认已全部关闭，请在本机工作台检查状态。");
 			if (data.state === "off") return warn("上云已关闭，未生成可用地址。");
 			if (data.state === "error") {
 				const limit = /^此网络申请访问码过于频繁，请(?:稍后|\d+ 秒后)重试。$/.test(data.message);
@@ -101,7 +113,7 @@ export async function webCommandTicket(action, getStatus, cancel, timeoutMs) {
 			request = { headers };
 		}
 	} catch {
-		const hint = action === "" ? "上云可能仍在进行，输入 /web 查看或 /web off 关闭。" : "请在本机工作台确认状态后重试。";
+		const hint = normalized === "wan" ? "上云可能仍在进行，输入 /web wan 查看或 /web wan off 关闭。" : "请在本机工作台确认状态后重试。";
 		if (cancel?.aborted) return warn(`已取消等待。${hint}`);
 		if (deadline.aborted) return warn(`等待管理器响应超时。${hint}`);
 		return warn(`连接管理器失败。${hint}`);

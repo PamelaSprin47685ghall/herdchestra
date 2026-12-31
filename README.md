@@ -40,7 +40,7 @@ Herdchestra declares DeskDive in root `.mcp.json` using OMP's plugin MCP discove
 
 ### Open the workbench
 
-**On the computer running OMP**, click the tray icon or open `http://127.0.0.1:37421/`. Direct access from that computer also works through its own LAN address, without a PIN. This trusts **all users and programs on that computer**. Enable browser cookies.
+**On the computer running OMP**, click the tray icon to open the workbench with a one-time `#pair=` pairing code (delivered through a short-lived `0600` redirect file). Local, LAN, and remote connections all use the same pairing-code channel; each OS user runs an independent daemon on an ephemeral high port by default, and permissions follow the OS user boundary. Enable browser cookies.
 
 For other devices, use the interactive OMP main session:
 
@@ -141,26 +141,20 @@ Suggestions appear as gray text in the empty message field. Press Tab or tap the
 
 ### Read-only workspace files
 
-File operations are disabled by default. Opening the workbench does not enable them. The manager requires an explicit policy and a separate file reader. Only give the reader read-only mounts for approved project data. Keep browser logins, model credentials, OMP state and logs outside those mounts.
+Desktop mode no longer wraps file reading or tmux launch in a Bubblewrap sandbox (`file-reader-linux.sh` and `isolated-launch.mjs` have been removed). File and project operations follow the running OS user's permissions. For multi-user deployments, run a separate daemon per OS user (and use OS/PAM isolation if hosting multi-tenant SaaS).
 
-For a single Linux project, run the following under a supervisor alongside the manager. Use an absolute, canonical project path, a dedicated private socket directory outside the project, Bun and Bubblewrap. The helper maps the project to `/work/playground` inside the reader. OMP must use this same path in its own namespace.
-
-```sh
-bash src/ui/runtime/file-reader-linux.sh "$(command -v bun)" "$PROJECT" "$PRIVATE_IPC"
-```
-
-Mount the private socket directory read-only at `/run/workspace-files` in the manager namespace. Pass the following environment to the manager at startup.
+If you run the standalone file reader process (`src/ui/runtime/file-reader-main.mjs`), pass the following environment to the manager at startup:
 
 ```sh
 export HERD_OMP_FILE_SOCKET=/run/workspace-files/reader.sock
 export HERD_OMP_FILE_ACCESS='{"roots":["/work/playground"],"browser":["browse","preview","download"],"bearer":[]}'
 ```
 
-The manager validates each live session's working directory against `roots`. The reader separately checks its mounted roots. A session inside a permitted subdirectory is confined to that subdirectory. The `browse` grant covers listing and filename search, `preview` grants image bytes, and `download` covers files, chat links and ZIPs. Browser grants apply to browser sessions, including local, LAN and cloud access. Bearer clients have a separate grant list. Missing grants deny access. Restart the services to apply changes. If the reader stops, file requests fail closed. OMP tools and conversation search are separate capabilities.
+The `browse` grant covers listing and filename search, `preview` grants image bytes, and `download` covers files, chat links and ZIPs. Browser grants apply to paired browser sessions (local, LAN, and cloud). Bearer clients have a separate grant list.
 
 ### Project permissions
 
-Project operations are disabled by default. Set `HERD_IMPORT_ROOT` to a dedicated absolute directory within an authorized root. The manager needs Python 3 and the file policy above. Listing and opening projects require `browse`. Creating, importing, renaming, archiving and restoring also require `projects`. The manager needs write access to the project directory for creation and import. Keep the separate reader's mount read-only.
+Set `HERD_IMPORT_ROOT` to a directory where projects are managed with Python 3. Listing and opening projects require `browse`. Creating, importing, renaming, archiving and restoring also require `projects`. File visibility follows the running OS user's permissions rather than an app-layer filename denylist.
 
 For example, to let browsers manage projects under a dedicated directory, set the following in the manager environment alongside `HERD_OMP_FILE_SOCKET`. This example leaves previews, downloads and bearer access disabled.
 

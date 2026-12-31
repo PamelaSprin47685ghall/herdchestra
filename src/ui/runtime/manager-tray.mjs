@@ -1,6 +1,11 @@
 // Manager-owned system tray: one icon while this process leads the Web manager.
 // The desktop adapter is injected so tests never touch a real desktop session.
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function defaultOpenUrl(url) {
 	const [command, args] =
@@ -16,8 +21,18 @@ function defaultOpenUrl(url) {
 	});
 }
 
-export function createManagerTray({ url, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud } = {}) {
-	const target = `${new URL(url).origin}/`;
+async function writePairRedirect(destination) {
+	const file = join(tmpdir(), `herd-pair-${randomBytes(12).toString("hex")}.html`);
+	const escaped = destination.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+	const html = `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${escaped}"><script>location.replace(${JSON.stringify(destination)});</script>`;
+	await writeFile(file, html, { mode: 0o600, flag: "wx" });
+	const timer = setTimeout(() => { void unlink(file).catch(() => {}); }, 15_000);
+	timer.unref?.();
+	return pathToFileURL(file).href;
+}
+
+export function createManagerTray({ url, resolveUrl, issuePairPin, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud, lan } = {}) {
+	const targetUrl = () => `${new URL(typeof resolveUrl === "function" ? resolveUrl() : url).origin}/`;
 	let handle = null;
 	let starting = null;
 	let generation = 0;
@@ -36,7 +51,10 @@ export function createManagerTray({ url, adapter, openUrl = defaultOpenUrl, onQu
 	function open() {
 		if (!handle) return;
 		try {
-			Promise.resolve(openUrl(target)).catch((error) => record("tray-open", error));
+			const target = targetUrl();
+			const pin = typeof issuePairPin === "function" ? issuePairPin() : null;
+			const next = pin ? writePairRedirect(`${target}#pair=${pin}`) : Promise.resolve(target);
+			Promise.resolve(next).then((dest) => openUrl(dest)).catch((error) => record("tray-open", error));
 		} catch (error) {
 			record("tray-open", error);
 		}
@@ -60,6 +78,15 @@ export function createManagerTray({ url, adapter, openUrl = defaultOpenUrl, onQu
 		}
 	}
 
+	function changeLan(enabled) {
+		if (!handle) return;
+		try {
+			lan.setEnabled(enabled);
+		} catch (error) {
+			record("tray-lan", error);
+		}
+	}
+
 	async function start() {
 		if (handle) return;
 		if (starting) return starting;
@@ -70,6 +97,7 @@ export function createManagerTray({ url, adapter, openUrl = defaultOpenUrl, onQu
 					tooltip: "Herdchestra Web",
 					onClick: open,
 					...(cloud ? { cloud, onCloud: changeCloud } : {}),
+					...(lan ? { lan: { snapshot: lan.state, subscribe: lan.subscribe }, onLan: changeLan } : {}),
 					...(typeof onQuit === "function" ? { onQuit: quit } : {}),
 				});
 				if (generation !== currentGeneration) {

@@ -8,7 +8,7 @@
 
 import { isIPv4 } from "node:net";
 
-export const DEFAULT_MANAGER_PORT = 37421;
+export const DEFAULT_MANAGER_PORT = 0;
 export const DEFAULT_MANAGER_URL = `http://127.0.0.1:${DEFAULT_MANAGER_PORT}`;
 
 export function isLoopbackHost(hostname) {
@@ -39,7 +39,7 @@ export function parseManagerUrl(raw) {
 	}
 	const defaultPort = parsed.protocol === "https:" ? 443 : 80;
 	const rawPort = parsed.port ? Number(parsed.port) : defaultPort;
-	if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+	if (!Number.isInteger(rawPort) || rawPort < 0 || rawPort > 65535) {
 		throw new Error(`HERD_OMP_UI_URL 端口无效：${parsed.port}`);
 	}
 	const hostname = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
@@ -57,8 +57,8 @@ export function parseManagerUrl(raw) {
 
 function parsePortValue(value, label) {
 	const port = Number(value);
-	if (!Number.isInteger(port) || port < 1 || port > 65535) {
-		throw new Error(`${label} 必须是 1..65535 之间的整数，当前为：${String(value)}`);
+	if (!Number.isInteger(port) || port < 0 || port > 65535) {
+		throw new Error(`${label} 必须是 0..65535 之间的整数，当前为：${String(value)}`);
 	}
 	return port;
 }

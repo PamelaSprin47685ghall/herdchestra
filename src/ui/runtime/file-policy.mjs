@@ -1,17 +1,24 @@
-// Operator settings only. Neither the OMP session nor a browser request grants file access.
+// OS user permissions are the security boundary. Keep basic filename sanity checks only.
 import { isAbsolute, relative, resolve, sep, parse } from "node:path";
-import { homedir } from "node:os";
+
+const FORBIDDEN_CHARS = /[\\/:*?"<>|]/;
+
+function hasControlChar(name) {
+	for (let i = 0; i < name.length; i++) {
+		const code = name.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f) return true;
+	}
+	return false;
+}
 
 export function visible(name) {
-	return name && !name.startsWith(".") && !/[\\/:*?"<>|\u0000-\u001f\u007f]/.test(name)
-		&& !/[. ]$/.test(name) && !/^(node_modules|__pycache__|id_(rsa|ed25519|dsa|ecdsa)|credentials(\.json)?|secrets?(\..*)?)$/i.test(name)
-		&& !/\.(pem|key|p12|pfx|jks|kdbx)$/i.test(name);
+	return Boolean(name) && !FORBIDDEN_CHARS.test(name) && !hasControlChar(name) && !/[. ]$/.test(name);
 }
 
 function directory(path) {
-	return typeof path === "string" && isAbsolute(path) && resolve(path) === path &&
-		path !== parse(path).root && path !== homedir() &&
-		path.slice(parse(path).root.length).split(sep).every(visible);
+	if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) return false;
+	if (path === parse(path).root) return true;
+	return path.slice(parse(path).root.length).split(sep).every(visible);
 }
 
 export function filePolicy(env) {
@@ -45,7 +52,7 @@ export class FileError extends Error {
 		this.status = status;
 	}
 }
-export const denied = () => new FileError(403, "只允许访问已授权工作目录内的普通文件和文件夹。");
+export const denied = () => new FileError(403, "只允许访问当前用户有权访问的普通文件和文件夹。");
 export const changed = () => new FileError(409, "会话、目录或文件已变化，请刷新后重试。");
 export const tooMany = () => new FileError(413, "文件过多或过大，请选择较小的范围。");
 export const failure = error => error instanceof FileError ? json({ message: error.message }, error.status)

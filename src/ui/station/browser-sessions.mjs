@@ -14,6 +14,7 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	let lanPin = newPin();
 	let cloudHost;
 	let challenge;
+	const trayChallenges = new Map();
 
 	function revoke(id) {
 		const session = sessions.get(id);
@@ -63,6 +64,13 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		for (const id of phones) revoke(id);
 	}
 
+	function closeLan() {
+		const previous = lanPin;
+		const route = cloudHost?.split(".")[0];
+		do { lanPin = newPin(); } while (lanPin === previous || lanPin === route || lanPin === challenge?.pin);
+		for (const [id, session] of sessions) if (session.scope === "lan") revoke(id);
+	}
+
 	function issuePhonePin() {
 		if (!cloudHost) return;
 		const route = cloudHost.split(".")[0];
@@ -92,6 +100,32 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		return { phonePin: challenge.pin, phoneLink: `https://${cloudHost}/#pair=${challenge.pin}` };
 	}
 
+	function pruneTrayChallenges() {
+		const ts = now();
+		for (const [pin, entry] of trayChallenges) {
+			if (ts >= entry.until) trayChallenges.delete(pin);
+		}
+	}
+
+	function issueTrayPin() {
+		pruneTrayChallenges();
+		if (trayChallenges.size >= 32) trayChallenges.delete(trayChallenges.keys().next().value);
+		const route = cloudHost?.split(".")[0];
+		let pin;
+		do { pin = newPin(); } while (pin === route || pin === lanPin || pin === challenge?.pin || trayChallenges.has(pin));
+		trayChallenges.set(pin, { until: now() + 120_000, attempts: 5 });
+		return pin;
+	}
+
+	function consumeTrayPin(pin) {
+		pruneTrayChallenges();
+		if (typeof pin !== "string") return false;
+		const entry = trayChallenges.get(pin);
+		if (!entry) return false;
+		trayChallenges.delete(pin);
+		return true;
+	}
+
 	function loginPhone(host, pin) {
 		if (!cloudHost || host !== cloudHost || !challenge || now() >= challenge.until) return;
 		if (pin !== challenge.pin) {
@@ -103,7 +137,7 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	}
 
 	return {
-		syncCloud, issuePhonePin, phoneInvitation, loginPhone, closePhones,
+		syncCloud, issuePhonePin, phoneInvitation, loginPhone, closePhones, closeLan, issueTrayPin,
 		lanDetails(urls) { return urls.length ? { urls, pin: lanPin } : { urls }; },
 		loginLan(address, pin, host) {
 			const match = pin === lanPin;
@@ -111,9 +145,15 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 			if (retryAfterMs) return { retryAfterMs };
 			return match ? { id: open(host, false, "lan") } : {};
 		},
+		loginPair(address, pin, host) {
+			if (consumeTrayPin(pin)) return { id: open(host, false, "pair") };
+			const match = pin === lanPin;
+			const retryAfterMs = guesses(address, !match);
+			if (retryAfterMs) return { retryAfterMs };
+			return match ? { id: open(host, false, "pair") } : {};
+		},
 		open(host, remember) { return open(host, remember, "token"); },
 		valid, revoke, expire,
-		openLocal(current, host) { return openTemporary(current, host, "local"); },
 		scope(id) { return sessions.get(id)?.scope; },
 		restore(id, host, until) { register(id, host, until, true); },
 		metadata(id) {

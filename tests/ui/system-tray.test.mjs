@@ -99,6 +99,7 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		expect(quitCalls).toBe(1);
 		expect(opened).toEqual([]);
 		instance.options.onClicked("open");
+		await new Promise(resolve => setImmediate(resolve));
 		expect(opened).toEqual(["http://127.0.0.1:37421/"]);
 		expect(errors).toEqual([["tray-open", "open failed: /?token=[redacted]"]]);
 		await tray.stop();

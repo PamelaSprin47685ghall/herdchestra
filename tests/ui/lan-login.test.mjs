@@ -23,7 +23,10 @@ async function isolated(run) {
 		const cloud = createCloudAccess({ env: { HERD_CLOUD_URL: "https://127.0.0.1:1" } });
 		manager = await createManagerServer({ lan, cloud, token: crypto.randomUUID(), preferredPort: 0, staticDir: directory, idleTimeoutMs: null });
 		const origin = `http://${address}:${manager.port}`;
-		const local = { ...browser, cookie: cookieOf(await fetch(manager.url)) };
+		const localLogin = await fetch(manager.url + "/api/browser/login", {
+			method: "POST", headers: { ...browser, origin: manager.url, "X-Herd-Pin": manager.issueTrayPin() },
+		});
+		const local = { ...browser, cookie: cookieOf(localLogin) };
 		const status = async () => (await fetch(manager.url + "/api/cloud", { headers: local })).json();
 		const state = await status();
 		expect(state).toMatchObject({ state: "off", enabled: false, lan: { urls: [origin] } });
@@ -64,7 +67,7 @@ function fromPeer(localAddress, port, path, headers = {}) {
 	});
 }
 
-test("same interface URL: only the machine itself enters without a PIN", () => isolated(async ({ manager, visit, local, pin }) => {
+test("same interface URL: all peers including the host require a PIN", () => isolated(async ({ manager, visit, local, pin }) => {
 	const page = await visit("/");
 	expect(await page.text()).toContain("LAN login");
 	expect(cookieOf(page)).toBeUndefined();
@@ -74,11 +77,10 @@ test("same interface URL: only the machine itself enters without a PIN", () => i
 	expect(JSON.stringify(health)).not.toContain(pin);
 	const own = await fromPeer(address, manager.port, "/");
 	expect(own.status).toBe(200);
-	expect(own.cookie).toStartWith(`herd_local_${manager.port}=`);
+	expect(own.cookie).toBeUndefined();
 	for (const path of ["/api/bootstrap", "/api/cloud"]) {
-		const headers = { ...browser, cookie: own.cookie };
-		expect((await fromPeer(address, manager.port, path, headers)).status).toBe(200);
-		for (const guest of [headers, local, browser]) expect([401, 403, 404]).toContain((await visit(path, guest)).status);
+		expect([401, 403, 404]).toContain((await fromPeer(address, manager.port, path, browser)).status);
+		for (const guest of [local, browser]) expect([401, 403, 404]).toContain((await visit(path, guest)).status);
 	}
 }));
 

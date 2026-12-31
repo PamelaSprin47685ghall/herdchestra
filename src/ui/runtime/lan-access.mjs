@@ -44,7 +44,7 @@ function listen({ address, cidr }, port, listeners, handle) {
 			if (!peer || !network.check(peer, family) || !directRequest(request, url, server)) {
 				return new Response(null, { status: 403 });
 			}
-			return handle(request, server, { local: listeners.has(peer), address: peer });
+			return handle(request, server, { address: peer });
 		},
 	});
 }
@@ -54,46 +54,104 @@ function listen({ address, cidr }, port, listeners, handle) {
 export function createLanAccess({
 	interfaces = () => selectLanInterfaces(networkInterfaces()),
 	refreshMs = 10_000,
+	enabled: initialEnabled = true,
 } = {}) {
 	const listeners = new Map();
+	const subscribers = new Set();
+	let enabled = Boolean(initialEnabled);
+	let bound = null;
 	let timer;
 
-	function bind(port, handle) {
-		function refresh() {
-			const next = new Map();
-			try {
-				for (const iface of interfaces()) next.set(iface.address, iface);
-			} catch {
-				// No known network: retire old permissions until discovery recovers.
-				next.clear();
-			}
-			for (const [address, { cidr, server }] of listeners) {
-				if (next.get(address)?.cidr === cidr) continue;
-				listeners.delete(address);
-				void server.stop(true);
-			}
-			for (const [address, iface] of next) {
-				if (listeners.has(address)) continue;
-				try {
-					const server = listen(iface, port, listeners, handle);
-					if (server) listeners.set(address, { cidr: iface.cidr, server });
-				} catch {
-					// The address can disappear or the port may be in use. Retry next refresh.
-				}
-			}
-		}
-		clearInterval(timer);
-		refresh();
-		timer = setInterval(refresh, refreshMs);
-		timer.unref();
+	function urls() {
+		return Array.from(listeners.values(), ({ server }) => server.url.origin);
 	}
 
-	function close() {
+	function notify() {
+		const current = { enabled, urls: urls() };
+		for (const fn of subscribers) {
+			try { fn(current); } catch { /* Listener errors must not break LAN state. */ }
+		}
+	}
+
+	function stopListeners() {
 		clearInterval(timer);
+		timer = undefined;
 		const stopped = Array.from(listeners.values(), ({ server }) => server.stop(true));
 		listeners.clear();
 		return Promise.all(stopped);
 	}
 
-	return { bind, close, snapshot: () => Array.from(listeners.values(), ({ server }) => server.url.origin) };
+	function refresh() {
+		if (!enabled || !bound) return;
+		const { port, handle } = bound;
+		const next = new Map();
+		try {
+			for (const iface of interfaces()) next.set(iface.address, iface);
+		} catch {
+			next.clear();
+		}
+		let changed = false;
+		for (const [address, { cidr, server }] of listeners) {
+			if (next.get(address)?.cidr === cidr) continue;
+			listeners.delete(address);
+			void server.stop(true);
+			changed = true;
+		}
+		for (const [address, iface] of next) {
+			if (listeners.has(address)) continue;
+			try {
+				const server = listen(iface, port, listeners, handle);
+				if (server) {
+					listeners.set(address, { cidr: iface.cidr, server });
+					changed = true;
+				}
+			} catch {
+				// The address can disappear or the port may be in use. Retry next refresh.
+			}
+		}
+		if (changed) notify();
+	}
+
+	function bind(port, handle) {
+		clearInterval(timer);
+		bound = { port, handle };
+		if (enabled) {
+			refresh();
+			timer = setInterval(refresh, refreshMs);
+			timer.unref();
+		}
+	}
+
+	function setEnabled(next) {
+		const value = Boolean(next);
+		if (value === enabled) return { enabled, urls: urls() };
+		enabled = value;
+		if (enabled && bound) {
+			refresh();
+			timer = setInterval(refresh, refreshMs);
+			timer.unref();
+		} else {
+			void stopListeners();
+		}
+		notify();
+		return { enabled, urls: urls() };
+	}
+
+	function close() {
+		bound = null;
+		return stopListeners();
+	}
+
+	return {
+		bind,
+		close,
+		setEnabled,
+		isEnabled: () => enabled,
+		state: () => ({ enabled, urls: urls() }),
+		subscribe(listener) {
+			subscribers.add(listener);
+			return () => { subscribers.delete(listener); };
+		},
+		snapshot: urls,
+	};
 }

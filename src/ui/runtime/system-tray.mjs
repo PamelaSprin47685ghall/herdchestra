@@ -29,6 +29,8 @@ const OPEN_MENU_ID = "open";
 const QUIT_MENU_ID = "quit";
 const CLOUD_ON = "cloud-on";
 const CLOUD_OFF = "cloud-off";
+const LAN_ON = "lan-on";
+const LAN_OFF = "lan-off";
 
 // One sequential loop per live tray. Never rebuild the menu on a theme change.
 async function followTheme(tray, current, read, signal, interval) {
@@ -46,14 +48,20 @@ async function followTheme(tray, current, read, signal, interval) {
 	}
 }
 
-function buildMenuItems(tooltip, includeQuit, cloud) {
+function buildMenuItems(tooltip, includeQuit, cloud, lan) {
 	const items = [{ id: OPEN_MENU_ID, title: tooltip || "打开 Herdchestra Web" }];
+	if (lan) {
+		if (lan.enabled && lan.urls?.length) {
+			items.push({ id: "lan-status", title: `局域网已开启 · ${lan.urls[0]}`, enabled: false });
+		}
+		items.push(lan.enabled ? { id: LAN_OFF, title: "关闭局域网并撤销 PIN" } : { id: LAN_ON, title: "开启局域网" });
+	}
 	if (cloud) {
 		const { enabled, state, message, url } = cloud;
 		const status = {
 			connecting: "正在上云…",
 			reconnecting: "云连接已断开，正在重连…",
-			online: `用 /web 或本机设置扫码登录 · ${url}`,
+			online: `用 /web wan 或本机设置扫码登录 · ${url}`,
 			error: message || "上云失败，请检查云服务配置",
 		}[state];
 		if (status) items.push({ id: "cloud-status", title: status, enabled: false });
@@ -87,7 +95,7 @@ export function createSystemTrayAdapter({
 	const read = async (signal) => readTheme(platform, signal);
 	const watchers = new WeakMap();
 	return {
-		async create({ tooltip = "Herdchestra Web", onClick, onQuit, cloud, onCloud } = {}) {
+		async create({ tooltip = "Herdchestra Web", onClick, onQuit, cloud, onCloud, lan, onLan } = {}) {
 			const Tray = await loadTray();
 			const initial = follow ? ICONS[await read().catch(() => undefined)] : undefined;
 			const selected = icon ?? initial ?? (platform === "darwin" ? MAC_ICON : ICONS.auto);
@@ -120,6 +128,7 @@ export function createSystemTrayAdapter({
 							if (id === OPEN_MENU_ID) onClick?.();
 							else if (id === QUIT_MENU_ID) onQuit?.();
 							else if (id === CLOUD_ON || id === CLOUD_OFF) onCloud?.(id === CLOUD_ON);
+							else if (id === LAN_ON || id === LAN_OFF) onLan?.(id === LAN_ON);
 						},
 					});
 					tray.once("ready", () => {
@@ -129,7 +138,7 @@ export function createSystemTrayAdapter({
 							let lastMenu;
 							function refresh() {
 								if (controller.signal.aborted) return;
-								const items = buildMenuItems(tooltip, typeof onQuit === "function", cloud?.snapshot());
+								const items = buildMenuItems(tooltip, typeof onQuit === "function", cloud?.snapshot(), lan?.snapshot?.());
 								// Some Linux panels cache menu IDs. Rebuild only when the visible items change.
 								const key = JSON.stringify(items);
 								if (key === lastMenu) return;
@@ -142,6 +151,7 @@ export function createSystemTrayAdapter({
 							}
 							refresh();
 							if (cloud) controller.signal.addEventListener("abort", cloud.subscribe(refresh), { once: true });
+							if (lan?.subscribe) controller.signal.addEventListener("abort", lan.subscribe(refresh), { once: true });
 							if (follow && typeof tray.setIcon === "function") {
 								void followTheme(tray, selected, read, controller.signal, themeIntervalMs).catch(() => {
 									// Closing the tray aborts the pending sleep.

@@ -130,26 +130,39 @@ describe("browser access", () => {
 		}
 	});
 
-	test("loopback pages establish one browser identity across refresh, bootstrap and polling", async () => {
+	test("loopback pages require one-time pairing and establish one browser identity across bootstrap and polling", async () => {
 		let now = Date.now();
 		const sessions = createBrowserSessions({ now: () => now });
-		await withWorkbench(async ({ url: origin, token, port }) => {
+		await withWorkbench(async ({ url: origin, token, port, issueTrayPin }) => {
 			const browser = { origin, "x-herd-browser": "1" };
 			const page = await fetch(origin + "/?session=demo");
 			expect(await page.text()).toContain("Workbench");
-			const set = page.headers.get("set-cookie");
-			expect(set).toStartWith(`herd_local_${port}=`);
+			expect(page.headers.get("set-cookie")).toBeNull();
+			const pin = issueTrayPin();
+			const login = await fetch(origin + "/api/browser/login", {
+				method: "POST", headers: { ...browser, "x-herd-pin": pin },
+			});
+			expect(login.status).toBe(200);
+			const set = login.headers.get("set-cookie");
+			expect(set).toStartWith(`herd_browser_${port}=`);
 			expect(set).not.toMatch(/Max-Age|Expires|Domain=/i);
 			expect(set).toContain("HttpOnly");
 			expect(set).toContain("SameSite=Strict");
 			expect(set).not.toContain(token);
+			// One-time tray PIN cannot be replayed.
+			expect((await fetch(origin + "/api/browser/login", {
+				method: "POST", headers: { ...browser, "x-herd-pin": pin },
+			})).status).toBe(401);
 			const cookie = set.split(";")[0];
 			const health = await fetch(origin + "/api/health");
-			expect(await health.json()).toMatchObject({ browserLogin: true, localAccess: true });
+			expect(await health.json()).toMatchObject({ browserLogin: true, localAccess: false });
 			const refresh = await fetch(origin + "/index.html", { headers: { cookie } });
 			expect(refresh.status).toBe(200);
 			expect(refresh.headers.get("set-cookie")?.split(";")[0] ?? cookie).toBe(cookie);
-			const other = (await fetch(origin + "/index.html")).headers.get("set-cookie").split(";")[0];
+			const otherLogin = await fetch(origin + "/api/browser/login", {
+				method: "POST", headers: { ...browser, "x-herd-pin": issueTrayPin() },
+			});
+			const other = otherLogin.headers.get("set-cookie").split(";")[0];
 			expect(other).not.toBe(cookie);
 			const headers = { ...browser, cookie };
 			const api = (h) => fetch(origin + "/api/bootstrap", { headers: h });
@@ -176,7 +189,10 @@ describe("browser access", () => {
 			sessions.expire();
 			expect((await postSid(poll, headers)).status).toBe(401);
 			expect((await api(headers)).status).toBe(401);
-			const renewed = (await fetch(origin, { headers: { cookie } })).headers.get("set-cookie").split(";")[0];
+			const renewedLogin = await fetch(origin + "/api/browser/login", {
+				method: "POST", headers: { ...browser, "x-herd-pin": issueTrayPin() },
+			});
+			const renewed = renewedLogin.headers.get("set-cookie").split(";")[0];
 			expect(renewed).not.toBe(cookie);
 			expect((await api({ ...browser, cookie: renewed })).status).toBe(200);
 		}, { sessions });
@@ -184,8 +200,11 @@ describe("browser access", () => {
 
 	test("a non-local authority, forwarding hop or outside site gets no local access", () => withWorkbench(async server => {
 		const { url, port } = server;
-		const cookie = (await fetch(url)).headers.get("set-cookie").split(";")[0];
 		const browser = { "x-herd-browser": "1" };
+		const login = await fetch(url + "/api/browser/login", {
+			method: "POST", headers: { ...browser, origin: url, "x-herd-pin": server.issueTrayPin() },
+		});
+		const cookie = login.headers.get("set-cookie").split(";")[0];
 		for (const headers of [
 			{ host: `workbench.example:${port}` }, { host: `127.example.test:${port}` },
 			{ host: `127.0.0.1:${port === 8080 ? 8081 : 8080}` }, { host: "127.0.0.1" },
@@ -202,10 +221,10 @@ describe("browser access", () => {
 			const read = await fetch(url + "/api/bootstrap", { headers: { ...browser, cookie, ...headers } });
 			expect([401, 403, 421], label).toContain(read.status);
 		}
-		const forwarded = { ...browser, "x-forwarded-for": "192.0.2.1", cookie: cookie.replace("herd_local_", "herd_browser_") };
+		const forwarded = { ...browser, "x-forwarded-for": "192.0.2.1", cookie: cookie.replace("herd_browser_", "herd_other_") };
 		expect((await fetch(url + "/api/bootstrap", { headers: forwarded })).status).toBe(401);
 		const alias = { host: `localhost:${port}` };
-		expect((await fetch(url, { headers: alias })).headers.get("set-cookie")).toStartWith(`herd_local_${port}=`);
+		expect((await fetch(url, { headers: alias })).headers.get("set-cookie")).toBeNull();
 		expect((await fetch(url + "/api/bootstrap", { headers: { ...alias, ...browser, cookie } })).status).toBe(401);
 	}));
 

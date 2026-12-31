@@ -7,7 +7,6 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createIsolatedLaunch } from "./isolated-launch.mjs";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import { consumeLaunchContext, createLaunchContext, pruneLaunchContexts, removeLaunchContext } from "./launch-context.mjs";
 import { scanMachineSessions } from "./machine-catalog.mjs";
@@ -145,22 +144,25 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			};
 
 	const agentSocket = env.HERD_OMP_AGENT_SOCKET;
-	const isolatedLaunch = createIsolatedLaunch(env, createTmuxRunner());
 	const sessionService = remoteOnly
 		? undefined
 		: createSessionService({
 				loadSessions: listSessions,
 				buildNewPlan: ({ cwd }) => buildNewLaunch({ cwd, ompPath: resolveOmpPath(env) }),
 				buildPlan: (session) => buildResumeLaunch({ session, ompPath: resolveOmpPath(env) }),
-				launch: isolatedLaunch ?? createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
+				launch: createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
 			});
 
 	const cloud = remoteOnly ? null : createCloudAccess({ env });
+	const lan = !remoteOnly && env.HERD_OMP_UI_LAN !== "off" ? createLanAccess({ enabled: false }) : undefined;
 	const tray =
 		!remoteOnly && env?.HERD_OMP_UI_TRAY !== "off"
 			? createManagerTray({
 					cloud,
+					lan,
 					url: config.managerUrl,
+					resolveUrl: () => server?.url ?? config.managerUrl,
+					issuePairPin: () => server?.issueTrayPin?.() ?? null,
 					adapter: systemTray,
 					diagnostics,
 					onQuit: () => {
@@ -182,6 +184,31 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 	});
 	let server;
 	let sessionList, modelVisibility, networkHistory;
+	let hadExposure = false;
+	let stopIfAllOffTimer;
+	let unsubCloud, unsubLan;
+	function syncExposureLifecycle() {
+		if (!server || remoteOnly) return;
+		const lanOn = Boolean(lan?.isEnabled?.());
+		const wanOn = Boolean(cloud?.snapshot?.().enabled);
+		if (lanOn || wanOn) {
+			hadExposure = true;
+			if (stopIfAllOffTimer) {
+				clearTimeout(stopIfAllOffTimer);
+				stopIfAllOffTimer = undefined;
+			}
+			return;
+		}
+		if (hadExposure && !stopIfAllOffTimer) {
+			stopIfAllOffTimer = setTimeout(() => {
+				stopIfAllOffTimer = undefined;
+				if (server && !lan?.isEnabled?.() && !cloud?.snapshot?.().enabled) {
+					void server.quit().catch((error) => record("manager-auto-quit", error));
+				}
+			}, 50);
+			stopIfAllOffTimer.unref?.();
+		}
+	}
 	try {
 		if (!remoteOnly && env.HERD_IMPORT_ROOT) projects = openProjectRegistry({ directory, managerUrl: config.managerUrl });
 		modelVisibility = openModelVisibility({ directory, managerUrl: config.managerUrl });
@@ -189,7 +216,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		networkHistory = openNetworkHistory({ directory, managerUrl: config.managerUrl, hosts: env.HERD_OMP_NETWORK_HOSTS });
 		server = await createManagerServer({
 			cloud,
-			lan: !remoteOnly && env.HERD_OMP_UI_LAN !== "off" ? createLanAccess() : undefined,
+			lan,
 			networkHistory,
 			hostname: config.hostname,
 			preferredPort: config.port,
@@ -211,6 +238,9 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				: undefined,
 			diagnostics,
 			onClose: async () => {
+				if (stopIfAllOffTimer) { clearTimeout(stopIfAllOffTimer); stopIfAllOffTimer = undefined; }
+				unsubCloud?.();
+				unsubLan?.();
 				networkHistory?.close();
 				projects?.close();
 				modelVisibility.close();
@@ -218,6 +248,11 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				sessions.close();
 				await tray?.stop?.();
 			},
+		});
+		if (cloud?.subscribe) unsubCloud = cloud.subscribe(syncExposureLifecycle);
+		if (lan?.subscribe) unsubLan = lan.subscribe((state) => {
+			if (!state.enabled) sessions.closeLan();
+			syncExposureLifecycle();
 		});
 	} catch (error) {
 		networkHistory?.close();

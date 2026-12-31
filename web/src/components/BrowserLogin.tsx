@@ -48,6 +48,9 @@ export function BrowserLogin({ checks, children, takePair }: Props) {
 			} else if (pinAccess && cloudAccess && pair) {
 				legacyStorage(null);
 				setSession(await signIn({ kind: "cloud-pin", value: pair }, supported, false));
+			} else if (!pinAccess && pair) {
+				legacyStorage(null);
+				setSession(await signIn({ kind: "lan-pin", value: pair }, supported, false));
 			} else if (lan || pinAccess) {
 				legacyStorage(null);
 			} else if (credential) {
@@ -76,7 +79,8 @@ export function BrowserLogin({ checks, children, takePair }: Props) {
 		setBusy(true);
 		setError("");
 		try {
-			const credential = pinAccess ? { kind: "cloud-pin" as const, value } : lanAccess ? { kind: "lan-pin" as const, value } : parseCredential(value);
+			const isPin = /^\d{9}$/.test(value.trim());
+			const credential = pinAccess ? { kind: "cloud-pin" as const, value } : (lanAccess || isPin) ? { kind: "lan-pin" as const, value: value.trim() } : parseCredential(value);
 			if (lanAccess || pinAccess) setValue("");
 			const next = await signIn(credential, modern, remember);
 			setValue("");

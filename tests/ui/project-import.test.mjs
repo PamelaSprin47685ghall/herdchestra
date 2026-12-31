@@ -205,8 +205,8 @@ describe("authorized project folders", () => {
 		for (const name of ["node_modules", ".incoming", "visible"]) mkdirSync(join(root, name));
 		writeFileSync(join(root, "file"), "text");
 		symlinkSync(base, join(root, "alias"));
-		expect((await (await call("folders")).json()).names).toEqual(["visible"]);
-		for (const name of ["../outside", "a/b", "/tmp", "node_modules", ".incoming", "alias", "file"]) {
+		expect((await (await call("folders")).json()).names).toEqual(["node_modules", "visible"]);
+		for (const name of ["../outside", "a/b", "/tmp", ".incoming", "alias", "file"]) {
 			expect((await call("open", name)).ok).toBe(false);
 			expect((await call("create", name)).ok).toBe(false);
 		}

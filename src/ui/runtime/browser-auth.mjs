@@ -1,4 +1,3 @@
-import { isLoopbackHost } from "../domain/manager-config.mjs";
 import { REMEMBER_SECONDS } from "../station/browser-sessions.mjs";
 
 // HTTPS can terminate at the reverse proxy, which must preserve Host and Origin.
@@ -28,28 +27,21 @@ export function directRequest(request, url, server) {
 	return true;
 }
 
-export function directBrowser(request, url, server) {
-	return isLoopbackHost(url.hostname) && directRequest(request, url, server) && isLoopbackHost(server.requestIP(request)?.address);
-}
-
-const localName = url => "herd_local_" + (url.port || "default");
-
-export function openLocalBrowser(request, url, sessions, response) {
-	const name = localName(url);
-	const current = readCookie(request, name);
-	const id = sessions.openLocal(current, url.host);
-	if (current !== id) response.headers.set("set-cookie", `${name}=${id}; HttpOnly; SameSite=Strict; Path=/`);
-}
-
-export function browserAuth(request, url, sessions, bearer, { phone, direct, lanPeer } = {}) {
+export function browserAuth(request, url, sessions, bearer, { phone, lanPeer } = {}) {
 	const path = url.pathname;
 	const origin = request.headers.get("origin");
 	const same = matchesOrigin(origin, url);
 	const browser = request.headers.get("x-herd-browser") === "1";
-	const scope = phone ? "phone" : lanPeer ? "lan" : "token";
+	const pairPin = request.headers.get("x-herd-pin");
 	const name = phone ? PHONE_COOKIE : (lanPeer ? "herd_lan_" : "herd_browser_") + (url.port || "default");
 	const id = readCookie(request, name);
-	const valid = () => sessions.valid(id, url.host) && sessions.scope(id) === scope;
+	const valid = () => {
+		if (!sessions.valid(id, url.host)) return false;
+		const actual = sessions.scope(id);
+		if (phone) return actual === "phone";
+		if (lanPeer) return actual === "lan";
+		return actual === "pair" || actual === "token";
+	};
 	const headers = { "cache-control": "no-store" };
 	const reply = (status, data = {}) => ({ response: Response.json(data, { status, headers }) });
 	const cookie = (value, age) => {
@@ -83,6 +75,17 @@ export function browserAuth(request, url, sessions, bearer, { phone, direct, lan
 			cookie(login.id);
 			return reply(200);
 		}
+		if (pairPin) {
+			const login = sessions.loginPair("loopback", pairPin, url.host);
+			if (login.retryAfterMs) {
+				headers["retry-after"] = String(Math.ceil(login.retryAfterMs / 1000));
+				return reply(429);
+			}
+			if (!login.id) return reply(401);
+			if (valid()) sessions.revoke(id);
+			cookie(login.id);
+			return reply(200);
+		}
 		if (!bearer) return reply(401);
 		const remember = request.headers.get("x-herd-remember") === "1";
 		if (valid()) sessions.revoke(id);
@@ -94,9 +97,13 @@ export function browserAuth(request, url, sessions, bearer, { phone, direct, lan
 	const download = request.method === "GET" && /^\/api\/files\/download\/[0-9a-f-]{36}$/.test(path);
 	const allowed = (path === "/socket.io/" || path.startsWith("/api/")) && (browser || download) && (!origin || same);
 	if (!allowed) return { sessionId: null };
-	if (direct) {
-		const local = readCookie(request, localName(url));
-		if (sessions.scope(local) === "local" && sessions.valid(local, url.host)) return { sessionId: local };
+	if (!phone && !lanPeer) {
+		const site = request.headers.get("sec-fetch-site");
+		if (site && site !== "none" && site !== "same-origin") return { sessionId: null };
+		if (sessions.scope(id) === "pair") {
+			for (const name of proxyHeaders) if (request.headers.has(name)) return { sessionId: null };
+			for (const name of request.headers.keys()) if (name.startsWith("x-forwarded-")) return { sessionId: null };
+		}
 	}
 	return { sessionId: valid() ? id : null };
 }

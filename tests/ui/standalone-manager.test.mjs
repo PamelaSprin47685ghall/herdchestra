@@ -267,9 +267,9 @@ describe("manager-config pure config parsing", () => {
 	test("defaults to local loopback manager with auto-spawn and null token", async () => {
 		const { resolveManagerConfig, isLoopbackHost } = await loadManagerConfigModule();
 		const config = resolveManagerConfig({ env: {} });
-		expect(config.managerUrl).toBe("http://127.0.0.1:37421");
+		expect(config.managerUrl).toBe("http://127.0.0.1:0");
 		expect(config.hostname).toBe("127.0.0.1");
-		expect(config.port).toBe(37421);
+		expect(config.port).toBe(0);
 		expect(config.isLoopback).toBe(true);
 		expect(config.autoSpawn).toBe(true);
 		expect(config.token).toBeNull();

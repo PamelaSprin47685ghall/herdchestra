@@ -10,7 +10,7 @@ const connecting = { state: "connecting", enabled: true };
 const reconnecting = { state: "reconnecting", enabled: true, url: stale };
 const off = { state: "off", enabled: false };
 
-async function run({ args = "", snapshots = [], timeoutMs = 3000, authorized = true, disconnected = false, cancel, starting = false }) {
+async function run({ args = "wan", snapshots = [], timeoutMs = 3000, authorized = true, disconnected = false, cancel, starting = false }) {
 	const token = crypto.randomUUID();
 	const requests = [];
 	let binding = {};
@@ -52,8 +52,8 @@ async function run({ args = "", snapshots = [], timeoutMs = 3000, authorized = t
 		});
 		const output = JSON.stringify([web.description, message, notices]);
 		expect(output).not.toContain(token);
-		expect(output).not.toMatch(/987654321|\?token=|配对码|\/web local/);
-		if (args.trim() || notices.at(-1)?.level !== "info") expect(output).not.toContain("#pair=");
+		expect(output).not.toMatch(/987654321|\?token=|\/web local/);
+		if (!["lan", "wan"].includes(args.trim()) || notices.at(-1)?.level !== "info") expect(output).not.toContain("#pair=");
 		expect(notices.at(-1)?.text).toBe(message);
 		return { message, level: notices.at(-1).level, requests };
 	} finally {
@@ -62,6 +62,7 @@ async function run({ args = "", snapshots = [], timeoutMs = 3000, authorized = t
 }
 
 const enable = { path: "/api/cloud", method: "POST", body: { enabled: true } };
+const enableLan = { path: "/api/cloud", method: "POST", body: { lanEnabled: true } };
 const read = { path: "/api/cloud", method: "GET" };
 
 const lan = { urls: ["http://192.168.3.8:37421", "http://[fd00::8]:37421"], pin: "012345678" };
@@ -70,7 +71,7 @@ for (const snapshot of [off, connecting, reconnecting, online, { enabled: false,
 	test(`/web lan reads once without changing ${snapshot.state} cloud state`, async () => {
 		const pin = lan.pin;
 		const { message, level, requests } = await run({ args: " lan ", snapshots: [{ ...snapshot, lan: { ...lan, pin } }] });
-		expect(requests).toEqual([read]);
+		expect(requests).toEqual([enableLan]);
 		expect(level).toBe("info");
 		for (const url of lan.urls) expect(message).toContain(url);
 		expect(message).toMatch(new RegExp(`PIN\\D*${pin}\\b`));
@@ -86,7 +87,7 @@ for (const [label, entry, hint] of [
 ]) {
 	test(`/web lan with ${label} withholds credentials`, async () => {
 		const { message, level, requests } = await run({ args: "lan", snapshots: [{ ...online, lan: entry }] });
-		expect(requests).toEqual([read]);
+		expect(requests).toEqual([enableLan]);
 		expect(level).toBe("warning");
 		expect(message).toMatch(hint);
 		expect(message).not.toMatch(/hidden|https?:\/\/|\d{6}/);
@@ -96,7 +97,7 @@ for (const [label, entry, hint] of [
 test("/web lan never prints unsafe URLs alongside a usable address", async () => {
 	const urls = ["http://10.0.0.1:8080/?token=hidden", lan.urls[0], "http://10.0.0.2:3000/#hidden"];
 	const { message, requests } = await run({ args: "lan", snapshots: [{ ...off, lan: { ...lan, urls } }] });
-	expect(requests).toEqual([read]);
+	expect(requests).toEqual([enableLan]);
 	expect(message).toContain(lan.urls[0]);
 	expect(message).toContain(lan.pin);
 	expect(message).not.toMatch(/hidden|10\.0\.0\./);
@@ -123,9 +124,23 @@ test("/web waits through reconnecting, never repeats a write and prints the curr
 
 test("/web off never enables an already disabled mapping", async () => {
 	const { message, requests, level } = await run({ args: "off", snapshots: [off] });
-	expect(requests).toEqual([{ ...enable, body: { enabled: false } }]);
+	expect(requests).toEqual([{ ...enable, body: { enabled: false, lanEnabled: false } }]);
 	expect(level).toBe("info");
 	expect(message).toContain("关闭");
+});
+
+test("/web lan off disables LAN without changing cloud state", async () => {
+	const { message, requests, level } = await run({ args: "lan off", snapshots: [{ ...online, lan: { enabled: false, urls: [] } }] });
+	expect(requests).toEqual([{ ...enable, body: { lanEnabled: false } }]);
+	expect(level).toBe("info");
+	expect(message).toContain("关闭局域网");
+});
+
+test("/web wan off disables cloud without changing LAN state", async () => {
+	const { message, requests, level } = await run({ args: "wan off", snapshots: [off] });
+	expect(requests).toEqual([{ ...enable, body: { enabled: false } }]);
+	expect(level).toBe("info");
+	expect(message).toContain("关闭上云");
 });
 
 for (const [label, options, expected, pattern] of [

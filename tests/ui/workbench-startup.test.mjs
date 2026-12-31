@@ -60,7 +60,7 @@ describe("workbench startup", () => {
 			await expect(login("123456")).rejects.toThrow(/9 位/);
 			await expect(login("12345678X")).rejects.toThrow(/9 位/);
 			expect(calls).toEqual([]);
-			await expect(login("012345678")).rejects.toThrow(/PIN 错误/);
+			await expect(login("012345678")).rejects.toThrow(/配对码错误/);
 			status = 429;
 			await expect(login("012345678")).rejects.toThrow(/37 秒/);
 			status = 200;
