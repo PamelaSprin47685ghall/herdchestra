@@ -46,21 +46,23 @@ For other devices, use the interactive OMP main session:
 
 | Command | How to connect |
 | --- | --- |
-| `/web lan` | Shows the LAN addresses and current nine-digit PIN without enabling cloud access. On another device on the same subnet, open the HTTP address and enter the PIN. This works offline. |
-| `/web` | Enables [Herdchestra Cloud](#herdchestra-cloud). Scan the QR code or open the one-time link. Enter the separate PIN only when using the plain HTTPS address. The LAN PIN rotates independently. |
-| `/web off` | Revokes an active cloud address, generates a fresh LAN PIN and signs out LAN devices. It does not turn off LAN access. |
+| `/web lan` | Enable LAN access and print login links and a nine-digit PIN. Use a device on the same trusted subnet. No Internet connection is required. |
+| `/web lan off` | Disable LAN access and sign out LAN devices. |
+| `/web wan` | Enable [Herdchestra Cloud](#herdchestra-cloud). Scan the QR code, open the link or enter its PIN on the plain HTTPS address. |
+| `/web wan off` | Disable cloud access and revoke the cloud address. |
+| `/web off` | Turn off both LAN and cloud access. |
 
 You can also find the LAN addresses and PIN on the computer under **设置 → 服务器共享 → 远程访问**. A PIN change ends existing LAN logins. A temporary cloud reconnect does not change the PIN.
 
-**Use LAN HTTP only on a trusted network.** The PIN and workbench traffic are not encrypted. By default the local manager also listens on private IPv4 and IPv6 unique local (ULA) addresses on the same port. To disable LAN access, set `HERD_OMP_UI_LAN=off` before starting the manager, then restart it if already running. Do not forward this port to the Internet.
+**Use LAN HTTP only on a trusted network.** The PIN and workbench traffic are not encrypted. Once LAN access is enabled, the local manager listens on private IPv4 and IPv6 unique local (ULA) addresses on the same port. To disable LAN access, set `HERD_OMP_UI_LAN=off` before starting the manager, then restart it if already running. Do not forward this port to the Internet.
 
 **Explicit remote managers and reverse proxies** still use a manager token. Configure the same strong, private `HERD_OMP_UI_TOKEN` on the manager and its OMP clients before startup. Enter it only in the login form of your trusted, encrypted endpoint. Never put it in a shared URL or proxy configuration. Point the proxy at the loopback listener and preserve the original `Host` (including port), `Origin` and forwarding indicators such as `X-Forwarded-For`. A transparent TCP forward to this port can grant local access to anyone who can reach the forward.
 
-Downloads require separate read permissions as described below.
+Search the turn directory by question, jump to a turn and inspect changes reported by its completed file tools. The progress indicator above the composer opens the current steps or a pending confirmation. Expand the queue to edit or withdraw pending text messages on supported OMP versions. Empty Enter no longer stops a running turn by default. You can opt in under interaction settings.
 
-Saved conversations open immediately for reading. When a conversation stays selected in a visible tab for 250 ms, the workbench tries to resume OMP in the background. Sending a message or opening the model or thinking selector can start the same process sooner. If startup fails, you can keep reading and retry. You can also branch from a reply, search history, bookmark turns, fold steps and replies independently, attach files and customize reading preferences. Use Cmd/Ctrl+F to search the selected conversation or Cmd/Ctrl+K to search across conversations.
+On reconnect the workbench requests the last viewed conversation. Reloading the same tab can also restore unsynced draft text. Saved conversations open immediately for reading. When a conversation stays selected in a visible tab for 250 ms, the workbench tries to resume OMP in the background. Sending a message or opening the model or thinking selector can start the same process sooner. If startup fails, you can keep reading and retry. You can also branch from a reply, search history, bookmark turns, fold steps and replies independently, attach files and customize reading preferences. Use Cmd/Ctrl+F to search the selected conversation or Cmd/Ctrl+K to search across conversations.
 
-After configuring [project permissions](#project-permissions), open **Projects → +** in the sidebar and choose **导入项目**. You can also drop a directory, ZIP, or TAR archive onto the page. The manager needs Python 3 (3.11 or later recommended) for imports. Directory selection applies filters by default. Archives include hidden files and configuration, so inspect them before importing. Opening a project can load its OMP configuration. Importing is separate from read-only file browsing.
+To import a project, check the [project directory](#project-permissions), then open **Projects → +** in the sidebar and choose **导入项目**. You can also drop a directory, ZIP, or TAR archive onto the page. The manager needs Python 3 (3.11 or later recommended) for imports. Directory selection applies filters by default. Archives include hidden files and configuration, so inspect them before importing. Opening a project can load its OMP configuration. Importing is separate from read-only file browsing.
 
 The command above loads the UI for one session. To use both extensions from an uninstalled checkout, add `-e "$PWD/src/host/main.mjs"`. For new or resumed sessions launched from the browser, install tmux and configure OMP to load the UI entry persistently in those sessions. Load the host entry persistently as well if you want orchestration. The new process does not inherit the initial command’s `-e` flags. Set `HERD_OMP_UI_TRAY=off` to disable the tray icon.
 
@@ -80,9 +82,9 @@ Run `bun run check:ui` to build the example, type-check, lint and run the UI and
 
 For a source checkout, follow the [workbench setup](#optional-web-workbench) above. Run `bun install --frozen-lockfile` at the repository root (or `BUN_BE_BUN=1 omp install --frozen-lockfile`) to apply the pinned [lemon-tls patch](patches/lemon-tls@0.12.2.patch) for asynchronous signing. Plain `npm install` does not apply the patch. No Go toolchain or native TLS build is required.
 
-1. Run `/web` in OMP. Once online, the command prints a QR code, a clickable login link, the plain HTTPS address and the same nine-digit PIN used in the link. Running it again replaces the pending link and PIN without signing out paired phones. The tray’s **一键上云** and the local workbench’s **设置 → 服务器共享 → 远程访问 → 一键上云** control the same address. Cloud access is off at startup.
+1. Run `/web wan` in OMP. Once online, the command prints a QR code, a clickable login link, the plain HTTPS address and the same nine-digit PIN used in the link. Running it again replaces the pending link and PIN without signing out paired phones. The tray’s **一键上云** and the local workbench’s **设置 → 服务器共享 → 远程访问 → 一键上云** control the same address. Cloud access is off at startup.
 2. With cookies enabled, **scan the QR code or open the full link** to sign in immediately. If your terminal wraps the code, use **远程访问** on the computer. Alternatively, open the plain HTTPS address, verify the hostname and type the PIN. The two methods share one login, a two-minute lifetime and a five-error limit. Choose **生成新链接和 PIN** to add another device. A brief reconnect keeps existing sessions.
-3. Run `/web off` or choose **关闭上云** on the computer to revoke the address. This signs out all phones and cancels any pending link and PIN. Signing out on a phone ends only its session. A new login requires a fresh invitation.
+3. Run `/web wan off` or choose **关闭上云** on the computer to revoke the address. This signs out all phones and cancels any pending link and PIN. Signing out on a phone ends only its session. A new login requires a fresh invitation.
 
 **A paired phone can operate the entire workbench**, including other conversations. Keep the QR code, full link and PIN private. Avoid screenshots, link previews and shared terminals. Registration is anonymous and other subdomains may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
 
@@ -91,7 +93,7 @@ For a source checkout, follow the [workbench setup](#optional-web-workbench) abo
 Start the manager with `--fixed` (not together with `--ephemeral`) and an explicit `HERD_OMP_UI_PORT` (required in fixed mode, so LAN links and local OMP clients keep one port) to keep the same cloud address and the same nine-digit PIN across restarts and reboots. Then `https://<nine digits>.herd.kw92.cyou` works from any network, and a person needs only the PIN.
 
 - On the first start, the manager writes `~/.omp/herd-omp-ui/fixed.json` (mode 0600) with a random cloud secret and PIN. The relay maps the secret to the address, so this file is the only source of both codes. Back it up to keep the address. Delete it to get a new address and PIN. If the file is malformed, the manager refuses to start and leaves the file unchanged. Each machine needs its own file: two machines with the same secret take the address from each other.
-- LAN and cloud access are on at startup. If the uplink fails, the manager retries every 30 s. `/web off` or **关闭上云** pauses access until the next restart, and the manager does not quit when both are off.
+- LAN and cloud access are on at startup. If the uplink fails, the manager retries every 30 s. `/web off` pauses both services until the next restart, and the manager does not quit when both are off.
 - The PIN works for the cloud address, LAN and loopback pairing. Any number of devices can use it, with no two-minute limit. Wrong PINs on the cloud address share one budget of 12 per minute, so an attacker cannot find the PIN quickly, but can delay your own login while the attack continues. Treat the PIN like a password, because it gives full control of the workbench.
 
 Example system unit that runs as a normal user (replace the user name, UID and paths):
@@ -168,7 +170,7 @@ For the public service, unset those three variables and remove any private URL/d
 
 Opening a saved conversation can trigger an additional model request to generate a missing suggestion. This can incur provider charges. In Settings → Model list, choose the model for these requests or disable them. The manager stores this choice for all browsers, independently of the model checkboxes. The default follows the active OMP session model. A fixed model can use a specific effort from its declared levels. An unavailable fixed model skips backfill. An unavailable effort reverts to automatic. Native OMP suggestions still use the active chat model.
 
-The optional request includes a short prediction instruction and excerpts from up to three recent user/final-answer pairs. Text already embedded in a message can be included. The two text fields together are capped at 1,850 UTF-8 bytes before provider framing. The request asks for at most 100 output tokens. Some transports omit the cap, so the client also aborts after 400 UTF-8 bytes of streamed text and thinking. This cannot bound hidden reasoning or provider billing. Automatic effort requests reasoning off or the lowest supported level. Successful suggestions stay cached for the reply. A decline is reused for the same model, effort and prediction prompt. A new combination can try once, including after an upgrade from an unversioned empty result. A failed request may retry once on a later visit after five minutes.
+The optional request includes a short prediction instruction and excerpts from up to three recent user/final-answer pairs. Text already embedded in a message can be included. The two text fields together are capped at 1,850 UTF-8 bytes before provider framing. The request asks for at most 100 output tokens. Some transports omit the cap, so the client also aborts after 400 UTF-8 bytes of streamed text and thinking. This cannot bound hidden reasoning or provider billing. Automatic effort skips reasoning probes. History requests have a separate 30-second timeout. Provider diagnostics are filtered from suggestions and treated as failed backfills. Successful suggestions stay cached for the reply. A decline is reused for the same model, effort and prediction prompt. A new combination can try once, including after an upgrade from an unversioned empty result. A failed request may retry once on a later visit after five minutes.
 
 Suggestions appear as gray text in the empty message field. Press Tab or tap the fill button to edit the suggestion as a draft. Esc or typing hides it for this visit. Reopening the chat with an empty draft restores the suggestion without another model request.
 
@@ -176,24 +178,10 @@ Suggestions appear as gray text in the empty message field. Press Tab or tap the
 
 Desktop mode no longer wraps file reading or tmux launch in a Bubblewrap sandbox (`file-reader-linux.sh` and `isolated-launch.mjs` have been removed). File and project operations follow the running OS user's permissions. For multi-user deployments, run a separate daemon per OS user (and use OS/PAM isolation if hosting multi-tenant SaaS).
 
-If you run the standalone file reader process (`src/ui/runtime/file-reader-main.mjs`), pass the following environment to the manager at startup:
-
-```sh
-export HERD_OMP_FILE_SOCKET=/run/workspace-files/reader.sock
-export HERD_OMP_FILE_ACCESS='{"roots":["/work/playground"],"browser":["browse","preview","download"],"bearer":[]}'
-```
-
-The `browse` grant covers listing and filename search, `preview` grants image bytes, and `download` covers files, chat links and ZIPs. Browser grants apply to paired browser sessions (local, LAN, and cloud). Bearer clients have a separate grant list.
+The manager reads files in process and checks that the request still belongs to the selected session and working directory. Remove obsolete standalone reader and grant settings when upgrading.
 
 ### Project permissions
 
-Set `HERD_IMPORT_ROOT` to a directory where projects are managed with Python 3. Listing and opening projects require `browse`. Creating, importing, renaming, archiving and restoring also require `projects`. File visibility follows the running OS user's permissions rather than an app-layer filename denylist.
-
-For example, to let browsers manage projects under a dedicated directory, set the following in the manager environment alongside `HERD_OMP_FILE_SOCKET`. This example leaves previews, downloads and bearer access disabled.
-
-```sh
-export HERD_IMPORT_ROOT=/work/playground/Projects
-export HERD_OMP_FILE_ACCESS='{"roots":["/work/playground"],"browser":["browse","projects"],"bearer":[]}'
-```
+The local manager uses `~/Projects` by default. Set `HERD_IMPORT_ROOT` to an absolute path to change where the picker lists folders and where imports are created. The picker manages direct children of this directory. It does not restrict which working directories OMP can use. Check the service account’s filesystem permissions before sharing access.
 
 Renaming changes the display label. Archiving hides a project without removing its files. Preserve the manager's private browser storage, project directories and OMP session history separately during upgrades.
