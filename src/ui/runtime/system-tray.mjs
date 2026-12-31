@@ -95,7 +95,8 @@ export function createSystemTrayAdapter({
 	const read = async (signal) => readTheme(platform, signal);
 	const watchers = new WeakMap();
 	return {
-		async create({ tooltip = "Herdchestra Web", onClick, onQuit, cloud, onCloud, lan, onLan } = {}) {
+		// onClose reports a tray that exits after it was ready, e.g. a crash or a panel restart.
+		async create({ tooltip = "Herdchestra Web", onClick, onQuit, cloud, onCloud, lan, onLan, onClose } = {}) {
 			const Tray = await loadTray();
 			const initial = follow ? ICONS[await read().catch(() => undefined)] : undefined;
 			const selected = icon ?? initial ?? (platform === "darwin" ? MAC_ICON : ICONS.auto);
@@ -162,7 +163,8 @@ export function createSystemTrayAdapter({
 					});
 					tray.once("close", (code) => {
 						watchers.get(tray)?.abort();
-						settle(() => reject(new Error(`System tray exited (code=${code ?? "unknown"})`)));
+						if (settled) onClose?.(code);
+						else settle(() => reject(new Error(`System tray exited (code=${code ?? "unknown"})`)));
 					});
 				} catch (error) {
 					settle(() => reject(error));

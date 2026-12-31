@@ -174,6 +174,44 @@ describe("ui/runtime/system-tray (@trayjs/trayjs adapter)", () => {
 		expect(recorded[0].message).toContain("@trayjs/trayjs");
 	});
 
+	test("restarts a tray that exits or fails to start, until stop()", async () => {
+		const instances = [];
+		let failNext = 1;
+		const recorded = [];
+		const adapter = createSystemTrayAdapter({
+			loadTray: async () => {
+				if (failNext-- > 0) throw new Error("no display yet");
+				return class extends FakeTray {
+					constructor(options) { super(options); instances.push(this); }
+				};
+			},
+			icon: { png: "/tmp/icon.png", ico: "/tmp/icon.ico" },
+		});
+		const tray = createManagerTray({
+			url: "http://127.0.0.1:37421", adapter, retryDelaysMs: [10],
+			diagnostics: { record: (label) => recorded.push(label) },
+		});
+		const settle = () => new Promise(resolve => setTimeout(resolve, 40));
+		await tray.start();
+		expect(tray.visible).toBe(false);
+		await settle();
+		expect(tray.visible).toBe(true);
+		expect(instances).toHaveLength(1);
+		// The tray binary dies on its own, e.g. after a panel restart.
+		instances[0].emit("close", 1);
+		expect(tray.visible).toBe(false);
+		await settle();
+		expect(tray.visible).toBe(true);
+		expect(instances).toHaveLength(2);
+		expect(recorded).toEqual(["tray-start", "tray-exit"]);
+		// An exit during stop() is intentional and never restarts the tray.
+		await tray.stop();
+		await settle();
+		expect(instances).toHaveLength(2);
+		expect(instances[1].quitCalls).toBe(1);
+		expect(tray.visible).toBe(false);
+	});
+
 	test("times out if tray never emits ready", async () => {
 		let quitCalls = 0;
 		class SilentTray extends EventEmitter {

@@ -31,11 +31,29 @@ async function writePairRedirect(destination) {
 	return pathToFileURL(file).href;
 }
 
-export function createManagerTray({ url, resolveUrl, issuePairPin, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud, lan } = {}) {
+// A desktop can lose its tray without the manager noticing: the tray binary
+// crashes, the panel restarts, or the session logs out and back in. Retry until
+// stop(), so a long-lived manager does not stay without an icon.
+const RETRY_DELAYS_MS = [5_000, 15_000, 60_000];
+
+export function createManagerTray({ url, resolveUrl, issuePairPin, adapter, openUrl = defaultOpenUrl, onQuit, diagnostics, cloud, lan, retryDelaysMs = RETRY_DELAYS_MS } = {}) {
 	const targetUrl = () => `${new URL(typeof resolveUrl === "function" ? resolveUrl() : url).origin}/`;
 	let handle = null;
 	let starting = null;
 	let generation = 0;
+	let retryTimer = null;
+	let failures = 0;
+
+	function scheduleRetry(currentGeneration) {
+		if (generation !== currentGeneration || retryTimer || !retryDelaysMs.length) return;
+		const delay = retryDelaysMs[Math.min(failures, retryDelaysMs.length - 1)];
+		failures += 1;
+		retryTimer = setTimeout(() => {
+			retryTimer = null;
+			if (generation === currentGeneration) void start();
+		}, delay);
+		retryTimer.unref?.();
+	}
 
 	function record(label, error) {
 		const safe = new Error(String(error?.message ?? error)
@@ -92,21 +110,31 @@ export function createManagerTray({ url, resolveUrl, issuePairPin, adapter, open
 		if (starting) return starting;
 		const currentGeneration = generation;
 		starting = (async () => {
+			let created = null;
 			try {
-				const created = await adapter.create({
+				created = await adapter.create({
 					tooltip: "Herdchestra Web",
 					onClick: open,
 					...(cloud ? { cloud, onCloud: changeCloud } : {}),
 					...(lan ? { lan: { snapshot: lan.state, subscribe: lan.subscribe }, onLan: changeLan } : {}),
 					...(typeof onQuit === "function" ? { onQuit: quit } : {}),
+					onClose: (code) => {
+						// stop() clears handle first, so only an unexpected exit reaches here.
+						if (!created || handle !== created) return;
+						handle = null;
+						record("tray-exit", new Error(`System tray exited (code=${code ?? "unknown"})`));
+						scheduleRetry(currentGeneration);
+					},
 				});
 				if (generation !== currentGeneration) {
 					await adapter.destroy(created);
 				} else {
 					handle = created;
+					failures = 0;
 				}
 			} catch (error) {
 				record("tray-start", error);
+				scheduleRetry(currentGeneration);
 			} finally {
 				starting = null;
 			}
@@ -116,6 +144,8 @@ export function createManagerTray({ url, resolveUrl, issuePairPin, adapter, open
 
 	async function stop() {
 		generation++;
+		clearTimeout(retryTimer);
+		retryTimer = null;
 		// Do not wait for an in-flight create: the generation check in start()
 		// destroys the late handle as soon as create settles, and a leader that
 		// is shutting down must not hang on a stuck desktop adapter.
