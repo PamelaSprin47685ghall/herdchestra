@@ -4,7 +4,7 @@
 import { Fetch, io } from "socket.io-client";
 import { randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,44 @@ function runtimeDirPath() {
 
 function launchContextDirectory() {
 	return join(runtimeDirPath(), "launch");
+}
+
+export function managerEndpointPath() {
+	return join(runtimeDirPath(), "manager.json");
+}
+
+export async function writeManagerEndpoint({ url, port, pid = process.pid }) {
+	const dir = await ensurePrivateRuntimeDir();
+	const target = join(dir, "manager.json");
+	const tmp = `${target}.tmp-${pid}`;
+	await writeFile(tmp, JSON.stringify({ url, port, pid }), { mode: 0o600 });
+	await rename(tmp, target);
+	return target;
+}
+
+export async function removeManagerEndpoint(pid = process.pid) {
+	const target = managerEndpointPath();
+	try {
+		const raw = await readFile(target, "utf8");
+		const data = JSON.parse(raw);
+		if (data?.pid && data.pid !== pid) return;
+	} catch {
+		return;
+	}
+	await unlink(target).catch(() => {});
+}
+
+export async function readManagerEndpoint() {
+	try {
+		const raw = await readFile(managerEndpointPath(), "utf8");
+		const data = JSON.parse(raw);
+		if (typeof data?.url === "string" && data.url.startsWith("http")) {
+			return { url: data.url.replace(/\/+$/, ""), port: Number(data.port) || 0, pid: data.pid };
+		}
+	} catch {
+		// No live endpoint record yet.
+	}
+	return null;
 }
 
 async function ensurePrivateRuntimeDir() {
@@ -182,8 +220,11 @@ export async function createManagerClient(options = {}) {
 		diagnostics,
 	} = options;
 	const rawUrl = options.managerUrl ?? options.url ?? options.baseUrl ?? `http://127.0.0.1:${preferredPort}`;
-	const url = String(rawUrl).replace(/\/+$/, "");
-	const port = Number(options.port ?? preferredPort);
+	const configuredUrl = String(rawUrl).replace(/\/+$/, "");
+	const configuredPort = Number(options.port ?? preferredPort);
+	const useDiscovery = configuredPort === 0;
+	let activeUrl = configuredUrl;
+	let activePort = configuredPort;
 	const instanceId = randomUUID();
 	let socket = null;
 	let closed = false;
@@ -200,8 +241,12 @@ export async function createManagerClient(options = {}) {
 		clients.clear();
 	};
 	const facade = {
-		port,
-		url,
+		get port() {
+			return activePort;
+		},
+		get url() {
+			return activeUrl;
+		},
 		token,
 		get clientCount() {
 			return clients.size;
@@ -224,18 +269,33 @@ export async function createManagerClient(options = {}) {
 	};
 
 	async function ensureManagerReady() {
-		let identity = await probeIdentity(url);
+		const probeTarget = async (timeoutMs = 750) => {
+			if (useDiscovery) {
+				const found = await readManagerEndpoint();
+				if (found?.url) {
+					const id = await probeIdentity(found.url, timeoutMs);
+					if (id) {
+						activeUrl = found.url;
+						activePort = found.port || Number(new URL(found.url).port) || 0;
+						return id;
+					}
+				}
+				return null;
+			}
+			return await probeIdentity(configuredUrl, timeoutMs);
+		};
+		let identity = await probeTarget();
 		if (identity) return identity;
 		if (!autoSpawn) return null;
 
 		const release = await acquireManagerLock();
 		try {
-			identity = await probeIdentity(url);
+			identity = await probeTarget();
 			if (identity) return identity;
-			await spawnManager({ ompPath, url, port, token, diagnostics });
+			await spawnManager({ ompPath, url: configuredUrl, port: configuredPort, token, diagnostics });
 			const deadline = Date.now() + 8_000;
 			while (!closed && Date.now() < deadline) {
-				identity = await probeIdentity(url, 500);
+				identity = await probeTarget(500);
 				if (identity) return identity;
 				await sleep(80);
 			}
@@ -250,7 +310,7 @@ export async function createManagerClient(options = {}) {
 		try {
 			const identity = await ensureManagerReady();
 			if (identity && identity.name !== "herd-omp-ui-manager") {
-				throw new Error(portBusyMessage(port));
+				throw new Error(portBusyMessage(activePort));
 			}
 			if (closed) return;
 			if (!identity) {
@@ -258,13 +318,13 @@ export async function createManagerClient(options = {}) {
 					"disconnected",
 					autoSpawn
 						? "本地 Web 管理器尚未就绪，正在重试；请稍后再次输入 /web。"
-						: `无法连接到远端 Web 管理器（${url}），正在重试。`,
+						: `无法连接到远端 Web 管理器（${activeUrl}），正在重试。`,
 				);
 				reconnectTimer = setTimeout(() => void connect(), 500);
 				return;
 			}
 
-			const ws = io(url, {
+			const ws = io(activeUrl, {
 				path: "/agent/", transports: [Fetch], upgrade: false, forceNew: true, reconnection: false,
 				extraHeaders: options.agentOnly ? {} : { Authorization: "Bearer " + token },
 			});

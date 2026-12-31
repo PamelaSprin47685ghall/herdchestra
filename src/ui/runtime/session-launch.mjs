@@ -275,7 +275,8 @@ export function createStartRuntimeTicket({ record }) {
 						runtimeRef.url = null;
 						runtimeRef.reason = "此会话使用隔离运行环境，请在管理器所在电脑的托盘打开工作台或启用上云。";
 					} else if (state === "connected") {
-						runtimeRef.url = `${host.managerUrl}/?token=${encodeURIComponent(host.token)}`;
+						const liveUrl = runtimeRef.server?.url ?? host.managerUrl;
+						runtimeRef.url = `${liveUrl}/?token=${encodeURIComponent(host.token)}`;
 						runtimeRef.reason = null;
 					} else {
 						runtimeRef.url = null;

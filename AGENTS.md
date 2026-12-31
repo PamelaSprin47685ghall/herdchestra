@@ -281,7 +281,7 @@ Station 对外暴露的永远应该是**带完整业务语义的领域方法**�
 2. **标准部署流程（由 `scripts/deploy-shared.mjs` 固化）**：
    - 构建前端产物（`bun run web:build`）并执行 `npm pack`，确保共享目录内容与 `package.json#files` 完全一致。
    - 解包到目标父目录下的临时目录（如 `~/public/.herdchestra-<version>.tmp-<pid>`），**不**引入多余的 `releases/` 或 `current` 软链。
-   - 在暂存目录内执行 `bun install --production --omit=optional`，仅安装纯 JS 运行时依赖并自动应用 `patches/`（不装 `devDependencies` 与 `optionalDependencies`）。
+   - 在暂存目录内执行 `bun install --production --omit=optional`，仅安装纯 JS 运行时依赖并自动应用 `patches/`（不装 `devDependencies` 与根包中的字体 `optionalDependencies`），随后从 npm 单独解包 `@trayjs/linux-x64` 与 `@trayjs/linux-arm64` 到 `node_modules/@trayjs/` 以保证双架构托盘可用。
    - 原子替换目标目录 `~/public/herdchestra/` 并清理临时/旧目录。
 
 3. **多架构兼容（`amd64` / `arm64`）**：

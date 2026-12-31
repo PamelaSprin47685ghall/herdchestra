@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import { consumeLaunchContext, createLaunchContext, pruneLaunchContexts, removeLaunchContext } from "./launch-context.mjs";
 import { scanMachineSessions } from "./machine-catalog.mjs";
-import { sharedManagerToken } from "./manager-client.mjs";
+import { removeManagerEndpoint, sharedManagerToken, writeManagerEndpoint } from "./manager-client.mjs";
 import { createManagerTray } from "./manager-tray.mjs";
 import { createCloudAccess } from "./cloud-access.mjs";
 import { createLanAccess } from "./lan-access.mjs";
@@ -241,6 +241,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				if (stopIfAllOffTimer) { clearTimeout(stopIfAllOffTimer); stopIfAllOffTimer = undefined; }
 				unsubCloud?.();
 				unsubLan?.();
+				if (config.isLoopback && !remoteOnly) await removeManagerEndpoint(process.pid);
 				networkHistory?.close();
 				projects?.close();
 				modelVisibility.close();
@@ -254,6 +255,9 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			if (!state.enabled) sessions.closeLan();
 			syncExposureLifecycle();
 		});
+		if (config.isLoopback && !remoteOnly) {
+			await writeManagerEndpoint({ url: server.url, port: server.port, pid: process.pid });
+		}
 	} catch (error) {
 		networkHistory?.close();
 		projects?.close();

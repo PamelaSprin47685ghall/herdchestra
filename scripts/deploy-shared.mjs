@@ -35,6 +35,21 @@ try {
 	mkdirSync(stage, { recursive: true });
 	run("tar", ["-xzf", packed, "-C", stage, "--strip-components=1"]);
 	run("bun", ["install", "--production", "--omit=optional"], { cwd: stage });
+	const trayPkgPath = join(stage, "node_modules", "@trayjs", "trayjs", "package.json");
+	const trayPkg = JSON.parse(readFileSync(trayPkgPath, "utf8"));
+	const trayOptDeps = trayPkg.optionalDependencies ?? {};
+	const trayPackDir = join(work, "tray");
+	mkdirSync(trayPackDir, { recursive: true });
+	for (const name of ["@trayjs/linux-x64", "@trayjs/linux-arm64"]) {
+		const version = trayOptDeps[name];
+		if (!version) continue;
+		const spec = `${name}@${version}`;
+		const p = run("npm", ["pack", "--json", "--pack-destination", trayPackDir, spec], { cwd: stage, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+		const [meta] = JSON.parse(p.stdout);
+		const dest = join(stage, "node_modules", ...name.split("/"));
+		mkdirSync(dest, { recursive: true });
+		run("tar", ["-xzf", join(trayPackDir, meta.filename), "-C", dest, "--strip-components=1"], { cwd: stage });
+	}
 	chmodSync(stage, 0o755);
 	rmSync(old, { recursive: true, force: true });
 	try { renameSync(target, old); } catch (e) { if (e?.code !== "ENOENT") throw e; }
