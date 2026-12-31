@@ -248,7 +248,7 @@ export function useTurnFolding({
 		: pendingNumber !== null ? "正在加载第 " + pendingNumber + " 轮…" : notice;
 	return {
 		pendingRequest: pending && needsWindow(pending.request) ? pending.request : null,
-		scroll, rows, rowByPage, bookmarks, blocked, toggleRow, select, reveal, clearReveal, expandAll, activeIndex,
+		scroll, rows, rowByPage, bookmarks, folded: shown, blocked, toggleRow, select, reveal, clearReveal, expandAll, activeIndex,
 		beginPress, beginGutterPress, drag, hint, pendingNumber, cancelPending, hasFolds: view.hidden.size > 0,
 	};
 }

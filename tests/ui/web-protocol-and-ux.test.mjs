@@ -9,6 +9,15 @@ import {
 } from "../../web/src/lib/instance-capabilities";
 
 describe("web/src/protocol store & reducers", () => {
+	test("hidden empty queue rows preserve the identity of subsequent duplicate messages", () => {
+		const state = reduceWebState(createInitialWebState(), {
+			type: "snapshot",
+			session: { id: "queue-test" },
+			queue: { followUp: ["", "same", "same"], itemIds: { followUp: [null, "first", "second"] } },
+		});
+		expect(state.queue.followUp).toEqual(["same", "same"]);
+		expect(state.queue.itemIds.followUp).toEqual(["first", "second"]);
+	});
 	test("strict session isolation ignores frames from non-active sessions and clears session-scoped state on switch", () => {
 		let state = createInitialWebState();
 		state = reduceWebState(state, {

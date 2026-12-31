@@ -7,6 +7,7 @@ import { selectModeStatus, selectModelKey } from "../../protocol/store";
 import { compactModelName, formatThinkingLabel, modelNickname, resolveThinkingOptions } from "../../lib/model-display";
 import { dirLabel } from "../../lib/session-list";
 import { useWorkspaceFiles } from "../WorkspaceFiles";
+import { ModelList } from "./ModelList";
 import { useIsMobile } from "../../hooks/use-mobile";
 import type { ModelRef, WebState } from "../../protocol/types";
 
@@ -46,13 +47,14 @@ function MobilePanel({ title, description, children }: {
 	);
 }
 
-type Choice = { key: string; label: string; detail?: string };
+type Choice = { key: string; label: string };
 
-function ChoiceMenu({ title, ariaLabel, options, value, disabled, onChange, onOpen, onResume, empty, children }: {
+function ChoiceMenu({ title, ariaLabel, options = [], models, value, disabled, onChange, onOpen, onResume, empty, children }: {
 	disabled: boolean;
 	title: string;
 	ariaLabel: string;
-	options: Choice[];
+	options?: Choice[];
+	models?: ModelRef[];
 	value: string;
 	onChange: (key: string) => void;
 	onOpen?: () => void;
@@ -77,12 +79,13 @@ function ChoiceMenu({ title, ariaLabel, options, value, disabled, onChange, onOp
 		<div role="status" className="text-muted-foreground flex items-center gap-2 p-3 text-sm">
 			{failed ? "加载失败，请重新打开菜单重试。" : <><Loader2Icon className="size-4 animate-spin" />正在加载…</>}
 		</div>
-	) : !options.length && empty ? <p className="text-muted-foreground max-w-64 p-3 text-sm">{empty}</p> : null;
-	const row = ({ key, label, detail }: Choice) => (
+	) : !(models ?? options).length && empty ? <p className="text-muted-foreground max-w-64 p-3 text-sm">{empty}</p> : null;
+	const pick = (key: string) => { setOpen(false); onChange(key); };
+	const picker = models && !hint && <ModelList models={models} value={value} disabled={disabled} onPick={pick} mobile={mobile} />;
+	const row = ({ key, label }: Choice) => (
 		<>
 			<span className="min-w-0 flex-1">
 				<span className="block">{label}</span>
-				{detail && <span className="text-muted-foreground block text-xs">{detail}</span>}
 			</span>
 			{key === value && <CheckIcon className="size-4 shrink-0" />}
 		</>
@@ -95,10 +98,11 @@ function ChoiceMenu({ title, ariaLabel, options, value, disabled, onChange, onOp
 				<MobilePanel title={title} description={ariaLabel}>
 					<div role="group" aria-label={ariaLabel}>
 						{hint}
+						{picker}
 						{options.map((option) => (
 							<button key={option.key} type="button" className="composer-choice" disabled={disabled}
 								aria-pressed={option.key === value}
-								onClick={() => { onChange(option.key); setOpen(false); }}>
+								onClick={() => pick(option.key)}>
 								{row(option)}
 							</button>
 						))}
@@ -113,7 +117,9 @@ function ChoiceMenu({ title, ariaLabel, options, value, disabled, onChange, onOp
 			<Menu.Trigger asChild>{children}</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Content side="top" align="end" sideOffset={8} collisionPadding={12}
-					aria-label={ariaLabel} className="composer-menu">
+					aria-label={ariaLabel} className={models ? "composer-menu model-menu" : "composer-menu"}
+					role={models ? "dialog" : "menu"}>
+					{picker}
 					{hint}
 					<Menu.RadioGroup value={value} onValueChange={onChange}>
 						{options.map((option) => (
@@ -145,16 +151,12 @@ export function ModelControlsBar({
 		<div data-slot="composer-selectors">
 			<ChoiceMenu title="切换模型" ariaLabel="模型列表" onResume={onResume} onOpen={onRefreshModels} value={selectedKey} disabled={disabled}
 				empty={modelsFiltered ? "所选模型当前不可用，请在设置中调整模型列表。" : undefined}
-				options={modelOptions.map((model) => {
-					const label = modelNickname(model);
-					const key = selectModelKey(model);
-					return { key, label, detail: key };
-				})}
+				models={modelOptions}
 				onChange={(key) => {
 					const choice = modelOptions.find((model) => selectModelKey(model) === key);
 					if (choice) onModel(choice.provider, choice.id);
 				}}>
-				<button type="button" className="clearlooks-btn" aria-label="切换模型"
+				<button type="button" className="clearlooks-btn" aria-label="切换模型" aria-haspopup="dialog"
 					disabled={disabled || (!onResume && !modelsFiltered && !onRefreshModels && modelOptions.length === 0)} title={modelLabel}
 					aria-description={modelLabel}>
 					<span className="truncate">{selectedModel ? compactModelName(selectedModel, modelOptions) : "模型"}</span>

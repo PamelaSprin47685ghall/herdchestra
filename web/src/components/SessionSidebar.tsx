@@ -1,22 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { RenameSessionForm } from "./RenameSessionForm";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { toast } from "sonner";
+import { SessionMenuItems, type SessionListActions } from "./SessionMenu";
 import type { Project } from "../lib/project-import";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
+import { ResizableSidebar } from "./ResizableSidebar";
 import { BrandMark } from "./BrandMark";
 import {
 	ArchiveIcon,
-	ArchiveRestoreIcon,
-	CheckIcon,
+	PowerIcon,
 	ChevronRightIcon,
 	EllipsisIcon,
-	LinkIcon,
 	LogOutIcon,
-	MailIcon,
-	MailOpenIcon,
 	PinIcon,
-	PinOffIcon,
-	PencilIcon,
 	FolderIcon,
 	FolderSearchIcon,
 	ClockIcon,
@@ -39,22 +36,17 @@ import {
 	SheetDescription,
 	SheetTitle,
 } from "@herd/deer-flow-ui/ui/sheet";
-import { busySessions, dirLabel, folderPreview, groupSessions, sessionLink, type Placement, type SessionList, type StartingSession } from "../lib/session-list";
+import { busySessions, dirLabel, folderPreview, groupSessions, type Placement, type SessionList, type StartingSession } from "../lib/session-list";
 import { modelNickname } from "../lib/model-display";
-import { isPinAddress } from "../lib/network-diagnostics";
 import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onClose, busy, unread, onMark }: {
+function SessionActions({ session, modelLabel, projectName, onLocate, onRename, onClose, busy, ...actions }: SessionListActions & {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
 	onLocate?: () => void;
-	placement: Placement;
-	onPlace: (next: Placement) => void;
-	unread: boolean;
-	onMark: () => void;
 	onRename?: () => void;
 	onClose?: () => void;
 	busy: boolean;
@@ -62,20 +54,6 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	const [confirming, setConfirming] = useState(false);
 	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
-	const pinned = placement === "pinned";
-	const archived = placement === "archived";
-	const Pin = pinned ? PinOffIcon : PinIcon;
-	const Archive = archived ? ArchiveRestoreIcon : ArchiveIcon;
-	const copyLink = async () => {
-		const pinAccess = isPinAddress(location);
-		if (pinAccess && !window.confirm("链接包含公网地址。请仅向可信设备分享，不要附上一次性 PIN。确认复制吗？")) return;
-		try {
-			await navigator.clipboard.writeText(sessionLink(new URL(location.href), session.id));
-			toast.success(pinAccess ? "已复制公网链接，新设备仍需登录。" : "已复制会话链接。");
-		} catch {
-			toast.error("无法复制，请检查浏览器的剪贴板权限。");
-		}
-	};
 
 	return (
 		<Menu.Root onOpenChange={open => { if (!open) setConfirming(false); }}>
@@ -101,24 +79,7 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 							<FolderSearchIcon />在侧栏定位项目
 						</Menu.Item>
 					)}
-					<Menu.Item className="composer-choice" onSelect={() => onPlace(pinned ? "normal" : "pinned")}>
-						<Pin />{pinned ? "取消置顶" : "置顶"}
-					</Menu.Item>
-					<Menu.Item className="composer-choice" onSelect={onMark}>
-						{unread ? <MailOpenIcon /> : <MailIcon />}{unread ? "标为已读" : "标为未读"}
-					</Menu.Item>
-					{onRename && (
-						<Menu.Item className="composer-choice" onSelect={onRename}>
-							<PencilIcon />重命名
-						</Menu.Item>
-					)}
-					<Menu.Item className="composer-choice" onSelect={copyLink}>
-						<LinkIcon />复制会话链接
-					</Menu.Item>
-					<Menu.Separator className="bg-border mx-1 my-1 h-px" />
-					<Menu.Item className="composer-choice" onSelect={() => onPlace(archived ? "normal" : "archived")}>
-						<Archive />{archived ? "取消归档" : "归档"}
-					</Menu.Item>
+					<SessionMenuItems sessionId={session.id} actions={actions} onRename={onRename} />
 					{onClose && (
 						<Menu.Item className="composer-choice text-destructive" onSelect={event => {
 							if (!confirming) {
@@ -165,97 +126,6 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	);
 }
 
-function QuitManagerButton({ liveCount, onQuit }: { liveCount: number; onQuit: () => void }) {
-	const [confirmOpen, setConfirmOpen] = useState(false);
-	const [quitting, setQuitting] = useState(false);
-
-	useEffect(() => {
-		if (!confirmOpen || quitting) return;
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setConfirmOpen(false);
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [confirmOpen, quitting]);
-
-	const confirmQuit = () => {
-		if (quitting) return;
-		setQuitting(true);
-		onQuit();
-		window.setTimeout(() => {
-			setQuitting(false);
-			setConfirmOpen(false);
-		}, 8000);
-	};
-
-	return (
-		<>
-			<button
-				type="button"
-				className="clearlooks-btn inline-flex size-7 items-center justify-center hover:text-[var(--bot-red-fg)]"
-				onClick={() => setConfirmOpen(true)}
-				disabled={quitting}
-				aria-label="全部关闭并退出主进程"
-				title="关闭全部会话并退出 Herdchestra"
-			>
-				{quitting ? <Loader2Icon className="size-3.5 animate-spin" /> : <XIcon className="size-3.5" />}
-			</button>
-			{confirmOpen && (
-				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-					<button
-						type="button"
-						aria-label="取消退出"
-						tabIndex={-1}
-						className="fixed inset-0 cursor-default"
-						onClick={() => {
-							if (!quitting) setConfirmOpen(false);
-						}}
-					/>
-					<div
-						role="alertdialog"
-						aria-modal="true"
-						aria-labelledby="quit-manager-title"
-						aria-describedby="quit-manager-desc"
-						className="clearlooks-frame relative z-10 w-[min(24rem,92vw)] overflow-hidden"
-					>
-						<div className="clearlooks-bar flex items-center gap-2 border-b px-4 py-2.5">
-							<h2 id="quit-manager-title" className="text-sm font-semibold tracking-tight">
-								退出 Herdchestra
-							</h2>
-						</div>
-						<div className="clearlooks-well p-4">
-							<p id="quit-manager-desc" className="text-muted-foreground text-sm">
-								{liveCount > 0
-									? `将关闭全部 ${liveCount} 个已打开的 OMP 会话并退出主进程。`
-									: "当前没有已打开的 OMP 会话，将退出主进程。"}
-							</p>
-							<div className="mt-4 flex items-center justify-end gap-2">
-								<button
-									type="button"
-									className="clearlooks-btn h-8 px-3 text-xs font-medium"
-									disabled={quitting}
-									onClick={() => setConfirmOpen(false)}
-								>
-									取消
-								</button>
-								<button
-									type="button"
-									data-tone="red"
-									className="clearlooks-btn bot-surface h-8 px-3 text-xs font-medium disabled:opacity-60"
-									disabled={quitting}
-									onClick={confirmQuit}
-								>
-									{quitting ? "正在退出…" : "确认退出"}
-								</button>
-							</div>
-						</div>
-					</div>
-				</div>
-			)}
-		</>
-	);
-}
-
 function formatStamp(value: string | null | undefined): string {
 	if (!value) return "";
 	const date = new Date(value);
@@ -279,56 +149,6 @@ function Activity({ busy, unread }: { busy?: boolean; unread?: boolean }) {
 		{unread && <span role="img" aria-label="未读" title="未读" data-slot="session-unread" data-tone="green"
 			className="bot-dot size-2 shrink-0 rounded-full" />}
 	</>;
-}
-
-function RenameSessionForm({ session, save, cancel }: {
-	session: SessionSummary;
-	save: (id: string, title: string) => Promise<void>;
-	cancel: () => void;
-}) {
-	const [name, setName] = useState(session.title ?? "");
-	const [pending, setPending] = useState(false);
-	const [failed, setFailed] = useState(false);
-	const input = useRef<HTMLInputElement>(null);
-	useEffect(() => { input.current?.select(); }, []);
-	const title = name.trim();
-	return (
-		<form data-slot="session-rename" className="clearlooks-subframe bot-surface px-2 py-2"
-			onSubmit={async event => {
-				event.preventDefault();
-				if (!title || pending || title.length > 120) return;
-				setPending(true);
-				setFailed(false);
-				try {
-					await save(session.id, title);
-					cancel();
-				} catch {
-					setPending(false);
-					setFailed(true);
-				}
-			}}>
-			<div className="flex items-center gap-1">
-				<input ref={input} aria-label="会话名称" placeholder="输入会话名称" maxLength={120}
-					className="clearlooks-input text-foreground min-w-0 flex-1 px-2 py-1 text-base md:text-sm" value={name} readOnly={pending}
-					onChange={event => { setName(event.target.value); setFailed(false); }}
-					onKeyDown={event => {
-						if (event.nativeEvent.isComposing) return;
-						if (event.key === "Escape") {
-							event.preventDefault();
-							event.stopPropagation();
-							if (!pending) cancel();
-						}
-					}} />
-				<button className="clearlooks-btn grid size-8 place-items-center" type="submit"
-					aria-label="保存名称" title="保存名称" disabled={pending || !title || title.length > 120}>
-					{pending ? <Loader2Icon className="size-4 animate-spin" /> : <CheckIcon className="size-4" />}
-				</button>
-				<button className="clearlooks-btn grid size-8 place-items-center" type="button"
-					aria-label="取消改名" title="取消改名" disabled={pending} onClick={cancel}><XIcon className="size-4" /></button>
-			</div>
-			{failed && <div role="alert" className="text-destructive mt-1 text-xs">未确认保存，请刷新核对或重试。</div>}
-		</form>
-	);
 }
 
 type SessionSection = "project" | "pinned" | "archived";
@@ -365,23 +185,35 @@ type SidebarProps = {
 	catalogStale?: boolean;
 };
 
-function SidebarFooter({ onSettings, onRemember, onSignOut }: Pick<SidebarProps, "onSettings" | "onRemember" | "onSignOut">) {
+function SidebarFooter({ onSettings, onRemember, onSignOut, onQuit, liveIds }: Pick<SidebarProps,
+	"onSettings" | "onRemember" | "onSignOut" | "onQuit" | "liveIds">) {
+	const [confirmOpen, setConfirmOpen] = useState(false);
+	const [quitting, setQuitting] = useState(false);
+	const trigger = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		if (!quitting) return;
+		const timer = window.setTimeout(() => {
+			setQuitting(false);
+			setConfirmOpen(false);
+		}, 8000);
+		return () => window.clearTimeout(timer);
+	}, [quitting]);
 	const button = "hover:bg-accent hover:text-foreground focus-visible:ring-ring flex h-9 cursor-pointer items-center rounded-lg focus-visible:ring-2 pointer-coarse:h-11";
 	return (
 		<footer data-slot="sidebar-footer" className="text-muted-foreground flex shrink-0 items-center gap-1 border-t px-2.5 pt-1 pb-[max(.375rem,env(safe-area-inset-bottom))]">
 			<button type="button" className={button + " flex-1 gap-2 px-2 text-sm"} onClick={onSettings} aria-haspopup="dialog">
 				<SettingsIcon className="size-4" />设置
 			</button>
-			{(onRemember || onSignOut) && (
+			{(onRemember || onSignOut || onQuit) && (
 				<Menu.Root>
 					<Menu.Trigger asChild>
-						<button type="button" className={button + " w-9 justify-center data-[state=open]:bg-accent pointer-coarse:w-11"}
-							aria-label="浏览器登录选项" title="浏览器登录选项">
+						<button ref={trigger} type="button" className={button + " w-9 justify-center data-[state=open]:bg-accent pointer-coarse:w-11"}
+							aria-label="更多设置" title="更多设置">
 							<EllipsisIcon className="size-4" />
 						</button>
 					</Menu.Trigger>
 					<Menu.Portal>
-						<Menu.Content className="composer-menu session-menu" aria-label="浏览器登录选项"
+						<Menu.Content className="composer-menu session-menu" aria-label="更多设置"
 							side="top" align="end" sideOffset={4} collisionPadding={10}>
 							{onRemember && <Menu.Item className="composer-choice" onSelect={onRemember}>
 								<ShieldCheckIcon />记住此浏览器
@@ -389,10 +221,35 @@ function SidebarFooter({ onSettings, onRemember, onSignOut }: Pick<SidebarProps,
 							{onSignOut && <Menu.Item className="composer-choice" onSelect={onSignOut}>
 								<LogOutIcon />退出此浏览器
 							</Menu.Item>}
+						{onQuit && <>
+								{(onRemember || onSignOut) && <Menu.Separator className="bg-border my-1 h-px" />}
+								<Menu.Item className="composer-choice text-destructive" onSelect={() => setConfirmOpen(true)}>
+									<PowerIcon />关闭全部会话并退出服务
+								</Menu.Item>
+							</>}
 						</Menu.Content>
 					</Menu.Portal>
 				</Menu.Root>
 			)}
+			{onQuit && <Dialog.Root open={confirmOpen} onOpenChange={open => { if (!quitting) setConfirmOpen(open); }}>
+				<Dialog.Portal>
+					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+					<Dialog.Content role="alertdialog" className="bg-popover text-popover-foreground fixed top-1/2 left-1/2 z-50 w-[min(24rem,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 shadow-xl"
+						onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
+						<Dialog.Title className="text-base font-semibold">关闭全部会话并退出服务？</Dialog.Title>
+						<Dialog.Description className="text-muted-foreground mt-3 text-sm">
+							将退出 Herdchestra 服务{liveIds?.length ? "并关闭全部 " + liveIds.length + " 个已打开的 OMP 会话" : ""}，所有设备都会断开连接。聊天记录将保留。
+						</Dialog.Description>
+						<div className="mt-5 flex justify-end gap-3">
+							<Dialog.Close className="clearlooks-btn px-3 py-2 text-sm" disabled={quitting}>取消</Dialog.Close>
+							<button type="button" className="clearlooks-btn bot-surface px-3 py-2 text-sm" data-tone="red"
+								disabled={quitting} onClick={() => { setQuitting(true); onQuit(); }}>
+								{quitting ? "正在退出…" : "确认退出服务"}
+							</button>
+						</div>
+					</Dialog.Content>
+				</Dialog.Portal>
+			</Dialog.Root>}
 		</footer>
 	);
 }
@@ -550,7 +407,6 @@ export function SessionSidebarContent({
 						<PanelLeftCloseIcon className="size-3.5" />
 					</button>
 				)}
-				{onQuit && <QuitManagerButton liveCount={liveIds.length} onQuit={onQuit} />}
 				{onClose && (
 					<button
 						type="button"
@@ -816,7 +672,7 @@ export function SessionSidebarContent({
 				})()}
 			</div>
 			{editProject && <ProjectDialog project={editProject} apply={management.apply} close={() => setEditProject(undefined)} />}
-			<SidebarFooter onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
+			<SidebarFooter liveIds={liveIds} onQuit={onQuit} onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
 		</div>
 	);
 }
@@ -825,11 +681,10 @@ export function SessionSidebar({
 	open,
 	...props
 }: SidebarProps & { open: boolean }) {
-	if (!open) return null;
 	return (
-		<aside className="bg-sidebar hidden w-64 shrink-0 border-r md:flex md:flex-col">
+		<ResizableSidebar open={open}>
 			<SessionSidebarContent {...props} />
-		</aside>
+		</ResizableSidebar>
 	);
 }
 

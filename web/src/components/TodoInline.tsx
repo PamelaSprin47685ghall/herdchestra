@@ -18,8 +18,7 @@ export function TodoInline({ phases }: { phases: readonly TodoPhase[] }) {
 		}`);
 	return (
 		<div
-			className="clearlooks-chrome border-border/80 flex shrink-0 items-center justify-center border-t px-3 py-1 text-xs"
-			role="status"
+			className="ml-auto min-w-0 max-w-[45%] text-xs"
 			title={budgetHints.length ? budgetHints.join("\n") : undefined}
 		>
 			<div className="flex w-full items-center gap-2">

@@ -35,8 +35,8 @@ test("invalid browser values fall back per field and cannot import project setti
 
 test("UI scaling is independent of prose, code and column width", () => {
 	const normal = appearanceStyles(defaults);
-	expect(normal["--conversation-size"]).toBe("14px");
-	expect(normal["--conversation-leading"]).toBe("22px");
+	expect(normal["--conversation-size"]).toBe("15px");
+	expect(normal["--conversation-leading"]).toBe("25px");
 	expect(appearanceStyles({ ...defaults, uiSize: 20 })).toEqual({ ...normal, "font-size": "125%" });
 	const large = appearanceStyles({ ...defaults, textSize: 24, codeSize: 11, width: "full", leading: "loose" });
 	expect(large["--conversation-size"]).toBe("24px");

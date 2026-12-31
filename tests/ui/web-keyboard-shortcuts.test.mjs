@@ -24,7 +24,7 @@ describe("workbench shortcut guide", () => {
 		expect(guide.actions).toBe(rows.length);
 		expect(guide.bindings).toBe(new Set(rows.flatMap(row => row.keys)).size);
 		expect(rows.filter(row => row.keys.includes("Mod+/"))).toHaveLength(1);
-		expect(rows.some(row => row.keys.includes("Enter") && row.action.includes("停止任务"))).toBe(true);
+		expect(rows.some(row => row.keys.includes("Enter") && row.action.includes("停止任务"))).toBe(false);
 		expect(rows.some(row => row.keys.includes("Enter") && row.action.includes("择机"))).toBe(true);
 		expect(rows.some(row => row.keys.includes("Shift+空格"))).toBe(true);
 		expect(rows.some(row => row.keys.includes("Mod+F"))).toBe(false);

@@ -3,7 +3,7 @@ export const legacyThemeKey = "herd.omp-ui.theme";
 
 export const sizes = {
 	uiSize: { label: "界面字号", min: 12, max: 20, initial: 16 },
-	textSize: { label: "对话正文字号", min: 12, max: 24, initial: 14 },
+	textSize: { label: "对话正文字号", min: 12, max: 24, initial: 15 },
 	codeSize: { label: "代码字号", min: 11, max: 22, initial: 13 },
 } as const;
 
@@ -53,7 +53,7 @@ export function resolveTheme(theme: Appearance["theme"], dark: boolean) {
 }
 
 export function appearanceStyles(value: Appearance) {
-	const leading = { compact: 1.35, normal: 22 / 14, loose: 1.9 }[value.leading];
+	const leading = { compact: 1.35, normal: 1.65, loose: 1.9 }[value.leading];
 	return {
 		"font-size": value.uiSize / 16 * 100 + "%",
 		"--conversation-size": value.textSize + "px",

@@ -22,11 +22,11 @@ test("Enter matches only the selected chord and never submits during composition
 		expect(intent({ metaKey: true })).toBe(sendKey === "meta" ? "native" : "ignore");
 		expect(intent({ ctrlKey: true, metaKey: true })).toBe("ignore");
 		expect(intent({ repeat: true }, true)).toBe("ignore");
-		expect(intent({}, true)).toBe("stop");
+		expect(intent({}, true)).not.toBe("stop");
 		for (const extra of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }]) {
 			expect(intent(extra, true)).toBe("native");
 		}
-		expect(composerEnter(enter, { ...prefs, emptyStop: false }, true, true)).not.toBe("stop");
+		expect(composerEnter(enter, { ...prefs, emptyStop: true }, true, true)).toBe("stop");
 	}
 });
 

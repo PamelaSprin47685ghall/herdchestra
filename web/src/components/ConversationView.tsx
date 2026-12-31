@@ -1,7 +1,7 @@
 import { usePreferences } from "../hooks/use-preferences";
 import { sendKeys } from "../lib/preferences";
 import { createPortal } from "react-dom";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ConversationSearch } from "./conversation/ConversationSearch";
 import { BrandMark } from "./BrandMark";
@@ -51,6 +51,7 @@ import {
 import { dayDivider } from "../lib/reply-time";
 import { MessageTime, ReplyTime } from "./conversation/ReplyTime";
 import { ProcessingSteps } from "./conversation/steps";
+import { TurnFileChanges } from "./conversation/TurnFileChanges";
 import { TurnPager } from "./conversation/TurnPager";
 import {
 	BoundarySummary,
@@ -81,7 +82,7 @@ type ReplyBranch = {
 };
 
 function ConversationViewInner({
-	onForkReply, forkBlocked,
+	onForkReply, forkBlocked, showSteps,
 	searchVisit, onRememberTurn,
 	onReadReply,
 	onRetryReply,
@@ -106,6 +107,7 @@ function ConversationViewInner({
 	foldSession,
 	hasPendingInteraction = false,
 }: ReplyRetry & ReplyBranch & {
+	showSteps?: React.Ref<() => void>;
 	replyStart?: number;
 	searchVisit?: SearchVisit;
 	onRememberTurn?: (session: string, turn: number) => void;
@@ -231,6 +233,38 @@ function ConversationViewInner({
 		};
 	}, [onReadReply, isEmpty, showsLatest, scroll.showLatest, scroll.viewportRef, streaming, pendingRequest]);
 	const { missing, setError, choose, target } = find;
+	const directoryJump = useRef<AbortController | null>(null);
+	const [directoryTarget, setDirectoryTarget] = useState<string | null>(null);
+	useLayoutEffect(() => () => directoryJump.current?.abort(), [foldSession, submitSeq]);
+	useLayoutEffect(() => {
+		if (!directoryTarget) return;
+		const index = pages.findIndex(page => page.id === directoryTarget && !page.outline);
+		if (index < 0) return;
+		const number = earlierTurns + index - leadingFragment + 1;
+		select(number);
+		setDirectoryTarget(null);
+		const bookmark = folding.bookmarks.find(item => item.first <= number && item.last >= number);
+		const bar = pagerSlot ?? scroll.viewportRef.current?.parentElement;
+		bar?.querySelector<HTMLButtonElement>(`[data-slot="turn-bookmarks"] button[data-page-number="${bookmark?.first}"]`)?.focus({ preventScroll: true });
+	}, [directoryTarget, pages, earlierTurns, leadingFragment, select, folding.bookmarks, pagerSlot, scroll.viewportRef]);
+	async function visitDirectoryTurn(id: string) {
+		directoryJump.current?.abort();
+		choose(null);
+		setPageError("");
+		if (pages.some(page => page.id === id && !page.outline)) { setDirectoryTarget(id); return; }
+		if (!onSearchHistory) return;
+		const controller = new AbortController();
+		directoryJump.current = controller;
+		try {
+			const range = await recent.open(onSearchHistory, id, controller.signal);
+			if (controller.signal.aborted) return;
+			if (!range) throw new Error();
+			setReader(range);
+			setDirectoryTarget(id);
+		} catch {
+			if (!controller.signal.aborted) setPageError("无法定位所选回合，请重新打开目录");
+		}
+	}
 	const returnToLatest = useCallback(() => {
 		choose(null);
 		paging.current?.abort();
@@ -239,6 +273,19 @@ function ConversationViewInner({
 		setReader(null);
 		toLatest();
 	}, [choose, toLatest]);
+
+	useImperativeHandle(showSteps, () => () => {
+		returnToLatest();
+		requestAnimationFrame(() => {
+			const button = scroll.viewportRef.current?.querySelector<HTMLButtonElement>(
+				'[data-current-turn] [data-slot="processing-steps"] button[aria-expanded]',
+			);
+			if (!button) return;
+			if (button.getAttribute("aria-expanded") === "false") button.click();
+			button.scrollIntoView({ block: "nearest" });
+			button.focus({ preventScroll: true });
+		});
+	}, [returnToLatest, scroll.viewportRef]);
 
 	// Live snapshots and streaming continue in the main log while the user
 	// reads a historical range. A new submission always returns to that log.
@@ -464,6 +511,8 @@ function ConversationViewInner({
 
 	const pager = (
 		<TurnPager
+			directory={{ pages, first: earlierTurns - leadingFragment + 1, total: totalTurns,
+				current: earlierTurns + folding.activeIndex + 1, folded: folding.folded, request: onSearchHistory, select: visitDirectoryTurn }}
 			embedded={Boolean(pagerSlot)}
 			bookmarks={folding.bookmarks}
 			activeIndex={earlierTurns + scroll.activeIndex - leadingFragment}
@@ -575,6 +624,7 @@ function ConversationViewInner({
 									streaming={streaming}
 									turnStreaming={runningPageIds.has(page.id)}
 									liveRunningTools={runningTools.get(page.id) ?? 0}
+									cwd={cwd ?? ""}
 									toolExecutions={toolExecutions}
 									onInspectSubagent={onInspectSubagent}
 									renderExtra={renderExtra}
@@ -658,6 +708,7 @@ function FoldedTurns({ row, page, number, mark, onToggle }: {
 type TurnRetry = ReplyRetry & { onRetryPending?: (pending: boolean) => void };
 
 const ConversationTurn = memo(function ConversationTurn({
+	cwd,
 	onForkReply, forkBlocked,
 	measure,
 	searchTarget,
@@ -683,6 +734,7 @@ const ConversationTurn = memo(function ConversationTurn({
 	onInspectSubagent,
 	renderExtra,
 }: TurnRetry & ReplyBranch & {
+	cwd: string;
 	replyStart?: number;
 	previousTime?: number;
 	measure: (node: HTMLElement | null) => void | (() => void);
@@ -775,6 +827,7 @@ const ConversationTurn = memo(function ConversationTurn({
 		<article
 			ref={attach}
 			data-slot="conversation-turn"
+			data-current-turn={isLastPage || undefined}
 			data-tapped={tapped ?? undefined}
 			onClick={event => {
 				if (!event.detail || !window.matchMedia("(hover: none)").matches) return;
@@ -925,8 +978,8 @@ const ConversationTurn = memo(function ConversationTurn({
 									<span className="shrink-0 font-medium">{hasBody ? "最终输出" : "其他记录"}</span>
 								</div>
 							)}
-							{proc && hasBody && (!streaming || proc.bodyFinished) && (
-								<span className="message-actions reply-actions">
+							<span className={direct ? "message-actions reply-actions" : "inline-flex items-center gap-0.5"}>
+								{proc && hasBody && (!streaming || proc.bodyFinished) && (<>
 									<CopyButton clipboardData={proc.body} className="text-muted-foreground hover:text-foreground" />
 									{onForkReply && answer && !running && !failed && !hasOutputError && !answer.streaming &&
 										!answer.synthetic && !answer.isError && (!timing || timing.outcome === "completed") && (
@@ -937,22 +990,22 @@ const ConversationTurn = memo(function ConversationTurn({
 										</button>
 									)}
 									{time && finished && <MessageTime timestamp={finished} label="回复时间" />}
-								</span>
-							)}
-							<button
-								type="button"
-								aria-label={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
-								title={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
-								aria-expanded={pane.bodyExpanded}
-								onClick={() => setPaneOpen("body", !pane.bodyExpanded)}
-								className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center"
-							>
-								<ChevronDownIcon
-									className={`size-4 shrink-0 transition-transform ${
-										pane.bodyExpanded ? "rotate-180" : "rotate-0"
-									}`}
-								/>
-							</button>
+								</>)}
+								<button
+									type="button"
+									aria-label={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
+									title={pane.bodyExpanded ? "折叠最终输出" : "展开最终输出"}
+									aria-expanded={pane.bodyExpanded}
+									onClick={() => setPaneOpen("body", !pane.bodyExpanded)}
+									className="text-muted-foreground hover:text-foreground hover:bg-accent inline-flex size-7 shrink-0 items-center justify-center rounded-md"
+								>
+									<ChevronDownIcon
+										className={`size-4 shrink-0 transition-transform ${
+											pane.bodyExpanded ? "rotate-180" : "rotate-0"
+										}`}
+									/>
+								</button>
+							</span>
 						</div>
 						{pane.bodyExpanded && (
 							<div className="clearlooks-well min-w-0 space-y-3 px-4 py-3.5 [--steps-scroll-pad:0.875rem]">
@@ -982,6 +1035,7 @@ const ConversationTurn = memo(function ConversationTurn({
 				<ReplyFailure key={failed.id} failed={failed} prompt={page.user?.message}
 					onRetryReply={onRetryReply} retryBlocked={retryBlocked} onRetryPending={onRetryPending} />
 			) : null}
+			{proc && hasSteps && !turnStreaming && (!hasOutputPane || pane.bodyExpanded) && <TurnFileChanges segments={proc.segments} cwd={cwd} />}
 		</article>
 	);
 });

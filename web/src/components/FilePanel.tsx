@@ -48,14 +48,15 @@ function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	);
 }
 
-export default function FilePanel({ files, close }: { files: FileAccess; close: () => void }) {
-	const [folder, setFolder] = useState("");
+export default function FilePanel({ files, close, initialPath }: { initialPath?: string; files: FileAccess; close: () => void }) {
+	const [folder, setFolder] = useState(() => initialPath?.split("/").slice(0,-1).join("/") ?? "");
 	const [search, setSearch] = useState("");
 	const [revision, setRevision] = useState(0);
 	const [listing, setListing] = useState<FileList | null>(null);
 	const [error, setError] = useState("");
 	const [preview, setPreview] = useState<FileItem | null>(null);
 	const [selected, setSelected] = useState<string[]>([]);
+	const [target, setTarget] = useState(initialPath);
 	const [preparing, setPreparing] = useState(false);
 	const [downloadError, setDownloadError] = useState("");
 	const viewport = useRef<HTMLDivElement>(null);
@@ -79,7 +80,12 @@ export default function FilePanel({ files, close }: { files: FileAccess; close: 
 		return () => { window.clearTimeout(timer); controller.abort(); };
 	}, [files, folder, query, revision]);
 
+	useEffect(() => {
+		if (listing && target) viewport.current?.querySelector('[data-revealed="true"]')?.scrollIntoView({ block: "nearest" });
+	}, [listing, target]);
+
 	function navigate(path: string) {
+		setTarget(undefined);
 		setSearch("");
 		setDownloadError("");
 		setFolder(path);
@@ -129,29 +135,31 @@ export default function FilePanel({ files, close }: { files: FileAccess; close: 
 						<label className="bg-muted/70 mx-5 mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 focus-within:border-current">
 							<SearchIcon className="text-muted-foreground size-4" />
 							<input type="search" aria-label="搜索文件名" placeholder="搜索此目录和子目录" value={search}
-								onChange={event => setSearch(event.target.value)} className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm" />
+								onChange={event => { setTarget(undefined); setSearch(event.target.value); }} className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm" />
 						</label>
 						<div ref={viewport} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t px-3 py-2">
 							{error ? <p role="alert" className="text-destructive p-5 text-sm">{error}</p> : !listing ?
 								<p role="status" className="text-muted-foreground p-5 text-center text-sm">正在读取…</p>
 								: !listing.items.length && <p className="text-muted-foreground p-5 text-center text-sm">{query ? "没有匹配的文件" : "没有可显示的文件"}</p>}
+							{listing && target && !listing.items.some(item => item.path === target) && <p role="status" className="text-muted-foreground p-3 text-sm">当前列表未找到该文件。</p>}
 							{listing?.items.map(item => {
 								const Icon = item.directory ? FolderIcon : item.image ? ImageIcon : FileIcon;
 								const checked = selected.includes(item.path);
-								const detail = [query && item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "",
-									item.directory ? "文件夹" : fileSize(item.size), date.format(item.modified)]
+								const detail = [
+									item.directory ? "文件夹" : fileSize(item.size), date.format(item.modified),
+									query && item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : ""]
 									.filter(Boolean).join(" · ");
 								return (
-									<div key={item.path} className="hover:bg-accent flex items-center rounded-lg" data-selected={checked || undefined}>
-										<label className="grid h-12 w-9 shrink-0 cursor-pointer place-items-center">
+									<div key={item.path} data-revealed={item.path === target || undefined} className="hover:bg-accent data-[revealed=true]:bg-accent flex items-center rounded-lg" data-selected={checked || undefined}>
+										<label className="grid h-12 w-11 shrink-0 cursor-pointer place-items-center">
 											<input type="checkbox" aria-label={"选择 " + item.path} checked={checked} disabled={preparing || (!checked && selected.length >= 500)}
 												onChange={() => setSelected(prev => checked ? prev.filter(path => path !== item.path) : [...prev, item.path])} />
 										</label>
-										<button type="button" className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left" title={item.path}
+										<button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 py-2 text-left" title={(item.directory ? "打开文件夹 " : item.image ? "预览 " : "下载 ") + item.path}
 											onClick={() => item.directory ? navigate(item.path) : item.image ? setPreview(item) : void download([item.path])}>
 											<Icon className={item.directory ? "size-5 shrink-0 text-amber-500" : "text-muted-foreground size-5 shrink-0"} />
 											<span className="min-w-0">
-												<span className="block truncate text-sm font-medium">{item.name}</span>
+												<span className="line-clamp-2 break-all text-sm font-medium sm:block sm:truncate">{item.name}</span>
 												<span className="text-muted-foreground block truncate text-xs">{detail}</span>
 											</span>
 										</button>

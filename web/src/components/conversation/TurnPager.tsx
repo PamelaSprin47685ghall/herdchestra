@@ -1,3 +1,4 @@
+import { TurnDirectory, type DirectoryProps } from "./TurnDirectory";
 import { ChevronRightIcon, SearchIcon, UnfoldVerticalIcon } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
@@ -13,6 +14,7 @@ function reveal(viewport: HTMLElement, button: HTMLButtonElement, end = button) 
 }
 
 export function TurnPager({
+	directory,
 	bookmarks,
 	activeIndex,
 	runningPageIds,
@@ -27,6 +29,7 @@ export function TurnPager({
 	canLoad = false,
 	embedded = false,
 }: {
+	directory: DirectoryProps;
 	bookmarks: readonly TurnBookmark[];
 	activeIndex: number;
 	runningPageIds: ReadonlySet<string>;
@@ -218,6 +221,7 @@ export function TurnPager({
 	const toolbar = (
 		<div data-slot="turn-toolbar">
 			{rail}
+			<TurnDirectory {...directory} />
 			<button type="button" className="fold-action" aria-label="搜索当前对话" title="搜索当前对话 (⌘F / Ctrl+F)"
 				onClick={onFind}><SearchIcon aria-hidden /></button>
 			{hasFolds && (

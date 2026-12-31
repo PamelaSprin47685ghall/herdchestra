@@ -13,7 +13,6 @@ import {
 	frameType,
 	reduceWebState,
 	selectModelKey,
-	selectWorkingText,
 } from "../protocol/store";
 import type {
 	CompletionState,
@@ -24,11 +23,11 @@ import type {
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
-import { normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
+import { busySessions, normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
 import { useGlobalSearch } from "./GlobalSearch";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
-import { TodoInline } from "./TodoInline";
+import { selectTurnProgress } from "../lib/turn-progress";
 import { ProjectFolders } from "./ProjectFolders";
 import { useProjectImport } from "./useProjectImport";
 import { WorkspaceFiles } from "./WorkspaceFiles";
@@ -48,6 +47,8 @@ import {
 	type ManagerInstance,
 } from "../lib/instance-capabilities";
 import { describeClientError } from "../lib/shell-view";
+
+import { readReloadView, saveReloadView } from "../lib/reload-view";
 
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
 const PINNED_KEY = "herd.omp-ui.sidebar.pinnedOpen";
@@ -91,6 +92,9 @@ export default function Workbench({
 	token, signOut, expired, onRemember, instances: initialInstances, client,
 }: BrowserSession & { client: BridgeClient }) {
 	const [state, setState] = useState<WebState>(createInitialWebState);
+	const [progressSession, setProgressSession] = useState<string | null>(null);
+	const showSteps = useRef<(() => void) | null>(null);
+	const revealSteps = useCallback(() => showSteps.current?.(), []);
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
 	const [visibility, setVisibility] = useState<ModelVisibility>();
 	const choices = useMemo(() => visibleModels(state.models, visibility?.keys), [state.models, visibility]);
@@ -154,6 +158,7 @@ export default function Workbench({
 				),
 		});
 		return client.subscribe((frame, next) => {
+			if (next !== "connected") setProgressSession(null);
 			setConnection((previous) => (previous === next ? previous : next));
 			if (!frame || typeof frame !== "object") return;
 			const serverFrame = frame as ServerFrame;
@@ -248,6 +253,7 @@ export default function Workbench({
 			}
 			if (type === "snapshot") {
 				const snapshot = normalizeFrame(serverFrame);
+				setProgressSession(isRecord(snapshot.session) && typeof snapshot.session.id === "string" ? snapshot.session.id : null);
 				onSnapshot(snapshot);
 				const operation = openingRef.current;
 				if (operation) {
@@ -662,18 +668,32 @@ export default function Workbench({
 		return () => { cancelled = true; };
 	}, [client, connected]);
 
+	const [reloadView] = useState(readReloadView);
+	const resumeId = useRef(reloadView?.id);
+	const savedDraft = useRef(reloadView);
+	const takeReloadDraft = useCallback((id: string) => {
+		if (savedDraft.current?.id !== id) return;
+		const copy = savedDraft.current.draft;
+		savedDraft.current = null;
+		return copy;
+	}, []);
+	useEffect(() => { saveReloadView(null); }, []);
 	// Only resolve a private link against the authenticated session catalog.
 	useEffect(() => {
 		if (!connected || catalogStatus === "idle") return;
 		const url = new URL(location.href);
-		const id = url.searchParams.get("session");
+		const linked = url.searchParams.get("session");
+		const id = linked ?? resumeId.current;
 		if (!id) return;
-		url.searchParams.delete("session");
-		history.replaceState(history.state, "", url);
+		resumeId.current = undefined;
+		if (linked) {
+			url.searchParams.delete("session");
+			history.replaceState(history.state, "", url);
+		}
 		if (openingRef.current) return;
 		if (state.sessions.some(item => item.id === id) || instances.some(item => item.session?.id === id)) {
 			openSession(id);
-		} else if (id !== state.liveSession.session?.id) {
+		} else if (linked && id !== state.liveSession.session?.id) {
 			toast.error("找不到链接中的会话，请检查工作台地址或刷新会话列表。");
 		}
 	}, [connected, catalogStatus, state.sessions, state.liveSession.session?.id, instances, openSession]);
@@ -720,6 +740,10 @@ export default function Workbench({
 	const resumeForSelection = useCallback(async () => {
 		if (!liveId || openingRef.current || composerKeyRef.current !== liveId) throw new Error("会话已切换");
 		await client.resumeSession(liveId);
+	}, [client, liveId]);
+	const changeQueue = useCallback(async (id: string, action: "edit" | "withdraw", text?: string) => {
+		if (!liveId || openingRef.current || composerKeyRef.current !== liveId) throw new Error("queue_changed");
+		await client.changeQueue(liveId, id, action, text);
 	}, [client, liveId]);
 	const [branching, setBranching] = useState(false);
 	const branchPending = useRef(false);
@@ -812,8 +836,10 @@ export default function Workbench({
 	if (connection === "unauthorized") return null;
 
 	const disabled = Boolean(opening);
+	const progress = progressSession && progressSession === liveId && connected && !disabled && !activeSubagent ? selectTurnProgress(state) : null;
 	const sidebarState = { ...state, sessions: sidebarSessions };
-	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
+	const currentCwd = state.session?.cwd ?? live?.cwd ?? null;
+	const currentSession = liveId ? sidebarSessions.find(session => session.id === liveId) : undefined;
 	return (
 		<PreferencesProvider value={preferences.value}>
 		<TooltipProvider>
@@ -886,6 +912,16 @@ export default function Workbench({
 					<WorkspaceFiles sessionId={state.liveSession.session?.id} cwd={currentCwd} token={token}>
 					<TopHeader
 						state={state}
+						session={currentSession}
+						cwd={currentCwd}
+						projectName={currentCwd ? management.byPath.get(currentCwd)?.displayName : undefined}
+						actions={connected && !disabled && liveId ? {
+							placement: sessionList.pinned.includes(liveId) ? "pinned" : sessionList.archived.includes(liveId) ? "archived" : "normal",
+							onPlace: next => onPlace(liveId, next, busySessions(liveIds, busyIds, liveId, state.streaming).has(liveId)),
+							unread: Boolean(marker),
+							onMark: () => markSession(liveId, !marker, marker?.revision),
+							rename: client.renameSession,
+						} : undefined}
 						theme={theme}
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}
@@ -943,6 +979,7 @@ export default function Workbench({
 						<>
 							{globalSearch.back}
 							<ConversationView
+								showSteps={showSteps}
 								searchVisit={globalSearch.visit}
 								onRememberTurn={globalSearch.remember}
 								key={`conversation:${composerKey}`}
@@ -974,7 +1011,6 @@ export default function Workbench({
 									: state.draft.text || state.draft.images?.length || state.draft.texts?.length ? "请先处理输入框中的草稿" : undefined}
 								onInspectSubagent={handleInspectSubagent}
 							/>
-							<TodoInline phases={state.todoPhases} />
 							<InteractionInline
 								items={state.openInteractions}
 								errors={state.interactionErrors}
@@ -986,6 +1022,8 @@ export default function Workbench({
 					)}
 					<ComposerDock
 						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
+						reloadSessionId={activeSubagent ? undefined : liveId}
+						takeReloadDraft={takeReloadDraft}
 						draft={activeSubagent ? subagentDrafts[subagentKey] ?? EMPTY_SUBAGENT_DRAFT
 							: readOnly ? { ...state.draft, origin: "web", text: localDrafts.current.get(composerKey) ?? "" } : state.draft}
 						models={choices}
@@ -996,13 +1034,17 @@ export default function Workbench({
 						modes={state.modes}
 						onResumeForSelection={readOnly && !activeSubagent ? resumeForSelection : undefined}
 						hideModelControls={Boolean(activeSubagent)}
-						streaming={activeSubagent ? Boolean(activeSubagentView?.busy) : state.streaming}
+						streaming={activeSubagent ? Boolean(activeSubagentView?.busy) : (state.turnActive ?? state.streaming)}
+						progressText={progress?.text}
+						progressTarget={progress?.target}
+						onShowSteps={revealSteps}
+						todoPhases={progress ? state.todoPhases : undefined}
 						working={
 							activeSubagent
 								? activeSubagent.status === "running" || activeSubagentView?.busy
 									? `${activeSubagent.agent || "子代理"}正在工作…`
 									: null
-									: selectWorkingText(state)
+									: null
 						}
 						disabled={disabled}
 						connected={connected}
@@ -1015,6 +1057,7 @@ export default function Workbench({
 								: capabilities
 						}
 						queue={activeSubagent ? EMPTY_QUEUE : state.queue}
+						onChangeQueue={activeSubagent || readOnly || opening ? undefined : changeQueue}
 						onPredict={activeSubagent || readOnly || opening || !replyId ? undefined : predict}
 						prediction={activeSubagent || readOnly ? null : state.meta.composerPrediction}
 						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}

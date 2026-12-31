@@ -1,3 +1,4 @@
+import { SessionTitleMenu, type SessionTitleProps } from "./SessionMenu";
 import { usePreferences } from "../hooks/use-preferences";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
@@ -77,6 +78,7 @@ function formatSubagentTooltip(run: SubagentRun, tokens: boolean): string {
 }
 
 export function TopHeader({
+	session, cwd, projectName, actions,
 	state,
 	theme,
 	sidebarOpen,
@@ -88,7 +90,7 @@ export function TopHeader({
 	onMenu,
 	onToggleSidebar,
 	onToggleTheme,
-}: {
+}: SessionTitleProps & {
 	state: WebState;
 	theme: "dark" | "light";
 	sidebarOpen: boolean;
@@ -241,9 +243,13 @@ export function TopHeader({
 				)}
 			</div>
 
-			<div
+			<div data-slot="session-location">
+				<SessionTitleMenu key={`${session?.id}:${Boolean(actions)}`} session={session}
+					cwd={cwd} projectName={projectName} actions={actions} />
+			</div>
+			{hasSubagents && <div
 				data-slot="session-tabs"
-				className={`relative flex min-w-0 items-center gap-0.5 ${showPagerSlot && hasPagerContent ? (hasSubagents ? "shrink max-w-[46%] sm:max-w-[46%] lg:max-w-[44%]" : "shrink-0") : "flex-1"}`}
+				className={`relative flex min-w-0 items-center gap-0.5 ${showPagerSlot && hasPagerContent ? "shrink max-w-[32%]" : "flex-1"}`}
 			>
 				{overflow.left && (
 					<button
@@ -347,7 +353,7 @@ export function TopHeader({
 						<ChevronRightIcon className="size-3.5" />
 					</button>
 				)}
-			</div>
+			</div>}
 
 			{showPagerSlot && (
 				<div
