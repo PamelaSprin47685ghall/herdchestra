@@ -1,3 +1,4 @@
+import { isPredictionDiagnostic } from "../../shared/prediction-diagnostic.mjs";
 import { isReply, timestampMs } from "./session-activity.mjs";
 import { REPLY_TIMING } from "./reply-timing.mjs";
 
@@ -48,7 +49,12 @@ export function predictionPlan(branch, entries, replyId) {
 			usage = entries.findLast(row => native(row) && row.parentId === reply.id && row.activeLeafId === timing.id);
 		}
 	}
-	if (usage?.purpose === HISTORY_PURPOSE) return { cached: true, text: generatedOffer(usage.stopReason, usage.completion?.reply) };
+	if (usage?.purpose === HISTORY_PURPOSE) {
+		// A journal is not scoped to an effort or prompt. Only a valid offer
+		// can bypass the per-configuration attempt files.
+		const text = usage.completion?.offered === false ? null : generatedOffer(usage.stopReason, usage.completion?.reply);
+		return { cached: true, text: text || null };
+	}
 	if (usage?.stopReason === "stop") {
 		const raw = usage.completion?.reply;
 		if (usage.completion?.offered === false || typeof raw !== "string") return { text: null };
@@ -57,6 +63,13 @@ export function predictionPlan(branch, entries, replyId) {
 	return { generate: true };
 }
 
+// History cache protocol: false is retryable, null is a completed turn
+// without a suggestion. Leave OMP's native prediction path unchanged.
 export function generatedOffer(stopReason, raw) {
-	return stopReason === "stop" ? parseOffer(raw) : null;
+	if (stopReason !== "stop" || isPredictionDiagnostic(raw)) return false;
+	return parseOffer(raw);
+}
+
+export function cachedOffer(value) {
+	return isPredictionDiagnostic(value) ? null : safePrediction(value);
 }

@@ -1,12 +1,12 @@
 import { compactModels } from "../../src/ui/domain/snapshot.mjs";
 import { predictionContext } from "../../src/ui/domain/prediction-context.mjs";
-import { expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { expect, spyOn, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { historyAnchor, predictionPlan, HISTORY_PURPOSE } from "../../src/ui/domain/history-prediction.mjs";
 import { REPLY_TIMING } from "../../src/ui/domain/reply-timing.mjs";
-import { generateOnce, offerPath } from "../../src/ui/tickets/history-prediction-cache.mjs";
+import { generateOnce, offerPath, readOffer } from "../../src/ui/tickets/history-prediction-cache.mjs";
 import { boundedCompletion, createHistoryPredictionTicket } from "../../src/ui/tickets/history-prediction.mjs";
 import { createUiBridgeStation } from "../../src/ui/station/bridge-station.mjs";
 
@@ -66,7 +66,7 @@ test("two openers, repeated visits and restart spend once per reply, including n
 				calls++;
 				expect(model.id).toBe("group/light");
 				expect(opts.maxTokens).toBe(100);
-				expect(opts.disableReasoning).toBe(true);
+				expect(opts.forceReasoningOff).toBe(true);
 				expect(context.tools).toBeUndefined();
 				if (text === "failed") throw new Error("offline");
 				return { stopReason: "stop", content: [{ type: "text", text }] };
@@ -80,6 +80,32 @@ test("two openers, repeated visits and restart spend once per reply, including n
 			branch.push(user("next question"), { ...reply, id: "next" });
 			await ticket()({ ...spec, replyId: "next" }).catch(() => {});
 			expect(calls).toBe(2);
+		});
+	}
+});
+
+test("backfills have a separate 30s deadline and still stop on caller cancellation", async () => {
+	for (const source of ["deadline", "caller"]) {
+		await fixture(async ({ ticket, ctx, view }) => {
+			const deadline = new AbortController();
+			const caller = new AbortController();
+			const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+			try {
+				view.mode.settings.rawValue = ({ id }) => id === "composer.predictionTimeoutMs" ? 15000 : true;
+				let signal;
+				ctx.complete = async (_, __, options) => {
+					signal = options.signal;
+					expect(signal.aborted).toBe(false);
+					(source === "deadline" ? deadline : caller).abort();
+					return { stopReason: "aborted" };
+				};
+				const result = await ticket()({ ...spec, signal: caller.signal });
+				expect(timeout).toHaveBeenCalledWith(30_000);
+				expect(signal.aborted).toBe(true);
+				expect(result?.text).toBeFalsy();
+			} finally {
+				timeout.mockRestore();
+			}
 		});
 	}
 });
@@ -187,7 +213,7 @@ test("off and missing models cost nothing and do not consume the attempt; switch
 test("follow the live OMP model on each reply without depending on a preset provider", () => fixture(async ({ ticket, ctx, view, branch }) => {
 	const seen = [];
 	ctx.complete = async (model, context, options) => {
-		seen.push([model.id, options.disableReasoning]);
+		seen.push([model.id, options.forceReasoningOff]);
 		return { stopReason: "stop", content: [{ type: "text", text: "Continue" }] };
 	};
 	const follow = { ...spec, predictionModel: "session" };
@@ -201,8 +227,8 @@ test("follow the live OMP model on each reply without depending on a preset prov
 	expect(seen).toEqual([["alpha", true], ["beta", true]]);
 }));
 
-test("fixed effort uses only model-declared capabilities", async () => {
-	for (const level of ["low", "max"]) {
+test("skip probes for auto and unsupported efforts, preserving explicit supported efforts", async () => {
+	for (const level of ["auto", "low", "max"]) {
 		await fixture(async ({ ticket, ctx }) => {
 			ctx.modelRegistry.getAvailable = () => [{ provider: "p", id: "group/light", thinking: { efforts: ["low", "high"] } }];
 			let options;
@@ -212,7 +238,8 @@ test("fixed effort uses only model-declared capabilities", async () => {
 			};
 			await ticket()({ ...spec, predictionEffort: level });
 			expect(options.reasoning).toBe(level === "low" ? "low" : undefined);
-			expect(options.disableReasoning).toBe(level === "low" ? undefined : true);
+			expect(options.forceReasoningOff).toBe(level === "low" ? undefined : true);
+			expect(options.disableReasoning).toBeUndefined();
 		});
 	}
 });
@@ -321,6 +348,95 @@ test("failed or interrupted requests retry only once on a later visit after five
 			await age(1000);
 			await reopen();
 			expect(calls).toBe(2);
+		});
+	}
+});
+
+const licenseError = "⚠️ You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)";
+const historyUsage = text => ({ ...offer, purpose: HISTORY_PURPOSE, completion: { offered: true, reply: text } });
+const completion = text => ({ stopReason: "stop", content: [{ type: "text", text }], usage: { output: 3 } });
+const cachePath = ctx => offerPath(ctx.sessionManager.getSessionFile(), "session", "a");
+
+async function ageClaims(path) {
+	const dir = join(path, "..");
+	for (const name of await readdir(dir)) await utimes(join(dir, name), 1, 1);
+}
+
+test("provider diagnostics with a successful stop are failures, never offers or declines", async () => {
+	for (const text of [licenseError, "“API Error: 401 Unauthorized”", "HTTP 502 Bad Gateway", "429 Too Many Requests",
+		'{"error":{"message":"Invalid key"}}', "无法连接模型服务，请检查网络或稍后重试。", "授权失败：已过期"]) {
+		await fixture(async ({ ticket, ctx, branch }) => {
+			const path = cachePath(ctx);
+			const journal = [];
+			ctx.sessionManager.appendModelUsage = row => { journal.push(row); branch.push({ type: "model_usage", ...row }); };
+			ctx.complete = async () => completion(text);
+			expect(await ticket()(spec)).toEqual({ text: null });
+			expect(journal).toHaveLength(1);
+			expect(journal[0].usage.output).toBe(3);
+			expect(journal[0].stopReason).toBe("error");
+			expect(journal[0].completion).toBeUndefined();
+			expect(await readOffer(path)).toBeNull();
+			const names = await readdir(join(path, ".."));
+			expect(names).toHaveLength(1);
+			expect(await readFile(join(path, "..", names[0]), "utf8")).toBe("false");
+			expect(await ticket()(spec)).toEqual({ text: null });
+			expect(journal).toHaveLength(1);
+			await ageClaims(path);
+			await Promise.all([ticket()(spec), ticket()(spec)]);
+			await ageClaims(path);
+			expect(await ticket()(spec)).toEqual({ text: null });
+			expect(journal).toHaveLength(2);
+		});
+	}
+});
+
+test("recover stale diagnostics from the journal, disk or both once, then reuse across models", async () => {
+	for (const source of ["journal", "disk", "both"]) {
+		await fixture(async ({ ticket, ctx, branch }) => {
+			const path = cachePath(ctx);
+			if (source !== "disk") branch.push(historyUsage(licenseError));
+			if (source !== "journal") await writeFile(path, JSON.stringify(licenseError));
+			expect(await readOffer(path)).toBeNull();
+			expect(await ticket()({ ...spec, predictionModel: "off" })).toBeUndefined();
+			let calls = 0;
+			const valid = "帮我排查一下 502 Bad Gateway";
+			ctx.complete = async () => { calls++; return completion(valid); };
+			await Promise.all([ticket()(spec), ticket()(spec)]);
+			expect(await readOffer(path)).toBe(valid);
+			expect(await ticket()({ ...spec, predictionModel: "unavailable" })).toEqual({ text: valid });
+			expect(calls).toBe(1);
+		});
+	}
+});
+
+test("a diagnostic cannot be published or reused by a concurrent claim; a delayed retry can replace it", () => fixture(async ({ ctx }) => {
+	const path = cachePath(ctx);
+	const config = { model: { provider: "p", id: "a" }, systemPrompt: ["prompt"] };
+	await writeFile(path, JSON.stringify(licenseError));
+	let calls = 0;
+	const run = async () => { calls++; return "API Error: no permission"; };
+	expect(await Promise.all([generateOnce(path, config, run), generateOnce(path, config, run)])).toEqual([null, null]);
+	expect(calls).toBe(1);
+	expect(await readOffer(path)).toBeNull();
+	await ageClaims(path);
+	expect(await generateOnce(path, config, async () => "继续")).toBe("继续");
+	expect(await readOffer(path)).toBe("继续");
+}));
+
+test("an explicit or empty decline survives restarts and backoff even with a stale error on disk", async () => {
+	for (const text of ["NO_PREDICTION", ""]) {
+		await fixture(async ({ ctx, branch, ticket }) => {
+			const path = cachePath(ctx);
+			branch.push(historyUsage(licenseError));
+			await writeFile(path, JSON.stringify(licenseError));
+			let calls = 0;
+			ctx.sessionManager.appendModelUsage = row => branch.push({ type: "model_usage", ...row });
+			ctx.complete = async () => { calls++; return completion(text); };
+			expect(await ticket()(spec)).toEqual({ text: null });
+			expect(branch.at(-1).completion).toEqual({ offered: false });
+			await ageClaims(path);
+			expect(await ticket()(spec)).toEqual({ text: null });
+			expect(calls).toBe(1);
 		});
 	}
 });

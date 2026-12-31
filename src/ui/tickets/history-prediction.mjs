@@ -5,6 +5,9 @@ import { predictionEfforts } from "../domain/prediction-effort.mjs";
 import { predictionContext } from "../domain/prediction-context.mjs";
 import { availableModels } from "../runtime/model-catalog.mjs";
 
+// Backfills have their own deadline, independent of OMP's native predictions.
+const HISTORY_PREDICTION_TIMEOUT_MS = 30_000;
+
 // OMP's extension loader resolves this literal against its bundled pi-ai.
 // A detached completion never inherits the agent prompt, tools or transcript.
 async function loadCompletion() {
@@ -35,8 +38,9 @@ function recordUsage(manager, owner, model, message, text) {
 	try {
 		manager.appendModelUsage?.({
 			purpose: HISTORY_PURPOSE, api: model.api, model: model.id, provider: model.provider,
-			usage: message.usage, stopReason: message.stopReason, duration: message.duration,
-			completion: text ? { offered: true, reply: text } : { offered: false },
+			usage: message.usage, stopReason: text === false && message.stopReason === "stop" ? "error" : message.stopReason,
+			duration: message.duration,
+			...(text !== false && { completion: text ? { offered: true, reply: text } : { offered: false } }),
 		}, owner);
 	} catch {
 		// An optional journal must not prevent the durable once-only cache write.
@@ -91,18 +95,18 @@ export function createHistoryPredictionTicket({ ctx, capture, current, load = lo
 		const scope = { model, effort, systemPrompt: context.systemPrompt };
 		const text = await generateOnce(path, scope, async () => {
 			if (!eligible() || !stillSelected()) return false;
-			const timeout = setting(capture().mode.settings, "predictionTimeoutMs", "number");
 			const owner = { sessionId, parentId: manager.getLeafId() };
 			const message = await complete(model, context, {
 				apiKey: ctx.modelRegistry.resolver(model, sessionId),
-				...(effort ? { reasoning: effort } : { disableReasoning: true }),
+				// disableReasoning alone still allows OMP to probe an unfamiliar model.
+				...(effort ? { reasoning: effort } : { forceReasoningOff: true }),
 				maxTokens: 100,
-				signal: AbortSignal.any([signal, AbortSignal.timeout(Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 15000)]),
+				signal: AbortSignal.any([signal, AbortSignal.timeout(HISTORY_PREDICTION_TIMEOUT_MS)]),
 			});
 			const reply = message.content?.filter(part => part.type === "text").map(part => part.text).join("");
 			const hint = generatedOffer(message.stopReason, reply);
 			recordUsage(manager, owner, model, message, hint);
-			return message.stopReason === "stop" ? hint : false;
+			return hint;
 		});
 		if (eligible() && stillSelected()) return { text };
 	};

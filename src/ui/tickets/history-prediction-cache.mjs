@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { safePrediction } from "../domain/history-prediction.mjs";
+import { cachedOffer } from "../domain/history-prediction.mjs";
 
 const RETRY_DELAY_MS = 5 * 60_000;
 const digest = parts => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -29,7 +29,7 @@ async function read(path) {
 // The original file stores successful suggestions across all models. Legacy
 // null and empty files predate versioned attempts and do not veto a new one.
 export async function readOffer(path) {
-	return safePrediction((await read(path))?.value);
+	return cachedOffer((await read(path))?.value);
 }
 
 // Each scope gets an exclusive first attempt and at most one delayed retry.
@@ -54,6 +54,7 @@ export async function generateOnce(path, { model, effort, systemPrompt }, run) {
 		const existing = await readOffer(path);
 		if (existing) return existing;
 		result = await run();
+		if (typeof result === "string" && !cachedOffer(result)) result = false;
 		await file.writeFile(JSON.stringify(result ?? null));
 	} finally {
 		await file.close();
