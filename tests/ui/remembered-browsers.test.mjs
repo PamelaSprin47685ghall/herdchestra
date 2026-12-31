@@ -29,7 +29,8 @@ describe("remembered browsers", () => {
 		const temporary = first.open(host, false);
 		expect(first.valid(temporary, "other.test")).toBe(false);
 		expect(first.valid(temporary, host)).toBe(true);
-		const phone = first.openPhone(null, host);
+		first.syncCloud({ enabled: true, state: "online", url: "https://" + host });
+		const phone = first.loginPhone(host, first.phoneInvitation().phonePin);
 		const local = first.openLocal(null, host);
 		expect(first.valid(local, host)).toBe(true);
 		first.close();

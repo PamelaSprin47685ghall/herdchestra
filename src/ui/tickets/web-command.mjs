@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLoopbackHost } from "../domain/manager-config.mjs";
@@ -8,12 +9,26 @@ const unavailable = "当前没有可用的主会话，请在运行 omp 的终端
 const disconnected = "管理器连接已断开或会话已切换，请在当前主会话中重试。";
 
 function cloudAddress(snapshot) {
-	// Never print credentials, an old PIN from a pending state, or an arbitrary URL.
+	// Never print manager credentials, an old PIN from a pending state, or an arbitrary URL.
 	const match = typeof snapshot.url === "string" && /^https:\/\/(\d{9})\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i.exec(snapshot.url);
-	if (snapshot.state !== "online" || snapshot.enabled !== true || !match) {
-		return warn("未取得有效的九位 PIN 地址，请在本机工作台检查上云状态。");
+	if (snapshot.state !== "online" || snapshot.enabled !== true || !match ||
+		typeof snapshot.phonePin !== "string" || !/^\d{9}$/.test(snapshot.phonePin) || snapshot.phonePin === match[1]) {
+		return warn("未取得独立的九位 PIN 和地址，请检查管理器版本或在本机重试 /web。");
 	}
-	return info(`Herdchestra Web  ${snapshot.url}\nPIN  ${match[1]}\n知道地址即可操作工作台，请勿公开。输入 /web off 可关闭上云。`);
+	const { phoneLink } = snapshot;
+	const url = new URL(snapshot.url);
+	if (phoneLink !== url.origin + "/#pair=" + snapshot.phonePin) {
+		return warn("未取得有效的登录链接，请更新管理器并重试 /web。");
+	}
+	const qr = qrcode(0, "M");
+	qr.addData(phoneLink);
+	qr.make();
+	return info([
+		"扫码或打开一次性链接登录，请勿转发或截图。",
+		qr.createASCII(1, 4), phoneLink,
+		`手动登录  ${url.origin}/`, `一次性 PIN  ${snapshot.phonePin}`,
+		"链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web 换码，/web off 撤销。",
+	].join("\n"));
 }
 
 function lanAddress(lan) {

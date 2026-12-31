@@ -39,12 +39,64 @@ describe("browser access", () => {
 		expect(() => parseCredential("https://123456789.cloud.example/")).toThrow();
 	});
 
+	test("cloud links contain exactly the displayed PIN and redeem it only once", () => {
+		const sessions = createBrowserSessions();
+		const host = "123456789.cloud.example";
+		const url = "https://" + host;
+		sessions.syncCloud({ enabled: true, state: "online", url });
+		const issue = () => {
+			sessions.issuePhonePin();
+			const { phonePin, phoneLink } = sessions.phoneInvitation();
+			expect(phonePin).toMatch(/^\d{9}$/);
+			expect(phonePin).not.toBe("123456789");
+			expect(phoneLink).toBe(url + "/#pair=" + phonePin);
+			const fragment = new URLSearchParams(new URL(phoneLink).hash.slice(1));
+			return { pin: phonePin, fromLink: fragment.get("pair") };
+		};
+		const stale = issue();
+		const first = issue();
+		expect(sessions.loginPhone(host, stale.fromLink)).toBeUndefined();
+		expect(sessions.loginPhone(host, first.fromLink)).toBeTruthy();
+		expect(sessions.loginPhone(host, first.pin)).toBeUndefined();
+		expect(sessions.phoneInvitation()).toBeUndefined();
+		const second = issue();
+		expect(sessions.loginPhone(host, second.pin)).toBeTruthy();
+		expect(sessions.loginPhone(host, second.fromLink)).toBeUndefined();
+	});
+
+	test("cloud PIN is host-bound, short-lived, attempt-limited and revoked on shutdown", () => {
+		let time = 0;
+		const sessions = createBrowserSessions({ now: () => time });
+		const host = "123456789.cloud.example";
+		const online = { enabled: true, state: "online", url: "https://" + host };
+		sessions.syncCloud(online);
+		const code = sessions.phoneInvitation().phonePin;
+		expect(code).toMatch(/^\d{9}$/);
+		expect(sessions.loginPhone("other.example", code)).toBeUndefined();
+		expect(sessions.phoneInvitation().phonePin).toBe(code);
+		time += 120_000;
+		expect(sessions.loginPhone(host, code)).toBeUndefined();
+		sessions.issuePhonePin();
+		const fresh = sessions.phoneInvitation().phonePin;
+		for (let i = 0; i < 5; i++) expect(sessions.loginPhone(host, "wrong")).toBeUndefined();
+		sessions.syncCloud(online);
+		expect(sessions.loginPhone(host, fresh)).toBeUndefined();
+		sessions.issuePhonePin();
+		const id = sessions.loginPhone(host, sessions.phoneInvitation().phonePin);
+		expect(sessions.valid(id, host)).toBe(true);
+		sessions.issuePhonePin();
+		const pending = sessions.phoneInvitation().phonePin;
+		sessions.syncCloud({ enabled: false, state: "off" });
+		expect(sessions.loginPhone(host, pending)).toBeUndefined();
+		expect(sessions.valid(id, host)).toBe(false);
+	});
+
 	test("PIN browsers stay separate from ordinary logins on the same host", () => {
 		const sessions = createBrowserSessions();
 		const host = "123456789.cloud.example";
 		const local = sessions.open(host, true);
-		const phone = sessions.openPhone(null, host);
-		expect(sessions.openPhone(phone, host)).toBe(phone);
+		sessions.syncCloud({ enabled: true, state: "online", url: "https://" + host });
+		const phone = sessions.loginPhone(host, sessions.phoneInvitation().phonePin);
 		const auth = (cookie, pin, hostname = host, logout = false) => {
 			const url = new URL(`http://${hostname}${logout ? "/api/browser/logout" : "/api/bootstrap"}`);
 			const headers = { origin: `https://${hostname}`, "x-herd-browser": "1", cookie };
@@ -60,7 +112,8 @@ describe("browser access", () => {
 		const logout = auth(cookie, true, host, true).response;
 		expect(logout.headers.get("set-cookie")).toMatch(/^__Host-herd_browser=;.*Path=\/; Max-Age=0; Secure/);
 		expect(auth(cookie, true).sessionId).toBeNull();
-		const reopened = sessions.openPhone(phone, host);
+		sessions.issuePhonePin();
+		const reopened = sessions.loginPhone(host, sessions.phoneInvitation().phonePin);
 		expect(reopened).not.toBe(phone);
 		sessions.closePhones();
 		expect(sessions.valid(reopened, host)).toBe(false);

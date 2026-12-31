@@ -11,12 +11,38 @@ describe("workbench startup", () => {
 			[{ localAccess: true, lanAccess: true }, true, false],
 		]) {
 			expect(await checkLogin(checks(true, Response.json({ instances }), flags))).toEqual({
-				modern: true, localAccess, lanAccess, session: { token: null, instances },
+				modern: true, localAccess, lanAccess, cloudAccess: false, session: { token: null, instances },
 			});
-			expect(await checkLogin(checks(true, new Response(null, { status: 401 }), flags))).toEqual({ modern: true, localAccess, lanAccess, session: null });
+			expect(await checkLogin(checks(true, new Response(null, { status: 401 }), flags))).toEqual({ modern: true, localAccess, lanAccess, cloudAccess: false, session: null });
 		}
-		expect(await checkLogin(checks(false, Response.json({ instances })))).toEqual({ modern: false, localAccess: false, lanAccess: false, session: null });
+		expect(await checkLogin(checks(false, Response.json({ instances })))).toEqual({ modern: false, localAccess: false, lanAccess: false, cloudAccess: false, session: null });
 		await expect(checkLogin(checks(true, new Response(null, { status: 503 })))).rejects.toThrow();
+	});
+
+	test("cloud PINs use one header with no persistent or bearer login", async () => {
+		const original = globalThis.fetch;
+		const calls = [];
+		const value = "357913579";
+		const login = (pin = value) => signIn({ kind: "cloud-pin", value: pin }, true, true);
+		try {
+			const checks = Promise.allSettled([Response.json({ browserLogin: true, cloudAccess: true }), new Response(null, { status: 401 })]);
+			expect((await checkLogin(checks)).cloudAccess).toBe(true);
+			globalThis.fetch = async (path, { method, headers, redirect }) => {
+				calls.push({ path, method, headers, redirect });
+				return Response.json({ instances: [] });
+			};
+			await expect(login("A".repeat(43))).rejects.toThrow(/9 位/);
+			await expect(login("123456")).rejects.toThrow(/9 位/);
+			expect((await login()).token).toBeNull();
+			expect(calls).toEqual([
+				{ path: "/api/browser/login", method: "POST", redirect: "error", headers: { "X-Herd-Browser": "1", "X-Herd-Pin": value } },
+				{ path: "/api/bootstrap", method: undefined, redirect: "error", headers: { "X-Herd-Browser": "1" } },
+			]);
+			globalThis.fetch = async () => new Response(null, { status: 401 });
+			await expect(login()).rejects.toThrow(/PIN 错误或已失效/);
+		} finally {
+			globalThis.fetch = original;
+		}
 	});
 
 	test("LAN login uses a nine-digit header only, honors cooldown and requires a working cookie", async () => {

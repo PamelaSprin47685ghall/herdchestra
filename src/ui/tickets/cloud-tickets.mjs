@@ -2,7 +2,6 @@ import { fileURLToPath } from "node:url";
 import { access, constants } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { PHONE_COOKIE, readCookie } from "../runtime/browser-auth.mjs";
 
 const uplink = fileURLToPath(new URL("../../cloud/uplink.mjs", import.meta.url));
 
@@ -10,7 +9,7 @@ const uplink = fileURLToPath(new URL("../../cloud/uplink.mjs", import.meta.url))
 // A Host supplied to the normal manager listener never grants a login.
 function phoneHandler({ station, signal, handle, sessions }) {
 	signal.addEventListener("abort", sessions.closePhones, { once: true });
-	return async (request, server) => {
+	return (request, server) => {
 		const { url: expected } = station.snapshot();
 		const url = new URL(request.url);
 		const { pathname, host } = url;
@@ -22,16 +21,10 @@ function phoneHandler({ station, signal, handle, sessions }) {
 			return new Response(null, { status: 403 });
 		}
 		if (pathname === "/api/cloud" || pathname.startsWith("/agent") ||
-			pathname.startsWith("/api/manager/") || pathname === "/api/browser/login") {
+			pathname.startsWith("/api/manager/")) {
 			return new Response(null, { status: 404 });
 		}
-		const response = await handle(request, server);
-		if (request.method !== "GET" || (pathname !== "/" && pathname !== "/index.html") || !response.ok) return response;
-		if (signal.aborted || station.snapshot().url !== expected) return new Response(null, { status: 410 });
-		const current = readCookie(request, PHONE_COOKIE);
-		const id = sessions.openPhone(current, host);
-		if (current !== id) response.headers.set("set-cookie", `${PHONE_COOKIE}=${id}; HttpOnly; Secure; SameSite=Strict; Path=/`);
-		return response;
+		return handle(request, server);
 	};
 }
 

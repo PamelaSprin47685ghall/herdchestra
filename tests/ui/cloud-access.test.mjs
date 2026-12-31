@@ -91,20 +91,39 @@ function webCommand(manager) {
 		expect(notices).toContain(message);
 		for (const text of notices) {
 			expect(text).not.toContain(manager.token);
-			expect(text).not.toMatch(/#pair=|\?token=|配对码\s*\d{6}/);
+			expect(text).not.toMatch(/\?token=|配对码\s*\d{6}/);
 		}
 		return message;
 	};
 }
 
-function checkPin(message, url) {
-	expect(message).toContain(url);
-	const pin = new URL(url).hostname.split(".")[0];
-	expect(pin).toMatch(/^\d{9}$/);
-	expect(message.replaceAll(url, "")).toMatch(new RegExp(`\\b${pin}\\b`));
+function linkPin(message, url) {
+	const link = message.split("\n").find(line => line.startsWith(new URL(url).origin + "/#pair="));
+	expect(link).toBeTruthy();
+	return new URLSearchParams(new URL(link).hash.slice(1)).get("pair");
 }
 
-test("only the active PIN grants automatic phone access, including polling, across relay restarts", async () => {
+function checkPin(message, url) {
+	expect(message).toContain(url);
+	const pin = /PIN\s+(\d{9})\b/.exec(message)?.[1];
+	expect(pin).toMatch(/^\d{9}$/);
+	expect(pin).not.toBe(new URL(url).hostname.split(".")[0]);
+	expect(linkPin(message, url)).toBe(pin);
+	return pin;
+}
+
+async function pairPhone(visit, origin, pin) {
+	const login = (code, source = origin) => visit("/api/browser/login", { ...browser, origin: source, "X-Herd-Pin": code }, "");
+	expect((await visit("/api/bootstrap", browser)).status).toBe(401);
+	expect((await login(pin, "https://other.invalid")).status).toBe(403);
+	expect((await login(new URL(origin).hostname.split(".")[0])).status).toBe(401);
+	const results = await Promise.all([login(pin), login(pin)]);
+	expect(results.map(r => r.status).sort()).toEqual([200, 401]);
+	expect(results.find(r => r.status === 401).headers.has("set-cookie")).toBe(false);
+	return results.find(r => r.ok).headers.get("set-cookie");
+}
+
+test("only one-time pairing grants phone access, including polling, across relay restarts", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "herd-cloud-access-"));
 	let relay, manager;
 	try {
@@ -157,13 +176,31 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		expect((await enabled.json()).lan.urls).toEqual([lanUrl]);
 		const { url } = await waitForState(cloud, "online");
 		expect(url).toMatch(/^https:\/\/\d{9}\.herd\.kw92\.cyou\/?$/);
-		const pin = new URL(url).hostname.split(".")[0];
+		const route = new URL(url).hostname.split(".")[0];
+		const { lan: { pin }, phonePin } = await status();
+		expect(phonePin).toMatch(/^\d{9}$/);
+		expect(new Set([route, pin, phonePin]).size).toBe(3);
+		const renew = async address => (await fetch(origin + "/api/cloud", {
+			method: "POST", headers: { ...local, "content-type": "application/json" }, body: JSON.stringify({ renew: address }),
+		})).json();
+		expect((await renew("https://old.invalid")).phonePin).toBe(phonePin);
+		const renewed = await renew(url);
+		expect(renewed.phonePin).toMatch(/^\d{9}$/);
+		expect(renewed.phonePin).not.toBe(phonePin);
+		expect((await login(route)).status).toBe(401);
+		expect((await login(phonePin)).status).toBe(401);
 		expect(await status()).toMatchObject({ enabled: true, state: "online", url, lan: { pin } });
 		expect((await onLan("/api/bootstrap", offline)).status).toBe(401);
 		expect((await login(initial.lan.pin)).status).toBe(401);
 		const tablet = await lanSession(pin);
 		await checkPolling(onLan, tablet, lanUrl);
-		checkPin(await web(), url);
+		const message = await web();
+		const code = checkPin(message, url);
+		const fromLink = linkPin(message, url);
+		expect((await status()).phoneLink).toBe(new URL(url).origin + "/#pair=" + fromLink);
+		expect(code).not.toBe(renewed.phonePin);
+		expect(code).not.toBe(pin);
+		expect((await status()).phonePin).toBe(code);
 		expect((await fetch(origin + "/api/browser/pair", { method: "POST", headers: bearer })).status).toBe(404);
 		const { hostname, origin: publicOrigin } = new URL(url);
 		const visit = (path, headers = {}, body) => fetch(`https://${host}:${relay.port}${path}`, {
@@ -173,7 +210,16 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		const page = await visit("/");
 		expect(await page.text()).toContain("Workbench");
 		expect(page.headers.get("referrer-policy")).toBe("no-referrer");
-		const issued = page.headers.get("set-cookie");
+		expect(page.headers.has("set-cookie")).toBe(false);
+		expect((await visit("/index.html")).headers.has("set-cookie")).toBe(false);
+		for (const invalid of [renewed.phonePin, pin]) {
+			const denied = await visit("/api/browser/login", { ...browser, origin: publicOrigin, "X-Herd-Pin": invalid }, "");
+			expect(denied.status).toBe(401);
+		}
+		const issued = await pairPhone(visit, publicOrigin, code);
+		expect((await status()).phonePin).toBeUndefined();
+		expect((await status()).phoneLink).toBeUndefined();
+		expect((await visit("/api/browser/login", { ...browser, origin: publicOrigin, "X-Herd-Pin": fromLink }, "")).status).toBe(401);
 		expect(issued).toMatch(/; Secure(?:;|$)/i);
 		expect(issued).toContain("HttpOnly");
 		expect(issued).not.toContain("Domain=");
@@ -207,11 +253,17 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		expect((await waitForState(cloud, "online")).url).toBe(url);
 		expect((await onLan("/api/bootstrap", tablet)).status).toBe(200);
 		expect((await onLan("/api/bootstrap", offlineTablet)).status).toBe(200);
-		expect((await visit("/")).status).toBe(200);
+		expect((await visit("/api/bootstrap", remote)).status).toBe(200);
+		expect((await status()).phonePin).toBeUndefined();
+		const logout = await visit("/api/browser/logout", { ...remote, origin: publicOrigin }, "");
+		expect(logout.status).toBe(200);
+		expect((await visit("/")).headers.has("set-cookie")).toBe(false);
+		expect((await visit("/api/bootstrap", remote)).status).toBe(401);
 		expect(await web("off")).not.toContain(hostname);
 		const closed = await status();
 		expect(closed).toMatchObject({ state: "off", enabled: false });
 		expect(closed.lan.pin).not.toBe(pin);
+		expect(await renew(url)).toMatchObject({ state: "off", enabled: false });
 		expect(await web("lan")).toContain(closed.lan.pin);
 		expect((await login(pin)).status).toBe(401);
 		for (const headers of [tablet, offlineTablet]) expect((await onLan(poll, headers)).status).toBe(401);
@@ -223,7 +275,7 @@ test("only the active PIN grants automatic phone access, including polling, acro
 		const next = await status();
 		expect(next.state).toBe("online");
 		expect(next.url).not.toBe(url);
-		expect(next.lan.pin).toBe(new URL(next.url).hostname.split(".")[0]);
+		expect(next.lan.pin).not.toBe(new URL(next.url).hostname.split(".")[0]);
 		expect((await onLan("/api/bootstrap", fresh)).status).toBe(401);
 		checkPin(first, next.url);
 		checkPin(await web(), next.url);
@@ -263,7 +315,7 @@ test("two empty profiles share only a public chain; new handshakes require the i
 			const message = await webCommand(manager)();
 			const current = cloud.snapshot();
 			expect(current.state).toBe("online");
-			checkPin(message, current.url);
+			const code = checkPin(message, current.url);
 			const { hostname, origin } = new URL(current.url);
 			expect(hostname).toMatch(/^\d{9}\.herd\.kw92\.cyou$/);
 			const visit = (path, headers = {}, body) => fetch(`https://${host}:${relay.port}${path}`, {
@@ -272,7 +324,14 @@ test("two empty profiles share only a public chain; new handshakes require the i
 			});
 			const page = await visit("/");
 			expect(await page.text()).toBe(`<title>${label}</title>`);
-			const issued = page.headers.get("set-cookie");
+			expect(page.headers.has("set-cookie")).toBe(false);
+			const fromLink = linkPin(message, current.url);
+			const login = headers => visit("/api/browser/login", { ...browser, origin, ...headers }, "");
+			expect((await login({ "X-Herd-Pair": fromLink })).status).toBe(401);
+			const response = await login({ "X-Herd-Pin": fromLink });
+			expect(response.status).toBe(200);
+			expect((await login({ "X-Herd-Pin": code })).status).toBe(401);
+			const issued = response.headers.get("set-cookie");
 			expect(issued).toMatch(/^__Host-/);
 			expect(issued).toMatch(/; Secure(?:;|$)/i);
 			expect(issued).toMatch(/; Path=\/(?:;|$)/i);
