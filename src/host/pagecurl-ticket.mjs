@@ -15,8 +15,11 @@ export function resolveOverlayBinary(options = {}) {
 		return options.binaryPath;
 	}
 	const platform = options.platform ?? process.platform;
-	const name = platform === "win32" ? "deskdive-pagecurl.exe" : "deskdive-pagecurl";
-	return join(HOST_DIR, "overlay", name);
+	const arch = options.arch ?? process.arch;
+	const ext = platform === "win32" ? ".exe" : "";
+	const archCandidate = join(HOST_DIR, "overlay", `deskdive-pagecurl-${platform}-${arch}${ext}`);
+	if (existsSync(archCandidate)) return archCandidate;
+	return join(HOST_DIR, "overlay", `deskdive-pagecurl${ext}`);
 }
 
 export function hasOverlayDisplay(options = {}) {

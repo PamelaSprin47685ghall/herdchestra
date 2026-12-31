@@ -265,3 +265,29 @@ Station 对外暴露的永远应该是**带完整业务语义的领域方法**�
 
 **一句话收尾**：
 > **状态不变式归 Station（内部拆纯领域核），跨台纯推导归无状态 Domain Function，异步编排归 Ticket。** 守住这条线，你的系统既完全符合 Ticket Station Method 的零锁零竞态哲学，又拥有教科书级的充血领域模型。
+
+---
+
+## 部署规范（共享目录与 npm tgz 同源）
+
+本项目以 `~/public/herdchestra/` 作为多机器共享部署目录，且必须与最终发布的 npm tgz 包完全同源。**“部署”完整定义：升级版本号 → commit & push 并打版本标签 → 执行固化部署脚本 → 运行验收检查。**
+
+1. **唯一部署入口**：
+   - 先在 `package.json` 升级 `version`，提交并推送代码与 `v<version>` 附注标签（`git tag -a v<version> -m "Herdchestra <version>" && git push origin main v<version>`）。
+   - 执行 `bun run deploy:shared`（内部调用 `scripts/deploy-shared.mjs`；若 `web/dist/` 已是最新构建可加 `-- --skip-build`；`-- --dry-run` 仅打包并输出元数据）。
+   - 严禁直接 `rsync` 源码工作树或拷贝单机开发 `node_modules/` 到共享目录。
+   - 对应 npm 发布产物入口为 `bun run pack:release`（`bun run web:build && npm pack`）。
+
+2. **标准部署流程（由 `scripts/deploy-shared.mjs` 固化）**：
+   - 构建前端产物（`bun run web:build`）并执行 `npm pack`，确保共享目录内容与 `package.json#files` 完全一致。
+   - 解包到目标父目录下的临时目录（如 `~/public/.herdchestra-<version>.tmp-<pid>`），**不**引入多余的 `releases/` 或 `current` 软链。
+   - 在暂存目录内执行 `bun install --production --omit=optional`，仅安装纯 JS 运行时依赖并自动应用 `patches/`（不装 `devDependencies` 与 `optionalDependencies`）。
+   - 原子替换目标目录 `~/public/herdchestra/` 并清理临时/旧目录。
+
+3. **多架构兼容（`amd64` / `arm64`）**：
+   - 运行时依赖必须保持纯 JS / 平台无关；新增原生二进制时不得覆盖单一路径。
+   - 覆盖层二进制统一由 `src/host/pagecurl-ticket.mjs` 的 `resolveOverlayBinary()` 按 `deskdive-pagecurl-<platform>-<arch>[.exe]` 优先解析，再回退到旧名 `deskdive-pagecurl[.exe]`。
+
+4. **本机与各机器接入及验收**：
+   - 接入：`omp plugin link --force ~/public/herdchestra`（直接链接目录本身，无需各机器重复安装依赖）。
+   - 验收：每次部署或接入后执行 `omp plugin doctor --load-extensions --json`，确认 `plugin:herdchestra` 版本正确且无 `./src/ui/main.mjs` 加载报错。

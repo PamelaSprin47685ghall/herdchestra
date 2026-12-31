@@ -1,6 +1,6 @@
 {
   "name": "herdchestra",
-  "version": "11.0.0",
+  "version": "11.0.1",
   "description": "A working ledger for software tasks: track todo items, observed distinctions, and the next case to investigate.",
   "type": "module",
   "private": true,
@@ -53,7 +53,9 @@
     "build:overlay": "gcc -O2 -Wall -Wextra -Werror -o src/host/overlay/deskdive-pagecurl src/host/overlay/pagecurl.c $(pkg-config --cflags --libs x11 xi xext xfixes xrender cairo) -lm",
     "build:overlay:win": "gcc -O2 -Wall -Wextra -mwindows -o src/host/overlay/deskdive-pagecurl.exe src/host/overlay/pagecurl_win.c -lgdi32 -luser32 -lm",
     "build:overlay:mac": "clang -O2 -Wall -Wextra -Werror -fobjc-arc -o src/host/overlay/deskdive-pagecurl src/host/overlay/pagecurl_mac.m -framework Cocoa -framework CoreGraphics -framework CoreFoundation -lm",
-    "download:deskdive": "bun src/host/deskdive-release.mjs"
+    "download:deskdive": "bun src/host/deskdive-release.mjs",
+    "pack:release": "bun run web:build && npm pack",
+    "deploy:shared": "node scripts/deploy-shared.mjs"
   },
   "optionalDependencies": {
     "@fontsource-variable/noto-serif-sc": "^5.3.2",
