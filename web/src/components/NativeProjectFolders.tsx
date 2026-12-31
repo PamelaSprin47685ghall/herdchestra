@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowUp, ChevronRight, Folder, FolderPlus, House, Star } from "lucide-react";
+import { DirectoryActivity } from "./DirectoryRefresh";
 import { lastOpened, type NativeDirectory, type ProjectListing, type projectFolders } from "../lib/project-folders";
 
 const row = "flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-accent disabled:opacity-45";
@@ -103,6 +104,7 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 		<form className="flex shrink-0 gap-2" onSubmit={event => { event.preventDefault(); browse(path); }}>
 			<input className={field} aria-label="电脑上的文件夹路径" placeholder="输入绝对路径或 ~/…" value={path}
 				disabled={pending} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={event => setPath(event.target.value)} />
+			<DirectoryActivity pending={pending} />
 			<button className="clearlooks-btn min-h-11 px-3" disabled={!path || pending}>{directory && !edited ? "刷新" : "前往"}</button>
 		</form>
 		{error && <p role="alert" className="text-destructive break-words">{error}</p>}
@@ -151,7 +153,7 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 					<label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={hidden} disabled={pending}
 						onChange={event => browse(directory.cwd, event.target.checked)} />显示隐藏目录</label>
 				</div>
-				<div key={directory.selection} className="max-h-[34dvh] min-h-14 overflow-y-auto overscroll-contain border-y">
+				<div key={directory.selection} className={"min-h-14 overflow-y-auto overscroll-contain border-y " + (onAttach ? "max-h-[34dvh]" : "flex-1")}>
 					{directory.truncated && <p className="text-muted-foreground p-2">只扫描了前 10,000 项。找不到时可直接输入完整路径。</p>}
 					{matches.length === 0 && !directory.truncated && <p className="text-muted-foreground py-4 text-center">{filter ? "没有匹配的目录" : "没有可见的子目录"}</p>}
 					{matches.slice(0, 200).map(item => <button key={item} disabled={pending} className={row}
