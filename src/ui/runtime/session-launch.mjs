@@ -12,6 +12,7 @@ import { buildNewLaunch, buildResumeLaunch } from "./session-catalog.mjs";
 import { observeModels } from "./model-catalog.mjs";
 import { createClientCommandHandler } from "./client-command.mjs";
 import { createManagerClient, sharedManagerToken } from "./manager-client.mjs";
+import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import {
 	consumeLaunchContext,
@@ -71,9 +72,10 @@ function createLaunch({ env, url, port, token, record }) {
 		};
 		try {
 			const ompPath = resolveOmpPath(env);
+			const nativeProjects = nativeProjectsEnabled(process.env);
 			const spec = session
-				? buildResumeLaunch({ session, ompPath, launchId: plan.launchId, contextPath: path })
-				: buildNewLaunch({ cwd: plan.cwd, ompPath, launchId: plan.launchId, contextPath: path });
+				? buildResumeLaunch({ session, nativeProjects, additionalDirectories: plan.additionalDirectories, ompPath, launchId: plan.launchId, contextPath: path })
+				: buildNewLaunch({ cwd: plan.cwd, nativeProjects, additionalDirectories: plan.additionalDirectories, ompPath, launchId: plan.launchId, contextPath: path });
 			const run = createTmuxRunner();
 			const hasSession = async (name) => {
 				const result = await run("tmux", ["list-sessions", "-F", "#{session_name}"]);
@@ -140,7 +142,7 @@ export async function createSessionHost({ env, ctx, record }) {
 	const listSessions = createListSessions({ ctx, record });
 	const sessionService = createSessionService({
 		loadSessions: listSessions,
-		buildNewPlan: ({ cwd }) => buildNewLaunch({ cwd, ompPath: resolveOmpPath(env) }),
+		buildNewPlan: ({ cwd, additionalDirectories }) => buildNewLaunch({ cwd, additionalDirectories, ompPath: resolveOmpPath(env) }),
 		buildPlan: (session) => buildResumeLaunch({ session, ompPath: resolveOmpPath(env) }),
 		launch: createLaunch({ env, url: managerUrl, port, token, record }),
 	});
@@ -269,6 +271,9 @@ export function createStartRuntimeTicket({ record }) {
 				agentOnly: host.agentOnly,
 				autoSpawn: host.autoSpawn,
 				ompPath: env?.ompPath,
+				launchDirectories: () => nativeProjectsEnabled(process.env)
+					? ctx.sessionManager?.getAdditionalDirectories?.() ?? ctx.sessionManager?.getHeader?.()?.additionalDirectories ?? []
+					: undefined,
 				onBootstrap: createBootstrapSnapshot({ station: runtimeRef.station, adapter, ctx }),
 				onStatus: (state, reason) => {
 					if (runtimeRef.disposed) return;

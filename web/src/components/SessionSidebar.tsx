@@ -4,6 +4,8 @@ import { RenameSessionForm } from "./RenameSessionForm";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { SessionMenuItems } from "./SessionMenu";
 import type { Project } from "../lib/project-import";
+import { lastOpened } from "../lib/project-folders";
+import { ProjectWorkspaceDialog } from "./ProjectWorkspaceDialog";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { ResizableSidebar } from "./ResizableSidebar";
 import { BrandMark } from "./BrandMark";
@@ -16,6 +18,7 @@ import {
 	PinIcon,
 	FolderIcon,
 	FolderSearchIcon,
+	FolderCogIcon,
 	ClockIcon,
 	CpuIcon,
 	Loader2Icon,
@@ -47,6 +50,7 @@ function SessionActions(props: {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
+	onDirectories?: () => void;
 	onLocate?: () => void;
 	placement: Placement;
 	onPlace: (next: Placement) => void;
@@ -74,7 +78,7 @@ function SessionActions(props: {
 			<Menu.Portal>
 				<Menu.Content className="composer-menu session-menu" aria-label="会话操作"
 					onCloseAutoFocus={event => {
-						// Hand focus to the project after the menu releases its focus trap.
+						// Open the target after the menu releases its focus trap.
 						const locate = locateOnClose.current;
 						if (!locate) return;
 						locateOnClose.current = undefined;
@@ -82,6 +86,11 @@ function SessionActions(props: {
 						locate();
 					}}
 					sideOffset={4} align="end" collisionPadding={10}>
+					{props.onDirectories && (
+						<Menu.Item className="composer-choice" onSelect={() => { locateOnClose.current = props.onDirectories; }}>
+							<FolderOpenIcon />会话目录
+						</Menu.Item>
+					)}
 					{onLocate && (
 						<Menu.Item className="composer-choice" onSelect={() => { locateOnClose.current = onLocate; }}>
 							<FolderSearchIcon />在侧栏定位项目
@@ -181,6 +190,7 @@ type SidebarProps = {
 	startingInstances?: StartingSession[];
 	availableCwds?: string[];
 	projectCwds: ReadonlySet<string>;
+	onDirectories?: (id: string) => void;
 	management: ProjectManagement;
 	onOpen: (id: string) => void;
 	onDelete?: (session: SessionSummary) => void;
@@ -318,6 +328,7 @@ export function SessionSidebarContent({
 	sessionList,
 	pinnedOpen,
 	onPinnedOpenChange,
+	onDirectories,
 	onMark,
 	onPlace,
 	onCloseInstance,
@@ -345,6 +356,7 @@ export function SessionSidebarContent({
 	projectCwds,
 	management,
 }: SidebarProps) {
+	const [workspaceProject, setWorkspaceProject] = useState<Project>();
 	const [editProject, setEditProject] = useState<Project>();
 	const [showProjectArchive, setShowProjectArchive] = useState(false);
 	const [collapsed, setCollapsed] = useState(() => new Set<string>());
@@ -528,6 +540,7 @@ export function SessionSidebarContent({
 									session={session}
 									modelLabel={modelNickname(model, state.models)}
 									projectName={project?.name}
+									onDirectories={onDirectories ? () => onDirectories(session.id) : undefined}
 									onLocate={destinationCwd ? () => locateProject(destinationCwd) : undefined}
 									placement={placement}
 									unread={Boolean(marker)}
@@ -545,8 +558,18 @@ export function SessionSidebarContent({
 					const projectArchive = folders.filter(folder => folder.project?.archived);
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
-						const menu = project && management.canManage && connection === "connected" &&
-							<ProjectMenu project={project} apply={management.apply} onRename={() => setEditProject(project)} />;
+						const menu = management.canManage && connection === "connected" && (project ?
+							<ProjectMenu project={project} onWorkspace={management.folders ? () => {
+									if (lastOpened(project)) setWorkspaceProject(project);
+									else void management.register?.(cwd, setWorkspaceProject);
+								} : undefined}
+								apply={management.apply} onRename={() => setEditProject(project)} /> :
+							management.register && cwd.startsWith("/") && <button type="button"
+								aria-label={"登记并管理工作目录 · " + label} title="登记并管理工作目录"
+								className="hover:bg-accent grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-10"
+								onClick={() => void management.register?.(cwd, setWorkspaceProject)}>
+								<FolderCogIcon className="size-4" />
+							</button>);
 						const start = () => {
 							setCollapsed(set => set.has(cwd) ? toggleFolder(set, cwd) : set);
 							onNew?.(cwd);
@@ -582,7 +605,7 @@ export function SessionSidebarContent({
 										{!open && <Activity busy={rows.some(row => busy.has(row.id))}
 											unread={rows.some(row => sessionList.unread?.has(row.id))} />}
 									</button>
-									{!project?.archived && onNew && (projectCwds.has(cwd) || uniqueCwds.includes(cwd)) && (
+									{!project?.archived && onNew && (projectCwds.has(cwd) || uniqueCwds.includes(cwd) || (management.register && cwd.startsWith("/"))) && (
 										<button type="button" title={"在 " + cwd + " 新建会话"} aria-label={"在 " + label + " 新建会话"}
 											className="hover:bg-accent grid size-8 shrink-0 place-items-center rounded-md"
 											onClick={start}>
@@ -687,6 +710,8 @@ export function SessionSidebarContent({
 					);
 				})()}
 			</div>
+			{workspaceProject && management.folders && connection === "connected" &&
+				<ProjectWorkspaceDialog project={workspaceProject} client={management.folders} close={() => setWorkspaceProject(undefined)} />}
 			{editProject && <ProjectDialog project={editProject} apply={management.apply} close={() => setEditProject(undefined)} />}
 			<SidebarFooter liveIds={liveIds} onQuit={onQuit} onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
 		</div>

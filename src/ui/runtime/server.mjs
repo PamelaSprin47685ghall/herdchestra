@@ -10,7 +10,9 @@ import { createManagerPolling } from "./manager-polling.mjs";
 import { createNetworkProbes } from "./network-probes.mjs";
 import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
-import { createProjectImports } from "./project-imports.mjs";
+import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
+import { createNativeProjects } from "./native-projects.mjs";
+import { createProjectImports as createFolderImports } from "./project-imports.mjs";
 import { createWorkspaceFiles } from "./workspace-files.mjs";
 import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
 import { createBrowserSessions } from "../station/browser-sessions.mjs";
@@ -86,6 +88,11 @@ export async function createManagerServer({
 			// Diagnostics must never throw.
 		}
 	};
+	const native = Boolean(isLoopback && !remoteOnly && !agentSocket && importRoot == null && projects && nativeProjectsEnabled(fileEnv));
+	function createProjectImports(root, env, registry, notify, trash) {
+		return native ? createNativeProjects(registry, notify, undefined, trash)
+			: createFolderImports(root, env, registry, notify, trash);
+	}
 	const send = (ws, value) => {
 		try {
 			ws.send(JSON.stringify(value));
@@ -110,7 +117,7 @@ export async function createManagerServer({
 		? projectTrashTickets({ station, recycle, projects, list: onListSessions, sessionList, search: globalSearch, report }) : undefined;
 	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged, projectTrash);
 	const downloads = createDownloadTickets();
-	const workspaceFiles = createWorkspaceFiles(station, downloads);
+	const workspaceFiles = createWorkspaceFiles(station, downloads, native, projects, imports.sessionDirectory);
 	let idleTimer = null;
 	let closed = false;
 	let quitPromise = null;
@@ -140,6 +147,7 @@ export async function createManagerServer({
 		const stopLan = localNetwork?.close();
 		probes.dispose();
 		globalSearch.close();
+		workspaceFiles.stop();
 		station.closeAll();
 		await polling.close();
 		await stopLan;
@@ -299,7 +307,13 @@ export async function createManagerServer({
 				);
 				return;
 			}
-			newSessionTicket({ station, client, command, newSession }).catch((error) => {
+			let additionalDirectories;
+			if (command.additionalSelections !== undefined) {
+				additionalDirectories = native && imports.permits(command.cwd, ws.data.sessionId) &&
+					imports.launchDirectories(ws.data.sessionId, command.cwd, command.additionalSelections);
+				if (!additionalDirectories) return station.result(client, requestId, false, "directory_changed");
+			}
+			newSessionTicket({ station, client, command, newSession, additionalDirectories, native }).catch((error) => {
 				report("manager-new-session", error);
 				station.result(client, requestId, false, "failed");
 			});
@@ -333,6 +347,19 @@ export async function createManagerServer({
 		}
 		if (command.type === "manager.history" && typeof requestId === "string" && requestId) {
 			station.noteHistoryRequest(client, requestId, agent);
+		}
+		if (command.type === "session.directories") {
+			const { action, targetSessionId, index, expected, selection } = command;
+			if (!ws.data.sessionId || !imports.sessionDirectory || client.preview || !targetSessionId ||
+				typeof requestId !== "string" || !requestId || !["list", "add", "remove"].includes(action)) {
+				return station.result(client, requestId, false, "directories_unavailable");
+			}
+			// Rebuild the payload. Only the current browser's verified choice may supply a path.
+			const directory = action === "add" ? imports.sessionDirectory(ws.data.sessionId, selection) : undefined;
+			if (action === "add" && !directory) return station.result(client, requestId, false, "directory_changed");
+			return station.sendCommand(agent, client, {
+				type: "session.directories", payload: { requestId, action, targetSessionId, expected, index, directory },
+			});
 		}
 		if (command.type === "composer.predict") {
 			// Only the manager's saved selection can route history to a model.
@@ -451,6 +478,7 @@ export async function createManagerServer({
 					if (path === "/api/files" || path.startsWith("/api/files/download/")) {
 						if (!bearer && !sessionId) return Response.json({ message: "请先登录工作台。" }, { status: 401 });
 						if (remoteOnly) return Response.json({ message: "远端管理器不支持浏览本机目录。" }, { status: 403 });
+						host.timeout(request, 120);
 						return await workspaceFiles(request, path, sessionId);
 					}
 					if (path === "/api/cloud") {
@@ -614,6 +642,7 @@ export async function createManagerServer({
 				},
 			});
 		} catch (error) {
+			workspaceFiles.stop();
 			await server.stop(true);
 			throw error;
 		}

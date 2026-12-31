@@ -289,6 +289,7 @@ export type MetaState = {
 	composerPrediction?: string | null;
 	historyReplyId?: string | null;
 	readOnlyHistory?: boolean;
+	savedDirectories?: string[];
 	model?: ModelRef | null;
 	thinkingLevel?: string | null;
 	thinkingLevels?: string[];

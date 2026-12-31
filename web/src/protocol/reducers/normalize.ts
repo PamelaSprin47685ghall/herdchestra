@@ -578,6 +578,8 @@ export function metaFromSnapshot(
     setWorkingMessage: typeof raw.setWorkingMessage === "string" ? raw.setWorkingMessage : null,
     historyReplyId: typeof raw.historyReplyId === "string" ? raw.historyReplyId : null,
     composerPrediction: typeof raw.composerPrediction === "string" ? raw.composerPrediction : null,
+    savedDirectories: snap.readOnlyHistory === true && Array.isArray(raw.savedDirectories) &&
+      raw.savedDirectories.every(path => typeof path === "string") ? raw.savedDirectories : undefined,
     replyLocalStart: localReplyStart(raw.replyElapsedMs),
     model,
     thinkingLevel:

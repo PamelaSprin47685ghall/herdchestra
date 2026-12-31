@@ -182,6 +182,16 @@ The optional request includes a short prediction instruction and excerpts from u
 
 Suggestions appear as gray text in the empty message field. Press Tab or tap the fill button to edit the suggestion as a draft. Esc or typing hides it for this visit. Reopening the chat with an empty draft restores the suggestion without another model request.
 
+### Choose existing projects on the host
+
+On a trusted Linux or macOS workstation with Python 3 and tmux, set `HERD_OMP_NATIVE_PROJECTS=on` before starting OMP and the local manager. Leave `HERD_IMPORT_ROOT` unset. Restart both after upgrading. The default picker still lists `~/Projects` and supports creating projects, folder drops and ZIP/TAR imports. **浏览电脑** adds path entry, favorites and recent projects. An explicit `HERD_IMPORT_ROOT` keeps the original restricted picker even when native browsing is requested.
+
+In **Projects → +**, choose a folder on the host or create one. Only open trusted projects. OMP can load instructions and extensions from them. The browser uses the host account’s filesystem permissions. Use **管理工作目录** to save additional directories for a project, or select extras for one launch. The manager passes them to OMP as separate `--add-dir` arguments and leaves OMP configuration files unchanged.
+
+Project defaults (**默认附加目录**) apply on launch and resume. Use **＋ → 管理会话目录** beside the message input or **⋯ → 会话目录** on a sidebar conversation to review the current workspace. This can resume a saved session. In either directory picker, choose **新建文件夹** and **新建并添加** to attach a new folder without registering a project. Adding or removing directories requires an idle TUI with workspace editing and prompt refresh support. Removing a directory from the session leaves its files intact. Saved conversations can browse, preview and download files without starting OMP. Saved shortcuts come from the session header until the live workspace is available.
+
+**＋ → 浏览文件** opens the project folder. In native mode a signed-in browser can also navigate to the manager account’s home, system root, available mounts and other readable folders, including files outside the project. Only share this mode with people you trust with that access. The operating system and deployment sandbox still apply. Browsing does not change the working directory, register projects or send content to a model. **添加到当前会话** explicitly adds the displayed folder to OMP for this conversation. **从当前会话移除** leaves project defaults and disk contents unchanged.
+
 ### Read-only workspace files
 
 Desktop mode no longer wraps file reading or tmux launch in a Bubblewrap sandbox (`file-reader-linux.sh` and `isolated-launch.mjs` have been removed). File and project operations follow the running OS user's permissions. For multi-user deployments, run a separate daemon per OS user (and use OS/PAM isolation if hosting multi-tenant SaaS).

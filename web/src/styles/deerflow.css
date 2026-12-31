@@ -1244,7 +1244,9 @@ button[data-page-number][data-page-loaded="false"]:not([data-primary]) {
 }
 
 /* Read-only workspace browser */
-[data-slot="file-panel"] { padding-bottom: env(safe-area-inset-bottom); }
+[data-slot="file-panel"], [data-slot="directory-panel"] {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
 [data-slot="file-panel"] button { cursor: pointer; border-radius: .5rem; }
 [data-slot="file-panel"] button:disabled { opacity: .5; cursor: default; }
 [data-slot="file-panel"] button:focus-visible { outline: 2px solid var(--ring); }

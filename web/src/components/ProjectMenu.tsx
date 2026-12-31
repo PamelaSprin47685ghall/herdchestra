@@ -1,20 +1,23 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, PencilIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, FolderIcon, PencilIcon } from "lucide-react";
 import { useState } from "react";
 import { Trash2Icon } from "lucide-react";
 import { RemoveProject } from "./ProjectTrash";
 import { toast } from "sonner";
 import { dirLabel } from "../lib/session-list";
-import type { Project, ProjectChange } from "../lib/project-import";
+import type { Project, ProjectChange, projectFolders } from "../lib/project-folders";
 
 export type ProjectManagement = {
+	folders?: ReturnType<typeof projectFolders>;
+	register?: (cwd: string, show: (project: Project) => void) => Promise<void>;
 	byPath: ReadonlyMap<string, Project>;
 	canManage: boolean;
 	apply: (change: ProjectChange) => Promise<void>;
 };
 
-export function ProjectMenu({ project, onRename, apply }: {
+export function ProjectMenu({ project, onRename, onWorkspace, apply }: {
+	onWorkspace?: () => void;
 	project: Project;
 	onRename: () => void;
 	apply: ProjectManagement["apply"];
@@ -40,6 +43,7 @@ export function ProjectMenu({ project, onRename, apply }: {
 		</Menu.Trigger>
 		<Menu.Portal>
 			<Menu.Content className="composer-menu session-menu" aria-label="项目操作" align="end" sideOffset={4} collisionPadding={10}>
+				{onWorkspace && <Menu.Item className="composer-choice" onSelect={onWorkspace}><FolderIcon />管理工作目录</Menu.Item>}
 				<Menu.Item className="composer-choice" onSelect={onRename}><PencilIcon />重命名项目</Menu.Item>
 				<Menu.Item className="composer-choice" onSelect={() => void changeArchive()}>
 					<ActionIcon />{archived ? "恢复项目" : "归档项目"}

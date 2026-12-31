@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon,
 	Loader2Icon, RefreshCwIcon, SearchIcon, XIcon } from "lucide-react";
+import { SidePanel } from "./SidePanel";
 import * as Dialog from "@radix-ui/react-dialog";
 import { fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
+
+export const RootSelector = createContext<{
+	refresh: () => void;
+	render: (folder: string, identity: string | undefined, navigate: (path: string) => void) => ReactNode;
+} | null>(null);
 
 function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	const [url, setUrl] = useState("");
@@ -51,6 +57,7 @@ function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 export default function FilePanel({ files, close, initialPath }: { initialPath?: string; files: FileAccess; close: () => void }) {
 	const [folder, setFolder] = useState(() => initialPath?.split("/").slice(0,-1).join("/") ?? "");
 	const [search, setSearch] = useState("");
+	const roots = useContext(RootSelector);
 	const [revision, setRevision] = useState(0);
 	const [listing, setListing] = useState<FileList | null>(null);
 	const [error, setError] = useState("");
@@ -59,11 +66,16 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 	const [target, setTarget] = useState(initialPath);
 	const [preparing, setPreparing] = useState(false);
 	const [downloadError, setDownloadError] = useState("");
+	const body = useRef<HTMLDivElement>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const date = useMemo(() => new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" }), []);
 	const crumbs = folder ? folder.split("/") : [];
 	const root = files.cwd.split("/").filter(Boolean).pop() || files.cwd;
 	const query = search.trim();
+
+	useEffect(() => {
+		body.current?.scrollTo(0, 0);
+	}, [files, folder]);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -88,6 +100,7 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 		setTarget(undefined);
 		setSearch("");
 		setDownloadError("");
+		if (path !== folder) setListing(null);
 		setFolder(path);
 	}
 
@@ -108,21 +121,20 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 	return (
 		<Dialog.Root open onOpenChange={open => { if (!open) close(); }}>
 			<Dialog.Portal>
-				<Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
-				<Dialog.Content data-slot="file-panel"
-					onEscapeKeyDown={event => { if (preview) { event.preventDefault(); setPreview(null); } }}
-					className="bg-background text-foreground fixed inset-y-0 right-0 z-50 flex h-dvh w-full flex-col border-l shadow-xl sm:max-w-[30rem]">
+				<SidePanel data-slot="file-panel"
+					onEscapeKeyDown={event => { if (preview) { event.preventDefault(); setPreview(null); } }}>
 					<div className="flex items-center gap-2 px-4 pt-4 pb-3">
 						{preview ? <button type="button" aria-label="返回文件列表" onClick={() => setPreview(null)}><ArrowLeftIcon /></button>
 							: <FolderIcon aria-hidden className="ml-1 size-5" />}
-						<Dialog.Title className="flex-1 text-base font-semibold">{preview ? "图片预览" : "工作目录"}</Dialog.Title>
-						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => setRevision(n => n + 1)}><RefreshCwIcon /></button>}
+						<Dialog.Title className="flex-1 text-base font-semibold">{preview ? "图片预览" : "浏览文件"}</Dialog.Title>
+						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => { setSelected([]); roots?.refresh(); setRevision(n => n + 1); }}><RefreshCwIcon /></button>}
 						<Dialog.Close aria-label="关闭文件浏览器"><XIcon /></Dialog.Close>
 					</div>
 					<Dialog.Description className="sr-only">只读浏览 {files.cwd}，不会切换会话的工作目录。</Dialog.Description>
 					{preview && <Preview files={files} item={preview} />}
-					<div className={preview ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-						<nav aria-label="文件路径" className="flex flex-wrap items-center gap-1 px-4 pb-2 text-sm">
+					{/* In a short viewport the path controls and results scroll together. */}
+					<div ref={body} className={preview ? "hidden" : "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [@media(max-height:36rem)]:block"}>
+						{roots ? roots.render(folder, listing?.identity, navigate) : <nav aria-label="文件路径" className="flex flex-wrap items-center gap-1 px-4 pb-2 text-sm">
 							{[root, ...crumbs].map((name, i) => (
 								<span key={i} className="flex min-w-0 items-center">
 									{i > 0 && <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" />}
@@ -131,13 +143,13 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 										onClick={() => navigate(crumbs.slice(0, i).join("/"))}>{name}</button>
 								</span>
 							))}
-						</nav>
+						</nav>}
 						<label className="bg-muted/70 mx-5 mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 focus-within:border-current">
 							<SearchIcon className="text-muted-foreground size-4" />
 							<input type="search" aria-label="搜索文件名" placeholder="搜索此目录和子目录" value={search}
 								onChange={event => { setTarget(undefined); setSearch(event.target.value); }} className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm" />
 						</label>
-						<div ref={viewport} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t px-3 py-2">
+						<div ref={viewport} className="min-h-28 flex-1 overflow-y-auto border-t px-3 py-2">
 							{error ? <p role="alert" className="text-destructive p-5 text-sm">{error}</p> : !listing ?
 								<p role="status" className="text-muted-foreground p-5 text-center text-sm">正在读取…</p>
 								: !listing.items.length && <p className="text-muted-foreground p-5 text-center text-sm">{query ? "没有匹配的文件" : "没有可显示的文件"}</p>}
@@ -175,14 +187,14 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 					<div className="flex items-center gap-2 border-t px-5 py-3 text-sm">
 						{preview ? <span className="flex-1" /> : selected.length ?
 							<button type="button" onClick={() => setSelected([])}>清空选择（{selected.length}）</button> :
-							<span className="text-muted-foreground flex-1 text-xs">不含隐藏项、依赖目录及受限文件。</span>}
+							<span className="text-muted-foreground flex-1 text-xs">{roots ? "可浏览本机账户有权读取的文件。浏览不会发送给模型，移除不会删除文件。" : "只读浏览，不会修改磁盘文件。"}</span>}
 						<button type="button" data-primary="true" className="clearlooks-btn ml-auto shrink-0 px-4"
 							disabled={preparing || (!preview && !selected.length)}
 							onClick={() => void download(preview ? [preview.path] : selected)}>
 							{preparing ? "准备中…" : preview ? "下载原图" : "下载所选"}
 						</button>
 					</div>
-				</Dialog.Content>
+				</SidePanel>
 			</Dialog.Portal>
 		</Dialog.Root>
 	);

@@ -1,4 +1,5 @@
 // Reads workspace files directly under the running OS user's permissions.
+import { browsable } from "./native-file-locations.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
 import { visible, fileHeaders as headers, json, denied, changed,
 	tooMany, failure, FileError } from "./file-policy.mjs";
@@ -20,16 +21,17 @@ function partsOf(path) {
 	return parts;
 }
 
-async function project(cwd) {
+async function project(cwd, identity, browsing) {
 	if (typeof cwd !== "string" || !cwd || await realpath(cwd) !== cwd) throw denied();
-	const initial = await lstat(cwd);
+	const initial = await lstat(cwd, { bigint: true });
+	if (identity && initial.dev + "/" + initial.ino !== identity) throw changed();
 	if (!initial.isDirectory()) throw denied();
 	const check = async () => {
-		const current = await lstat(cwd);
+		const current = await lstat(cwd, { bigint: true });
 		if (!current.isDirectory() || initial.dev !== current.dev || initial.ino !== current.ino ||
 			await realpath(cwd) !== cwd) throw changed();
 	};
-	return { root: cwd, check };
+	return { root: cwd, check, browsing };
 }
 
 function allowed(info) {
@@ -41,6 +43,7 @@ async function inspect(scope, path) {
 	let target = scope.root;
 	for (const part of partsOf(path)) {
 		target = join(target, part);
+		if (scope.browsing && !browsable(target)) throw denied();
 		if ((await lstat(target)).isSymbolicLink()) throw denied();
 	}
 	const info = await lstat(target);
@@ -87,6 +90,7 @@ async function* children(scope, parent, recursive, budget) {
 		if (!visible(child.name) || child.isSymbolicLink()) continue;
 		const path = parent ? parent + "/" + child.name : child.name;
 		const file = join(target, child.name);
+		if (scope.browsing && !browsable(file)) continue;
 		const stat = await lstat(file).catch(error => {
 			if (error.code !== "ENOENT") throw error;
 		});
@@ -98,6 +102,8 @@ async function* children(scope, parent, recursive, budget) {
 }
 
 async function list(scope, path, search, signal) {
+	const { target } = await inspect(scope, path);
+	const folder = await lstat(target, { bigint: true });
 	const query = typeof search === "string" ? search.trim().toLowerCase() : "";
 	const items = [];
 	let truncated = false;
@@ -111,7 +117,9 @@ async function list(scope, path, search, signal) {
 	await scope.check();
 	items.sort((a, b) => Number(b.directory) - Number(a.directory) ||
 		(a.directory ? 0 : b.modified - a.modified) || a.name.localeCompare(b.name, "zh", { numeric: true }));
-	return json({ items, truncated });
+	const current = await lstat(target, { bigint: true });
+	if (current.dev !== folder.dev || current.ino !== folder.ino) throw changed();
+	return json({ items, truncated, identity: folder.dev + "/" + folder.ino });
 }
 
 async function prepare(scope, paths, signal) {
@@ -184,7 +192,7 @@ export function createFileReader() {
 	return {
 		async handle(body, signal) {
 			try {
-				const scope = await project(body.cwd);
+				const scope = await project(body.cwd, body.identity, body.browsing);
 				if (body.action === "deliver") {
 					const plan = pending.take(body.id, scope.root);
 					if (!plan) throw denied();

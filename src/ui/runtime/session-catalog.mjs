@@ -130,8 +130,10 @@ function contextExport(contextPath) {
 	return `export OMP_UI_LAUNCH_CONTEXT=${shellQuote(contextPath)}; `;
 }
 
-function launchCommand({ ompPath, launchId, contextPath, args = "" }) {
-	return `unset BUN_BE_BUN; export OMP_UI_LAUNCH_ID=${shellQuote(launchId)}; ${contextExport(contextPath)}exec ${shellQuote(ompPath)}${args}`;
+function launchCommand({ ompPath, launchId, contextPath, nativeProjects, args = "" }) {
+	// An existing tmux server can predate the manager's native-mode setting.
+	const mode = nativeProjects ? "export HERD_OMP_NATIVE_PROJECTS=on; " : "";
+	return `unset BUN_BE_BUN; ${mode}export OMP_UI_LAUNCH_ID=${shellQuote(launchId)}; ${contextExport(contextPath)}exec ${shellQuote(ompPath)}${args}`;
 }
 
 /** A fresh argv per call: both launch kinds share one tmux invocation shape. */
@@ -144,13 +146,23 @@ function tmuxArgs({ tmuxSession, cwd, shell, commandLine }) {
 	];
 }
 
-export function buildNewLaunch({ cwd, ompPath = "omp", shell = process.env.SHELL || "/bin/sh", contextPath, launchId = randomUUID() }) {
+function workspaceArgs(cwd, additionalDirectories) {
+	if (!Array.isArray(additionalDirectories) || additionalDirectories.some(path =>
+		typeof path !== "string" || !isAbsolute(path) || path.includes("\0") || path === cwd)) {
+		throw Object.assign(new Error("invalid workspace directory"), { code: "invalid_cwd" });
+	}
+	return additionalDirectories.map(path => " --add-dir " + shellQuote(path)).join("");
+}
+
+export function buildNewLaunch({ cwd, nativeProjects, additionalDirectories = [], ompPath = "omp", shell = process.env.SHELL || "/bin/sh", contextPath, launchId = randomUUID() }) {
 	if (!cwd) throw Object.assign(new Error("working directory is required"), { code: "missing_cwd" });
 	if (typeof cwd !== "string" || !isAbsolute(cwd) || cwd.split(/[\\/]/).includes("..")) throw Object.assign(new Error("invalid working directory"), { code: "invalid_cwd" });
 	const tmuxSession = tmuxSessionName(launchId);
-	const commandLine = launchCommand({ ompPath, launchId, contextPath });
+	const args = workspaceArgs(cwd, additionalDirectories);
+	const commandLine = launchCommand({ ompPath, launchId, contextPath, nativeProjects, args });
 	return {
 		launchId,
+		...(additionalDirectories.length && { additionalDirectories: [...additionalDirectories] }),
 		contextPath,
 		tmuxSession,
 		cwd,
@@ -159,7 +171,7 @@ export function buildNewLaunch({ cwd, ompPath = "omp", shell = process.env.SHELL
 	};
 }
 
-export function buildResumeLaunch({ session, ompPath = "omp", shell = process.env.SHELL || "/bin/sh", contextPath, launchId = randomUUID() }) {
+export function buildResumeLaunch({ session, additionalDirectories = [], nativeProjects, ompPath = "omp", shell = process.env.SHELL || "/bin/sh", contextPath, launchId = randomUUID() }) {
 	const record = normalizeSessionRecord(session);
 	const cwd = record.cwd;
 	if (!cwd) throw missingCwdError(record);
@@ -169,11 +181,13 @@ export function buildResumeLaunch({ session, ompPath = "omp", shell = process.en
 		throw error;
 	}
 	const tmuxSession = tmuxSessionName(record.id || record.path);
-	const commandLine = launchCommand({ ompPath, launchId, contextPath, args: ` --resume ${shellQuote(record.path)}` });
+	const commandLine = launchCommand({ ompPath, launchId, contextPath, nativeProjects, args: ` --resume ${shellQuote(record.path)}` + workspaceArgs(cwd, additionalDirectories) });
 	return {
 		launchId,
 		contextPath,
 		sessionId: record.id,
+		...(nativeProjects && { nativeProjects }),
+		...(additionalDirectories.length && { additionalDirectories: [...additionalDirectories] }),
 		tmuxSession,
 		cwd,
 		command: "tmux",

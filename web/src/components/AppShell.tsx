@@ -24,6 +24,8 @@ import type {
 	WebState,
 } from "../protocol/types";
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
+import { NativeSource, useNativeSource } from "./NativeSource";
+import { SessionDirectoryDialog } from "./SessionDirectoryDialog";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
 import { busySessions, normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
@@ -90,6 +92,7 @@ function toastLevel(level: string): "info" | "success" | "warning" | "error" {
 	return "info";
 }
 
+const NativeFilePanel = lazy(() => import("./NativeFilePanel"));
 const SettingsCenter = lazy(() => import("./SettingsCenter"));
 
 export default function Workbench({
@@ -141,7 +144,7 @@ export default function Workbench({
 	const modelKey = selectModelKey(state.model);
 	const { onSnapshot, preview } = useReplyAlerts(preferences.value);
 	const { theme } = appearance;
-	const { paths: projectCwds, open: openProject, refresh: refreshProjects, cancelSelection, management } = useSidebarProjects(token, connection === "connected");
+	const { native: nativeProjects, paths: projectCwds, open: openProject, refresh: refreshProjects, cancelSelection, management } = useSidebarProjects(token, connection === "connected");
 	const [refreshing, setRefreshing] = useState(false);
 	const [catalogStatus, setCatalogStatus] = useState<"idle" | "ready" | "stale">("idle");
 	const catalogStale = catalogStatus === "stale";
@@ -376,8 +379,11 @@ export default function Workbench({
 							code: typeof serverFrame.code === "string" ? serverFrame.code : null,
 							at: now,
 						};
+						const launchProblem = matchesCurrent && operation?.id === "" && (
+							serverFrame.code === "result_unknown" ? "未确认新会话是否启动，重连后请先检查侧栏，避免重复创建。" :
+							serverFrame.code === "not_connected" ? "连接已断开，未发送启动命令。请重连后从项目列表重新打开。" : null);
 						toast.error(
-							describeClientError(
+							launchProblem || describeClientError(
 								typeof serverFrame.code === "string" ? serverFrame.code : null,
 								typeof serverFrame.message === "string" ? serverFrame.message : null,
 							),
@@ -501,7 +507,7 @@ export default function Workbench({
 	);
 
 	const newSession = useCallback(
-		(explicitCwd?: string) => {
+		(explicitCwd?: string, additionalSelections?: string[]) => {
 			cancelSelection();
 			if (openingRef.current?.id === "") return;
 			const previousId = state.liveSession.session?.id ?? null;
@@ -518,7 +524,7 @@ export default function Workbench({
 				switched: false,
 			};
 			setOpening("正在启动新会话");
-			client.sendCommand("manager.new_session", { cwd });
+			client.sendCommand("manager.new_session", { cwd, ...(additionalSelections?.length && { additionalSelections }) });
 		},
 		[client, instances, state.liveSession.session?.id, cancelSelection],
 	);
@@ -755,6 +761,22 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
+	const [directorySession, setDirectorySession] = useState<string>();
+	const manageDirectories = useCallback(() => setDirectorySession(liveId), [liveId]);
+	const nativeSource = useNativeSource(client, token,
+		nativeProjects && connected && !activeSubagentId && opening === null ? liveId : undefined,
+		live?.cwd ?? undefined, readOnly, state.meta.savedDirectories, manageDirectories);
+	const showSessionDirectories = nativeProjects && connected ? (id: string) => {
+		setMobileSidebar(false);
+		setActiveSubagentId(null);
+		openSession(id);
+		setDirectorySession(id);
+	} : undefined;
+	// Keep the intent while the selected row loads, discard it on failure or a different selection.
+	const directoryTarget = connected && !activeSubagentId ? opening ?? liveId : undefined;
+	useEffect(() => {
+		if (directorySession && directorySession !== directoryTarget) setDirectorySession(undefined);
+	}, [directorySession, directoryTarget]);
 	const replyId = state.meta.historyReplyId;
 	// A new effective model or effort can retry a previously declined hint.
 	const predictionScope = visibility?.predictionModel === "session" ? modelKey : visibility?.predictionModel;
@@ -867,9 +889,9 @@ export default function Workbench({
 	};
 	const [foldersOpen, setFoldersOpen] = useState(false);
 	const showFolders = useCallback(() => { setMobileSidebar(false); setFoldersOpen(true); }, []);
-	const launchProject = useCallback((cwd: string) => {
+	const launchProject = useCallback((cwd: string, additionalSelections?: string[]) => {
 		refreshProjects();
-		newSession(cwd);
+		newSession(cwd, additionalSelections);
 	}, [newSession, refreshProjects]);
 	const newSidebarSession = (cwd?: string) => {
 		if (cwd && !availableCwds.includes(cwd)) void openProject(cwd, newSession);
@@ -934,6 +956,7 @@ export default function Workbench({
 					onNew={newSidebarSession}
 					projectCwds={projectCwds}
 					management={management}
+					onDirectories={showSessionDirectories}
 					onFolders={showFolders}
 					onImport={projectImport.show}
 					onCollapse={() => setSidebarOpen(false)}
@@ -967,6 +990,7 @@ export default function Workbench({
 					onNew={newSidebarSession}
 					projectCwds={projectCwds}
 					management={management}
+					onDirectories={showSessionDirectories}
 					onFolders={showFolders}
 					onImport={projectImport.show}
 					liveIds={liveIds}
@@ -977,7 +1001,8 @@ export default function Workbench({
 					catalogStale={catalogStale}
 				/>
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<WorkspaceFiles sessionId={state.liveSession.session?.id} cwd={currentCwd} token={token}>
+					<NativeSource.Provider value={nativeSource}>
+					<WorkspaceFiles panel={nativeSource ? NativeFilePanel : undefined} sessionId={opening !== null || (nativeProjects && !connected) ? undefined : liveId} cwd={currentCwd} token={token}>
 					<TopHeader
 						state={state}
 						session={currentSession}
@@ -1001,6 +1026,9 @@ export default function Workbench({
 						onToggleTheme={() => appearance.change({ theme: theme === "dark" ? "light" : "dark" })}
 						onMenu={() => setMobileSidebar(true)}
 					/>
+					{showSessionDirectories && !activeSubagentId && !opening && liveId && liveId === directorySession &&
+						<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
+							onClose={() => { setDirectorySession(undefined); nativeSource?.refresh(); }} />}
 					{settingsOpen && (
 						<Deferred label="设置" onClose={() => setSettingsOpen(false)}>
 							<SettingsCenter
@@ -1149,6 +1177,7 @@ export default function Workbench({
 						onMode={activeSubagent ? ignore : handleMode}
 					/>}
 					</WorkspaceFiles>
+					</NativeSource.Provider>
 				</main>
 			</div>
 

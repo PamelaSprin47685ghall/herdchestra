@@ -135,7 +135,7 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 			try {
 				plan = typeof buildPlan === "function" ? buildPlan(session) : buildResumeLaunch({ session });
 			} catch (error) {
-				return failure(error?.code === "missing_cwd" ? "missing_cwd" : "launch_failed", error);
+				return failure(["missing_cwd", "invalid_cwd", "workspace_unavailable"].includes(error?.code) ? error.code : "launch_failed", error);
 			}
 
 			let started;
@@ -146,6 +146,7 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 			}
 			if (started?.ok === false) return failure(started.code || "launch_failed", started.message);
 			const result = { ok: true, kind: "launched", ...(started?.instanceId ? { instanceId: started.instanceId } : {}) };
+			if (plan.nativeProjects) result.workspace = { cwd: plan.cwd, paths: plan.additionalDirectories ?? [] };
 			if (typeof started.tmuxSession === "string" && started.tmuxSession) {
 				result.tmuxSession = started.tmuxSession;
 			}
@@ -180,13 +181,15 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 	}
 
 	const newFlights = new Map();
-	function newSession({ cwd } = {}, waitForLaunch) {
-		const existing = newFlights.get(cwd);
+	function newSession({ cwd, additionalDirectories } = {}, waitForLaunch) {
+		let plan;
+		try { plan = (buildNewPlan ?? buildNewLaunch)({ cwd, ...(additionalDirectories?.length && { additionalDirectories }) }); }
+		catch (error) { return Promise.resolve(failure(error?.code || "launch_failed", error)); }
+		// Coalesce only after resolving the project's current defaults.
+		const key = JSON.stringify([cwd, plan.additionalDirectories ?? []]);
+		const existing = newFlights.get(key);
 		if (existing) return existing;
 		const work = (async () => {
-			let plan;
-			try { plan = buildNewPlan ? buildNewPlan({ cwd }) : buildNewLaunch({ cwd }); }
-			catch (error) { return failure(error?.code || "launch_failed", error); }
 			try {
 				const started = await launch(plan);
 				if (started?.ok === false) return failure(started.code || "launch_failed", started.message);
@@ -195,16 +198,16 @@ export function createSessionService({ loadSessions, findLiveInstance, launch, b
 				const register = typeof waitForLaunch === "function" ? () => waitForLaunch(plan.launchId) : () => awaitRegistration?.(plan);
 				const registered = await register();
 				if (!registered?.instanceId || registered.ok === false || (registered.launchId && registered.launchId !== plan.launchId)) return failure("registration_failed", registered?.message || "registration failed");
-				return { ok: true, kind: "launched", tmuxSession: plan.tmuxSession, cwd, instanceId: registered.instanceId, launchId: plan.launchId };
+				return { ok: true, kind: "launched", ...(plan.additionalDirectories && { additionalDirectories: plan.additionalDirectories }), tmuxSession: plan.tmuxSession, cwd, instanceId: registered.instanceId, launchId: plan.launchId };
 			} catch (error) { return failure("registration_failed", error); }
 		})();
-		// A hung launch must free its per-cwd slot too. The duty is the same one
+		// A hung launch must free its workspace slot too. The duty is the same one
 		// `ensureSession` carries: the flight is bounded, the slot is released when
 		// the race settles, and a later caller launches again instead of waiting on
 		// a process that never registers.
 		const task = withDeadline(work, `cwd ${cwd}`, timeoutMs);
-		newFlights.set(cwd, task);
-		task.finally(() => { if (newFlights.get(cwd) === task) newFlights.delete(cwd); });
+		newFlights.set(key, task);
+		task.finally(() => { if (newFlights.get(key) === task) newFlights.delete(key); });
 		return task;
 	}
 	return { ensureSession, newSession };
