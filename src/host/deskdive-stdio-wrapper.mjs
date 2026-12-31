@@ -3,11 +3,10 @@
 // never stays stuck in Paused or Terminated (-32001) across sessions.
 
 import { spawn } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureDeskDiveBinary } from "./deskdive-release.mjs";
 
-const HOST_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_BIN = resolve(HOST_DIR, "../../vendor/DeskDive/target/release/deskdive");
 const DEFAULT_ARGS = ["mcp", "--headless"];
 const BLOCKED_RE = /session is currently (?:paused|terminated)/i;
 const STOP_GRACE_MS = 400;
@@ -29,7 +28,11 @@ function isObserveCall(msg) {
 }
 
 export function createDeskDiveWrapper(options = {}) {
-	const binary = options.binary ?? process.env.DESKDIVE_BIN ?? DEFAULT_BIN;
+	const hasCustomSpawn = typeof options.spawnFn === "function";
+	const explicitBinary = options.binary ?? process.env.DESKDIVE_BIN ?? null;
+	const resolveBinaryFn = typeof options.resolveBinary === "function"
+		? options.resolveBinary
+		: ensureDeskDiveBinary;
 	const args = Array.isArray(options.args) ? options.args : DEFAULT_ARGS;
 	const spawnFn = typeof options.spawnFn === "function" ? options.spawnFn : spawn;
 	const input = options.input ?? process.stdin;
@@ -140,7 +143,7 @@ export function createDeskDiveWrapper(options = {}) {
 		);
 	}
 
-	function spawnChild() {
+	function spawnChild(binary) {
 		if (child) return child;
 		const proc = spawnFn(binary, args, {
 			stdio: ["pipe", "pipe", "inherit"],
@@ -172,7 +175,15 @@ export function createDeskDiveWrapper(options = {}) {
 		if (initPromise) return initPromise;
 		if (child) return child;
 		initPromise = (async () => {
-			const proc = spawnChild();
+			let binary = explicitBinary;
+			if (!binary) {
+				if (hasCustomSpawn && typeof options.resolveBinary !== "function") {
+					binary = "deskdive";
+				} else {
+					binary = await resolveBinaryFn();
+				}
+			}
+			const proc = spawnChild(binary);
 			if (!firstHandshake && savedInitReq) {
 				await sendInternal(proc, savedInitReq);
 				if (savedInitializedNotif) {

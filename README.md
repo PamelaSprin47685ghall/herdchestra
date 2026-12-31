@@ -22,7 +22,6 @@ To try the browser workbench from a checkout, use Bun 1.4.4 or later and an inst
 
 ```sh
 git submodule update --init vendor/deer-flow
-git submodule update --init vendor/DeskDive
 bun install --frozen-lockfile
 (cd web && bun install --frozen-lockfile)
 bun run web:build
@@ -31,14 +30,13 @@ omp -e "$PWD/src/ui/main.mjs"
 
 ### DeskDive MCP auto-mount
 
-Herdchestra vendors [DeskDive](https://github.com/lymvista/DeskDive) at `vendor/DeskDive`. Build the release binary with Rust/Cargo (on Linux, append `-- --features wayland` for native Wayland support):
+Herdchestra automatically downloads the latest prebuilt [DeskDive](https://github.com/lymvista/DeskDive/releases/latest) release binary (verified against `SHA256SUMS`) into the OS user cache directory on first use. To pre-fetch it manually:
 
 ```sh
-git submodule update --init vendor/DeskDive
-bun run build:deskdive
+bun run download:deskdive
 ```
 
-Herdchestra declares DeskDive in root `.mcp.json` using OMP's plugin MCP discovery contract (`omp-plugins`). OMP automatically resolves `./vendor/DeskDive/target/release/deskdive` relative to the plugin root and mounts the `deskdive` stdio MCP server when the plugin is loaded.
+Herdchestra declares DeskDive in root `.mcp.json` using OMP's plugin MCP discovery contract (`omp-plugins`). The stdio wrapper (`src/host/deskdive-stdio-wrapper.mjs`) resolves `DESKDIVE_BIN` when set, or lazily downloads and caches the latest release binary automatically.
 
 ### Open the workbench
 

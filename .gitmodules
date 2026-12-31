@@ -1,6 +1,3 @@
 [submodule "vendor/deer-flow"]
 	path = vendor/deer-flow
 	url = https://github.com/bytedance/deer-flow.git
-[submodule "vendor/DeskDive"]
-	path = vendor/DeskDive
-	url = https://github.com/lymvista/DeskDive.git

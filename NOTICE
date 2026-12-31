@@ -15,5 +15,5 @@ Third-party notices and full license text are included in THIRD_PARTY_NOTICES.
 DeskDive
 Copyright (c) DeskDive Authors
 
-This project vendors DeskDive as a git submodule (vendor/DeskDive)
+This project downloads the prebuilt DeskDive latest release binary
 (https://github.com/lymvista/DeskDive), dual-licensed under MIT OR Apache-2.0.
