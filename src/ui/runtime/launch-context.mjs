@@ -55,14 +55,14 @@ function validateUrl(url) {
 }
 
 function validate(port, token, url) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !token) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof token !== "string" || !token) {
     throw launchContextError(
       "INVALID_LAUNCH_CONTEXT",
-      `Invalid launch context: port must be an integer in 1..65535 and token must be a non-empty string ` +
+      `Invalid launch context: port must be an integer in 0..65535 and token must be a non-empty string ` +
         `(got port=${JSON.stringify(port)}, token=${typeof token === "string" && token ? "present" : "missing"}).`,
       {
         port,
-        expected: "port 1..65535 and non-empty token",
+        expected: "port 0..65535 and non-empty token",
       },
     );
   }
