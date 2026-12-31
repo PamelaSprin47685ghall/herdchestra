@@ -22,7 +22,8 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 	const [filter, setFilter] = useState("");
 	const [name, setName] = useState("");
 	const [creating, setCreating] = useState(false);
-	const [extras, setExtras] = useState<NativeDirectory[]>([]);
+	const [extras, setExtras] = useState<Pick<NativeDirectory, "cwd" | "selection">[]>([]);
+	const [newFolder, setNewFolder] = useState<string>();
 	const [primaryFolder, setPrimaryFolder] = useState<NativeDirectory>();
 	const [error, setError] = useState("");
 	const recent = listing.projects?.filter(project => !project.archived && lastOpened(project))
@@ -43,6 +44,7 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 			const next = await client.browse(target, showHidden, signal);
 			if (signal.aborted) return;
 			setDirectory(next);
+			setNewFolder(undefined);
 			setPath(next.cwd);
 			setHidden(showHidden);
 			setFilter("");
@@ -60,24 +62,30 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 	}
 	function switchPicker(next?: NativeDirectory) {
 		setPrimaryFolder(next);
+		setNewFolder(undefined);
 		setDirectory(primaryFolder);
 		setPath(primaryFolder?.cwd ?? "");
 		setFilter("");
 		setError("");
 	}
-	const selectedPath = directory && (creating && !primaryFolder
-		? directory.cwd.replace(/\/$/, "") + "/" + name.trim() : directory.cwd);
-	const duplicate = Boolean(selectedPath && ((!creating && primaryFolder?.cwd === selectedPath) ||
-		extras.some(item => item.cwd === selectedPath)));
+	const attaching = Boolean(onAttach || primaryFolder);
+	const child = attaching ? newFolder : creating ? name : undefined;
+	const childPath = (cwd: string, folder: string) => cwd.replace(/\/$/, "") + "/" + folder.trim();
+	const selectedPath = directory && (child === undefined ? directory.cwd : childPath(directory.cwd, child));
+	const mainPath = primaryFolder && (creating ? childPath(primaryFolder.cwd, name) : primaryFolder.cwd);
+	const duplicate = Boolean(selectedPath && (mainPath === selectedPath || extras.some(item => item.cwd === selectedPath)));
+	const invalid = edited || duplicate || (child !== undefined && !child.trim());
 	function open() {
-		if (!directory || edited || duplicate || (!primaryFolder && creating && !name.trim())) return;
-		if (primaryFolder) {
-			setExtras([...extras, directory]);
-			switchPicker();
-			return;
-		}
+		if (!directory || invalid) return;
 		void run(async () => {
-			if (onAttach) return onAttach(directory.selection);
+			if (primaryFolder || onAttach) {
+				const choice = newFolder === undefined ? directory : await client.mkdir(directory.selection, newFolder.trim(), signal);
+				if (signal.aborted) return;
+				if (onAttach) return onAttach(choice.selection);
+				setExtras([...extras, choice]);
+				switchPicker();
+				return;
+			}
 			const additionalSelections = extras.map(item => item.selection);
 			const input = { selection: directory.selection, ...(extras.length && { additionalSelections }), ...(creating && { name: name.trim() }) };
 			const result = await client.native(input, signal);
@@ -121,7 +129,7 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 		</div> : <>
 			<div className="flex items-center gap-1">
 				<button className="clearlooks-btn px-2 py-3" disabled={pending} onClick={() => {
-					setDirectory(undefined); setPath(""); setError(""); if (!primaryFolder) setCreating(false);
+					setDirectory(undefined); setPath(""); setError(""); setNewFolder(undefined); if (!primaryFolder) setCreating(false);
 				}}>位置</button>
 				<button className="clearlooks-btn p-3" aria-label="上一级" disabled={pending || directory.parent === directory.cwd}
 					onClick={() => browse(directory.parent)}><ArrowUp className="size-4" /></button>
@@ -136,7 +144,7 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 				<button aria-label={saved ? "取消收藏" : "收藏此目录"} className="clearlooks-btn p-3" disabled={pending}
 					onClick={() => favorite(directory.cwd, !saved)}><Star className={saved ? "size-4 fill-current" : "size-4"} /></button>
 			</div>
-			{(!creating || primaryFolder) && <>
+			{child === undefined && <>
 				<div className="flex items-center gap-2">
 					<input type="search" className={field} aria-label="筛选子目录" placeholder="筛选子目录" value={filter}
 						onChange={event => setFilter(event.target.value)} />
@@ -170,15 +178,21 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 			</div>}
 			{duplicate && <p role="status">这个文件夹已经在当前选择中。</p>}
 			<form className="flex shrink-0 flex-col gap-2" onSubmit={event => { event.preventDefault(); open(); }}>
+				{attaching && newFolder !== undefined && <input className={field} placeholder="输入文件夹名称" aria-label="新文件夹名称"
+					value={newFolder} disabled={pending} autoComplete="off" onChange={event => setNewFolder(event.target.value)} />}
 				{creating && !primaryFolder && <input className={field} placeholder="在当前目录中新建文件夹" aria-label="新项目名称"
 					value={name} disabled={pending} onChange={event => setName(event.target.value)} />}
 				<div className="flex gap-2">
-					{!onAttach && !primaryFolder && <button type="button" className="clearlooks-btn flex items-center gap-1 px-3 disabled:opacity-45"
+					{attaching ? <button type="button" className="clearlooks-btn flex items-center gap-1 px-3 disabled:opacity-45"
+						disabled={pending || (newFolder === undefined && (!directory.writable || edited))}
+						onClick={() => { setError(""); setNewFolder(newFolder === undefined ? "" : undefined); }}>
+						{newFolder === undefined ? <><FolderPlus className="size-4" />新建文件夹</> : "取消新建"}
+					</button> : <button type="button" className="clearlooks-btn flex items-center gap-1 px-3 disabled:opacity-45"
 						disabled={pending || !directory.writable || edited} onClick={() => setCreating(!creating)}>
 						{creating ? "取消新建" : <><FolderPlus className="size-4" />新建项目</>}
 					</button>}
-					<button className={primary + " flex-1"} disabled={pending || edited || duplicate || (!primaryFolder && creating && !name.trim())}>
-						{primaryFolder ? "加入附加目录" : onAttach ? (attachLabel ?? "添加到当前会话") : creating ? "创建并打开" : "打开当前文件夹"}
+					<button className={primary + " flex-1"} disabled={pending || invalid}>
+						{newFolder !== undefined ? "新建并添加" : primaryFolder ? "加入附加目录" : onAttach ? (attachLabel ?? "添加到当前会话") : creating ? "创建并打开" : "打开当前文件夹"}
 					</button>
 				</div>
 			</form>

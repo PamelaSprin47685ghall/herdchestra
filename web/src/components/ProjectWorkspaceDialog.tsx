@@ -52,22 +52,22 @@ export function ProjectWorkspaceDialog({ project, client, close }: {
 			<Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
 			<Dialog.Content className="bg-background text-foreground fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[min(28rem,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-2xl border p-5 text-sm shadow-xl">
 				<div className="flex items-center gap-2">
-					{picker && <button className="clearlooks-btn p-2" aria-label="返回常用目录" disabled={pending} onClick={() => setPicker(undefined)}><ArrowLeft className="size-4" /></button>}
-					<Dialog.Title className="mr-auto text-base font-semibold">{picker ? "添加常用目录" : "管理工作目录"}</Dialog.Title>
-					{!picker && <button className="clearlooks-btn p-2" aria-label="刷新常用目录" disabled={pending} onClick={() => void update({ op: "list" })}><RefreshCw className="size-4" /></button>}
+					{picker && <button className="clearlooks-btn p-2" aria-label="返回默认附加目录" disabled={pending} onClick={() => setPicker(undefined)}><ArrowLeft className="size-4" /></button>}
+					<Dialog.Title className="mr-auto text-base font-semibold">{picker ? "添加默认附加目录" : "管理工作目录"}</Dialog.Title>
+					{!picker && <button className="clearlooks-btn p-2" aria-label="刷新默认附加目录" disabled={pending} onClick={() => void update({ op: "list" })}><RefreshCw className="size-4" /></button>}
 					<Dialog.Close className="clearlooks-btn p-2" aria-label="关闭工作目录" disabled={pending}><X className="size-4" /></Dialog.Close>
 				</div>
 				<Dialog.Description className="text-muted-foreground text-xs">
-					工作台在这台电脑上自动保存。新建和恢复会话时加入常用目录，不改动仓库配置。移除后，已有会话仍可能保留该目录。
+					新建或恢复此项目的对话时，会自动加入默认附加目录。只想调整当前对话，请用顶栏的「会话目录」。
 				</Dialog.Description>
 				{error && <p role="alert" className="text-destructive break-words">{error}</p>}
 				{data && (picker && controller ?
 					<NativeProjectFolders listing={picker} client={client} signal={controller.signal} pending={pending}
-						setPending={setPending} attachLabel="保存为常用目录"
+						setPending={setPending} attachLabel="保存为默认附加目录"
 						onAttach={selection => update({ op: "add", revision: data.revision, selection })} /> :
 					<>
 						<div className="bg-muted rounded-lg p-3"><strong>主目录</strong><p className="break-all">{project.cwd}</p></div>
-						<h3 className="font-medium">常用目录（{data.directories.length}）</h3>
+						<h3 className="font-medium">默认附加目录（{data.directories.length}）</h3>
 						<div className="max-h-[38dvh] overflow-y-auto overscroll-contain">
 							{!data.directories.length && <p className="text-muted-foreground py-3 text-center">添加前端、共享库等常用文件夹</p>}
 							{data.directories.map(({ cwd, available }, index) => <div key={cwd} className="flex items-center gap-2 border-b py-1">
@@ -77,7 +77,7 @@ export function ProjectWorkspaceDialog({ project, client, close }: {
 							</div>)}
 						</div>
 						<button className="bg-primary text-primary-foreground flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg disabled:opacity-45"
-							disabled={pending} onClick={() => void update()}><FolderPlus className="size-4" />添加常用目录</button>
+							disabled={pending} onClick={() => void update()}><FolderPlus className="size-4" />添加默认附加目录</button>
 					</>)}
 				{pending && <p role="status">正在处理…</p>}
 			</Dialog.Content>

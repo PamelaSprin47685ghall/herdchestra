@@ -91,7 +91,7 @@ export function SessionDirectoryDialog({ client, sessionId, token, onClose }: {
 						<p className="break-all">{data.cwd}</p>
 					</div>
 					<h3 className="font-medium">附加目录（{data.paths.length}）</h3>
-					<p className="text-muted-foreground text-xs">这里只调整当前会话。恢复会话时，项目常用目录和 OMP 配置的目录可能再次加入。</p>
+					<p className="text-muted-foreground text-xs">只影响当前对话。恢复会话时，项目和 OMP 的默认附加目录可能会再次加入。</p>
 					<div className="max-h-[36dvh] overflow-y-auto overscroll-contain">
 						{data.paths.length === 0 && <p className="text-muted-foreground py-3 text-center">尚未添加其他目录</p>}
 						{data.paths.map((path, index) => <div key={path} className="flex min-h-12 items-center gap-2 border-b py-1">

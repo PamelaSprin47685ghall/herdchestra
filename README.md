@@ -178,7 +178,7 @@ On a trusted Linux or macOS workstation with Python 3 and tmux, set `HERD_OMP_NA
 
 In **Projects → +**, choose a folder on the host or create one. Only open trusted projects. OMP can load instructions and extensions from them. The browser uses the host account’s filesystem permissions. Use **管理工作目录** to save additional directories for a project, or select extras for one launch. The manager passes them to OMP as separate `--add-dir` arguments and leaves OMP configuration files unchanged.
 
-Use **会话目录** on a live session to review its actual workspace. Adding or removing directories requires an idle TUI with workspace editing and prompt refresh support. Removing a directory from the session leaves its files intact. Saved conversations can browse, preview and download files from their main directory without starting OMP. Additional roots require a live session.
+Project defaults (**默认附加目录**) apply on launch and resume. Use **会话目录** in the header or the sidebar conversation menu to review the current workspace. This can resume a saved session. In either directory picker, choose **新建文件夹** and **新建并添加** to attach a new folder without registering a project. Adding or removing directories requires an idle TUI with workspace editing and prompt refresh support. Removing a directory from the session leaves its files intact. Saved conversations can browse, preview and download files from their main directory without starting OMP. Additional roots require a live session.
 
 ### Read-only workspace files
 

@@ -698,7 +698,17 @@ export default function Workbench({
 	const nativeSource = useMemo(() => nativeProjects && !readOnly && !activeSubagentId && liveId && connected
 		? { client, sessionId: liveId, token } : null, [nativeProjects, readOnly, activeSubagentId, liveId, connected, client, token]);
 	const [directorySession, setDirectorySession] = useState<string>();
-	useEffect(() => { setDirectorySession(undefined); }, [liveId, connected, activeSubagentId]);
+	const showSessionDirectories = nativeProjects && connected ? (id: string) => {
+		setMobileSidebar(false);
+		setActiveSubagentId(null);
+		openSession(id);
+		setDirectorySession(id);
+	} : undefined;
+	// Keep the intent while the selected row loads, discard it on failure or a different selection.
+	const directoryTarget = connected && !activeSubagentId ? opening ?? liveId : undefined;
+	useEffect(() => {
+		if (directorySession && directorySession !== directoryTarget) setDirectorySession(undefined);
+	}, [directorySession, directoryTarget]);
 	const replyId = state.meta.historyReplyId;
 	// A new effective model or effort can retry a previously declined hint.
 	const predictionScope = visibility?.predictionModel === "session" ? modelKey : visibility?.predictionModel;
@@ -851,6 +861,7 @@ export default function Workbench({
 					onNew={newSidebarSession}
 					projectCwds={projectCwds}
 					management={management}
+					onDirectories={showSessionDirectories}
 					onFolders={showFolders}
 					onImport={projectImport.show}
 					onCollapse={() => setSidebarOpen(false)}
@@ -883,6 +894,7 @@ export default function Workbench({
 					onNew={newSidebarSession}
 					projectCwds={projectCwds}
 					management={management}
+					onDirectories={showSessionDirectories}
 					onFolders={showFolders}
 					onImport={projectImport.show}
 					liveIds={liveIds}
@@ -901,7 +913,7 @@ export default function Workbench({
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}
 						activeSubagentId={activeSubagentId}
-						onDirectories={nativeProjects && connected && !readOnly && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
+						onDirectories={showSessionDirectories && !disabled && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
 						showPagerSlot
 						onPagerSlot={setPagerSlot}
 						onSelectSubagent={setActiveSubagentId}
@@ -909,7 +921,7 @@ export default function Workbench({
 						onToggleTheme={() => appearance.change({ theme: theme === "dark" ? "light" : "dark" })}
 						onMenu={() => setMobileSidebar(true)}
 					/>
-					{nativeSource && liveId && liveId === directorySession &&
+					{showSessionDirectories && !activeSubagentId && !opening && liveId && liveId === directorySession &&
 						<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
 							onClose={() => setDirectorySession(undefined)} />}
 					{settingsOpen && (

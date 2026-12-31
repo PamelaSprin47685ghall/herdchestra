@@ -49,10 +49,11 @@ import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onClose, busy, unread, onMark }: {
+function SessionActions(props: {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
+	onDirectories?: () => void;
 	onLocate?: () => void;
 	placement: Placement;
 	onPlace: (next: Placement) => void;
@@ -62,7 +63,9 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	onClose?: () => void;
 	busy: boolean;
 }) {
+	const { session, modelLabel, projectName, onLocate, onRename, onClose, busy } = props;
 	const [confirming, setConfirming] = useState(false);
+	const { placement, onPlace, unread, onMark } = props;
 	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
 	const pinned = placement === "pinned";
@@ -91,7 +94,7 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 			<Menu.Portal>
 				<Menu.Content className="composer-menu session-menu" aria-label="会话操作"
 					onCloseAutoFocus={event => {
-						// Hand focus to the project after the menu releases its focus trap.
+						// Open the target after the menu releases its focus trap.
 						const locate = locateOnClose.current;
 						if (!locate) return;
 						locateOnClose.current = undefined;
@@ -99,6 +102,11 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 						locate();
 					}}
 					sideOffset={4} align="end" collisionPadding={10}>
+					{props.onDirectories && (
+						<Menu.Item className="composer-choice" onSelect={() => { locateOnClose.current = props.onDirectories; }}>
+							<FolderOpenIcon />会话目录
+						</Menu.Item>
+					)}
 					{onLocate && (
 						<Menu.Item className="composer-choice" onSelect={() => { locateOnClose.current = onLocate; }}>
 							<FolderSearchIcon />在侧栏定位项目
@@ -351,6 +359,7 @@ type SidebarProps = {
 	startingInstances?: StartingSession[];
 	availableCwds?: string[];
 	projectCwds: ReadonlySet<string>;
+	onDirectories?: (id: string) => void;
 	management: ProjectManagement;
 	onOpen: (id: string) => void;
 	onRename?: (id: string, title: string) => Promise<void>;
@@ -450,6 +459,7 @@ export function SessionSidebarContent({
 	sessionList,
 	pinnedOpen,
 	onPinnedOpenChange,
+	onDirectories,
 	onMark,
 	onPlace,
 	onCloseInstance,
@@ -661,6 +671,7 @@ export function SessionSidebarContent({
 									session={session}
 									modelLabel={modelNickname(model, state.models)}
 									projectName={project?.name}
+									onDirectories={onDirectories ? () => onDirectories(session.id) : undefined}
 									onLocate={destinationCwd ? () => locateProject(destinationCwd) : undefined}
 									placement={placement}
 									unread={Boolean(marker)}

@@ -431,8 +431,10 @@ export function TopHeader({
 						</Tooltip>}
 					</>
 				)}
-				{onDirectories && <button type="button" className="clearlooks-btn inline-flex size-7 items-center justify-center"
-					onClick={onDirectories} title="会话目录" aria-label="会话目录"><FolderOpenIcon className="size-4" /></button>}
+				{onDirectories && <button type="button" className="clearlooks-btn inline-flex h-8 shrink-0 items-center justify-center gap-1 px-1.5 text-xs"
+					onClick={onDirectories} title="管理当前对话的附加目录" aria-label="会话目录">
+					<FolderOpenIcon className="size-4" /><span className="hidden sm:inline">会话目录</span><span className="sm:hidden">目录</span>
+				</button>}
 				<KeyboardShortcuts />
 				<Tooltip>
 					<TooltipTrigger asChild>

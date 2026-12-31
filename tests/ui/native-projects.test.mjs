@@ -359,3 +359,36 @@ test("configured import roots retain the original API even if native browsing is
 		projects.close();
 	}
 });
+
+test("creating an attachment yields a browser-scoped directory without registering or launching a project", async () => {
+	const { home, call, permits, attachment, launch } = fixture();
+	const { selection } = await call("browse", { path: home });
+	const name = "共享 资料";
+	const cwd = join(home, name);
+	expect((await call("mkdir", { selection, name }, "other")).status).toBe(409);
+	expect(existsSync(cwd)).toBe(false);
+	expect((await call("mkdir", { selection, name: "../outside" })).status).toBe(400);
+	const added = await call("mkdir", { selection, name });
+	expect(added).toMatchObject({ status: 200, cwd });
+	expect(statSync(cwd).isDirectory()).toBe(true);
+	expect(attachment("first", added.selection)?.path).toBe(cwd);
+	expect(attachment("other", added.selection)).toBeUndefined();
+	expect(permits(cwd)).toBe(false);
+	expect((await call("folders")).projects).toEqual([]);
+	expect((await call("mkdir", { selection, name })).status).toBe(409);
+	const { projectId } = await call("open", { selection });
+	const result = await call("workspace", { projectId, op: "add", revision: "", selection: added.selection });
+	expect(result.directories).toEqual([{ cwd, available: true }]);
+	expect(launch(home, [])).toEqual([cwd]);
+});
+
+test("creating a folder requires the originally selected parent to still be in place", async () => {
+	const { home, base, call } = fixture();
+	const { selection } = await call("browse", { path: home });
+	const moved = join(base, "old");
+	renameSync(home, moved);
+	mkdirSync(home);
+	expect((await call("mkdir", { selection, name: "extra" })).status).toBe(409);
+	expect(existsSync(join(home, "extra"))).toBe(false);
+	expect(existsSync(join(moved, "extra"))).toBe(false);
+});

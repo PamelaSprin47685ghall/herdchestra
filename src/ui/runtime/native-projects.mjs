@@ -27,7 +27,7 @@ export function projectLaunchDirectories(projects, cwd, extras = []) {
 	if (!sameDirectory(cwd, workspace.identity)) throw Object.assign(new Error("项目已移动或替换，请重新选择项目目录。"), { code: "invalid_cwd" });
 	const defaults = workspace.entries.map(entry => {
 		if (projects.blocked?.(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) {
-			throw Object.assign(new Error("常用目录已移动或不可用，请通过「管理工作目录」移除后重新选择。"), { code: "workspace_unavailable" });
+			throw Object.assign(new Error("默认附加目录已移动或不可用，请通过「管理工作目录」移除后重新选择。"), { code: "workspace_unavailable" });
 		}
 		return entry.cwd;
 	});
@@ -99,9 +99,9 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 			const entry = station.selection(owner, selection);
 			if (!entry || unavailable(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) throw changed();
 			if (entry.cwd === project.cwd || entries.some(item => item.cwd === entry.cwd)) {
-				throw new FileError(409, "此目录已经是主目录或常用目录。");
+				throw new FileError(409, "此目录已经是主目录或默认附加目录。");
 			}
-			if (entries.length >= 32) throw new FileError(400, "每个项目最多保存 32 个常用目录。");
+			if (entries.length >= 32) throw new FileError(400, "每个项目最多保存 32 个默认附加目录。");
 			entries.push({ cwd: entry.cwd, identity: entry.identity });
 		} else {
 			requireValid(op === "remove" && Number.isInteger(index) && index >= 0 && index < entries.length);
@@ -144,11 +144,12 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 			notify();
 			return json({ ...updated, lastOpened: entry.lastOpened });
 		}
-		requireValid(["open", "create", "favorite"].includes(action));
+		requireValid(["open", "create", "mkdir", "favorite"].includes(action));
 		const reopen = action === "open" && typeof input.projectId === "string";
 		const entry = reopen ? projects.nativeProject(input.projectId) : station.selection(owner, input.selection);
 		if (!entry) throw changed();
-		const creating = action === "create";
+		const creating = action === "create" || action === "mkdir";
+		if (action === "mkdir" && unavailable(entry.cwd)) throw changed();
 		if (creating) requireValid(validFolderName(input.name));
 		if (input.additionalSelections !== undefined &&
 			!launchDirectories(owner, creating ? undefined : entry.cwd, input.additionalSelections)) {
@@ -159,6 +160,13 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 		if (signal.aborted || !sameDirectory(cwd, directory) ||
 			(reopen ? projects.nativeProject(input.projectId)?.identity !== entry.identity :
 				station.selection(owner, input.selection) !== entry)) throw changed();
+		if (action === "mkdir") {
+			// An attachment is a choice for this browser, never a new project or a launch grant.
+			if (unavailable(entry.cwd) || unavailable(cwd) || !sameDirectory(entry.cwd, entry.identity)) throw changed();
+			const selection = crypto.randomUUID();
+			station.offer(owner, selection, cwd, directory);
+			return json({ cwd, selection });
+		}
 		if (action === "favorite") {
 			requireValid(input.enabled === true);
 			projects.favorite(cwd, true);
@@ -194,7 +202,7 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 					!(await request.clone().text()).trimStart().startsWith("{")) {
 					return imports.handle(request, owner);
 				}
-				if (!["browse", "open", "create", "favorite", "workspace", "rename", "archive", "restore",
+				if (!["browse", "open", "create", "mkdir", "favorite", "workspace", "rename", "archive", "restore",
 					"trash_preview", "trash_delete", "trash_restore", "trash_purge"].includes(action)) {
 					throw new FileError(403, "本机目录模式未启用此操作。");
 				}

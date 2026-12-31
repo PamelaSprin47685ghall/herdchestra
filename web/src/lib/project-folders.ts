@@ -29,6 +29,8 @@ export function projectFolders(token: string | null, request = fetch) {
 		folders: (signal: AbortSignal) => post<ProjectListing & { scanError?: string }>("folders", signal),
 		browse: (path: string, hidden: boolean, signal: AbortSignal) =>
 			post<NativeDirectory>("browse", signal, new Blob([JSON.stringify({ path, hidden })])),
+		mkdir: (selection: string, name: string, signal: AbortSignal) =>
+			post<Pick<NativeDirectory, "cwd" | "selection">>("mkdir", signal, new Blob([JSON.stringify({ selection, name })])),
 		favorite: (selection: string | undefined, path: string, enabled: boolean, signal: AbortSignal) =>
 			post("favorite", signal, new Blob([JSON.stringify({ selection, path, enabled })])),
 		native: (input: { projectId: string } | { selection: string; name?: string; additionalSelections?: string[] }, signal: AbortSignal) =>
