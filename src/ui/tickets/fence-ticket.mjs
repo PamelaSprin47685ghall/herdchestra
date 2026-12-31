@@ -2,6 +2,7 @@
 // Composer bridge, decorates ctx.ui dialogs, and starts the reactive surface
 // watcher for one interactive TUI session.
 
+import { bindNativeQueue } from "../runtime/native-queue.mjs";
 import { applyCapture } from "../domain/fence-lifecycle.mjs";
 import {
 	bindComposerBridge,
@@ -30,6 +31,13 @@ export function mountTuiFence({
 	const adoptCapture = (capture) => {
 		if (!capture || !isCurrent() || runtimeRef.disposed) return;
 		runtimeRef.capture = capture;
+		const session = capture.mode?.session;
+		if (session && runtimeRef.nativeQueue?.session !== session) {
+			runtimeRef.nativeQueue?.dispose?.();
+			runtimeRef.nativeQueue = bindNativeQueue(session, queue => {
+				if (isCurrent() && !runtimeRef.disposed) station.onQueueUpdate(queue);
+			});
+		}
 		if (capture.composer) {
 			if (runtimeRef.editorBinding?.composer === capture.composer) {
 				runtimeRef.editorBinding.setBridge(runtimeRef.bridge);

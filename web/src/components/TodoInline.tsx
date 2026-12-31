@@ -6,7 +6,7 @@ function formatPoints(value: number): string {
 }
 
 /** 对话面内联的当前步骤摘要。只显进行中/待办数，不抢正文。 */
-export function TodoInline({ phases }: { phases: readonly TodoPhase[] }) {
+export function TodoInline({ phases, inline = false }: { phases: readonly TodoPhase[]; inline?: boolean }) {
 	const tasks = phases.flatMap((phase) => phase.tasks);
 	if (!tasks.length) return null;
 	const done = tasks.filter((t) => t.status === "completed").length;
@@ -18,8 +18,7 @@ export function TodoInline({ phases }: { phases: readonly TodoPhase[] }) {
 		}`);
 	return (
 		<div
-			className="clearlooks-chrome border-border/80 flex shrink-0 items-center justify-center border-t px-3 py-1 text-xs"
-			role="status"
+			className={inline ? "ml-auto min-w-0 max-w-[45%] text-xs" : "clearlooks-chrome border-border/80 flex shrink-0 items-center justify-center border-t px-3 py-1 text-xs"}
 			title={budgetHints.length ? budgetHints.join("\n") : undefined}
 		>
 			<div className="flex w-full items-center gap-2">

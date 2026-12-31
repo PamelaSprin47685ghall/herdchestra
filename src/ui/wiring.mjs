@@ -70,6 +70,7 @@ export async function shutdownRuntime(current, { deadlineMs = 2000 } = {}) {
 	await settleBoot(current.bootPromise, deadlineMs);
 	current.station?.flushDeltas?.();
 	current.unsubscribeCapture?.();
+	current.nativeQueue?.dispose?.();
 	try {
 		current.editorBinding?.dispose?.();
 	} catch (error) {

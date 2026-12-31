@@ -4,7 +4,7 @@
 // Other commands are a single hop
 // into the Station. The composition root passes live getters so late-bound
 // runtime fields stay observable.
-export function createClientCommandHandler({ getStation, getTickets, getBridge, getServer, refreshModels, renameSession, record }) {
+export function createClientCommandHandler({ getStation, getTickets, getBridge, getServer, refreshModels, renameSession, changeQueue, record }) {
 	const ROUTE_HANDLERS = {
 		// A plan review belongs to the host ticket that owns the host's own
 		// pending promise; the browser sends labels, the ticket re-measures them.
@@ -25,6 +25,13 @@ export function createClientCommandHandler({ getStation, getTickets, getBridge, 
 		if (command?.type === "manager.rename_session") {
 			const { requestId } = command.payload;
 			const result = await renameSession(command.payload);
+			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
+			return;
+		}
+		if (command?.type === "session.queue_change") {
+			const requestId = command.payload?.requestId;
+			if (typeof requestId !== "string" || !requestId) return;
+			const result = changeQueue?.(command.payload) ?? { ok: false, code: "unsupported" };
 			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
 			return;
 		}

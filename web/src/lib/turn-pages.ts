@@ -71,6 +71,11 @@ export function resolvePagePaneState({
 	};
 }
 
+export function promptTitle(message: UserTurnGroup["message"]) {
+	const text = message.text || message.blocks?.filter(block => block.type === "text").map(block => block.text).join(" ") || "";
+	return text.trim().split(/[\r\n]/, 1)[0].trim().slice(0, 160) || (message.blocks?.some(block => block.type === "image") ? "图片提问" : "无文字提问");
+}
+
 function textPreviewOf(group: TurnGroup | null): string {
 	if (!group) return "";
 	if (group.kind === "user") {

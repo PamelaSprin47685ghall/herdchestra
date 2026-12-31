@@ -8,6 +8,8 @@ import { foldBetween, foldBlockers, groupedBookmarks, visibleTurnRows } from "..
 import { createInitialWebState, reduceWebState } from "../../web/src/protocol/store";
 import { locateMessage } from "../../web/src/lib/conversation-search";
 
+import { readDirectoryTitles } from "../../web/src/lib/turn-directory";
+
 const signal = new AbortController().signal;
 const row = (id, role, content) => ({ id, type: "message", message: { role, content } });
 function setup() {
@@ -178,4 +180,16 @@ describe("render cache", () => {
 		for (let i = 0; i < 97; i++) cache.read("### 新段落 " + i);
 		expect(cache.read(text)).not.toBe(hit);
 	});
+});
+
+test("directory titles read only prompts and stop when the directory closes", async () => {
+	const { request, requests } = setup();
+	const controller = new AbortController();
+	const titles = [];
+	for await (const entry of readDirectoryTitles(request, 140, 200, controller.signal)) {
+		titles.push(entry);
+		if (titles.length === 2) controller.abort();
+	}
+	expect(titles).toEqual([{ id: "q139", title: "问题 139" }, { id: "q140", title: "问题 140" }]);
+	expect(requests).toEqual([["140", "outline", undefined], ["q139", "around", 1], ["q140", "around", 1]]);
 });

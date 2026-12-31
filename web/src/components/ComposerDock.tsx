@@ -1,4 +1,6 @@
+import { saveReloadView, type ReloadView } from "../lib/reload-view";
 import { usePreferences } from "../hooks/use-preferences";
+import { inputSuggestion } from "../lib/input-suggestion";
 import { composerEnter, sendKeys } from "../lib/preferences";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -31,7 +33,10 @@ import { ComposerActions, ModelControlsBar } from "./composer/model-controls";
 import { QuotePreviews } from "./QuotePreviews";
 import { SelectionQuote } from "./composer/selection-quote";
 import { quotedDraft, type Excerpt } from "../lib/quote";
-import { CompletionMenu, QueueChips } from "./composer/overlays";
+import { PendingQueue, type QueueAction } from "./composer/PendingQueue";
+import { TodoInline } from "./TodoInline";
+import type { ProgressTarget } from "../lib/turn-progress";
+import { CompletionMenu } from "./composer/overlays";
 import type { CompletionState, DraftState, ModelRef, WebState } from "../protocol/types";
 import type { ConnectionState } from "../protocol/client";
 import type { InstanceCapabilities } from "../lib/instance-capabilities";
@@ -118,6 +123,8 @@ function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }
 }
 
 type ComposerProps = {
+	reloadSessionId?: string;
+	takeReloadDraft?: (id: string) => ReloadView["draft"];
 	draft: DraftState;
 	models: ModelRef[];
 	modelsFiltered?: boolean;
@@ -127,13 +134,18 @@ type ComposerProps = {
 	modes: WebState["modes"];
 	streaming: boolean;
 	working: string | null;
+	progressText?: string;
+	progressTarget?: ProgressTarget;
+	onShowSteps?: () => void;
+	todoPhases?: WebState["todoPhases"];
 	disabled: boolean;
 	connected?: boolean;
 	connection?: ConnectionState;
 	hasPendingInteraction?: boolean;
 	hasError?: boolean;
 	capabilities: InstanceCapabilities | null;
-	queue: { steering: string[]; followUp: string[] };
+	queue: WebState["queue"];
+	onChangeQueue?: QueueAction;
 	prediction?: string | null;
 	onPredict?: () => void;
 	completion: CompletionState;
@@ -156,6 +168,7 @@ type ComposerProps = {
 };
 
 function ComposerForm({
+	reloadSessionId, takeReloadDraft,
 	draft,
 	models,
 	modelsFiltered,
@@ -164,9 +177,10 @@ function ComposerForm({
 	thinkingLevels,
 	modes,
 	streaming,
-	working,
+	working, progressText, progressTarget, onShowSteps, todoPhases,
 	capabilities,
 	queue,
+	onChangeQueue,
 	connected,
 	connection,
 	blocked: unavailable,
@@ -364,6 +378,25 @@ function ComposerForm({
 		return () => clearTimeout(timer);
 	}, [composing, text, draftText, draft.text, sending, resumeOnSend]);
 
+	// Capture on navigation, including edits still inside the draft debounce.
+	useEffect(() => {
+		if (!reloadSessionId) return;
+		const remember = () => {
+			const local = !sending && (draftText !== draft.text || (resumeOnSend && draftText !== ""));
+			saveReloadView({ id: reloadSessionId, draft: local ? { text: draftText, base: draft.text } : undefined });
+		};
+		window.addEventListener("pagehide", remember);
+		return () => window.removeEventListener("pagehide", remember);
+	}, [reloadSessionId, sending, draftText, draft.text, resumeOnSend]);
+
+	useEffect(() => {
+		if (!reloadSessionId) return;
+		const copy = takeReloadDraft?.(reloadSessionId);
+		if (!copy || (draft.text !== copy.base && !(resumeOnSend && !draft.text))) return;
+		controller.textInput.setInput(copy.text);
+		onDraftRef.current(copy.text);
+	}, [reloadSessionId, takeReloadDraft, draft.text, resumeOnSend, controller]);
+
 	const changeQuotes = (next: Excerpt[]) => {
 		userEdited.current = false;
 		setExcerpts(next);
@@ -428,7 +461,7 @@ function ComposerForm({
 		};
 	}, [requestPrediction]);
 	const offer = typeof prediction === "string" && prediction !== dismissed && readyForPrediction &&
-		!text && !draft.text ? prediction : null;
+		!text && !draft.text ? inputSuggestion(prediction) : null;
 
 	const acceptPrediction = () => {
 		const area = inputRef.current;
@@ -577,10 +610,18 @@ function ComposerForm({
 				}
 			}}
 		>
-			{(sending || working) && (
-				<div role="status" className="text-muted-foreground mb-1.5 flex items-center gap-2 text-xs">
-					<Loader2Icon className="text-brand size-3 animate-spin" />
-					<span className="truncate">{sending ? "正在发送…" : working}</span>
+			{effectiveConnected && (progressText || (!unavailable && (sending || working))) && (
+				<div role="status" data-slot="turn-progress" className="text-muted-foreground mb-1.5 flex items-center gap-2 text-xs">
+					{progressTarget === "interaction" ? <MessageSquarePlusIcon className="size-3 shrink-0" /> :
+						<Loader2Icon className="text-brand size-3 shrink-0 animate-spin" />}
+					{progressTarget ? <button type="button" className="min-w-0 truncate text-left hover:underline focus-visible:underline"
+						onClick={progressTarget === "steps" ? onShowSteps : () => {
+							const card = document.querySelector<HTMLElement>('[data-slot="interaction-card"]');
+							card?.scrollIntoView({ block: "nearest" });
+							card?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled)")?.focus({ preventScroll: true });
+						}}>{progressText}</button> :
+						<span className="min-w-0 truncate">{progressText || (sending ? "正在发送…" : working)}</span>}
+					{todoPhases && <TodoInline inline phases={todoPhases} />}
 				</div>
 			)}
 			{!blocked && (
@@ -589,7 +630,7 @@ function ComposerForm({
 					onQuote={text => changeQuotes([...excerpts, { id: ++quoteId.current, text }])}
 				/>
 			)}
-			<QueueChips queue={queue} />
+			<PendingQueue queue={queue} change={effectiveConnected && !unavailable ? onChangeQueue : undefined} />
 			<CompletionMenu completion={completion} text={text} onPick={pickCompletion} />
 			<PromptInput
 				onSubmit={({ text: submitted }) => sendWithAttachments(submitted, "default")}
@@ -815,6 +856,7 @@ function ComposerForm({
 
 function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 	return (
+		a.reloadSessionId === b.reloadSessionId && a.takeReloadDraft === b.takeReloadDraft &&
 		a.draft.rev === b.draft.rev &&
 		a.draft.text === b.draft.text &&
 		a.draft.origin === b.draft.origin &&
@@ -828,6 +870,8 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.hideModelControls === b.hideModelControls &&
 		a.streaming === b.streaming &&
 		a.working === b.working &&
+		a.progressText === b.progressText && a.progressTarget === b.progressTarget &&
+		a.onShowSteps === b.onShowSteps && a.todoPhases === b.todoPhases &&
 		a.disabled === b.disabled &&
 		a.connected === b.connected &&
 		a.connection === b.connection &&
@@ -835,6 +879,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.hasError === b.hasError &&
 		a.capabilities === b.capabilities &&
 		a.queue === b.queue &&
+		a.onChangeQueue === b.onChangeQueue &&
 		a.prediction === b.prediction &&
 		a.onPredict === b.onPredict &&
 		a.completion === b.completion &&

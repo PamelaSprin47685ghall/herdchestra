@@ -387,6 +387,7 @@ export function projectSnapshot({ state, total, range, interactions, limit = 80,
 		queue: {
 			steering: copyIfArray(state.queue?.steering),
 			followUp: copyIfArray(state.queue?.followUp),
+			...(state.queue?.itemIds ? { itemIds: state.queue.itemIds } : {}),
 		},
 		fence:
 			state.meta.fence && typeof state.meta.fence === "object"

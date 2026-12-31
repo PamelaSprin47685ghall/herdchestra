@@ -1,3 +1,7 @@
+declare module "*/src/shared/prediction-diagnostic.mjs" {
+	export function isPredictionDiagnostic(value: unknown): boolean;
+}
+
 declare module "*/src/shared/tool-view.mjs" {
 	export const MAX_OUTPUT: number;
 	export const JS_ECHO_PREFIX: string;

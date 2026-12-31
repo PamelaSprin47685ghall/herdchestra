@@ -292,6 +292,7 @@ function reduceMetaUpdate(state: WebState, frame: ServerFrame): WebState {
 		model,
 		thinkingLevel,
 		modes: meta.modes ?? {},
+		turnActive: typeof raw.busy === "boolean" ? raw.busy : state.turnActive,
 		streaming: typeof raw.busy === "boolean" ? raw.busy : state.streaming,
 		queue: isRecord(raw.queue) ? normalizeQueue(raw.queue) : state.queue,
 		models: mergedModels,

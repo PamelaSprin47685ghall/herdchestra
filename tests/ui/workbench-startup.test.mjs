@@ -147,6 +147,32 @@ describe("workbench startup", () => {
 		});
 	});
 
+	test("reconnect restores this tab's conversation before exposing the default agent", async () => {
+		await withBridge(async (client, sockets) => {
+			const [old] = sockets;
+			old.onopen();
+			const instances = [{ instanceId: "one", session: { id: "A" } }, { instanceId: "two", session: { id: "B" } }];
+			old.frame({ type: "manager.instances", instances });
+			old.frame({ type: "snapshot", session: { id: "B" } });
+			const seen = [];
+			client.subscribe(frame => { if (frame?.type === "snapshot") seen.push(frame.session.id); });
+			old.emit("disconnect");
+			await new Promise(resolve => setTimeout(resolve, 0));
+			client.reconnect();
+			const fresh = sockets[1];
+			let restore;
+			fresh.send = data => { restore = JSON.parse(data); };
+			fresh.onopen();
+			fresh.frame({ type: "manager.instances", instances });
+			expect(restore.payload.instanceId).toBe("two");
+			fresh.frame({ type: "snapshot", session: { id: "A" } });
+			expect(client.state).not.toBe("connected");
+			fresh.frame({ type: "snapshot", session: { id: "B" }, streaming: false });
+			expect(seen).toEqual(["B", "B"]);
+			expect(client.state).toBe("connected");
+		});
+	});
+
 	test.each(["connect_error", "disconnect"])("revocation on %s cancels the catalog and stops reconnection", async event => {
 		await withBridge(async (client, sockets, requests) => {
 			if (event === "disconnect") sockets[0].onopen();
@@ -359,5 +385,36 @@ test("failed resume never submits the draft and permits an explicit retry", asyn
 		expect(sent[2].payload).toMatchObject(payload);
 		ws.frame({ type: "command.result", requestId: sent[2].payload.requestId, ok: true });
 		await retry;
+	});
+});
+
+test("a missing restore snapshot cannot strand the tab or replay the selection forever", async () => {
+	await withBridge(async (client, sockets) => {
+		const instances = [{ instanceId: "two", session: { id: "B" } }];
+		const [first] = sockets;
+		first.onopen();
+		first.frame({ type: "manager.instances", instances });
+		first.frame({ type: "snapshot", session: { id: "B" } });
+		first.emit("disconnect");
+		await new Promise(resolve => setTimeout(resolve, 0));
+		client.reconnect();
+		const retry = sockets[1];
+		let expire;
+		window.setTimeout = (fn, ms) => {
+			if (ms === 30000) { expire = fn; return 0; }
+			return setTimeout(fn, ms);
+		};
+		retry.onopen();
+		retry.frame({ type: "manager.instances", instances });
+		expect(retry.sent).toHaveLength(1);
+		expire();
+		expect(retry.closed).toBe(true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		client.reconnect();
+		const fresh = sockets[2];
+		fresh.onopen();
+		fresh.frame({ type: "manager.instances", instances });
+		expect(fresh.sent).toHaveLength(0);
+		expect(client.state).toBe("connected");
 	});
 });

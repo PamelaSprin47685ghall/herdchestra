@@ -2,9 +2,9 @@
 
 在自己的电脑上运行 OMP，出门后用手机浏览器打开 HTTPS 地址。手机无需安装 VPN 客户端，工作电脑也无需公网 IP。以下域名、邮箱、路径均为示例，请换成自己的值。
 
-**本方案先通过 Cloudflare Access 验证邮箱，再用管理器令牌登录工作台。** 不使用九位 PIN。只在同一可信子网使用手机时，可先看[局域网直连](MOBILE-SETUP.md)，输入 `/web lan` 查看地址和 PIN，无需配置 Cloudflare。
+**本方案先通过 Cloudflare Access 验证邮箱，再用管理器令牌登录工作台。** 不使用九位 PIN。只在同一可信子网使用手机时，可先看[局域网直连](MOBILE-SETUP.md)，输入 `/web lan` 开启局域网访问并查看地址和 PIN，无需配置 Cloudflare。
 
-Cloudflare Access 不保护局域网直连和 `/web` 开启的公网地址。若只希望通过 Cloudflare 远程访问，先用 `/web off` 关闭已开启的公网地址，再设置 `HERD_OMP_UI_LAN=off` 并重启管理器。只关云会换掉局域网 PIN 并让已登录的局域网设备退出，不会关闭局域网入口。
+Cloudflare Access 不保护局域网直连和 `/web wan` 开启的公网地址。若只希望通过 Cloudflare 远程访问，用 `/web off` 关闭两个入口，设置 `HERD_OMP_UI_LAN=off` 并重启普通模式的管理器。请为隧道配置与管理器一致的固定端口。避免使用会自动上云的 `--fixed` 模式。
 
 ## 1　怎么选线路
 

@@ -28,6 +28,7 @@ export type BridgeClient = {
   syncSessionList(legacy: SessionList): Promise<void>;
   setUnread(sessionId: string, unread: boolean, revision?: string): Promise<void>;
   placeSession(sessionId: string, placement: Placement): Promise<void>;
+  changeQueue(sessionId: string, itemId: string, action: "edit" | "withdraw", text?: string): Promise<void>;
   forkReply(sessionId: string, messageId: string, timestamp?: number): Promise<string>;
   renameSession(sessionId: string, title: string): Promise<void>;
   startVibe(target: { sessionId: string; directory: string }): Promise<void>;
@@ -69,9 +70,11 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
   let attempt = 0;
   let closed = false;
   let reconnectTimer: number | undefined;
+  let restoreTimer: number | undefined;
   let pending: unknown[] = [];
   let hydrated = false;
   let latestSnapshot: unknown = null;
+  let viewedSession: string | null = null;
   let selectionVersion = 0;
   // Only the selected preview can start an OMP. All its callers share one launch.
   let preview: { id: string; attempted: boolean; ready?: Promise<unknown> } | undefined;
@@ -111,6 +114,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       } else if (isRecord(frame) && frame.type === "snapshot") {
         latestSnapshot = frame;
         const id = isRecord(frame.session) ? frame.session.id : null;
+        viewedSession = typeof id === "string" ? id : null;
         if (frame.readOnlyHistory !== true || typeof id !== "string") preview = undefined;
         else if (preview?.id !== id) preview = { id, attempted: false };
         if (listeners.size === 0) {
@@ -118,6 +122,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
           overflow = false;
         }
       } else if (isRecord(frame) && frame.type === "manager.instance_gone") {
+        viewedSession = null;
         preview = undefined;
         latestSnapshot = null;
         selectionVersion++;
@@ -150,6 +155,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
 
   const disconnect = () => {
     discardCatalog();
+    clearTimeout(restoreTimer);
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     stopNetwork?.();
@@ -183,18 +189,36 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     if (closed || socket) return;
     changeState(attempt > 0 ? "reconnecting" : "connecting");
     const started = performance.now();
-    // A fresh manager per attempt prevents replaying commands after a disconnect.
-    const peer = openSocket(location.origin, {
-      path: "/socket.io/", transports: ["polling"], upgrade: false,
-      forceNew: true, reconnection: false, extraHeaders: headers,
-    });
+    // Never replay commands across connections.
+    let peer: Socket;
+    try {
+      peer = openSocket(location.origin, {
+        path: "/socket.io/", transports: ["polling"], upgrade: false,
+        forceNew: true, reconnection: false, extraHeaders: headers,
+      });
+    } catch {
+      scheduleReconnect();
+      return;
+    }
     socket = peer;
+    // A manager attaches each new socket to its first agent. Resume the view
+    // confirmed by the previous socket before exposing session-scoped frames.
+    let restoring = latestInstances ? viewedSession : null;
+    let restoreRequest: string | undefined;
+    const restoreVersion = selectionVersion;
 
     peer.on("connect", () => {
       if (socket !== peer) return;
       network.opened(performance.now() - started);
       attempt = 0;
-      changeState("connected");
+      if (!restoring) changeState("connected");
+      else restoreTimer = window.setTimeout(() => {
+        if (socket !== peer || !restoring) return;
+        // A connected manager may never receive the requested snapshot.
+        // Start a clean view without replaying the previous tab's commands.
+        emit({ type: "manager.instance_gone" });
+        lost();
+      }, 30000);
     });
     peer.on("message", (data: string) => {
       if (socket !== peer) return;
@@ -213,6 +237,32 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
           }
           return;
         }
+        if (restoring && isRecord(frame)) {
+          if (selectionVersion !== restoreVersion) {
+            // An explicit selection in this tab takes precedence.
+            clearTimeout(restoreTimer);
+            restoring = null;
+            changeState("connected");
+          } else if (frame.type === "manager.instances" && Array.isArray(frame.instances) && !restoreRequest) {
+            const live = frame.instances.find(row => isRecord(row) && isRecord(row.session) && row.session.id === restoring);
+            const request = live ? createCommandRequest("manager.select", { instanceId: live.instanceId })
+              : createCommandRequest("manager.preview_session", { sessionId: restoring });
+            restoreRequest = request.requestId;
+            peer.send(request.frame);
+          } else if (restoreRequest && frame.type === "command.result" && frame.requestId === restoreRequest && frame.ok === false) {
+            // Deleted or unavailable while offline. Get a fresh default view.
+            emit({ type: "manager.instance_gone" });
+            lost();
+            return;
+          } else if (frame.type === "snapshot" && isRecord(frame.session) && frame.session.id === restoring) {
+            clearTimeout(restoreTimer);
+            restoring = null;
+            changeState("connected");
+          } else if (!String(frame.type).startsWith("manager.")) {
+            return;
+          }
+        }
+        if (restoreRequest && isRecord(frame) && frame.type === "command.result" && frame.requestId === restoreRequest) return;
         if (isRecord(frame) && frame.type === "command.result" && typeof frame.requestId === "string") {
           const timer = commands.get(frame.requestId);
           if (timer !== undefined) { clearTimeout(timer); commands.delete(frame.requestId); }
@@ -310,14 +360,14 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     return isRecord(value) ? value : { value };
   };
 
-  const submitTracked = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
+  const submitTracked = (type: string, payload: Record<string, unknown>, { privateResult = false } = {}): Promise<unknown> => {
     if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
     const requestId = newRequestId();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
       settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
-      privateResult: type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
+      privateResult: privateResult || type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
     try { socket.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
@@ -455,6 +505,9 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     },
     async placeSession(sessionId, placement) {
       await submitTracked("manager.place_session", { sessionId, placement });
+    },
+    async changeQueue(sessionId, itemId, action, text) {
+      await submitTracked("session.queue_change", { targetSessionId: sessionId, itemId, action, text }, { privateResult: true });
     },
     async forkReply(sessionId, messageId, timestamp) {
       const id = await withSession("session.fork", { targetSessionId: sessionId, messageId, timestamp }, sessionId);

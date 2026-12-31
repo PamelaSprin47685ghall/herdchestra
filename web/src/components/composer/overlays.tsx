@@ -1,42 +1,6 @@
 import { useEffect, useRef } from "react";
-import { CornerDownRightIcon, ListEndIcon } from "lucide-react";
 import type { CompletionState } from "../../protocol/types";
 import { isCompletionMenuVisible } from "../../lib/composer-action";
-
-export function QueueChips({
-	queue,
-}: {
-	queue: { steering: string[]; followUp: string[] };
-}) {
-	const queueCount = queue.steering.length + queue.followUp.length;
-	if (queueCount === 0) return null;
-	return (
-		<div className="mb-1.5 flex flex-wrap gap-1.5">
-			{queue.steering.map((item, index) => (
-				<span
-					key={`steer-${index}`}
-					data-tone="orange"
-					className="clearlooks-subframe bot-surface inline-flex max-w-[18rem] items-center gap-1 px-2 py-0.5 text-[11px] font-medium"
-					title={item}
-				>
-					<CornerDownRightIcon className="size-3 shrink-0" />
-					<span className="truncate">引导：{item.slice(0, 48)}</span>
-				</span>
-			))}
-			{queue.followUp.map((item, index) => (
-				<span
-					key={`follow-${index}`}
-					data-tone="yellow"
-					className="clearlooks-subframe bot-surface inline-flex max-w-[18rem] items-center gap-1 px-2 py-0.5 text-[11px] font-medium"
-					title={item}
-				>
-					<ListEndIcon className="size-3 shrink-0" />
-					<span className="truncate">排队：{item.slice(0, 48)}</span>
-				</span>
-			))}
-		</div>
-	);
-}
 
 export function CompletionMenu({
 	completion,

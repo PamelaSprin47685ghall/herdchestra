@@ -9,6 +9,7 @@ const REQUIRED = {
 	"subagent.submit": ["subagentId", "text"],
 	"subagent.abort": ["subagentId"],
 	"session.abort": [],
+	"session.queue_change": ["targetSessionId", "itemId", "action"],
 	"session.set_model": ["provider", "modelId"],
 	"session.set_thinking": ["level"],
 	"session.set_mode": ["mode", "action"],
