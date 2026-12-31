@@ -82,7 +82,8 @@ test("browse does not register or grant, open and create persist across roots wi
 	expect(statSync(b.cwd).mode & 0o077).toBe(0);
 	expect((await call("create", { selection: target.selection, name: "api" })).status).toBe(409);
 	expect(attach([{ id: "session", cwd }])[0].projectId).toBe(a.projectId);
-	await call("rename", { projectId: a.projectId, displayName: "服务" });
+	const renamed = await call("rename", { projectId: a.projectId, displayName: "服务" });
+	expect(renamed.lastOpened).toBeGreaterThan(0);
 	await call("archive", { projectId: b.projectId });
 	restart();
 	expect(permits(cwd)).toBe(false);

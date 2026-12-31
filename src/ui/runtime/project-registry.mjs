@@ -42,7 +42,7 @@ export function openProjectRegistry({ directory, managerUrl }) {
 			return { ...row, archived: Boolean(row.archived) };
 		}
 
-		const registered = db.query("SELECT cwd, identity FROM native_projects JOIN projects USING(project_id) WHERE project_id=?");
+		const registered = db.query("SELECT cwd, identity, opened_at AS lastOpened FROM native_projects JOIN projects USING(project_id) WHERE project_id=?");
 		const workspace = db.query("SELECT revision, entries FROM project_directories WHERE project_id=?");
 		function directories(id) {
 			const row = workspace.get(id);

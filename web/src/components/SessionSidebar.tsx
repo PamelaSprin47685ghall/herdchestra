@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import type { Project } from "../lib/project-import";
+import { lastOpened } from "../lib/project-folders";
 import { ProjectWorkspaceDialog } from "./ProjectWorkspaceDialog";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { BrandMark } from "./BrandMark";
@@ -678,7 +679,7 @@ export function SessionSidebarContent({
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
 						const menu = management.canManage && connection === "connected" && (project ?
 							<ProjectMenu project={project} onWorkspace={management.folders ? () => {
-									if (project.lastOpened) setWorkspaceProject(project);
+									if (lastOpened(project)) setWorkspaceProject(project);
 									else void management.register?.(cwd, setWorkspaceProject);
 								} : undefined}
 								apply={management.apply} onRename={() => setEditProject(project)} /> :

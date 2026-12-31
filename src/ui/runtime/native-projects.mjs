@@ -142,7 +142,7 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 			if (unavailable(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) throw changed();
 			const updated = projects.update(input.projectId, action, input.displayName, cwd => cwd === entry.cwd);
 			notify();
-			return json(updated);
+			return json({ ...updated, lastOpened: entry.lastOpened });
 		}
 		requireValid(["open", "create", "favorite"].includes(action));
 		const reopen = action === "open" && typeof input.projectId === "string";

@@ -10,7 +10,7 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 	onOpen: (cwd: string, additionalSelections?: string[]) => void;
 }) {
 	const client = useMemo(() => projectFolders(token), [token]);
-	const [listing, setListing] = useState<ProjectListing>();
+	const [listing, setListing] = useState<ProjectListing & { scanError?: string }>();
 	const [browse, setBrowse] = useState(false);
 	const [name, setName] = useState("");
 	const [error, setError] = useState("");

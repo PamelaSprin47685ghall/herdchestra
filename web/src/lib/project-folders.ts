@@ -1,7 +1,11 @@
-export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; lastOpened?: number; canRecycle?: boolean };
-export type ProjectListing = { native?: boolean; scanError?: string; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; canRecycle?: boolean; retired?: Project[] };
+export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; canRecycle?: boolean };
+export type ProjectListing = { native?: boolean; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; canRecycle?: boolean; retired?: Project[] };
 export type ProjectChange = { action: "rename"; projectId: string; displayName: string }
 	| { action: "archive" | "restore"; projectId: string };
+
+export function lastOpened(project: Project) {
+	return "lastOpened" in project && typeof project.lastOpened === "number" ? project.lastOpened : 0;
+}
 
 export type NativeDirectory = { cwd: string; parent: string; writable: boolean; truncated: boolean; names: string[]; selection: string };
 export type ProjectWorkspace = { revision: string; directories: { cwd: string; available: boolean }[] };
@@ -22,7 +26,7 @@ export function projectFolders(token: string | null, request = fetch) {
 	}
 	return {
 		post,
-		folders: (signal: AbortSignal) => post<ProjectListing>("folders", signal),
+		folders: (signal: AbortSignal) => post<ProjectListing & { scanError?: string }>("folders", signal),
 		browse: (path: string, hidden: boolean, signal: AbortSignal) =>
 			post<NativeDirectory>("browse", signal, new Blob([JSON.stringify({ path, hidden })])),
 		favorite: (selection: string | undefined, path: string, enabled: boolean, signal: AbortSignal) =>

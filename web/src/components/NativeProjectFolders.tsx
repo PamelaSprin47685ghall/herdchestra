@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUp, ChevronRight, Folder, FolderPlus, House, Star } from "lucide-react";
-import type { NativeDirectory, ProjectListing, projectFolders } from "../lib/project-folders";
+import { lastOpened, type NativeDirectory, type ProjectListing, type projectFolders } from "../lib/project-folders";
 
 const row = "flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-accent disabled:opacity-45";
 const field = "bg-background min-w-0 flex-1 rounded-lg border px-3 py-2 text-base sm:text-sm";
@@ -25,8 +25,8 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 	const [extras, setExtras] = useState<NativeDirectory[]>([]);
 	const [primaryFolder, setPrimaryFolder] = useState<NativeDirectory>();
 	const [error, setError] = useState("");
-	const recent = listing.projects?.filter(project => !project.archived && project.lastOpened)
-		.sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0)).slice(0, 8) ?? [];
+	const recent = listing.projects?.filter(project => !project.archived && lastOpened(project))
+		.sort((a, b) => lastOpened(b) - lastOpened(a)).slice(0, 8) ?? [];
 	const matches = directory?.names.filter(item => item.toLowerCase().includes(filter.toLowerCase())) ?? [];
 	const edited = directory && path !== directory.cwd;
 
