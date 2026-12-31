@@ -586,7 +586,8 @@ export function createManagerStation({
 		waitForLaunch,
 		readWorkspace,
 		confirmWorkspaceRoot(agent, live, root, identity) {
-			if (agents.get(agent.instanceId) !== agent || !agent.session?.id || agent.session.cwd !== live.cwd) return false;
+			if (agents.get(agent.instanceId) !== agent || !agent.session?.id || agent.session.cwd !== live.cwd ||
+				[...agents.values()].some(other => other !== agent && other.session?.id === agent.session.id)) return false;
 			if (agent.rootIdentities?.sessionId !== agent.session.id) {
 				agent.rootIdentities = { sessionId: agent.session.id, roots: new Map() };
 			}

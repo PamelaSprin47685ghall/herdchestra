@@ -42,14 +42,12 @@ export function FileParagraph({ node }: { node: Paragraph }) {
 }
 
 async function downloadLink(files: FileAccess, source: React.ContextType<typeof NativeSource>, href: string, path: string) {
-  if (source) {
+  if (source && !path) {
     const live = await source.client.sessionDirectories(source.sessionId, { action: "list" });
     if (live.cwd !== files.cwd) throw new Error("会话已切换，请重新选择文件。");
-    if (!path) {
-      for (const root of live.paths) {
-        const relative = relativeFileLink(href, root);
-        if (relative) return files.download([relative], root);
-      }
+    for (const root of live.paths) {
+      const relative = relativeFileLink(href, root);
+      if (relative) return files.download([relative], root);
     }
   }
   if (!path) throw new Error("文件不在当前工作目录内，无法下载。");

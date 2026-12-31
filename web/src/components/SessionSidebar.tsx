@@ -677,7 +677,10 @@ export function SessionSidebarContent({
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
 						const menu = management.canManage && connection === "connected" && (project ?
-							<ProjectMenu project={project} onWorkspace={management.folders ? () => setWorkspaceProject(project) : undefined}
+							<ProjectMenu project={project} onWorkspace={management.folders ? () => {
+									if (project.lastOpened) setWorkspaceProject(project);
+									else void management.register?.(cwd, setWorkspaceProject);
+								} : undefined}
 								apply={management.apply} onRename={() => setEditProject(project)} /> :
 							management.register && cwd.startsWith("/") && <button type="button"
 								aria-label={"登记并管理工作目录 · " + label} title="登记并管理工作目录"

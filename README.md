@@ -174,11 +174,11 @@ Suggestions appear as gray text in the empty message field. Press Tab or tap the
 
 ### Choose existing projects on the host
 
-On a trusted Linux or macOS workstation with Python 3 and tmux, set `HERD_OMP_NATIVE_PROJECTS=on` before starting OMP and the local manager. Leave `HERD_IMPORT_ROOT` unset. Restart both after upgrading. This opt-in replaces the import picker with a directory browser. Existing import configurations keep their usual behavior.
+On a trusted Linux or macOS workstation with Python 3 and tmux, set `HERD_OMP_NATIVE_PROJECTS=on` before starting OMP and the local manager. Leave `HERD_IMPORT_ROOT` unset. Restart both after upgrading. The default picker still lists `~/Projects` and supports creating projects, folder drops and ZIP/TAR imports. **浏览电脑** adds path entry, favorites and recent projects. An explicit `HERD_IMPORT_ROOT` keeps the original restricted picker even when native browsing is requested.
 
 In **Projects → +**, choose a folder on the host or create one. Only open trusted projects. OMP can load instructions and extensions from them. The browser uses the host account’s filesystem permissions. Use **管理工作目录** to save additional directories for a project, or select extras for one launch. The manager passes them to OMP as separate `--add-dir` arguments and leaves OMP configuration files unchanged.
 
-Use **会话目录** on a live session to review its actual workspace. Adding or removing directories requires an idle TUI with workspace editing and prompt refresh support. Removing a directory from the session leaves its files intact. Choose a live workspace root in the file panel to browse or download from it.
+Use **会话目录** on a live session to review its actual workspace. Adding or removing directories requires an idle TUI with workspace editing and prompt refresh support. Removing a directory from the session leaves its files intact. Saved conversations can browse, preview and download files from their main directory without starting OMP. Additional roots require a live session.
 
 ### Read-only workspace files
 

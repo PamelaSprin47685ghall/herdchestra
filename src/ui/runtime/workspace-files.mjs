@@ -19,26 +19,36 @@ function sessionScope(station, { sessionId, cwd }, owner) {
 	return { cwd, check };
 }
 
-function nativeScope(station, projects, { sessionId, cwd, workspace = cwd }) {
+function nativeScope(station, projects, { sessionId, cwd, workspace = cwd }, owner) {
 	if (!sessionId || typeof workspace !== "string" || !isAbsolute(workspace) || workspace === "/") throw denied();
-	const agent = station.agentBySessionId(sessionId);
-	if (!agent || !cwd || agent.session?.cwd !== cwd) throw changed();
+	const preview = station.previewScope?.(owner, sessionId, cwd);
+	const agent = preview ? null : station.agentBySessionId(sessionId);
+	if (!cwd || (!preview && agent?.session?.cwd !== cwd)) throw changed();
+	if (preview && workspace !== cwd) throw denied();
 	const check = () => {
-		if (station.agentById(agent.instanceId) !== agent || agent.session?.id !== sessionId || agent.session.cwd !== cwd) throw changed();
+		if (projects?.blocked?.(workspace) || projects?.blocked?.(cwd)) throw changed();
+		if (preview) {
+			if (station.previewScope(owner, sessionId, cwd) !== preview) throw changed();
+		} else if (station.agentById(agent.instanceId) !== agent || agent.session?.id !== sessionId || agent.session.cwd !== cwd) throw changed();
 	};
+	let pinned;
 	async function verify() {
 		check();
-		const live = await station.readWorkspace(agent);
+		// The main root is already identified by the session. Only extra
+		// roots require the live directory protocol introduced in this release.
+		const live = workspace === cwd ? { cwd } : await station.readWorkspace(agent);
 		check();
-		if (live?.cwd !== cwd || !Array.isArray(live.paths)) throw changed();
-		if (workspace !== cwd && !live.paths.includes(workspace)) throw denied();
+		if (live?.cwd !== cwd) throw changed();
+		if (workspace !== cwd && (!Array.isArray(live.paths) || !live.paths.includes(workspace))) throw denied();
 		const stat = await lstat(workspace, { bigint: true }).catch(() => null);
 		if (!stat?.isDirectory()) throw changed();
 		const identity = stat.dev + "/" + stat.ino;
 		check();
 		const project = projects?.nativeWorkspace(cwd);
 		const saved = workspace === cwd ? project : project?.entries.find(item => item.cwd === workspace);
-		if ((saved && saved.identity !== identity) || !station.confirmWorkspaceRoot(agent, live, workspace, identity)) throw changed();
+		if ((saved && saved.identity !== identity) || (pinned && pinned !== identity)) throw changed();
+		if (agent && !station.confirmWorkspaceRoot(agent, live, workspace, identity)) throw changed();
+		pinned = identity;
 		return identity;
 	}
 	return { cwd: workspace, check, verify };
@@ -86,7 +96,7 @@ export function createWorkspaceFiles(station, tickets, native = false, projects)
 				const body = await request.json().catch(() => null);
 				if (!body || !["list", "preview", "download"].includes(body.action)) throw denied();
 				if (native && !owner) throw denied();
-				scope = native ? nativeScope(station, projects, body) : sessionScope(station, body, owner);
+				scope = native ? nativeScope(station, projects, body, owner) : sessionScope(station, body, owner);
 				task = body.action === "download"
 					? { action: "download", paths: body.paths, reserve: Boolean(owner) }
 					: { action: body.action, path: body.path, search: body.search };

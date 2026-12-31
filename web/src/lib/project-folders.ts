@@ -1,5 +1,5 @@
-export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; canRecycle?: boolean };
-export type ProjectListing = { native?: boolean; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; canRecycle?: boolean; retired?: Project[] };
+export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; lastOpened?: number; canRecycle?: boolean };
+export type ProjectListing = { native?: boolean; scanError?: string; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; canRecycle?: boolean; retired?: Project[] };
 export type ProjectChange = { action: "rename"; projectId: string; displayName: string }
 	| { action: "archive" | "restore"; projectId: string };
 

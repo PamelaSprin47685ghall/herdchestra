@@ -121,7 +121,7 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 						{preview ? <button type="button" aria-label="返回文件列表" onClick={() => setPreview(null)}><ArrowLeftIcon /></button>
 							: <FolderIcon aria-hidden className="ml-1 size-5" />}
 						<Dialog.Title className="flex-1 text-base font-semibold">{preview ? "图片预览" : "工作目录"}</Dialog.Title>
-						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => { setSelected([]); if (roots) roots.refresh(); else setRevision(n => n + 1); }}><RefreshCwIcon /></button>}
+						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => { setSelected([]); roots?.refresh(); setRevision(n => n + 1); }}><RefreshCwIcon /></button>}
 						<Dialog.Close aria-label="关闭文件浏览器"><XIcon /></Dialog.Close>
 					</div>
 					<Dialog.Description className="sr-only">只读浏览 {files.cwd}，不会切换会话的工作目录。</Dialog.Description>

@@ -11,6 +11,7 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 }) {
 	const client = useMemo(() => projectFolders(token), [token]);
 	const [listing, setListing] = useState<ProjectListing>();
+	const [browse, setBrowse] = useState(false);
 	const [name, setName] = useState("");
 	const [error, setError] = useState("");
 	const [pending, setPending] = useState(false);
@@ -60,7 +61,13 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 					{listing?.native ? "浏览运行 OMP 的电脑。打开后可能加载项目配置和扩展，请只打开可信目录。" :
 						"在远程电脑的授权目录内新建会话。只打开你信任的项目，启动时可能加载项目配置。"}
 				</Dialog.Description>
-				{listing?.native ? <NativeProjectFolders client={client} listing={listing} signal={controller.signal}
+				{listing?.native && <div className="flex shrink-0 gap-2">
+					<button type="button" className="clearlooks-btn min-h-11 flex-1" disabled={pending}
+						aria-pressed={!browse} onClick={() => setBrowse(false)}>默认项目</button>
+					<button type="button" className="clearlooks-btn min-h-11 flex-1" disabled={pending}
+						aria-pressed={browse} onClick={() => setBrowse(true)}>浏览电脑</button>
+				</div>}
+				{listing?.native && browse ? <NativeProjectFolders client={client} listing={listing} signal={controller.signal}
 					pending={pending} setPending={setPending} onOpen={(cwd, extras) => { onClose(); onOpen(cwd, extras); }} /> : <>
 				<div className="bg-muted flex items-center gap-2 rounded-lg px-3 py-2">
 					<FolderIcon className="size-4 shrink-0" />
@@ -68,6 +75,7 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 					<button type="button" className="clearlooks-btn p-2" aria-label="刷新项目目录" disabled={pending}
 						onClick={() => setRevision(value => value + 1)}><RefreshCwIcon className="size-4" /></button>
 				</div>
+				{listing?.scanError && <p role="alert" className="text-destructive break-words">{listing.scanError}</p>}
 				{error && <p role="alert" className="text-destructive break-words">{error}</p>}
 				{listing ? <>
 					<form className="flex shrink-0 gap-2" onSubmit={event => { event.preventDefault(); void choose("create", name.trim()); }}>

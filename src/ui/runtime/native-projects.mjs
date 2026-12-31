@@ -1,10 +1,11 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { nativePath, validFolderName } from "../domain/native-directories.mjs";
 import { createDirectoryStation } from "../station/directory-station.mjs";
 import { matchesOrigin } from "./browser-auth.mjs";
 import { FileError, changed, failure, json } from "./file-policy.mjs";
+import { createProjectImports } from "./project-imports.mjs";
 import { projectFolder } from "./project-folder-worker.mjs";
 
 function requireValid(ok) {
@@ -45,6 +46,26 @@ async function payload(request) {
 // Ordinary single-directory launches retain the manager's existing behavior.
 export function createNativeProjects(projects, notify, home = homedir(), trash) {
 	const station = createDirectoryStation();
+	const root = join(home, "Projects");
+	const imports = createProjectImports(root, {}, projects, notify, trash);
+	// Keep the original names/projects pairing for older clients. A scan must
+	// neither authorize a path nor promote every discovered folder to "recent".
+	async function folders(request, owner) {
+		const response = await imports.handle(request, owner);
+		const result = await response.json();
+		const defaults = response.ok ? result : { root, names: [], projects: [], scanError: result.message };
+		const listing = projects.nativeListing();
+		const registered = new Map(listing.projects.filter(row => !projects.blocked?.(row.cwd))
+			.map(row => [row.projectId, row]));
+		const rows = defaults.projects.map(row => {
+			const opened = registered.get(row.projectId);
+			registered.delete(row.projectId);
+			return opened ?? row;
+		});
+		return json({ ...defaults, native: true, canManage: true, ...(trash && { canRecycle: true }),
+			favorites: listing.favorites, projects: [...rows, ...registered.values()] });
+	}
+
 	const unavailable = cwd => projects.blocked?.(cwd) || trash?.busy(cwd);
 
 	// Resolve only choices made by this browser. Recheck before creating a folder
@@ -162,16 +183,26 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 					throw new FileError(403, "请从已登录的工作台选择目录。");
 				}
 				const action = url.pathname.slice("/api/projects/".length);
-				if (action === "folders") {
-					const listing = projects.nativeListing();
-					return json({ native: true, root: home, names: [], canManage: true, ...(trash && { canRecycle: true }),
-						...listing, projects: listing.projects.filter(row => !projects.blocked?.(row.cwd)) });
+				if (action === "folders") return await folders(request, owner);
+				if (["info", "start", "chunk", "finish", "cancel", "readd"].includes(action)) {
+					return imports.handle(request, owner);
+				}
+				// Legacy open/create send a bare folder name. Native choices are
+				// JSON objects, never paths to be interpreted as folder names.
+				const length = Number(request.headers.get("content-length"));
+				if ((action === "open" || action === "create") && length > 0 && length <= 240 &&
+					!(await request.clone().text()).trimStart().startsWith("{")) {
+					return imports.handle(request, owner);
 				}
 				if (!["browse", "open", "create", "favorite", "workspace", "rename", "archive", "restore",
 					"trash_preview", "trash_delete", "trash_restore", "trash_purge"].includes(action)) {
 					throw new FileError(403, "本机目录模式未启用此操作。");
 				}
-				const input = await payload(request);
+				const managing = ["rename", "archive", "restore"].includes(action) || action.startsWith("trash_");
+				const input = await payload(managing ? request.clone() : request);
+				if (managing && typeof input.projectId === "string" && !projects.nativeProject(input.projectId)) {
+					return imports.handle(request, owner);
+				}
 				if (request.signal.aborted) throw changed();
 				if (!station.admit()) throw new FileError(429, "目录忙，请稍后重试。");
 				try { return await directoryTicket(action, input, owner, request.signal); }

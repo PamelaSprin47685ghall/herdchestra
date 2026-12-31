@@ -7,6 +7,8 @@ import { createNativeProjects, projectLaunchDirectories } from "../../src/ui/run
 import { openProjectRegistry } from "../../src/ui/runtime/project-registry.mjs";
 import { createDirectoryStation } from "../../src/ui/station/directory-station.mjs";
 import { createManagerServer } from "../../src/ui/runtime/server.mjs";
+import { archive, defaults, prepare, projectClient } from "../../web/src/lib/project-import";
+import { createProjectImports } from "../../src/ui/runtime/project-imports.mjs";
 import { io } from "socket.io-client";
 
 const cleanups = [];
@@ -28,7 +30,14 @@ function fixture() {
 		return { status: response.status, ...await response.json() };
 	};
 	return {
-		home, base, call, attachment: (owner, selection) => native.sessionDirectory(owner, selection), permits: (cwd, owner = "first") => native.permits(cwd, owner),
+		home, base, call,
+		client: (legacy = false) => {
+			const service = legacy ? createProjectImports(join(home, "Projects"), {}, registry) : native;
+			return projectClient(null, (path, options) => service.handle(new Request("http://localhost" + path, {
+				...options, headers: { ...options.headers, "content-length": String(options.body?.size ?? 0) },
+			}), "first"));
+		},
+		attachment: (owner, selection) => native.sessionDirectory(owner, selection), permits: (cwd, owner = "first") => native.permits(cwd, owner),
 		restart() { registry.close(); registry = start(); native = createNativeProjects(registry, () => {}, home); },
 		launch: (cwd, extra) => projectLaunchDirectories(registry, cwd, extra),
 		attach: rows => registry.attach(rows),
@@ -95,7 +104,9 @@ test("reject unverified input, browser changes, invalid children and substituted
 	expect((await call("open", { cwd: home })).status).toBe(409);
 	expect((await call("browse", { path: "../relative" })).status).toBe(400);
 	expect((await call("browse", { path: join(home, "missing") })).status).toBe(404);
-	expect((await call("start")).status).toBe(403);
+	expect((await call("start")).status).toBe(400);
+	expect((await call("info", {}, null)).status).toBe(403);
+	expect((await call("info", {}, "first", "https://elsewhere")).status).toBe(403);
 	const { selection } = await call("browse", { path: "~" });
 	for (const name of ["", "..", ".", "../bad", "a/b", "/tmp", "x\n", "x\0y"]) {
 		expect((await call("create", { selection, name })).status).toBe(400);
@@ -267,4 +278,83 @@ test("a replaced project never accepts an edit from an old empty settings dialog
 	await register();
 	expect((await call("workspace", { projectId, op: "add", revision: before.revision, selection })).status).toBe(409);
 	expect((await call("workspace", { projectId, op: "list" })).directories).toEqual([]);
+});
+
+test("upgrading keeps the default picker, UUIDs, archive state, and an independent recent list", async () => {
+	const { home, call, client, permits, restart } = fixture();
+	const root = join(home, "Projects");
+	const signal = new AbortController().signal;
+	const before = client(true);
+	const a = await before.select("create", "Alpha", signal);
+	await before.change({ projectId: a.projectId, action: "rename", displayName: "旧项目" });
+	await before.change({ projectId: a.projectId, action: "archive" });
+	mkdirSync(join(root, "Other"));
+	symlinkSync(home, join(root, "Alias"));
+	restart();
+	const upgraded = client();
+	const listing = await upgraded.folders(signal);
+	expect(listing).toMatchObject({ root, native: true, names: ["Alpha", "Other"] });
+	expect(listing.projects[0]).toMatchObject({ projectId: a.projectId, archived: true, displayName: "旧项目" });
+	expect(listing.projects.some(item => item.lastOpened)).toBe(false);
+	expect(permits(a.cwd)).toBe(false);
+	await upgraded.change({ projectId: a.projectId, action: "restore" });
+	expect(await upgraded.select("open", "Alpha", signal)).toMatchObject({ cwd: a.cwd, archived: false });
+	expect((await upgraded.select("create", "Beta", signal)).cwd).toBe(join(root, "Beta"));
+	await expect(upgraded.select("open", "Alias", signal)).rejects.toThrow();
+	await expect(upgraded.select("open", "..", signal)).rejects.toThrow();
+	const selected = await upgraded.browse(a.cwd, false, signal);
+	expect((await upgraded.native(selected, signal)).projectId).toBe(a.projectId);
+	await upgraded.native(await upgraded.browse("~", false, signal), signal);
+	const after = await call("folders");
+	expect(after.projects.map(row => row.cwd)).toEqual([a.cwd, join(root, "Beta"), join(root, "Other"), home]);
+	expect(after.projects.filter(row => row.lastOpened)).toHaveLength(2);
+	expect((await client(true).folders(signal)).names).toEqual(["Alpha", "Beta", "Other"]);
+});
+
+test("native browser and original folder, ZIP and TAR upload clients share the default location", async () => {
+	const { home, base, client } = fixture();
+	const api = client();
+	const signal = new AbortController().signal;
+	const info = await api.info(signal);
+	expect(info.root).toBe(join(home, "Projects"));
+	const samples = Bun.spawnSync(["python3", "-I", "-c", [
+		"import sys, pathlib, shutil",
+		"d = pathlib.Path(sys.argv[1]) / 'sample'; d.mkdir(); (d / 'a.txt').write_text('ok')",
+		"for kind in ['zip','tar']: shutil.make_archive(str(d), kind, d)",
+	].join("\n"), base]);
+	expect(samples.exitCode).toBe(0);
+	const sources = [{ kind: "folder", entries: [{ path: "a.txt", file: new File(["ok"], "a.txt") }] },
+		...["zip", "tar"].map(ext => archive(Bun.file(join(base, "sample." + ext))))];
+	for (const source of sources) {
+		const data = await prepare(source, defaults);
+		const job = await api.start(source.kind, source.kind, data, info);
+		const result = await job.run(signal, () => {});
+		expect(result.cwd).toBe(join(info.root, source.kind));
+		expect(await Bun.file(join(result.cwd, "a.txt")).text()).toBe("ok");
+	}
+	expect((await api.folders(signal)).names).toEqual(["folder", "tar", "zip"]);
+});
+
+test("configured import roots retain the original API even if native browsing is requested", async () => {
+	const { base, home } = fixture();
+	const projects = openProjectRegistry({ directory: join(base, "manager"), managerUrl: "restricted" });
+	const root = join(home, "Configured");
+	mkdirSync(join(root, "Existing"), { recursive: true });
+	const token = crypto.randomUUID();
+	const server = await createManagerServer({ preferredPort: 0, token, projects,
+		fileEnv: { HERD_OMP_NATIVE_PROJECTS: "on", HERD_IMPORT_ROOT: root } });
+	const post = (action, body) => fetch(server.url + "/api/projects/" + action, {
+		method: "POST", headers: { Authorization: "Bearer " + token }, body,
+	});
+	try {
+		const listing = await (await post("folders")).json();
+		expect(listing).toMatchObject({ root, names: ["Existing"] });
+		expect(listing.native).toBeUndefined();
+		expect((await (await post("open", "Existing")).json()).cwd).toBe(join(root, "Existing"));
+		expect((await (await post("info")).json()).root).toBe(root);
+		expect((await post("browse", JSON.stringify({ path: home }))).ok).toBe(false);
+	} finally {
+		await server.close();
+		projects.close();
+	}
 });

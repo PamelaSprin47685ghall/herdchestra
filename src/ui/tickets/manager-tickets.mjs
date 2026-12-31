@@ -21,8 +21,8 @@ export async function savedPageTicket({ station, client, command, readSaved }) {
 
 // OMP may include more directories from the project configuration or saved header.
 function matchesWorkspace(agent, cwd, paths) {
-	return agent.session?.cwd === cwd && Array.isArray(agent.launchDirectories) &&
-		paths.every(path => agent.launchDirectories.includes(path));
+	return agent.session?.cwd === cwd && (!paths.length || (Array.isArray(agent.launchDirectories) &&
+		paths.every(path => agent.launchDirectories.includes(path))));
 }
 
 async function launchAndAwait({ station, id, ensureSession }) {

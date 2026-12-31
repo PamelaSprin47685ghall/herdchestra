@@ -241,3 +241,38 @@ test("manager coalesces only in-flight live workspace reads and discards replies
 	expect(station.readWorkspace(current)).not.toBe(read);
 	station.closeAll();
 });
+
+test("native history reads only the browser's active preview root without running OMP", async () => {
+	const { cwd } = fixture();
+	let preview = { id: "saved", cwd };
+	const station = {
+		agentBySessionId: () => null,
+		previewScope: (owner, id, path) => owner === "a" && preview?.id === id && preview.cwd === path ? preview : null,
+	};
+	const files = createWorkspaceFiles(station, createDownloadTickets(), true);
+	function post(input, owner = "a") {
+		const body = JSON.stringify({ sessionId: "saved", cwd, action: "list", path: "", ...input });
+		return files(new Request("http://localhost/api/files", {
+			body, method: "POST", headers: { "content-length": String(Buffer.byteLength(body)) },
+		}), "/api/files", owner);
+	}
+	const get = (url, owner = "a") => files(new Request("http://localhost" + url), url, owner);
+	const download = async () => (await (await post({ action: "download", paths: ["笔记 1.txt"] })).json()).url;
+	try {
+		expect((await post({})).ok).toBe(true);
+		expect((await post({}, "b")).status).toBe(409);
+		expect((await post({ cwd: join(cwd, "输出") })).status).toBe(409);
+		expect((await post({ workspace: join(cwd, "输出") })).status).toBe(403);
+		expect((await post({ path: "../" })).status).toBe(403);
+		expect(await (await post({ action: "preview", path: "输出/icon.svg" })).text()).toBe("<svg/>");
+		const url = await download();
+		expect((await get(url, "b")).status).toBe(403);
+		expect(await (await get(url)).text()).toBe("hello");
+		expect((await get(url)).status).toBe(403);
+		const stale = await download();
+		preview = { ...preview };
+		expect((await get(stale)).status).toBe(409);
+		preview = null;
+		expect((await post({})).status).toBe(409);
+	} finally { files.stop(); }
+});

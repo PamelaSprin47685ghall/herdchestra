@@ -69,7 +69,7 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		try {
 			const project = byPath.get(cwd);
 			if (native && !project) return;
-			const result = native && project ? await client.native({ projectId: project.projectId }, controller.signal)
+			const result = native && project?.lastOpened ? await client.native({ projectId: project.projectId }, controller.signal)
 				: await client.select("open", dirLabel(cwd), controller.signal);
 			if (controller.signal.aborted) return;
 			if (result.cwd !== cwd) throw new Error("项目目录已变化，请重新选择。");
@@ -85,7 +85,7 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 
 	async function apply(change: ProjectChange) {
 		const updated = await client.change(change);
-		setByPath(current => new Map(current).set(updated.cwd, updated));
+		setByPath(current => new Map(current).set(updated.cwd, { ...current.get(updated.cwd), ...updated }));
 	}
 	return { native, paths, refresh, open, cancelSelection, management: { byPath, canManage, apply, folders: native ? client : undefined, register: native ? register : undefined } };
 }

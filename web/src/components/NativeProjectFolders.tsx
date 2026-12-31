@@ -25,7 +25,8 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 	const [extras, setExtras] = useState<NativeDirectory[]>([]);
 	const [primaryFolder, setPrimaryFolder] = useState<NativeDirectory>();
 	const [error, setError] = useState("");
-	const recent = listing.projects?.filter(project => !project.archived).slice(0, 8) ?? [];
+	const recent = listing.projects?.filter(project => !project.archived && project.lastOpened)
+		.sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0)).slice(0, 8) ?? [];
 	const matches = directory?.names.filter(item => item.toLowerCase().includes(filter.toLowerCase())) ?? [];
 	const edited = directory && path !== directory.cwd;
 
@@ -99,6 +100,10 @@ export function NativeProjectFolders({ listing, client, signal, pending, setPend
 		{error && <p role="alert" className="text-destructive break-words">{error}</p>}
 		{!directory ? <div className="min-h-24 overflow-y-auto overscroll-contain">
 			<button className={row} disabled={pending} onClick={() => browse(listing.root)}>
+				<Folder className="size-4 shrink-0" /><span className="break-all">默认项目目录 · {listing.root}</span>
+				<ChevronRight className="ml-auto size-4 shrink-0" />
+			</button>
+			<button className={row} disabled={pending} onClick={() => browse("~")}>
 				<House className="size-4 shrink-0" />个人主目录<ChevronRight className="ml-auto size-4" />
 			</button>
 			{favorites.length > 0 && <h3 className="text-muted-foreground mt-3 px-2 text-xs">收藏位置</h3>}

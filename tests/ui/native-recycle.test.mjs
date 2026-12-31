@@ -27,6 +27,16 @@ test.skipIf(process.platform === "win32" || !existsSync("src/ui/tickets/project-
 		return { status: result.status, ...await result.json() };
 	};
 	try {
+		const legacy = join(directory, "Projects", "Legacy");
+		mkdirSync(legacy, { recursive: true });
+		const listing = await request("folders");
+		const legacyId = listing.projects[0].projectId;
+		const preview = await request("trash_preview", { projectId: legacyId });
+		expect((await request("trash_delete", { ...preview, projectId: legacyId, confirmed: true })).status).toBe(200);
+		expect((await request("folders")).names).toEqual([]);
+		const [removed] = (await recycle({ action: "list" })).items;
+		expect((await request("trash_restore", { projectId: legacyId, token: removed.token })).status).toBe(200);
+		expect((await request("folders")).projects[0].projectId).toBe(legacyId);
 		const cwd = join(directory, "sample"), extra = join(directory, "shared");
 		mkdirSync(cwd);
 		mkdirSync(extra);
@@ -38,7 +48,7 @@ test.skipIf(process.platform === "win32" || !existsSync("src/ui/tickets/project-
 		expect(config.status).toBe(200);
 		const before = await request("trash_preview", { projectId });
 		expect((await request("trash_delete", { ...before, projectId, confirmed: true })).status).toBe(200);
-		expect((await request("folders")).projects).toHaveLength(0);
+		expect((await request("folders")).projects.map(row => row.cwd)).toEqual([legacy]);
 		expect(service.permits(cwd, "browser")).toBe(false);
 		const fresh = await request("browse", { path: cwd });
 		expect((await request("open", { selection: fresh.selection })).status).toBe(409);
@@ -46,7 +56,7 @@ test.skipIf(process.platform === "win32" || !existsSync("src/ui/tickets/project-
 		expect((await request("workspace", { projectId, op: "list" })).status).toBe(409);
 		const [item] = (await recycle({ action: "list" })).items;
 		expect((await request("trash_restore", { projectId, token: item.token })).status).toBe(200);
-		expect((await request("folders")).projects[0].projectId).toBe(projectId);
+		expect((await request("folders")).projects.map(row => row.projectId)).toEqual([legacyId, projectId]);
 		expect((await request("workspace", { projectId, op: "list" })).directories).toEqual([{ cwd: extra, available: true }]);
 		expect(readFileSync(join(cwd, "demo.txt"), "utf8")).toBe("keep");
 	} finally {

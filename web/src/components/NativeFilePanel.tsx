@@ -31,7 +31,7 @@ function NativePanel({ files, client, sessionId, token, initialPath, close }: Pa
 	}, [client, sessionId, files, revision]);
 	const refresh = () => { setState("loading"); setRevision(n => n + 1); };
 	// Switching roots remounts the panel so pending work cannot follow the previous directory.
-	return <RootSelector.Provider value={{ paths, choose, refresh, state }}>
+	return <RootSelector.Provider value={{ paths, choose, refresh, state: root === files.cwd ? "ready" : state }}>
 		<FilePanel key={root} files={current} initialPath={root === files.cwd ? initialPath : undefined} close={close} />
 	</RootSelector.Provider>;
 }

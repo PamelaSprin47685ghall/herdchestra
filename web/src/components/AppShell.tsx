@@ -695,8 +695,8 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
-	const nativeSource = useMemo(() => nativeProjects && !activeSubagentId && liveId && connected
-		? { client, sessionId: liveId, token } : null, [nativeProjects, activeSubagentId, liveId, connected, client, token]);
+	const nativeSource = useMemo(() => nativeProjects && !readOnly && !activeSubagentId && liveId && connected
+		? { client, sessionId: liveId, token } : null, [nativeProjects, readOnly, activeSubagentId, liveId, connected, client, token]);
 	const [directorySession, setDirectorySession] = useState<string>();
 	useEffect(() => { setDirectorySession(undefined); }, [liveId, connected, activeSubagentId]);
 	const replyId = state.meta.historyReplyId;
@@ -805,14 +805,14 @@ export default function Workbench({
 		newSession(cwd, additionalSelections);
 	}, [newSession, refreshProjects]);
 	const newSidebarSession = (cwd?: string) => {
-		if (cwd && (!availableCwds.includes(cwd) || nativeProjects)) void openProject(cwd, newSession);
+		if (cwd && !availableCwds.includes(cwd)) void openProject(cwd, newSession);
 		else newSession(cwd);
 	};
 	const refreshSidebar = () => {
 		refreshProjects();
 		void refreshSessions();
 	};
-	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd, !nativeProjects);
+	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd);
 	const globalSearch = useGlobalSearch({
 		token, sessions: sidebarSessions, archived: sessionList.archived, current: liveId,
 		cwd: live?.cwd ?? null, opening, refresh: refreshSessions,
@@ -852,7 +852,7 @@ export default function Workbench({
 					projectCwds={projectCwds}
 					management={management}
 					onFolders={showFolders}
-					onImport={nativeProjects ? undefined : projectImport.show}
+					onImport={projectImport.show}
 					onCollapse={() => setSidebarOpen(false)}
 					onQuit={quitManager}
 					liveIds={liveIds}
@@ -884,7 +884,7 @@ export default function Workbench({
 					projectCwds={projectCwds}
 					management={management}
 					onFolders={showFolders}
-					onImport={nativeProjects ? undefined : projectImport.show}
+					onImport={projectImport.show}
 					liveIds={liveIds}
 					busyIds={busyIds}
 					startingInstances={startingInstances}
