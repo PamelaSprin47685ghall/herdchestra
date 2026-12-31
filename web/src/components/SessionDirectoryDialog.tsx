@@ -1,5 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowLeft, Folder, FolderPlus, RefreshCw, X } from "lucide-react";
+import { Folder } from "lucide-react";
+import { DirectoryPanel } from "./DirectoryPanel";
 import { useEffect, useMemo, useState } from "react";
 import type { BridgeClient, DirectoryCommand, SessionDirectories } from "../protocol/client";
 import { projectFolders, type ProjectListing } from "../lib/project-folders";
@@ -67,45 +68,33 @@ export function SessionDirectoryDialog({ client, sessionId, token, onClose }: {
 		} finally { if (!signal.aborted) setPending(false); }
 	}
 	return <Dialog.Root open onOpenChange={open => { if (!open && !pending) onClose(); }}>
-		<Dialog.Portal>
-			<Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
-			<Dialog.Content className="bg-background text-foreground fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[min(28rem,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-2xl border p-5 text-sm shadow-xl">
-				<div className="flex items-center gap-2">
-					{picker && <button className="clearlooks-btn p-2" aria-label="返回会话目录" disabled={pending}
-						onClick={() => setPicker(undefined)}><ArrowLeft className="size-4" /></button>}
-					<Dialog.Title className="mr-auto text-base font-semibold">{picker ? "添加目录" : "会话目录"}</Dialog.Title>
-					{!picker && <button aria-label="刷新会话目录" className="clearlooks-btn p-2" disabled={pending}
-						onClick={() => setRevision(n => n + 1)}><RefreshCw className="size-4" /></button>}
-					<Dialog.Close aria-label="关闭会话目录" className="clearlooks-btn p-2" disabled={pending}><X className="size-4" /></Dialog.Close>
+		<DirectoryPanel scope="会话目录" pending={pending} error={error}
+			back={picker ? () => setPicker(undefined) : undefined}
+			refresh={() => setRevision(n => n + 1)}
+			add={data?.editable ? () => void run() : undefined}>
+			<Dialog.Description className="text-muted-foreground leading-5">
+				{picker ? "OMP 可能读取目录中的项目指令。请只添加可信目录。" :
+					"附加目录会加入当前会话的上下文。移除不会删除文件、清除历史消息或限制 Shell 访问。"}
+			</Dialog.Description>
+			{data && (picker ? <NativeProjectFolders listing={picker} client={folders} signal={signal}
+				pending={pending} setPending={setPending}
+				onAttach={selection => run({ action: "add", expected: data.paths, selection })} /> : <>
+				<div className="bg-muted rounded-lg p-3">
+					<h3 className="text-muted-foreground mb-1 text-xs">主目录 · 固定</h3>
+					<p className="break-all">{data.cwd}</p>
 				</div>
-				<Dialog.Description className="text-muted-foreground leading-5">
-					{picker ? "OMP 可能读取目录中的项目指令。请只添加可信目录。" :
-						"附加目录会加入当前会话的上下文。移除不会删除文件、清除历史消息或限制 Shell 访问。"}
-				</Dialog.Description>
-				{error && <p role="alert" className="text-destructive break-words">{error}</p>}
-				{data && (picker ? <NativeProjectFolders listing={picker} client={folders} signal={signal}
-					pending={pending} setPending={setPending}
-					onAttach={selection => run({ action: "add", expected: data.paths, selection })} /> : <>
-					<div className="bg-muted rounded-lg p-3">
-						<h3 className="text-muted-foreground mb-1 text-xs">主目录 · 固定</h3>
-						<p className="break-all">{data.cwd}</p>
-					</div>
-					<h3 className="font-medium">附加目录（{data.paths.length}）</h3>
-					<p className="text-muted-foreground text-xs">只影响当前对话。恢复会话时，项目和 OMP 的默认附加目录可能会再次加入。</p>
-					<div className="max-h-[36dvh] overflow-y-auto overscroll-contain">
-						{data.paths.length === 0 && <p className="text-muted-foreground py-3 text-center">尚未添加其他目录</p>}
-						{data.paths.map((path, index) => <div key={path} className="flex min-h-12 items-center gap-2 border-b py-1">
-							<Folder className="size-4 shrink-0" /><span className="min-w-0 flex-1 break-all">{path}</span>
-							{data.editable && <button className="clearlooks-btn min-h-11 px-3" aria-label={"移除 " + path} disabled={pending}
-								onClick={() => void run({ action: "remove", expected: data.paths, index })}>移除</button>}
-						</div>)}
-					</div>
-					{data.editable ? <button className="bg-primary text-primary-foreground flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg disabled:opacity-45"
-						disabled={pending} onClick={() => void run()}><FolderPlus className="size-4" />添加目录</button> :
-						<p>{messages.directories_unavailable}</p>}
-				</>)}
-				{pending && <p role="status">正在处理…</p>}
-			</Dialog.Content>
-		</Dialog.Portal>
+				<h3 className="font-medium">附加目录（{data.paths.length}）</h3>
+				<div>
+					{data.paths.length === 0 && <p className="text-muted-foreground py-3 text-center">尚未添加其他目录</p>}
+					{data.paths.map((path, index) => <div key={path} className="flex min-h-12 items-center gap-2 border-b py-1">
+						<Folder className="size-4 shrink-0" /><span className="min-w-0 flex-1 break-all">{path}</span>
+						{data.editable && <button className="clearlooks-btn min-h-11 shrink-0 px-3" aria-label={"移除 " + path} disabled={pending}
+							onClick={() => void run({ action: "remove", expected: data.paths, index })}>移除</button>}
+					</div>)}
+				</div>
+				<p className="text-muted-foreground text-xs">只影响当前对话。恢复会话时，项目和 OMP 的默认附加目录可能会再次加入。</p>
+				{!data.editable && <p>{messages.directories_unavailable}</p>}
+			</>)}
+		</DirectoryPanel>
 	</Dialog.Root>;
 }

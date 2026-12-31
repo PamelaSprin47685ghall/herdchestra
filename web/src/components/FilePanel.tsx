@@ -1,6 +1,7 @@
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon,
 	Loader2Icon, RefreshCwIcon, SearchIcon, XIcon } from "lucide-react";
+import { SidePanel } from "./SidePanel";
 import * as Dialog from "@radix-ui/react-dialog";
 import { fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
 
@@ -64,11 +65,16 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 	const [selected, setSelected] = useState<string[]>([]);
 	const [preparing, setPreparing] = useState(false);
 	const [downloadError, setDownloadError] = useState("");
+	const body = useRef<HTMLDivElement>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const date = useMemo(() => new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" }), []);
 	const crumbs = folder ? folder.split("/") : [];
 	const root = files.cwd.split("/").filter(Boolean).pop() || files.cwd;
 	const query = search.trim();
+
+	useEffect(() => {
+		body.current?.scrollTo(0, 0);
+	}, [files, folder]);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -109,10 +115,8 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 	return (
 		<Dialog.Root open onOpenChange={open => { if (!open) close(); }}>
 			<Dialog.Portal>
-				<Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
-				<Dialog.Content data-slot="file-panel"
-					onEscapeKeyDown={event => { if (preview) { event.preventDefault(); setPreview(null); } }}
-					className="bg-background text-foreground fixed inset-y-0 right-0 z-50 flex h-dvh w-full flex-col border-l shadow-xl sm:max-w-[30rem]">
+				<SidePanel data-slot="file-panel"
+					onEscapeKeyDown={event => { if (preview) { event.preventDefault(); setPreview(null); } }}>
 					<div className="flex items-center gap-2 px-4 pt-4 pb-3">
 						{preview ? <button type="button" aria-label="返回文件列表" onClick={() => setPreview(null)}><ArrowLeftIcon /></button>
 							: <FolderIcon aria-hidden className="ml-1 size-5" />}
@@ -122,7 +126,8 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 					</div>
 					<Dialog.Description className="sr-only">只读浏览 {files.cwd}，不会切换会话的工作目录。</Dialog.Description>
 					{preview && <Preview files={files} item={preview} />}
-					<div className={preview ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+					{/* In a short viewport the path controls and results scroll together. */}
+					<div ref={body} className={preview ? "hidden" : "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [@media(max-height:36rem)]:block"}>
 						{roots ? roots.render(folder, listing?.identity, navigate) : <nav aria-label="文件路径" className="flex flex-wrap items-center gap-1 px-4 pb-2 text-sm">
 							{[root, ...crumbs].map((name, i) => (
 								<span key={i} className="flex min-w-0 items-center">
@@ -138,7 +143,7 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 							<input type="search" aria-label="搜索文件名" placeholder="搜索此目录和子目录" value={search}
 								onChange={event => setSearch(event.target.value)} className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm" />
 						</label>
-						<div ref={viewport} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t px-3 py-2">
+						<div ref={viewport} className="min-h-28 flex-1 overflow-y-auto border-t px-3 py-2">
 							{error ? <p role="alert" className="text-destructive p-5 text-sm">{error}</p> : !listing ?
 								<p role="status" className="text-muted-foreground p-5 text-center text-sm">正在读取…</p>
 								: !listing.items.length && <p className="text-muted-foreground p-5 text-center text-sm">{query ? "没有匹配的文件" : "没有可显示的文件"}</p>}
@@ -181,7 +186,7 @@ export default function FilePanel({ files, close, initialPath }: { initialPath?:
 							{preparing ? "准备中…" : preview ? "下载原图" : "下载所选"}
 						</button>
 					</div>
-				</Dialog.Content>
+				</SidePanel>
 			</Dialog.Portal>
 		</Dialog.Root>
 	);
