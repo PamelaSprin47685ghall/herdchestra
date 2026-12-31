@@ -96,9 +96,9 @@ export function SessionTitleMenu({ session, cwd, projectName, actions }: Session
 					{project && <>
 						<Menu.Separator className="bg-border mx-1 my-1 h-px" />
 						<Menu.Item className="composer-choice" disabled={!workspace} onSelect={workspace?.browse}
-							title={cwd ?? project} aria-label={"浏览项目文件 · " + project}>
+							title={cwd ?? project} aria-label={"浏览文件 · " + project}>
 							<FolderOpenIcon className="shrink-0" />
-							<span className="min-w-0">浏览项目文件
+							<span className="min-w-0">浏览文件
 								<span className="text-muted-foreground block truncate text-xs">{project}</span>
 							</span>
 						</Menu.Item>
