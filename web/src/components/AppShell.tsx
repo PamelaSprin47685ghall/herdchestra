@@ -1,3 +1,5 @@
+import { deletedProjects, type DeletedProject } from "./ProjectTrash";
+import { readRecovered, saveRecovered, RecoveredDrafts } from "./RecoveredDrafts";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readReloadView, saveReloadView } from "../lib/reload-view";
 import type { BrowserSession } from "./BrowserLogin";
@@ -26,6 +28,7 @@ import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
 import { busySessions, normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
 import { useGlobalSearch } from "./GlobalSearch";
+import { DeleteDialog, trashItems, type TrashedSession } from "./SessionTrash";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
 import { TodoInline } from "./TodoInline";
@@ -102,6 +105,17 @@ export default function Workbench({
 	useEffect(() => { saveReloadView(null); }, []);
 	const [visibility, setVisibility] = useState<ModelVisibility>();
 	const choices = useMemo(() => visibleModels(state.models, visibility?.keys), [state.models, visibility]);
+	const [projectTrash, setProjectTrash] = useState<DeletedProject[]>([]);
+	const [recovered, setRecovered] = useState(readRecovered);
+	const edits = useRef(new Map<string, string>());
+	const rememberEdit = useCallback((id: string, text: string) => {
+		if (text) edits.current.set(id, text);
+		else edits.current.delete(id);
+	}, []);
+	useEffect(() => saveRecovered(recovered), [recovered]);
+	const [trash, setTrash] = useState<TrashedSession[]>();
+	const [deleting, setDeleting] = useState<string>();
+	const [vacant, setVacant] = useState("");
 	const [sessionList, setSessionList] = useState<SessionList>({ pinned: [], archived: [] });
 	const markSession = useCallback(async (id: string, unread: boolean, revision?: string) => {
 		try {
@@ -204,6 +218,32 @@ export default function Workbench({
 				if (next) setVisibility(next);
 				return;
 			}
+			if (type === "manager.trash" && Array.isArray(serverFrame.items)) {
+				const items = trashItems(serverFrame.items);
+				const groups = deletedProjects(serverFrame.projects);
+				const members = groups.flatMap(group => group.members);
+				const copies: ReturnType<typeof readRecovered> = [];
+				for (const { id, title } of [...members, ...items]) {
+					const text = edits.current.get(id) || localDrafts.current.get(id) ||
+						(savedDraft.current?.id === id ? savedDraft.current.draft?.text : undefined);
+					if (savedDraft.current?.id === id) savedDraft.current = null;
+					if (text) copies.push({ id, title, text });
+					edits.current.delete(id);
+					localDrafts.current.delete(id);
+				}
+				if (copies.length) setRecovered(current => [...current, ...copies]);
+				setProjectTrash(groups);
+				setTrash(items);
+				setDeleting(id => items.some(item => item.id === id) ? undefined : id);
+				if (items.length || members.length) {
+					const hidden = new Set([...items, ...members].map(item => item.id));
+					setState(current => current.liveSession.session?.id && hidden.has(current.liveSession.session.id)
+						? { ...createInitialWebState(), sessions: current.sessions.filter(row => !hidden.has(row.id)) }
+						: { ...current, sessions: current.sessions.filter(row => !hidden.has(row.id)) });
+				}
+				if (serverFrame.action) void catalogRef.current?.refresh();
+				return;
+			}
 			if (type === "manager.session_list") {
 				setSessionList({
 					...normalizeSessionList({ pinned: serverFrame.pinned, archived: serverFrame.archived }),
@@ -225,6 +265,7 @@ export default function Workbench({
 				setOpening(null);
 			}
 			if (type === "manager.instance_gone") {
+				setVacant(typeof serverFrame.trashCwd === "string" ? serverFrame.trashCwd : "");
 				setSelection(null);
 				composerKeyRef.current = "live";
 			}
@@ -241,6 +282,7 @@ export default function Workbench({
 				openingRequests.current.add(serverFrame.requestId);
 			}
 			if (type === "session.select") {
+				setVacant("");
 				const operation = openingRef.current;
 				const sessionId =
 					typeof serverFrame.sessionId === "string" ? serverFrame.sessionId : null;
@@ -534,7 +576,10 @@ export default function Workbench({
 			if (!clean && !attachments.length) return Promise.reject(new Error("消息为空"));
 			const targetSessionId = state.liveSession.session?.id;
 			return client.submitCommand({ text: clean, mode, attachments, targetSessionId }).then((res) => {
-				if (targetSessionId) localDrafts.current.delete(targetSessionId);
+				if (targetSessionId) {
+					localDrafts.current.delete(targetSessionId);
+					edits.current.delete(targetSessionId);
+				}
 				setSubmitSeq((n) => n + 1);
 				return res;
 			});
@@ -792,8 +837,10 @@ export default function Workbench({
 		// The selected snapshot supplies display fields, never a new sort time.
 		for (const item of instances) addLiveSession(item.session, item.session?.modified);
 		addLiveSession(live);
+		for (const item of trash ?? []) catalog.delete(item.id);
+		for (const group of projectTrash) for (const member of group.members) catalog.delete(member.id);
 		return Array.from(catalog.values());
-	}, [state.sessions, instances, live, management.byPath]);
+	}, [state.sessions, instances, live, management.byPath, trash, projectTrash]);
 	const { startingInstances, busyIds, liveIds, availableCwds } = useMemo(() => {
 		const startingInstances = instances
 			.filter((item) => instanceSessionState(item) === "starting")
@@ -809,6 +856,11 @@ export default function Workbench({
 			.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
 		return { startingInstances, busyIds, liveIds, availableCwds };
 	}, [instances]);
+	const target = sidebarSessions.find(row => row.id === deleting);
+	const askDelete = (row: { id: string }) => {
+		setMobileSidebar(false);
+		setDeleting(row.id);
+	};
 	const showSettings = () => {
 		setMobileSidebar(false);
 		setSettingsOpen(true);
@@ -840,14 +892,27 @@ export default function Workbench({
 	const disabled = Boolean(opening);
 	const progress = progressSession && progressSession === liveId && connected && !disabled && !activeSubagent ? selectTurnProgress(state) : null;
 	const sidebarState = { ...state, sessions: sidebarSessions };
-	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
+	const removedProject = projectTrash.some(group => group.cwd === vacant);
+	const fallback = removedProject ? undefined : vacant;
+	const currentCwd = state.session?.cwd ?? live?.cwd ?? (fallback || null);
 	return (
 		<PreferencesProvider value={preferences.value}>
 		<TooltipProvider>
 			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
+				<RecoveredDrafts items={recovered} dismiss={() => setRecovered(current => current.slice(1))} />
+				{target && <DeleteDialog session={target} close={() => setDeleting(undefined)} confirm={async () => {
+					const selected = liveId === target.id;
+					await client.recycle("delete", target.id);
+					toast.success("已移入回收站，30 天内可在设置中恢复");
+					if (selected && target.cwd && !openingRef.current &&
+						(composerKeyRef.current === "live" || composerKeyRef.current === target.id)) {
+						// The last running OMP in this directory may just have exited.
+						void openProject(target.cwd, newSession);
+					}
+				}} />}
 				{globalSearch.dialog}
 				{projectImport.dialog}
-				{foldersOpen && <ProjectFolders token={token} onClose={() => setFoldersOpen(false)} onOpen={launchProject} />}
+				{foldersOpen && <ProjectFolders deleted={projectTrash} token={token} onClose={() => setFoldersOpen(false)} onOpen={launchProject} />}
 				<SessionSidebar
 					onSearch={globalSearch.show}
 					onSettings={showSettings}
@@ -857,6 +922,7 @@ export default function Workbench({
 					state={sidebarState}
 					connection={connection}
 					onOpen={(id) => void openSession(id)}
+					onDelete={connected && trash ? askDelete : undefined}
 					onRename={client.renameSession}
 					sessionList={sessionList}
 					pinnedOpen={pinnedOpen}
@@ -886,6 +952,7 @@ export default function Workbench({
 					onRemember={onRemember}
 					open={mobileSidebar}
 					onOpenChange={setMobileSidebar}
+					onDelete={connected && trash ? askDelete : undefined}
 					state={sidebarState}
 					connection={connection}
 					onOpen={(id) => void openSession(id)}
@@ -945,6 +1012,7 @@ export default function Workbench({
 								sessionId={state.session?.id}
 								models={choices}
 								catalog={state.models}
+								trash={trash} projectTrash={projectTrash}
 								visibility={visibility}
 								refresh={state.meta.canRefreshModels === true ? refreshModels : undefined}
 								onClose={() => setSettingsOpen(false)}
@@ -1022,7 +1090,12 @@ export default function Workbench({
 							/>
 						</>
 					)}
-					<ComposerDock
+					{vacant && !liveId ? <div className="flex justify-center p-6">
+						<button type="button" className="clearlooks-btn rounded-lg border px-4 py-2 text-sm"
+							disabled={disabled || !connected} onClick={() => fallback ? newSidebarSession(fallback) : showFolders()}>
+							{opening || (removedProject ? "选择其他项目" : "在原项目中新建对话")}
+						</button>
+					</div> : <ComposerDock
 						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
 						reloadSessionId={activeSubagent ? undefined : liveId}
 						takeReloadDraft={takeReloadDraft}
@@ -1065,6 +1138,8 @@ export default function Workbench({
 						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
 						history={activeSubagent ? subagentPromptHistory : promptHistory}
 						onKeys={activeSubagent || readOnly ? ignore : handleKeys}
+						rememberEdit={activeSubagent ? undefined : rememberEdit}
+						editedSessionId={activeSubagent ? undefined : liveId}
 						onDraft={dispatchDraft}
 						onSubmit={dispatchSubmit}
 						onAbort={dispatchAbort}
@@ -1072,7 +1147,7 @@ export default function Workbench({
 						onModel={activeSubagent ? ignore : handleModel}
 						onThinking={activeSubagent ? ignore : handleThinking}
 						onMode={activeSubagent ? ignore : handleMode}
-					/>
+					/>}
 					</WorkspaceFiles>
 				</main>
 			</div>

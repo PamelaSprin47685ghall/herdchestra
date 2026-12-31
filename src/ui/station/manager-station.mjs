@@ -6,6 +6,7 @@
 // - Tracks connected instances, browser clients, snapshot barriers, operation tokens,
 //   and known session/subagent paths for read-only transcript inspection.
 
+import { trashIdle, validTrashCommand } from "../domain/session-trash.mjs";
 import { compactModels, compactSnapshotPayload } from "../domain/snapshot.mjs";
 
 const MAX_BARRIER_FRAMES = 4096;
@@ -13,6 +14,8 @@ const MAX_BARRIER_BYTES = 16 * 1024 * 1024;
 
 export function createManagerStation({
 	send,
+	trashItems,
+	projectItems = [],
 	clearTimer = clearTimeout,
 	schedule = setTimeout,
 	now = Date.now,
@@ -21,6 +24,40 @@ export function createManagerStation({
 
 	const agents = new Map();
 	const clients = new Map();
+	const bin = new Map(trashItems?.map(item => [item.id, item]));
+	// Connected agents can retain a pre-deletion project catalog until their next hydration.
+	const batches = new Map(projectItems.map(item => [item.id, item]));
+	const removed = new Set([...bin.keys(), ...projectItems.flatMap(item => item.members.map(m => m.id))]);
+	const launches = new Map();
+	let movingProject;
+	function blockers(cwd, members) {
+		const names = [];
+		if (launches.has(cwd)) names.push("正在新建对话");
+		const ids = new Set(members.map(m => m.id));
+		for (const agent of agents.values()) {
+			if (cwdOf(agent) === cwd && !ids.has(agent.session?.id)) names.push(agent.session?.title || "未保存的对话");
+		}
+		for (const { id, title } of members) {
+			const [agent] = owners(id);
+			if (unavailable(id) || !idleOwner(id, agent) || agent?.snapshot?.draft?.text ||
+				agent?.snapshot?.draft?.images?.length || agent?.snapshot?.draft?.texts?.length ||
+				(agent && cwdOf(agent) !== cwd)) names.push(title);
+		}
+		return names;
+	}
+	const changing = new Set();
+	const unavailable = id => changing.has(id) || removed.has(id);
+	const owners = id => [...agents.values()].filter(agent => agent.session?.id === id);
+	function idleOwner(id, agent) {
+		return !opening.has(id) && ![...clients.values()].some(c => c.rename?.sessionId === id) &&
+			(agent ? owners(id).length === 1 && agent.session?.id === id && agents.get(agent.instanceId) === agent &&
+				!agent.busy && trashIdle(agent.snapshot) : !owners(id).length);
+	}
+	function sendTrash(client, change) {
+		if (trashItems && client.ws.data.sessionId) say(client.ws, { type: "manager.trash", items: [...bin.values()],
+			projects: [...batches.values()].map(({ id, title, cwd, members, expiresAt, token }) =>
+				({ id, title, cwd, members, expiresAt, token })), ...change });
+	}
 	const knownSessionDirs = new Set();
 	const knownSubagentFiles = new Set();
 	const pending = new Map(); // sessionId -> Set<finish>
@@ -29,7 +66,12 @@ export function createManagerStation({
 	let closed = false;
 	let hadAgent = false;
 
-	const say = (ws, frame) => void send(ws, frame);
+	const say = (ws, frame) => {
+		if (removed.size && Array.isArray(frame.sessions)) {
+			frame = { ...frame, sessions: frame.sessions.filter(item => !removed.has(item?.id)) };
+		}
+		void send(ws, frame);
+	};
 
 	const result = (ws, requestId, ok, code, message) => {
 		if (!requestId) return;
@@ -131,7 +173,7 @@ export function createManagerStation({
 
 	function select(client, instanceId, requestId) {
 		const agent = agents.get(instanceId);
-		if (!agent) {
+		if (!agent || unavailable(agent.session?.id)) {
 			result(client.ws, requestId, false, "instance_gone");
 			return false;
 		}
@@ -154,6 +196,7 @@ export function createManagerStation({
 		client.historyRequests?.clear();
 		const preview = client.preview;
 		client.preview = null;
+		client.detached = false;
 		client.selected = instanceId;
 		const barrier = {
 			generation,
@@ -198,7 +241,8 @@ export function createManagerStation({
 		const client = { id: ws.data.id, ws, selected: null, generation: 0 };
 		clients.set(client.id, client);
 		say(ws, { type: "manager.instances", instances: list() });
-		const first = agents.values().next().value;
+		sendTrash(client);
+		const first = [...agents.values()].find(agent => !unavailable(agent.session?.id));
 		if (first) select(client, first.instanceId);
 		return client;
 	}
@@ -247,7 +291,7 @@ export function createManagerStation({
 			for (const finish of launchPending.get(agent.launchId) ?? []) finish(agent);
 		}
 		for (const client of clients.values()) {
-			if (!client.selected && !client.preview && !client.operation && !client.awaitingSelection) {
+			if (!client.detached && !client.selected && !client.preview && !client.operation && !client.awaitingSelection) {
 				select(client, agent.instanceId);
 			}
 		}
@@ -436,6 +480,7 @@ export function createManagerStation({
 				client.awaitingSelection = null;
 			}
 			if (client.selected !== agent.instanceId) continue;
+			if (agent.exitForTrash?.ready) client.detached = true;
 			const barrier = client.barrier;
 			if (barrier) {
 				clearTimer(barrier.timer);
@@ -444,7 +489,8 @@ export function createManagerStation({
 				barrier.restore();
 			} else {
 				client.selected = null;
-				say(client.ws, { type: "manager.instance_gone", instanceId: agent.instanceId });
+				say(client.ws, { type: "manager.instance_gone", instanceId: agent.instanceId,
+					...(agent.exitForTrash?.ready && { trashCwd: agent.session?.cwd }) });
 			}
 		}
 		publish();
@@ -514,6 +560,100 @@ export function createManagerStation({
 		catalogOptions,
 		subagentAccessOptions,
 		publish,
+		unavailable,
+		hasAgentWithCwd: cwd => [...agents.values()].some(agent => cwdOf(agent) === cwd),
+		projectBusy: cwd => movingProject === cwd,
+		launchStarted(cwd) { launches.set(cwd, (launches.get(cwd) ?? 0) + 1); },
+		launchFinished(cwd) {
+			const count = launches.get(cwd) - 1;
+			if (count) launches.set(cwd, count);
+			else launches.delete(cwd);
+		},
+		blockers,
+		batches: () => [...batches.values()],
+		reserveProject({ cwd, members }, deleting) {
+			if (closed || movingProject || changing.size || launches.has(cwd) ||
+				(deleting ? blockers(cwd, members).length : [...agents.values()].some(a => cwdOf(a) === cwd))) return;
+			movingProject = cwd;
+			for (const { id } of members) changing.add(id);
+			return members.map(({ id }) => ({ id, agent: owners(id)[0] }));
+		},
+		finishProject(plans) {
+			movingProject = undefined;
+			for (const { id, agent } of plans) {
+				changing.delete(id);
+				if (agent) delete agent.exitForTrash;
+			}
+		},
+		commitProject(action, item) {
+			const { id, members } = item;
+			if (action === "delete") batches.set(id, item);
+			else batches.delete(id);
+			for (const member of members) {
+				if (action === "restore") removed.delete(member.id);
+				else removed.add(member.id);
+			}
+			for (const client of clients.values()) {
+				sendTrash(client, { action, projectId: id });
+				if (action === "delete" && members.some(m => m.id === client.preview?.id)) {
+					client.preview = null;
+					client.detached = true;
+					say(client.ws, { type: "manager.instance_gone", trashCwd: item.cwd });
+				}
+			}
+		},
+		onTrash(client, command, run) {
+			const { requestId, sessionId: id, action, token } = command;
+			if (!trashItems || !client.ws.data.sessionId || !validTrashCommand(command, bin.get(id), now())) {
+				return result(client.ws, requestId, false, "trash_stale");
+			}
+			const agent = owners(id)[0];
+			if (movingProject || changing.has(id) || (action === "delete" && removed.has(id)) || (agent && action !== "delete") || !idleOwner(id, agent)) {
+				return result(client.ws, requestId, false, "trash_busy");
+			}
+			changing.add(id);
+			return run({ id, action, token, requestId, agent, client, item: bin.get(id) });
+		},
+		onTrashExpiry(run) {
+			if (movingProject) return;
+			for (const { id, token, expiresAt } of bin.values()) {
+				if (expiresAt > now() || changing.has(id) || !idleOwner(id)) continue;
+				changing.add(id);
+				return run({ id, action: "expire", token });
+			}
+		},
+		canRecycle: ({ id, agent }) => !closed && idleOwner(id, agent),
+		requestIdleExit({ id, agent }) {
+			agent.exitForTrash = { id };
+			say(agent.ws, { type: "manager.idle_exit", sessionId: id });
+		},
+		confirmIdleExit(agent, frame) {
+			if (agent.exitForTrash?.id === frame.sessionId && frame.sessionId) agent.exitForTrash.ready = frame.ready === true;
+		},
+		waitingForExit: ({ agent }) => !closed && agent.exitForTrash?.ready !== false && agents.has(agent.instanceId),
+		exitedForTrash: ({ id, agent }) => !closed && (!agent || (agent.exitForTrash?.ready && !agents.has(agent.instanceId))) &&
+			idleOwner(id),
+		commitTrash({ id, action }, item) {
+			if (action === "delete") {
+				bin.set(id, item);
+				removed.add(id);
+			} else {
+				bin.delete(id);
+				if (action === "restore") removed.delete(id);
+			}
+			for (const client of clients.values()) {
+				if (action === "delete" && client.preview?.id === id) {
+					client.preview = null;
+					client.detached = true;
+					say(client.ws, { type: "manager.instance_gone", trashCwd: item.cwd });
+				}
+				sendTrash(client, { action, id });
+			}
+		},
+		finishTrash({ id, agent }) {
+			if (agent) delete agent.exitForTrash;
+			changing.delete(id);
+		},
 		projectsChanged() {
 			for (const client of clients.values()) say(client.ws, { type: "manager.projects_changed" });
 		},
@@ -556,12 +696,13 @@ export function createManagerStation({
 			const { requestId } = operation;
 			const live = [...agents.values()].find(agent => agent.session?.id === operation.sessionId);
 			if (live) return select(client, live.instanceId, requestId);
-			if (!snapshot || snapshot.session?.id !== operation.sessionId) {
+			if (unavailable(operation.sessionId) || !snapshot || snapshot.session?.id !== operation.sessionId) {
 				return result(client.ws, requestId, false, "history_unavailable", "无法读取历史记录，请刷新列表后重试。");
 			}
 			const previous = agents.get(client.selected);
 			client.selected = null;
 			client.historyRequests?.clear();
+			client.detached = false;
 			client.preview = snapshot.session;
 			if (previous) say(previous.ws, { type: "manager.client_disconnected", clientId: client.id });
 			say(client.ws, { type: "session.select", sessionId: client.preview.id });

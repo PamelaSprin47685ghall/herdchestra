@@ -18,10 +18,11 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		if (!connected) return;
 		const controller = new AbortController();
 		const { signal } = controller;
-		client.folders(signal).then(({ root, names, projects, canManage }) => {
+		client.folders(signal).then(listing => {
+			const { root, names, projects, canManage, canRecycle } = listing;
 			if (signal.aborted) return;
 			const prefix = root.replace(/\/+$/, "") + "/";
-			setByPath(new Map(projects?.map(project => [project.cwd, project])));
+			setByPath(new Map(projects?.map(project => [project.cwd, { ...project, canRecycle }])));
 			setCanManage(canManage === true);
 			setPaths(new Set(names.map(name => prefix + name)));
 		}).catch(() => {
@@ -56,7 +57,7 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 
 	async function apply(change: ProjectChange) {
 		const updated = await client.change(change);
-		setByPath(current => new Map(current).set(updated.cwd, updated));
+		setByPath(current => new Map(current).set(updated.cwd, { ...updated, canRecycle: current.get(updated.cwd)?.canRecycle }));
 	}
 	return { paths, refresh, open, cancelSelection, management: { byPath, canManage, apply } };
 }

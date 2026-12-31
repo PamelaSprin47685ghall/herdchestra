@@ -51,6 +51,17 @@ export function openSessionList({ directory, managerUrl }) {
 		});
 
 		return {
+			forgetGroup: db.transaction(ids => {
+				for (const id of ids) {
+					db.query("DELETE FROM unread WHERE session_id=?").run(id);
+					place.run(id, "normal");
+				}
+				return commit({ pinned: [], archived: [] }).list;
+			}),
+			forget: db.transaction(sessionId => {
+				db.query("DELETE FROM unread WHERE session_id=?").run(sessionId);
+				return commit({ type: "manager.place_session", sessionId, placement: "normal" }).list;
+			}),
 			reply(sessionId) {
 				if (!validId(sessionId)) return null;
 				return commit({ type: "manager.set_unread", sessionId, unread: true, manual: false });

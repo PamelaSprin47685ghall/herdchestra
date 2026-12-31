@@ -30,6 +30,7 @@ export type BridgeClient = {
   placeSession(sessionId: string, placement: Placement): Promise<void>;
   changeQueue(sessionId: string, itemId: string, action: "edit" | "withdraw", text?: string): Promise<void>;
   forkReply(sessionId: string, messageId: string, timestamp?: number): Promise<string>;
+  recycle(action: "delete" | "restore" | "purge", sessionId: string, token?: string): Promise<void>;
   renameSession(sessionId: string, title: string): Promise<void>;
   startVibe(target: { sessionId: string; directory: string }): Promise<void>;
   setSessionModel(provider: string, modelId: string, newSession: { sessionId: string; directory: string; startupModel: string }): Promise<void>;
@@ -80,6 +81,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
   let preview: { id: string; attempted: boolean; ready?: Promise<unknown> } | undefined;
   let latestVisibility: unknown = null;
   let latestInstances: unknown = null;
+  let latestTrash: unknown = null;
   let latestSessionList: unknown = null;
   let overflow = false;
   const startup = new AbortController();
@@ -111,6 +113,8 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
         latestInstances = frame;
       } else if (isRecord(frame) && frame.type === "manager.session_list") {
         latestSessionList = frame;
+      } else if (isRecord(frame) && frame.type === "manager.trash") {
+        latestTrash = { type: frame.type, items: frame.items, projects: frame.projects };
       } else if (isRecord(frame) && frame.type === "snapshot") {
         latestSnapshot = frame;
         const id = isRecord(frame.session) ? frame.session.id : null;
@@ -224,7 +228,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       if (socket !== peer) return;
       try {
         const frame = JSON.parse(data);
-        if (isRecord(frame) && frame.type === "manager.session_renamed" && initialCatalog) {
+        if (isRecord(frame) && (frame.type === "manager.session_renamed" || (frame.type === "manager.trash" && frame.action)) && initialCatalog) {
           discardCatalog();
         }
         if (isRecord(frame) && frame.type === "network.ready") {
@@ -514,6 +518,9 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       if (typeof id !== "string" || !id || id === sessionId) throw new Error("branch_failed");
       return id;
     },
+    async recycle(action, sessionId, token) {
+      await submitTracked("manager.recycle", { action, sessionId, token, confirmed: action !== "restore" }, { privateResult: true });
+    },
     async renameSession(sessionId, title) {
       await submitTracked("manager.rename_session", { sessionId, title });
     },
@@ -556,6 +563,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       listener(undefined, state);
       if (latestVisibility !== null) listener(latestVisibility, state);
       if (latestInstances !== null) listener(latestInstances, state);
+      if (latestTrash !== null) listener(latestTrash, state);
       if (latestSessionList !== null) listener(latestSessionList, state);
       if (overflow && !closed) {
         overflow = false;

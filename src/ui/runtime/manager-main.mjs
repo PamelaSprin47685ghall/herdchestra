@@ -18,6 +18,7 @@ import { loadFixedIdentity } from "./fixed-identity.mjs";
 import { openNetworkHistory } from "./network-history.mjs";
 import { openModelVisibility } from "./model-visibility.mjs";
 import { openProjectRegistry } from "./project-registry.mjs";
+import { sessionRecycler } from "../tickets/session-trash.mjs";
 import { openSessionList } from "./session-list.mjs";
 import { openBrowserSessions } from "./remembered-browsers.mjs";
 import { createManagerServer } from "./server.mjs";
@@ -144,12 +145,13 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 	let projects;
 	const listSessions = remoteOnly
 		? undefined
-		: async ({ extraDirs = [] } = {}) => {
+		: async ({ extraDirs = [], strict = false } = {}) => {
 				const { sessions, diagnostics: errors } = await scanMachineSessions({
 					roots: [join(homedir(), ".omp", "agent", "sessions")],
 					extraDirs,
 				});
 				for (const error of errors) record("session-catalog", error);
+				if (strict && errors.some(error => error.code === "unreadable")) throw new Error("读取会话目录失败");
 				return projects ? projects.attach(sessions) : sessions;
 			};
 
@@ -256,6 +258,8 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			fileEnv: env,
 			importRoot,
 			projects,
+			recycler: !remoteOnly && env.HERD_OMP_UI_TRASH === "on"
+				? sessionRecycler(join(homedir(), ".omp", "agent", "sessions")) : undefined,
 			agentSocket,
 			idleTimeoutMs: null,
 			startupIdleTimeoutMs: ephemeral ? EPHEMERAL_STARTUP_IDLE_MS : null,

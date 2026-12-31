@@ -28,6 +28,7 @@ import {
 	SearchIcon,
 	SettingsIcon,
 	ShieldCheckIcon,
+	Trash2Icon,
 	XIcon,
 } from "lucide-react";
 import {
@@ -52,11 +53,13 @@ function SessionActions(props: {
 	unread: boolean;
 	onMark: () => void;
 	onRename?: () => void;
+	onDelete?: () => void;
 	onClose?: () => void;
 	busy: boolean;
 }) {
 	const { session, modelLabel, projectName, onLocate, onRename, onClose, busy } = props;
 	const [confirming, setConfirming] = useState(false);
+	const { placement, onPlace, unread, onMark } = props;
 	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
 
@@ -101,6 +104,11 @@ function SessionActions(props: {
 									{busy ? "将中断任务，保留记录" : "保留聊天记录"}
 								</span>
 							</span>
+						</Menu.Item>
+					)}
+					{props.onDelete && (
+						<Menu.Item className="composer-choice text-destructive" disabled={busy} onSelect={props.onDelete}>
+							<Trash2Icon />{busy ? "停止任务后可删除" : "删除对话"}
 						</Menu.Item>
 					)}
 					<Menu.Separator className="bg-border mx-1 my-1 h-px" />
@@ -175,6 +183,7 @@ type SidebarProps = {
 	projectCwds: ReadonlySet<string>;
 	management: ProjectManagement;
 	onOpen: (id: string) => void;
+	onDelete?: (session: SessionSummary) => void;
 	onRename?: (id: string, title: string) => Promise<void>;
 	onNew?: (cwd?: string) => void;
 	onFolders?: () => void;
@@ -316,6 +325,7 @@ export function SessionSidebarContent({
 	connection = "connected",
 	onOpen,
 	onRename,
+	onDelete,
 	onRefresh,
 	onNew,
 	onImport,
@@ -524,6 +534,7 @@ export function SessionSidebarContent({
 									onMark={() => onMark(session.id, !marker, marker?.revision)}
 									busy={isBusy}
 									onPlace={next => onPlace(session.id, next, isBusy)}
+									onDelete={onDelete ? () => onDelete(session) : undefined}
 									onRename={onRename ? () => setEditing({ id: session.id, section }) : undefined}
 									onClose={isLive ? () => onCloseInstance(session.id) : undefined}
 								/>

@@ -1,3 +1,5 @@
+import type { DeletedProject } from "./ProjectTrash";
+import { RecentlyDeleted, type TrashedSession } from "./SessionTrash";
 import { useState } from "react";
 import { Users, SlidersHorizontal, Activity, Cloud, ListFilter, Blocks, BookOpen, Keyboard, ChevronLeft, ChevronRight, Cpu, History, Palette, RotateCcw, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@herd/deer-flow-ui/ui/dialog";
@@ -14,6 +16,7 @@ import { NetworkDiagnostics } from "./NetworkDiagnostics";
 import { CloudAccess } from "./CloudAccess";
 
 const pages = {
+	trash: { label: "数据管理", Icon: History },
 	visibility: { label: "模型列表", Icon: ListFilter },
 	cloud: { label: "远程访问", Icon: Cloud },
 	network: { label: "网络诊断", Icon: Activity },
@@ -28,6 +31,8 @@ const pages = {
 };
 type Page = keyof typeof pages;
 type Props = ProjectProps & {
+	trash?: TrashedSession[];
+	projectTrash?: DeletedProject[];
 	catalog: ProjectProps["models"];
 	visibility?: ModelVisibility;
 	refresh?: () => void;
@@ -35,7 +40,7 @@ type Props = ProjectProps & {
 	preferences: PreferenceProps;
 };
 
-export default function SettingsCenter({ appearance, preferences, catalog, visibility, refresh, ...project }: Props) {
+export default function SettingsCenter({ appearance, preferences, catalog, visibility, refresh, trash, projectTrash, ...project }: Props) {
 	const [page, setPage] = useState<Page>("appearance");
 	const [scope, setScope] = useState<Scope>("project");
 	const [index, setIndex] = useState(true);
@@ -71,6 +76,7 @@ export default function SettingsCenter({ appearance, preferences, catalog, visib
 				<h3>服务器共享</h3>
 				{link("cloud")}
 				{link("visibility")}
+				{trash && link("trash")}
 				{(["global", "project"] as const).map(target => <div key={target}>
 					<h3>{target === "global" ? "全局默认值" : "项目设置"}</h3>
 					{link("models", target)}
@@ -92,12 +98,13 @@ export default function SettingsCenter({ appearance, preferences, catalog, visib
 				</header>
 				{page === "visibility" && <ModelVisibilitySettings models={catalog} visibility={visibility} refresh={refresh}
 					client={project.client} connected={project.connected} saving={saving} setSaving={setSaving} />}
+				{page === "trash" && <RecentlyDeleted projects={projectTrash} items={trash ?? []} client={project.client} connected={project.connected} />}
 				{page === "network" && <NetworkDiagnostics client={project.client} />}
 				{page === "cloud" && <CloudAccess />}
 				{page === "appearance" && <AppearanceSettings {...appearance} />}
 				{(page === "reading" || page === "interaction") && <PreferenceSettings {...preferences} page={page} />}
 				<ProjectSettings key={JSON.stringify([project.sessionId, project.directory])}
-					{...project} scope={scope} page={local || page === "network" || page === "cloud" || page === "visibility" ? null : page} saving={saving} setSaving={setSaving} />
+					{...project} scope={scope} page={local || page === "trash" || page === "network" || page === "cloud" || page === "visibility" ? null : page} saving={saving} setSaving={setSaving} />
 			</section>
 		</DialogContent>
 	</Dialog>;
