@@ -24,7 +24,8 @@ const z = {
 	record: () => stubSchema({ type: "object" }),
 	union: () => stubSchema({ anyOf: [] }),
 };
-import { activateHerd, methodology } from "../../src/host/activate.mjs";
+import { activateHerd, methodology, claudeMethodology } from "../../src/host/activate.mjs";
+import { isClaudeModel } from "../../src/core/methodology.mjs";
 import { createTreeRegistry } from "../../src/host/shared-ledger.mjs";
 import { TERMINAL_RESULT } from "../../src/host/tool-augmentation.mjs";
 import { createScopeLedger, registerScope, markScopeReady, drainReadyReports, serializeScopeLedger, workCounts } from "../../src/core/scope-ledger.mjs";
@@ -733,7 +734,7 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		for (const stale of ["\bGET\b", "\bPUT\b", "\bDELETE\b", "\bDIM\b", "\bMERGE\b", "\bSPLIT\b"]) {
 			expect(methodology).not.toMatch(new RegExp(stale));
 		}
-		expect(methodology).toMatch(/official todo tool/i);
+		expect(methodology).not.toMatch(/official todo tool/i);
 		expect(methodology).toContain("INTO");
 		expect(methodology).toContain("REPLACE");
 	});
@@ -919,5 +920,79 @@ describe("OMP real host contract regressions (all 11 v10-alpha fixes)", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("claude models disable hindsight augmentation/supervision and emit claudeMethodology", () => {
+		expect(isClaudeModel("kiro/claude-opus-5.5")).toBe(true);
+		expect(isClaudeModel({ id: "agy-native/claude-opus-5-5" })).toBe(true);
+		expect(isClaudeModel({ name: "Claude Sonnet 5.5" })).toBe(true);
+		expect(isClaudeModel("gemini-4-carbon")).toBe(false);
+		expect(isClaudeModel("openai-codex/gpt-6.3-astra")).toBe(false);
+		expect(claudeMethodology).not.toMatch(/official todo tool/i);
+		expect(claudeMethodology).not.toContain("canonicalLinchpinCombination");
+		expect(claudeMethodology).not.toContain("linchpinElaboration");
+
+		const pi = makePi();
+		const trees = createTreeRegistry();
+		activateHerd(pi, { trees, status: false });
+
+		const readTool = {
+			name: "read",
+			parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+			execute: async () => ({ content: [{ type: "text", text: "ok" }] }),
+		};
+		const mgr = makeManager("claude-no-hs");
+		const session = {
+			sessionManager: mgr,
+			model: { id: "agy-native/claude-opus-5-5" },
+			agent: { state: { tools: [readTool] } },
+		};
+		const ctx = { session, sessionManager: mgr };
+		pi.emit("session_start", {}, ctx);
+
+		expect(readTool.parameters.properties.hindsight).toBeUndefined();
+		expect(readTool.parameters.properties.canonicalLinchpinCombination).toBeUndefined();
+		expect(readTool.parameters.properties.linchpinElaboration).toBeUndefined();
+		expect(readTool.parameters.required).toEqual(["path"]);
+
+		const wire = pi.emit(
+			"before_provider_request",
+			{
+				model: "kiro/claude-opus-5.5",
+				payload: {
+					tools: [
+						{
+							type: "function",
+							function: {
+								name: "task",
+								parameters: {
+									type: "object",
+									properties: {
+										context: { type: "string" },
+										hindsight: { type: "object" },
+										canonicalLinchpinCombination: { type: "array" },
+										linchpinElaboration: { type: "string" },
+									},
+									required: ["context", "hindsight", "canonicalLinchpinCombination", "linchpinElaboration"],
+								},
+							},
+						},
+					],
+				},
+			},
+			ctx,
+		);
+		const taskParams = wire.tools[0].function.parameters;
+		expect(Object.keys(taskParams.properties)).toEqual(["context"]);
+		expect(taskParams.required).toEqual(["context"]);
+
+		pi.emit("assistant_message", { message: { content: [{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "a.ts" } }] } }, ctx);
+		pi.emit("tool_call", { toolName: "read", toolCallId: "tc1", args: { path: "a.ts" } }, ctx);
+		pi.emit("tool_result", { toolName: "read", toolCallId: "tc1", isError: false }, ctx);
+
+		const out = pi.emit("context", { messages: [{ role: "toolResult", toolCallId: "tc1", content: "ok", timestamp: 1 }] }, ctx);
+		const methMsg = out.messages.find((m) => m.customType === "herd-methodology");
+		expect(methMsg.content).toBe(claudeMethodology);
+		expect(out.messages.filter((m) => m.customType === "herd-view")).toEqual([]);
 	});
 });

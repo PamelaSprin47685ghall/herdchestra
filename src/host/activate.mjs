@@ -3,7 +3,7 @@
 // Zero domain state or business branching lives here.
 
 import { hindsightSchema } from "../core/ledger.mjs";
-import { methodology } from "../core/methodology.mjs";
+import { methodology, claudeMethodology, isClaudeModel } from "../core/methodology.mjs";
 import {
 	HERD_PRIVILEGED_TOOLS,
 	parseHerdCommandArgs,
@@ -52,6 +52,8 @@ import {
 	stripBashForEdit,
 	createSoleWaitInstaller,
 	stripLedgerMetadata,
+	stripLedgerParameters,
+	stripLedgerWireTools,
 	WAIT_NOOP_TEXT,
 	WAIT_TOOL_LABEL,
 	WAIT_TOOL_DESCRIPTION,
@@ -91,7 +93,7 @@ import {
 	sessionFileOf,
 } from "./process-registry.mjs";
 
-export { methodology };
+export { methodology, claudeMethodology };
 
 const RUNNER_GETTER_PATCH = Symbol.for("herdchestra.v10.runner-getter-patch");
 
@@ -290,6 +292,10 @@ export function activateHerd(pi, options = {}) {
 	const settingsOf = (c) =>
 		c?.settings ?? sessionOf(c)?.settings ?? sessionOf(c)?.extensionRunner?.sessionSettings;
 	const gateGoalOp = (op, ctx) => scopeStation.gateGoalOp(op, mgrOf(ctx), sessionOf(ctx));
+	const isClaudeCtx = (c, e) => {
+		const s = sessionOf(c);
+		return isClaudeModel(e?.model ?? c?.model ?? s?.model ?? s?.agent?.model ?? s?.agent?.state?.model);
+	};
 
 	async function herdYieldExecute(callId, args, signal, onUpdate, ctx) {
 		const s = sessionOf(ctx);
@@ -447,6 +453,7 @@ export function activateHerd(pi, options = {}) {
 		};
 		const found = [];
 		const herdVibe = scopeStation.isHerdVibe(m);
+		const claudeNoHindsight = isClaudeCtx(c, _e);
 		for (const t of a.state?.tools ?? []) {
 			if (!patched.has(t)) {
 				const isPriv = HERD_PRIVILEGED_TOOLS.has(t.name);
@@ -465,7 +472,7 @@ export function activateHerd(pi, options = {}) {
 				if (t.name === "bash") {
 					p = augmentBashForEditParameter(p);
 				}
-				const q = skipAugment ? p : augmentToolParameters(p, h, COMBINATION_SCHEMA);
+				const q = skipAugment ? p : claudeNoHindsight ? stripLedgerParameters(p) : augmentToolParameters(p, h, COMBINATION_SCHEMA);
 				if ((!skipAugment && !q) || typeof t.execute !== "function") {
 					found.push(t.name);
 					continue;
@@ -641,7 +648,8 @@ export function activateHerd(pi, options = {}) {
 				: { broadcastsByIndex: new Map(), trailingBroadcasts: [] };
 		const persistedSnapshots = hindsightStation.persistedSnapshotMap(m);
 
-		const messages = [{ role: "custom", customType: "herd-methodology", display: false, content: methodology, timestamp: 0 }];
+		const claudeNoHindsight = isClaudeCtx(c, e);
+		const messages = [{ role: "custom", customType: "herd-methodology", display: false, content: claudeNoHindsight ? claudeMethodology : methodology, timestamp: 0 }];
 		let pending = [];
 		const flush = () => {
 			for (const text of pending) {
@@ -666,8 +674,10 @@ export function activateHerd(pi, options = {}) {
 			}
 			messages.push(msg);
 			if (msg.role === "toolResult") {
-				const snap = hindsightStation.getSnapshot(msg.toolCallId) ?? persistedSnapshots.get(msg.toolCallId);
-				if (snap !== undefined) pending.push(snap);
+				if (!claudeNoHindsight) {
+					const snap = hindsightStation.getSnapshot(msg.toolCallId) ?? persistedSnapshots.get(msg.toolCallId);
+					if (snap !== undefined) pending.push(snap);
+				}
 			}
 		}
 		flush();
@@ -684,7 +694,7 @@ export function activateHerd(pi, options = {}) {
 	});
 
 	pi.on("assistant_message", (e, c) => {
-		hindsightStation.recordAssistantFrame(mgrOf(c), sessionOf(c)?.agent, e.message);
+		if (!isClaudeCtx(c, e)) hindsightStation.recordAssistantFrame(mgrOf(c), sessionOf(c)?.agent, e.message);
 	});
 
 	pi.on("before_provider_request", (e, c) => {
@@ -698,7 +708,7 @@ export function activateHerd(pi, options = {}) {
 			return undefined;
 		}
 		const payload = e?.payload;
-		const model = e?.model ?? s?.model;
+		const model = e?.model ?? s?.model ?? s?.agent?.model ?? s?.agent?.state?.model;
 		if (!s || !payload) return;
 		let nextPayload = payload;
 		if (scopeStation.isChild(m)) {
@@ -711,6 +721,10 @@ export function activateHerd(pi, options = {}) {
 		if (scopeStation.isHerdVibe(m) && Array.isArray(nextPayload.tools)) {
 			const filtered = filterWireToolsForHerd(nextPayload.tools);
 			if (filtered !== nextPayload.tools) nextPayload = { ...nextPayload, tools: filtered };
+		}
+		if (isClaudeModel(model) && Array.isArray(nextPayload.tools)) {
+			const stripped = stripLedgerWireTools(nextPayload.tools);
+			if (stripped !== nextPayload.tools) nextPayload = { ...nextPayload, tools: stripped };
 		}
 		if (scopeStation.isChild(m)) {
 			return nextPayload !== payload ? nextPayload : undefined;
@@ -752,7 +766,7 @@ export function activateHerd(pi, options = {}) {
 				if (settings) pinUnexpectedStopDetection(settings, true);
 			}
 		}
-		hindsightStation.commitToolCall(m, sessionOf(c)?.agent, e.toolName, e.toolCallId);
+		if (!isClaudeCtx(c, e)) hindsightStation.commitToolCall(m, sessionOf(c)?.agent, e.toolName, e.toolCallId);
 	});
 
 	pi.on("tool_result", (e, c) => {
@@ -770,7 +784,7 @@ export function activateHerd(pi, options = {}) {
 			hindsightStation.recordEvalPreludeBypass(m, e.toolCallId, e.details, scopeStation.getScopeMeta(m));
 		}
 		const outsideScopeSuffix = scopeStation.isOutsideScope(m) ? "\n" + MAIN_OUTSIDE_SCOPE_HINT : "";
-		hindsightStation.buildToolResultSnapshot(m, sessionOf(c)?.agent, e.toolName, e.toolCallId, { outsideScopeSuffix });
+		if (!isClaudeCtx(c, e)) hindsightStation.buildToolResultSnapshot(m, sessionOf(c)?.agent, e.toolName, e.toolCallId, { outsideScopeSuffix });
 	});
 
 	pi.registerTool({

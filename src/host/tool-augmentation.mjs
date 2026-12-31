@@ -133,3 +133,77 @@ export function stripLedgerMetadata(args) {
 	const { hindsight: _h, [COMBINATION_KEY]: _c, [ELABORATION_KEY]: _e, ...native } = args ?? {};
 	return native;
 }
+
+const LEDGER_KEYS = ["hindsight", COMBINATION_KEY, ELABORATION_KEY];
+
+export function stripLedgerParameters(p) {
+	if (!p || typeof p !== "object") return p;
+	let changed = false;
+	const n = { ...p };
+	for (const k of ["oneOf", "anyOf", "allOf"]) {
+		if (Array.isArray(n[k])) {
+			const nextArr = n[k].map((v) => {
+				const s = stripLedgerParameters(v);
+				if (s !== v) changed = true;
+				return s;
+			});
+			if (changed) n[k] = nextArr;
+		}
+	}
+	if (n.properties && typeof n.properties === "object") {
+		const nextProps = { ...n.properties };
+		let propsChanged = false;
+		for (const key of LEDGER_KEYS) {
+			if (Object.hasOwn(nextProps, key)) {
+				delete nextProps[key];
+				propsChanged = true;
+			}
+		}
+		if (propsChanged) {
+			n.properties = nextProps;
+			changed = true;
+		}
+	}
+	if (Array.isArray(n.required)) {
+		const nextReq = n.required.filter((k) => !LEDGER_KEYS.includes(k));
+		if (nextReq.length !== n.required.length) {
+			n.required = nextReq;
+			changed = true;
+		}
+	}
+	return changed ? n : p;
+}
+
+export function stripLedgerWireTools(tools) {
+	if (!Array.isArray(tools)) return tools;
+	let changed = false;
+	const next = tools.map((tool) => {
+		if (!tool || typeof tool !== "object") return tool;
+		if (tool.function && typeof tool.function === "object" && tool.function.parameters) {
+			const stripped = stripLedgerParameters(tool.function.parameters);
+			if (stripped !== tool.function.parameters) {
+				changed = true;
+				return { ...tool, function: { ...tool.function, parameters: stripped } };
+			}
+			return tool;
+		}
+		if (tool.parameters) {
+			const stripped = stripLedgerParameters(tool.parameters);
+			if (stripped !== tool.parameters) {
+				changed = true;
+				return { ...tool, parameters: stripped };
+			}
+			return tool;
+		}
+		if (tool.input_schema) {
+			const stripped = stripLedgerParameters(tool.input_schema);
+			if (stripped !== tool.input_schema) {
+				changed = true;
+				return { ...tool, input_schema: stripped };
+			}
+			return tool;
+		}
+		return tool;
+	});
+	return changed ? next : tools;
+}
