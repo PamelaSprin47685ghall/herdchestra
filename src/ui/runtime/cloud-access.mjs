@@ -2,7 +2,7 @@ import { createCloudStation } from "../station/cloud-station.mjs";
 import { cloudTicket } from "../tickets/cloud-tickets.mjs";
 import { matchesOrigin } from "./browser-auth.mjs";
 
-export function createCloudAccess({ env = process.env } = {}) {
+export function createCloudAccess({ env = process.env, secret } = {}) {
 	const station = createCloudStation();
 	let launch;
 	function setEnabled(enabled) {
@@ -10,7 +10,7 @@ export function createCloudAccess({ env = process.env } = {}) {
 	}
 	return {
 		bind(handle, sessions) {
-			launch = signal => cloudTicket({ station, signal, env, handle, sessions });
+			launch = signal => cloudTicket({ station, signal, env, secret, handle, sessions });
 		},
 		setEnabled,
 		subscribe: station.subscribe,
@@ -19,7 +19,7 @@ export function createCloudAccess({ env = process.env } = {}) {
 		async handle(request, { sessionId, bearer, phonePairing, lanDetails, lanToggle }) {
 			const headers = { "cache-control": "private, no-store" };
 			const reply = state => Response.json({
-				...state, lan: lanDetails?.(), canPair: Boolean(phonePairing),
+				...state, lan: lanDetails?.(), canPair: Boolean(phonePairing), fixed: Boolean(phonePairing?.fixed),
 				...(state.state === "online" && phonePairing?.phoneInvitation()),
 			}, { headers });
 			const origin = request.headers.get("origin");

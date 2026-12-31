@@ -56,36 +56,23 @@ export function browserAuth(request, url, sessions, bearer, { phone, lanPeer } =
 			cookie("", 0);
 			return reply(200);
 		}
+		// Each PIN login returns { id }, { retryAfterMs } or {}.
+		const finish = login => {
+			if (login.retryAfterMs) {
+				headers["retry-after"] = String(Math.ceil(login.retryAfterMs / 1000));
+				return reply(429);
+			}
+			if (!login.id) return reply(401);
+			if (valid()) sessions.revoke(id);
+			cookie(login.id);
+			return reply(200);
+		};
 		if (phone) {
 			if (origin !== "https://" + url.host) return reply(403);
-			const next = sessions.loginPhone(url.host, request.headers.get("x-herd-pin"));
-			if (!next) return reply(401);
-			if (valid()) sessions.revoke(id);
-			cookie(next);
-			return reply(200);
+			return finish(sessions.loginPhone(url.host, pairPin));
 		}
-		if (lanPeer) {
-			const login = sessions.loginLan(lanPeer, request.headers.get("x-herd-pin"), url.host);
-			if (login.retryAfterMs) {
-				headers["retry-after"] = String(Math.ceil(login.retryAfterMs / 1000));
-				return reply(429);
-			}
-			if (!login.id) return reply(401);
-			if (valid()) sessions.revoke(id);
-			cookie(login.id);
-			return reply(200);
-		}
-		if (pairPin) {
-			const login = sessions.loginPair("loopback", pairPin, url.host);
-			if (login.retryAfterMs) {
-				headers["retry-after"] = String(Math.ceil(login.retryAfterMs / 1000));
-				return reply(429);
-			}
-			if (!login.id) return reply(401);
-			if (valid()) sessions.revoke(id);
-			cookie(login.id);
-			return reply(200);
-		}
+		if (lanPeer) return finish(sessions.loginLan(lanPeer, pairPin, url.host));
+		if (pairPin) return finish(sessions.loginPair("loopback", pairPin, url.host));
 		if (!bearer) return reply(401);
 		const remember = request.headers.get("x-herd-remember") === "1";
 		if (valid()) sessions.revoke(id);

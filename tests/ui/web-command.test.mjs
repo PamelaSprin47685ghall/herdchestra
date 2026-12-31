@@ -122,6 +122,19 @@ test("/web waits through reconnecting, never repeats a write and prints the curr
 	expect(message.replaceAll(online.url, "")).toMatch(/PIN\D*357913579\b/i);
 });
 
+test("/web wan labels a fixed PIN as reusable, never as one-time", async () => {
+	const rows = [
+		[online, /一次性 PIN  357913579/, /固定/],
+		[{ ...online, fixed: true }, /固定 PIN  357913579/, /一次性|2 分钟/],
+	];
+	for (const [snapshot, shown, absent] of rows) {
+		const { message, level } = await run({ snapshots: [snapshot] });
+		expect(level).toBe("info");
+		expect(message).toMatch(shown);
+		expect(message).not.toMatch(absent);
+	}
+});
+
 test("/web off never enables an already disabled mapping", async () => {
 	const { message, requests, level } = await run({ args: "off", snapshots: [off] });
 	expect(requests).toEqual([{ ...enable, body: { enabled: false, lanEnabled: false } }]);

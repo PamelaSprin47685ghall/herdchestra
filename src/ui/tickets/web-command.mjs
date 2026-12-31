@@ -23,11 +23,14 @@ function cloudAddress(snapshot) {
 	const qr = qrcode(0, "M");
 	qr.addData(phoneLink);
 	qr.make();
+	const fixed = snapshot.fixed === true;
 	return info([
-		"扫码或打开一次性链接登录，请勿转发或截图。",
+		fixed ? "扫码或打开登录链接登录，请勿转发或截图。" : "扫码或打开一次性链接登录，请勿转发或截图。",
 		qr.createASCII(1, 4), phoneLink,
-		`手动登录  ${url.origin}/`, `一次性 PIN  ${snapshot.phonePin}`,
-		"链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web wan 换码，/web wan off 或 /web off 撤销。",
+		`手动登录  ${url.origin}/`, `${fixed ? "固定" : "一次性"} PIN  ${snapshot.phonePin}`,
+		fixed
+			? "固定模式：地址和 PIN 在重启后保持不变，可供多台设备重复使用。/web wan off 或 /web off 暂停公网访问，直到管理器重启。"
+			: "链接包含同一个九位 PIN，2 分钟内仅可使用一次。/web wan 换码，/web wan off 或 /web off 撤销。",
 	].join("\n"));
 }
 

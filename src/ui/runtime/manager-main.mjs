@@ -14,6 +14,7 @@ import { removeManagerEndpoint, sharedManagerToken, writeManagerEndpoint } from 
 import { createManagerTray } from "./manager-tray.mjs";
 import { createCloudAccess } from "./cloud-access.mjs";
 import { createLanAccess } from "./lan-access.mjs";
+import { loadFixedIdentity } from "./fixed-identity.mjs";
 import { openNetworkHistory } from "./network-history.mjs";
 import { openModelVisibility } from "./model-visibility.mjs";
 import { openProjectRegistry } from "./project-registry.mjs";
@@ -28,6 +29,7 @@ import { record } from "./diagnostics.mjs";
 import { ensureDisplayEnv } from "./display-env.mjs";
 
 const EPHEMERAL_STARTUP_IDLE_MS = 20_000;
+const FIXED_CLOUD_RETRY_MS = 30_000;
 
 function launchContextDirectory() {
 	return join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".omp", "run"), "herd-omp-ui", "launch");
@@ -106,6 +108,10 @@ async function probeExistingManager(url) {
 
 export async function runManagerMain(argv = process.argv.slice(2), env = process.env) {
 	const ephemeral = argv.includes("--ephemeral");
+	// Fixed mode is for a supervised daemon: same route and PIN after every
+	// restart, LAN and cloud on at start, and no quit when both are off.
+	const fixed = argv.includes("--fixed");
+	if (fixed && ephemeral) throw new Error("--fixed 与 --ephemeral 不能同时使用。");
 	const contextPath = env?.OMP_UI_LAUNCH_CONTEXT;
 	if (env === process.env) {
 		delete process.env.BUN_BE_BUN;
@@ -113,10 +119,14 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 	}
 	const launchContext = contextPath ? await consumeLaunchContext(contextPath) : null;
 	const config = resolveManagerConfig({ env, launchContext, forManager: true });
+	const remoteOnly = !config.isLoopback;
+	if (fixed && remoteOnly) throw new Error("--fixed 只适用于本机回环地址上的 Web 管理器。");
+	// LAN bookmarks and local OMP clients need the same port after every restart.
+	if (fixed && !config.port) throw new Error("--fixed 必须指定固定端口：请设置 HERD_OMP_UI_PORT（或带端口的 HERD_OMP_UI_URL）。");
 	// Auto-spawn also passes the local runtime token through a launch context.
 	const runtimeToken = config.isLoopback && (!config.token || launchContext) ? await sharedManagerToken() : null;
 	const token = config.token ?? runtimeToken;
-	const remoteOnly = !config.isLoopback;
+	const identity = fixed ? await loadFixedIdentity(join(homedir(), ".omp", "herd-omp-ui")) : null;
 	const staticDir = new URL("../../../web/dist/", import.meta.url).pathname;
 	const diagnostics = { record };
 
@@ -153,8 +163,8 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				launch: createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
 			});
 
-	const cloud = remoteOnly ? null : createCloudAccess({ env });
-	const lan = !remoteOnly && env.HERD_OMP_UI_LAN !== "off" ? createLanAccess({ enabled: false }) : undefined;
+	const cloud = remoteOnly ? null : createCloudAccess({ env, secret: identity?.secret });
+	const lan = !remoteOnly && env.HERD_OMP_UI_LAN !== "off" ? createLanAccess({ enabled: fixed }) : undefined;
 	const tray =
 		!remoteOnly && env?.HERD_OMP_UI_TRAY !== "off"
 			? createManagerTray({
@@ -181,14 +191,30 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		directory,
 		managerUrl: config.managerUrl,
 		configuredToken: token === runtimeToken ? null : token,
+		fixedPin: identity?.pin,
 	});
 	let server;
 	let sessionList, modelVisibility, networkHistory;
 	let hadExposure = false;
 	let stopIfAllOffTimer;
+	let cloudRetryTimer;
 	let unsubCloud, unsubLan;
+	// A failed uplink retries; a user who turns the cloud off stays off.
+	function retryFixedCloud(state) {
+		if (!fixed) return;
+		if (state.state === "off" && cloudRetryTimer) {
+			clearTimeout(cloudRetryTimer);
+			cloudRetryTimer = undefined;
+		}
+		if (state.state !== "error" || cloudRetryTimer) return;
+		cloudRetryTimer = setTimeout(() => {
+			cloudRetryTimer = undefined;
+			if (server) cloud.setEnabled(true);
+		}, FIXED_CLOUD_RETRY_MS);
+		cloudRetryTimer.unref?.();
+	}
 	function syncExposureLifecycle() {
-		if (!server || remoteOnly) return;
+		if (!server || remoteOnly || fixed) return;
 		const lanOn = Boolean(lan?.isEnabled?.());
 		const wanOn = Boolean(cloud?.snapshot?.().enabled);
 		if (lanOn || wanOn) {
@@ -239,6 +265,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			diagnostics,
 			onClose: async () => {
 				if (stopIfAllOffTimer) { clearTimeout(stopIfAllOffTimer); stopIfAllOffTimer = undefined; }
+				if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = undefined; }
 				unsubCloud?.();
 				unsubLan?.();
 				if (config.isLoopback && !remoteOnly) await removeManagerEndpoint(process.pid);
@@ -250,7 +277,10 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 				await tray?.stop?.();
 			},
 		});
-		if (cloud?.subscribe) unsubCloud = cloud.subscribe(syncExposureLifecycle);
+		if (cloud?.subscribe) unsubCloud = cloud.subscribe((state) => {
+			retryFixedCloud(state);
+			syncExposureLifecycle();
+		});
 		if (lan?.subscribe) unsubLan = lan.subscribe((state) => {
 			if (!state.enabled) sessions.closeLan();
 			syncExposureLifecycle();
@@ -258,6 +288,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		if (config.isLoopback && !remoteOnly) {
 			await writeManagerEndpoint({ url: server.url, port: server.port, pid: process.pid });
 		}
+		if (fixed) cloud.setEnabled(true);
 	} catch (error) {
 		networkHistory?.close();
 		projects?.close();

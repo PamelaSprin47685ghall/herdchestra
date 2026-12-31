@@ -4,8 +4,8 @@ import { createHash, createHmac } from "node:crypto";
 import { openPrivateDatabase } from "./private-database.mjs";
 import { createBrowserSessions, MAX_BROWSER_SESSIONS } from "../station/browser-sessions.mjs";
 
-export function openBrowserSessions({ directory, managerUrl, configuredToken, now = Date.now }) {
-	const local = createBrowserSessions({ now });
+export function openBrowserSessions({ directory, managerUrl, configuredToken, fixedPin, now = Date.now }) {
+	const local = createBrowserSessions({ now, fixedPin });
 	const digest = (id) => (configuredToken ? createHmac("sha256", configuredToken) : createHash("sha256"))
 		.update(id).digest("hex");
 	const db = openPrivateDatabase(directory, managerUrl);

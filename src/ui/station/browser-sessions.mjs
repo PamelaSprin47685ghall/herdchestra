@@ -7,14 +7,19 @@ export const REMEMBER_SECONDS = 30 * 24 * 60 * 60;
 const secret = () => randomBytes(32).toString("base64url");
 const newPin = () => String(randomInt(100_000_000, 1_000_000_000));
 
-export function createBrowserSessions({ now = Date.now } = {}) {
+// A fixed PIN never rotates. It stays valid for LAN, loopback pairing and the
+// cloud route until the manager stops, so every guess at it spends a budget.
+export function createBrowserSessions({ now = Date.now, fixedPin } = {}) {
 	const sessions = new Map();
 	const phones = new Set();
 	const guesses = createBudget(12, 60_000, now);
-	let lanPin = newPin();
+	let lanPin = fixedPin ?? newPin();
 	let cloudHost;
 	let challenge;
 	const trayChallenges = new Map();
+	// The relay's routing label is public: a PIN equal to it grants nothing.
+	const route = (host = cloudHost) => host?.split(".")[0];
+	const lanUsable = () => lanPin !== route();
 
 	function revoke(id) {
 		const session = sessions.get(id);
@@ -64,40 +69,46 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		for (const id of phones) revoke(id);
 	}
 
-	function closeLan() {
+	function rotateLan(host = cloudHost) {
+		if (fixedPin) return;
 		const previous = lanPin;
-		const route = cloudHost?.split(".")[0];
-		do { lanPin = newPin(); } while (lanPin === previous || lanPin === route || lanPin === challenge?.pin);
+		const label = route(host);
+		do { lanPin = newPin(); } while (lanPin === previous || lanPin === label || lanPin === challenge?.pin);
+	}
+
+	function closeLan() {
+		rotateLan();
 		for (const [id, session] of sessions) if (session.scope === "lan") revoke(id);
 	}
 
 	function issuePhonePin() {
-		if (!cloudHost) return;
-		const route = cloudHost.split(".")[0];
+		if (!cloudHost || fixedPin) return;
+		const label = route();
 		let pin;
-		do { pin = newPin(); } while (pin === route || pin === lanPin || pin === challenge?.pin);
+		do { pin = newPin(); } while (pin === label || pin === lanPin || pin === challenge?.pin);
 		challenge = { pin, until: now() + 120_000, attempts: 5 };
 	}
 
-	// The relay's routing label is public. A reconnect to the same lease
-	// neither renews an exhausted challenge nor signs out paired browsers.
+	// A reconnect to the same lease neither renews an exhausted challenge
+	// nor signs out paired browsers.
 	function syncCloud({ enabled, state, url }) {
 		if (enabled && state !== "online") return;
 		const host = enabled ? new URL(url).host : undefined;
 		if (host === cloudHost) return;
-		const previous = lanPin;
-		const route = (host ?? cloudHost).split(".")[0];
-		do { lanPin = newPin(); } while (lanPin === previous || lanPin === route || lanPin === challenge?.pin);
+		rotateLan(host ?? cloudHost);
 		cloudHost = host;
 		closePhones();
 		issuePhonePin();
 		for (const [id, session] of sessions) if (session.scope === "lan") revoke(id);
 	}
 
+	const invitation = pin => ({ phonePin: pin, phoneLink: `https://${cloudHost}/#pair=${pin}` });
+
 	function phoneInvitation() {
+		if (fixedPin) return cloudHost && lanUsable() ? invitation(fixedPin) : undefined;
 		if (challenge && now() >= challenge.until) challenge = undefined;
 		if (!challenge) return;
-		return { phonePin: challenge.pin, phoneLink: `https://${cloudHost}/#pair=${challenge.pin}` };
+		return invitation(challenge.pin);
 	}
 
 	function pruneTrayChallenges() {
@@ -110,9 +121,9 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 	function issueTrayPin() {
 		pruneTrayChallenges();
 		if (trayChallenges.size >= 32) trayChallenges.delete(trayChallenges.keys().next().value);
-		const route = cloudHost?.split(".")[0];
+		const label = route();
 		let pin;
-		do { pin = newPin(); } while (pin === route || pin === lanPin || pin === challenge?.pin || trayChallenges.has(pin));
+		do { pin = newPin(); } while (pin === label || pin === lanPin || pin === challenge?.pin || trayChallenges.has(pin));
 		trayChallenges.set(pin, { until: now() + 120_000, attempts: 5 });
 		return pin;
 	}
@@ -126,31 +137,37 @@ export function createBrowserSessions({ now = Date.now } = {}) {
 		return true;
 	}
 
+	// Returns { id } on success, { retryAfterMs } when the peer must wait, else {}.
+	function guessLan(address, pin, openSession) {
+		const match = pin === lanPin && lanUsable();
+		const retryAfterMs = guesses(address, !match);
+		if (retryAfterMs) return { retryAfterMs };
+		return match ? { id: openSession() } : {};
+	}
+
+	// Relayed phones share one address, so the fixed PIN has one cloud budget.
 	function loginPhone(host, pin) {
-		if (!cloudHost || host !== cloudHost || !challenge || now() >= challenge.until) return;
+		if (!cloudHost || host !== cloudHost) return {};
+		if (fixedPin) return guessLan("cloud", pin, () => openTemporary(null, host, "phone"));
+		if (!challenge || now() >= challenge.until) return {};
 		if (pin !== challenge.pin) {
 			if (--challenge.attempts === 0) challenge = undefined;
-			return;
+			return {};
 		}
 		challenge = undefined;
-		return openTemporary(null, host, "phone");
+		return { id: openTemporary(null, host, "phone") };
 	}
 
 	return {
+		fixed: Boolean(fixedPin),
 		syncCloud, issuePhonePin, phoneInvitation, loginPhone, closePhones, closeLan, issueTrayPin,
-		lanDetails(urls) { return urls.length ? { urls, pin: lanPin } : { urls }; },
+		lanDetails(urls) { return urls.length && lanUsable() ? { urls, pin: lanPin } : { urls }; },
 		loginLan(address, pin, host) {
-			const match = pin === lanPin;
-			const retryAfterMs = guesses(address, !match);
-			if (retryAfterMs) return { retryAfterMs };
-			return match ? { id: open(host, false, "lan") } : {};
+			return guessLan(address, pin, () => open(host, false, "lan"));
 		},
 		loginPair(address, pin, host) {
 			if (consumeTrayPin(pin)) return { id: open(host, false, "pair") };
-			const match = pin === lanPin;
-			const retryAfterMs = guesses(address, !match);
-			if (retryAfterMs) return { retryAfterMs };
-			return match ? { id: open(host, false, "pair") } : {};
+			return guessLan(address, pin, () => open(host, false, "pair"));
 		},
 		open(host, remember) { return open(host, remember, "token"); },
 		valid, revoke, expire,

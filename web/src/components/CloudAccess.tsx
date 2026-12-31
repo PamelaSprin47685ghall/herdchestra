@@ -6,7 +6,7 @@ const labels = {
 	off: "已关闭", connecting: "连接中", reconnecting: "正在重连", online: "已上线", error: "上云失败",
 };
 type Snapshot = {
-	enabled: boolean; state: keyof typeof labels; url?: string; canPair?: boolean; phonePin?: string; phoneLink?: string; message?: string;
+	enabled: boolean; state: keyof typeof labels; url?: string; canPair?: boolean; fixed?: boolean; phonePin?: string; phoneLink?: string; message?: string;
 	lan?: { urls: string[]; pin?: string };
 };
 
@@ -110,17 +110,19 @@ export function CloudAccess() {
 				<p role="alert">{issue}</p>
 				<div className="net-actions"><button type="button" onClick={() => void update()}>刷新状态</button></div>
 			</> : cloud && <>
-				<p>扫码或打开登录链接即可进入。手动打开普通地址时输入同一个九位 PIN。2 分钟内仅可使用一次，输错 5 次失效。请勿转发或截图。</p>
+				<p>{cloud.fixed
+					? "扫码或打开登录链接即可进入。手动打开普通地址时输入同一个九位 PIN。固定模式下地址和 PIN 在重启后保持不变，可供多台设备重复使用。请勿转发或截图。"
+					: "扫码或打开登录链接即可进入。手动打开普通地址时输入同一个九位 PIN。2 分钟内仅可使用一次，输错 5 次失效。请勿转发或截图。"}</p>
 				{cloud.message && <p role="status">{cloud.message}</p>}
 				{cloud.state === "online" && cloud.url && !saving && <>
 					{cloud.phonePin && cloud.phoneLink && <CloudLink key={cloud.phoneLink} url={cloud.url} link={cloud.phoneLink} pin={cloud.phonePin} />}
-					{cloud.canPair && !cloud.phonePin && <p role="status">本次配对已结束。要添加设备，请重新生成。</p>}
+					{cloud.canPair && !cloud.fixed && !cloud.phonePin && <p role="status">本次配对已结束。要添加设备，请重新生成。</p>}
 					<CopyValue key={cloud.url} label="普通地址" value={cloud.url} />
-					{cloud.phonePin && <CopyValue key={cloud.phonePin} label="一次性 PIN" value={cloud.phonePin} />}
-					<div className="net-actions">
+					{cloud.phonePin && <CopyValue key={cloud.phonePin} label={cloud.fixed ? "固定 PIN" : "一次性 PIN"} value={cloud.phonePin} />}
+					{!cloud.fixed && <div className="net-actions">
 						{cloud.canPair ? <button type="button" onClick={() => void update(undefined, cloud.url)}>生成新链接和 PIN</button>
 							: <p>请在管理器所在电脑上输入 <code>/web</code> 生成一次性 PIN。</p>}
-					</div>
+					</div>}
 				</>}
 				<div className="net-actions">
 					<button type="button" disabled={saving} onClick={() => void update(!cloud.enabled)}>
@@ -137,7 +139,9 @@ export function CloudAccess() {
 				<p>同一网络的其他设备打开下方地址，输入 PIN 即可进入。本机无需输入，也不必先上云。</p>
 				{cloud.lan.urls.map(url => <CopyValue key={url} label="地址" value={url} />)}
 				<CopyValue key={cloud.lan.pin} label="PIN" value={cloud.lan.pin} />
-				<p>HTTP 连接不加密，仅在可信 Wi-Fi 下使用。局域网使用独立 PIN，上云成功和关闭上云时都会更换。</p>
+				<p>{cloud.fixed
+					? "HTTP 连接不加密，仅在可信 Wi-Fi 下使用。固定模式下局域网与公网使用同一个固定 PIN。"
+					: "HTTP 连接不加密，仅在可信 Wi-Fi 下使用。局域网使用独立 PIN，上云成功和关闭上云时都会更换。"}</p>
 			</> : <p>未发现可用的局域网地址。连接 Wi-Fi 或有线网络后会自动更新。</p>}
 		</div>}
 	</div>;

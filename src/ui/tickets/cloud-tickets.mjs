@@ -28,7 +28,7 @@ function phoneHandler({ station, signal, handle, sessions }) {
 	};
 }
 
-export async function cloudTicket({ station, signal, env, handle, sessions }) {
+export async function cloudTicket({ station, signal, env, secret, handle, sessions }) {
 	const fail = message => station.reconcile(signal, { state: "error", message });
 	let server, child;
 	function stop() {
@@ -43,6 +43,7 @@ export async function cloudTicket({ station, signal, env, handle, sessions }) {
 		for (const name of ["PATH", "SystemRoot", "NODE_EXTRA_CA_CERTS", "HERD_CLOUD_URL", "HERD_CLOUD_DOMAIN"]) {
 			if (env[name]) childEnv[name] = env[name];
 		}
+		if (secret) childEnv.HERD_CLOUD_SECRET = secret;
 		if (token || cert || key) {
 			if (!token || !cert || !key) return fail("自托管模式须同时配置 HERD_CLOUD_TOKEN、HERD_CLOUD_CERT 和 HERD_CLOUD_KEY。");
 			try {

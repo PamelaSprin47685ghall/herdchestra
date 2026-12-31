@@ -86,6 +86,39 @@ For a source checkout, follow the [workbench setup](#optional-web-workbench) abo
 
 **A paired phone can operate the entire workbench**, including other conversations. Keep the QR code, full link and PIN private. Avoid screenshots, link previews and shared terminals. Registration is anonymous and other subdomains may serve untrusted content. Do not enter credentials on a page simply because its hostname ends in `herd.kw92.cyou`.
 
+### Fixed mode for an unattended machine
+
+Start the manager with `--fixed` (not together with `--ephemeral`) and an explicit `HERD_OMP_UI_PORT` (required in fixed mode, so LAN links and local OMP clients keep one port) to keep the same cloud address and the same nine-digit PIN across restarts and reboots. Then `https://<nine digits>.herd.kw92.cyou` works from any network, and a person needs only the PIN.
+
+- On the first start, the manager writes `~/.omp/herd-omp-ui/fixed.json` (mode 0600) with a random cloud secret and PIN. The relay maps the secret to the address, so this file is the only source of both codes. Back it up to keep the address. Delete it to get a new address and PIN. If the file is malformed, the manager refuses to start and leaves the file unchanged. Each machine needs its own file: two machines with the same secret take the address from each other.
+- LAN and cloud access are on at startup. If the uplink fails, the manager retries every 30 s. `/web off` or **关闭上云** pauses access until the next restart, and the manager does not quit when both are off.
+- The PIN works for the cloud address, LAN and loopback pairing. Any number of devices can use it, with no two-minute limit. Wrong PINs on the cloud address share one budget of 12 per minute, so an attacker cannot find the PIN quickly, but can delay your own login while the attack continues. Treat the PIN like a password, because it gives full control of the workbench.
+
+Example system unit that runs as a normal user (replace the user name, UID and paths):
+
+```ini
+[Unit]
+Description=Herdchestra Web UI manager (fixed mode)
+Wants=network-online.target
+After=network-online.target user@1001.service
+
+[Service]
+User=kunweiz
+Group=kunweiz
+WorkingDirectory=/home/kunweiz
+# Interactive OMP sessions find the manager through XDG_RUNTIME_DIR; this needs `loginctl enable-linger kunweiz`.
+Environment=HOME=/home/kunweiz XDG_RUNTIME_DIR=/run/user/1001 BUN_BE_BUN=1 HERD_OMP_UI_TRAY=off HERD_OMP_UI_PORT=37421
+Environment=PATH=/home/kunweiz/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/kunweiz/.local/bin/omp /home/kunweiz/public/herdchestra/src/ui/runtime/manager-main.mjs --fixed
+Restart=always
+RestartSec=5
+# Keep tmux servers that the manager started for agent sessions alive across restarts.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+```
+
 ### What Keyless TLS protects
 
 The phone's TLS 1.3 session ends on the computer. The relay forwards ciphertext and sees the cleartext handshake hellos, not application data or traffic keys. The computer receives the public certificate chain, never the wildcard private key. It requests a signature by connection ID. The relay checks ownership and permits one request per claimed connection. A separate signer reconstructs the TLS 1.3 server signature input from the observed hellos and the configured certificate and handshake profile. If the signer is unavailable, new phone connections fail rather than falling back to HTTP.

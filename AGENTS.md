@@ -268,20 +268,20 @@ Station 对外暴露的永远应该是**带完整业务语义的领域方法**�
 
 ---
 
-## 部署规范（共享目录与 npm tgz 同源）
+## 部署规范（共享目录与发布 tgz 同源）
 
-本项目以 `~/public/herdchestra/` 作为多机器共享部署目录，且必须与最终发布的 npm tgz 包完全同源。**“部署”完整定义：升级版本号 → commit & push 并打版本标签 → 执行固化部署脚本 → 运行验收检查。**
+本项目以 `~/public/herdchestra/` 作为多机器共享部署目录，且必须与最终发布的 tgz 包完全同源，工具链只用 Bun（或 `BUN_BE_BUN=1 omp`），不依赖 npm/npx/node。**“部署”完整定义：升级版本号 → commit & push 并打版本标签 → 执行固化部署脚本 → 运行验收检查。**
 
 1. **唯一部署入口**：
    - 先在 `package.json` 升级 `version`，提交并推送代码与 `v<version>` 附注标签（`git tag -a v<version> -m "Herdchestra <version>" && git push origin main v<version>`）。
    - 执行 `bun run deploy:shared`（内部调用 `scripts/deploy-shared.mjs`；若 `web/dist/` 已是最新构建可加 `-- --skip-build`；`-- --dry-run` 仅打包并输出元数据）。
    - 严禁直接 `rsync` 源码工作树或拷贝单机开发 `node_modules/` 到共享目录。
-   - 对应 npm 发布产物入口为 `bun run pack:release`（`bun run web:build && npm pack`）。
+   - 对应发布产物入口为 `bun run pack:release`（`bun run web:build && bun pm pack`）。
 
 2. **标准部署流程（由 `scripts/deploy-shared.mjs` 固化）**：
-   - 构建前端产物（`bun run web:build`）并执行 `npm pack`，确保共享目录内容与 `package.json#files` 完全一致。
+   - 构建前端产物（`bun run web:build`）并执行 `bun pm pack`，确保共享目录内容与 `package.json#files` 完全一致。npm 12 的 `npm pack` 会从 tgz 剔除 `patches/`，使 lemon-tls 不打补丁、Keyless TLS 无法签名，故不得使用。
    - 解包到目标父目录下的临时目录（如 `~/public/.herdchestra-<version>.tmp-<pid>`），**不**引入多余的 `releases/` 或 `current` 软链。
-   - 在暂存目录内执行 `bun install --production --omit=optional`，仅安装纯 JS 运行时依赖并自动应用 `patches/`（不装 `devDependencies` 与根包中的字体 `optionalDependencies`），随后从 npm 单独解包 `@trayjs/linux-x64` 与 `@trayjs/linux-arm64` 到 `node_modules/@trayjs/` 以保证双架构托盘可用。
+   - 在暂存目录内执行 `bun install --production --omit=optional`，仅安装纯 JS 运行时依赖并自动应用 `patches/`（不装 `devDependencies` 与根包中的字体 `optionalDependencies`），随后用 `bun add --cpu=* --os=linux` 取得 `@trayjs/linux-x64` 与 `@trayjs/linux-arm64` 并放入 `node_modules/@trayjs/` 以保证双架构托盘可用。
    - 原子替换目标目录 `~/public/herdchestra/` 并清理临时/旧目录。
 
 3. **多架构兼容（`amd64` / `arm64`）**：

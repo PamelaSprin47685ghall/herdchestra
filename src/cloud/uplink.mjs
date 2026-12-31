@@ -40,6 +40,9 @@ async function start() {
 	const domain = env.HERD_CLOUD_DOMAIN || "herd.kw92.cyou";
 	const targetPort = Number(process.argv[2]);
 	const local = Boolean(env.HERD_CLOUD_KEY && env.HERD_CLOUD_CERT);
+	// Fixed mode supplies a stored secret: the relay maps it to the same route.
+	const secret = env.HERD_CLOUD_SECRET ?? randomBytes(32).toString("base64url");
+	if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) return report("error", { message: "固定模式的上云密钥无效，请检查 fixed.json。" });
 	let keylessEndpoint;
 	if (!local) {
 		try {
@@ -50,7 +53,7 @@ async function start() {
 	}
 	const control = io(base.origin, {
 		transports: [Fetch], upgrade: false, timeout: 10000,
-		auth: { ...(local ? { token: env.HERD_CLOUD_TOKEN } : {}), secret: randomBytes(32).toString("base64url") },
+		auth: { ...(local ? { token: env.HERD_CLOUD_TOKEN } : {}), secret },
 		reconnectionDelay: 1000, reconnectionDelayMax: 15000,
 	});
 	let current;
