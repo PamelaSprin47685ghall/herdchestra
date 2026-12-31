@@ -93,6 +93,7 @@ function nextToolExecution(
     id,
     name: name === "tool" && previous?.name ? previous.name : name,
     status: "running",
+    preparing: previous?.preparing ?? !previous,
     argsText: deltaKind === "toolcall_end" ? undefined : argsText,
     args:
       deltaKind === "toolcall_end"
@@ -521,6 +522,7 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
         status,
         isError,
         args: frame.args ?? previous?.args,
+        preparing: false,
         partialResult:
           deltaKind === "tool_update" ? frame.partialResult : previous?.partialResult,
         result:
@@ -672,6 +674,7 @@ function applyDeltaInner(state: WebState, frame: ServerFrame): WebState {
     {
       toolExecutions: tools,
       streaming: streamingState,
+      turnActive: deltaKind === "agent_end" ? false : state.turnActive,
       streamDirtyFrom: Math.min(changedIndex, messages.length),
       // Agent turn state is independent from individual message streaming.
       // Late completions may update content without starting another run.

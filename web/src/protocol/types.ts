@@ -5,6 +5,8 @@
 
 import type { MessageLog } from "./message-log";
 
+export type QueueState = { steering: string[]; followUp: string[]; itemIds?: {steering: (string | null)[]; followUp: (string | null)[]} };
+
 export type MessageRole =
 	| "user"
 	| "assistant"
@@ -381,6 +383,8 @@ export type TelemetryState = {
 };
 
 export type WebState = {
+	/** Host lifecycle, independent of late transcript rendering events. */
+	turnActive?: boolean;
 	transcriptSeq: number;
 	subagentViews: Record<string, SubagentTranscriptView>;
 	streamRev: number;
@@ -393,7 +397,7 @@ export type WebState = {
 	todos: TodoItem[];
 	todoPhases: TodoPhase[];
 	todoBudget: TodoBudgetItem[];
-	queue: { steering: string[]; followUp: string[] };
+	queue: QueueState;
 	models: ModelRef[];
 	model: ModelRef | null;
 	thinkingLevel: string | null;
@@ -430,6 +434,8 @@ export type SubagentTranscriptView = {
 };
 
 export type ToolExecution = {
+	/** The model is composing the call; OMP has not started the tool. */
+	preparing?: boolean;
 	id: string;
 	name: string;
 	status: ToolStatus;

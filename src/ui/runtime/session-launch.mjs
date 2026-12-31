@@ -296,6 +296,8 @@ export function createStartRuntimeTicket({ record }) {
 					getStation: () => runtimeRef.station,
 					getTickets: () => runtimeRef.tickets,
 					refreshModels: runtimeRef.modelCatalog.refresh,
+					changeQueue: payload => !runtimeRef.disposed && ctx.sessionManager?.getSessionId?.() === payload.targetSessionId
+						? runtimeRef.nativeQueue?.change(payload) : { ok: false, code: "queue_changed" },
 					renameSession: payload => renameSessionTicket({
 						ctx, pi: runtimeRef.pi, listSessions: host.listSessions, station: runtimeRef.station, record,
 					}, payload),

@@ -315,12 +315,18 @@ export function normalizeUsage(raw: unknown): UsageState | null {
   return raw as UsageState;
 }
 
-export function normalizeQueue(raw: unknown): {
-  steering: string[];
-  followUp: string[];
-} {
+function queueIds(ids: unknown, texts: unknown): (string | null)[] {
+  if (!Array.isArray(texts) || !texts.every(t => typeof t === "string") || !Array.isArray(ids) || ids.length !== texts.length) return [];
+  return ids.filter((_, index) => texts[index].length > 0)
+    .map(id => typeof id === "string" ? id : null);
+}
+
+export function normalizeQueue(raw: unknown): import("../types").QueueState {
   const value = isRecord(raw) ? raw : {};
   return {
+    ...(isRecord(value.itemIds) ? {itemIds: {
+      steering: queueIds(value.itemIds.steering, value.steering), followUp: queueIds(value.itemIds.followUp, value.followUp),
+    }} : {}),
     steering: asStringArray(value.steering),
     followUp: asStringArray(value.followUp),
   };
@@ -569,6 +575,7 @@ export function metaFromSnapshot(
   return {
     ...previous,
     ...raw,
+    setWorkingMessage: typeof raw.setWorkingMessage === "string" ? raw.setWorkingMessage : null,
     historyReplyId: typeof raw.historyReplyId === "string" ? raw.historyReplyId : null,
     composerPrediction: typeof raw.composerPrediction === "string" ? raw.composerPrediction : null,
     replyLocalStart: localReplyStart(raw.replyElapsedMs),

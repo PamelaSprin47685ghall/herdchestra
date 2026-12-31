@@ -147,6 +147,32 @@ describe("workbench startup", () => {
 		});
 	});
 
+	test("reconnect restores this tab's conversation before exposing the default agent", async () => {
+		await withBridge(async (client, sockets) => {
+			const [old] = sockets;
+			old.onopen();
+			const instances = [{ instanceId: "one", session: { id: "A" } }, { instanceId: "two", session: { id: "B" } }];
+			old.frame({ type: "manager.instances", instances });
+			old.frame({ type: "snapshot", session: { id: "B" } });
+			const seen = [];
+			client.subscribe(frame => { if (frame?.type === "snapshot") seen.push(frame.session.id); });
+			old.emit("disconnect");
+			await new Promise(resolve => setTimeout(resolve, 0));
+			client.reconnect();
+			const fresh = sockets[1];
+			let restore;
+			fresh.send = data => { restore = JSON.parse(data); };
+			fresh.onopen();
+			fresh.frame({ type: "manager.instances", instances });
+			expect(restore.payload.instanceId).toBe("two");
+			fresh.frame({ type: "snapshot", session: { id: "A" } });
+			expect(client.state).not.toBe("connected");
+			fresh.frame({ type: "snapshot", session: { id: "B" }, streaming: false });
+			expect(seen).toEqual(["B", "B"]);
+			expect(client.state).toBe("connected");
+		});
+	});
+
 	test.each(["connect_error", "disconnect"])("revocation on %s cancels the catalog and stops reconnection", async event => {
 		await withBridge(async (client, sockets, requests) => {
 			if (event === "disconnect") sockets[0].onopen();

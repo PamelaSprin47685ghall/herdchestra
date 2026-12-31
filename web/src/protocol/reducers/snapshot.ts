@@ -255,6 +255,7 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 					? String((snap.fence as Record<string, unknown>).status)
 					: state.fenceStatus,
 		streaming: isBusy,
+		turnActive: isBusy,
 		...surfacePatch(surface, derivedOverlays),
 	});
 }

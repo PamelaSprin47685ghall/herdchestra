@@ -1087,6 +1087,7 @@ export function createUiBridgeStation(options) {
 			state.queue = {
 				steering: Array.isArray(queue?.steering) ? queue.steering : [],
 				followUp: Array.isArray(queue?.followUp) ? queue.followUp : [],
+				...(queue?.itemIds ? { itemIds: queue.itemIds } : {}),
 			};
 			dispatch({ type: "meta.update", payload: { queue: state.queue } });
 			return { ok: true };
