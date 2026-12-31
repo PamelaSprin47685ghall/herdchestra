@@ -548,7 +548,7 @@ export function createManagerStation({
 		agentCount: () => agents.size,
 		firstAgent: (exceptId) =>
 			[...agents.values()].find((candidate) => candidate.instanceId !== exceptId) ?? null,
-		hasAgentWithCwd: (cwd) => [...agents.values()].some((agent) => cwdOf(agent) === cwd),
+
 
 		showSaved(client, operation, snapshot) {
 			if (client.operation !== operation) return;

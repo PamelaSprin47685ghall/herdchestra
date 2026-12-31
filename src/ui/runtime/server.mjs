@@ -273,7 +273,7 @@ export async function createManagerServer({
 				);
 				return;
 			}
-			newSessionTicket({ station, client, command, newSession, imported: imports.permits(command.cwd, ws.data.sessionId) }).catch((error) => {
+			newSessionTicket({ station, client, command, newSession }).catch((error) => {
 				report("manager-new-session", error);
 				station.result(client, requestId, false, "failed");
 			});

@@ -81,13 +81,13 @@ export async function openSessionTicket({ station, client, command, ensureSessio
 	}
 }
 
-export async function newSessionTicket({ station, client, command, newSession, imported = false }) {
+export async function newSessionTicket({ station, client, command, newSession }) {
 	const requestId = command.requestId;
 	if (typeof newSession !== "function") {
 		station.result(client, requestId, false, "unavailable");
 		return;
 	}
-	if (typeof command.cwd !== "string" || (!imported && !station.hasAgentWithCwd(command.cwd))) {
+	if (typeof command.cwd !== "string" || !command.cwd) {
 		station.result(client, requestId, false, "invalid_cwd");
 		return;
 	}
