@@ -236,7 +236,8 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		}
 	}
 	try {
-		if (!remoteOnly && env.HERD_IMPORT_ROOT) projects = openProjectRegistry({ directory, managerUrl: config.managerUrl });
+		const importRoot = remoteOnly ? undefined : (env.HERD_IMPORT_ROOT || join(homedir(), "Projects"));
+		if (!remoteOnly) projects = openProjectRegistry({ directory, managerUrl: config.managerUrl });
 		modelVisibility = openModelVisibility({ directory, managerUrl: config.managerUrl });
 		sessionList = openSessionList({ directory, managerUrl: config.managerUrl });
 		networkHistory = openNetworkHistory({ directory, managerUrl: config.managerUrl, hosts: env.HERD_OMP_NETWORK_HOSTS });
@@ -253,6 +254,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			staticDir,
 			remoteOnly,
 			fileEnv: env,
+			importRoot,
 			projects,
 			agentSocket,
 			idleTimeoutMs: null,

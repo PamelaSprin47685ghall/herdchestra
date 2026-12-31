@@ -1,6 +1,5 @@
 import { describe, expect, test, afterEach } from "bun:test";
 import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, linkSync } from "node:fs";
-import { serveFileReader } from "../../src/ui/runtime/file-reader.mjs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inflateRawSync } from "node:zlib";
@@ -11,13 +10,11 @@ import { createBrowserSessions } from "../../src/ui/station/browser-sessions.mjs
 import { fileMention, relativeFileLink } from "../../web/src/lib/workspace-files";
 
 const fixtures = [];
-const readers = [];
 afterEach(async () => {
-	for (const reader of readers.splice(0)) await reader.stop();
 	for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(grants = { browser: ["browse", "preview", "download"], bearer: ["browse", "preview", "download"] }) {
+function fixture() {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "herd-files-")));
 	fixtures.push(dir);
 	const cwd = join(dir, "workspace");
@@ -32,18 +29,15 @@ function fixture(grants = { browser: ["browse", "preview", "download"], bearer: 
 	symlinkSync(dir, join(cwd, "输出", "linked"));
 	linkSync(join(dir, "other"), join(cwd, "输出", "hardlink"));
 	const agent = { instanceId: "instance", session: { id: "session", cwd } };
-	const socket = join(dir, "files.sock");
-	readers.push(serveFileReader({ roots: [cwd], socket }));
-	const fileEnv = { HERD_OMP_FILE_SOCKET: socket, HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [cwd], ...grants }) };
 	const station = { list: () => [agent], agentById: () => agent };
-	const handle = createWorkspaceFiles(station, createDownloadTickets(), fileEnv);
+	const handle = createWorkspaceFiles(station, createDownloadTickets());
 	const post = (params, owner) => {
 		const body = JSON.stringify({ sessionId: agent.session.id, cwd, ...params });
 		const headers = { "content-length": String(Buffer.byteLength(body)) };
 		return handle(new Request("http://localhost/api/files", { headers, method: "POST", body }), "/api/files", owner);
 	};
 	const get = (path, owner) => handle(new Request("http://localhost" + path), path, owner);
-	return { cwd, agent, post, get, fileEnv, station };
+	return { cwd, agent, post, get, station };
 }
 
 // Read the central directory and inflate the tiny ZIP fixture independently.
@@ -63,60 +57,17 @@ function zipEntries(data) {
 }
 
 describe("read-only workspace files", () => {
-	test("file operations require explicit grants independently of OMP access", async () => {
-		const { post } = fixture({ browser: ["browse"], bearer: ["preview"] });
+	test("file operations work directly under OS user permissions for browser and bearer", async () => {
+		const { post } = fixture();
 		const listing = { action: "list", path: "", search: "icon" };
 		const preview = { action: "preview", path: "输出/icon.svg" };
 		const download = { action: "download", paths: ["输出"] };
 		expect((await (await post(listing, "paired")).json()).items).toHaveLength(1);
-		expect((await post(preview, "paired")).status).toBe(403);
-		expect((await post(download, "paired")).status).toBe(403);
-		expect((await post(listing)).status).toBe(403);
+		expect(await (await post(preview, "paired")).text()).toBe("<svg/>");
+		expect((await post(download, "paired")).status).toBe(200);
+		expect((await (await post(listing)).json()).items).toHaveLength(1);
 		expect(await (await post(preview)).text()).toBe("<svg/>");
-		expect((await post(download)).status).toBe(403);
-	});
-
-	test("only configured projects and their visible subdirectories are authorized", async () => {
-		const { agent, post, cwd } = fixture();
-		agent.session.cwd = join(cwd, "输出");
-		expect(await (await post({ cwd: agent.session.cwd, action: "preview", path: "icon.svg" })).text()).toBe("<svg/>");
-		for (const other of [cwd + "-second"]) {
-			mkdirSync(other, { recursive: true });
-			agent.session.cwd = other;
-			for (const action of ["list", "preview", "download"]) {
-				expect((await post({ cwd: other, action, path: "", paths: ["输出"] }, "paired")).status).toBe(403);
-			}
-		}
-	});
-
-	test("invalid policy and unavailable reader never fall back to manager filesystem access", async () => {
-		const { station, fileEnv, cwd, agent } = fixture();
-		async function request(env) {
-			const handle = createWorkspaceFiles(station, createDownloadTickets(), env);
-			const body = JSON.stringify({ sessionId: agent.session.id, cwd, action: "list", path: "" });
-			return handle(new Request("http://localhost/api/files", {
-				method: "POST", body, headers: { "content-length": String(Buffer.byteLength(body)) },
-			}), "/api/files", "paired");
-		}
-		for (const raw of [undefined, "invalid", "{}"]) {
-			expect((await request({ ...fileEnv, HERD_OMP_FILE_ACCESS: raw })).status).toBe(403);
-		}
-		expect((await request({ ...fileEnv, HERD_OMP_FILE_SOCKET: fileEnv.HERD_OMP_FILE_SOCKET + "-offline" })).status).toBe(503);
-	});
-
-	test("reader enforces its own operator roots independently of the manager", async () => {
-		const { cwd, station, fileEnv, agent } = fixture();
-		const sibling = cwd + "-other";
-		mkdirSync(sibling);
-		agent.session.cwd = sibling;
-		const handle = createWorkspaceFiles(station, createDownloadTickets(), {
-			...fileEnv, HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [sibling], browser: ["browse"] }),
-		});
-		const body = JSON.stringify({ sessionId: agent.session.id, cwd: sibling, action: "list", path: "" });
-		const res = await handle(new Request("http://localhost/api/files", {
-			method: "POST", body, headers: { "content-length": String(Buffer.byteLength(body)) },
-		}), "/api/files", "paired");
-		expect(res.status).toBe(403);
+		expect((await post(download)).status).toBe(200);
 	});
 
 	test("folders first, nested filename search and download-only image responses", async () => {

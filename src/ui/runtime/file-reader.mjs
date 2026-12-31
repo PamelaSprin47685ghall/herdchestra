@@ -1,7 +1,6 @@
-// Runs in a separate, read-only filesystem namespace. Only the manager can
-// translate an authenticated session into a request on the private socket.
+// Reads workspace files directly under the running OS user's permissions.
 import { createDownloadTickets } from "../station/download-tickets.mjs";
-import { visible, permittedRoot, fileHeaders as headers, json, denied, changed,
+import { visible, fileHeaders as headers, json, denied, changed,
 	tooMany, failure, FileError } from "./file-policy.mjs";
 import { constants } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
@@ -21,8 +20,8 @@ function partsOf(path) {
 	return parts;
 }
 
-async function project(roots, cwd) {
-	if (!permittedRoot(roots, cwd) || await realpath(cwd) !== cwd) throw denied();
+async function project(cwd) {
+	if (typeof cwd !== "string" || !cwd || await realpath(cwd) !== cwd) throw denied();
 	const initial = await lstat(cwd);
 	if (!initial.isDirectory()) throw denied();
 	const check = async () => {
@@ -178,23 +177,20 @@ async function deliver({ scope, file, entries, name }) {
 	return binary(zipStream(scope, entries), name);
 }
 
-export function serveFileReader({ roots, socket }) {
+export function createFileReader() {
 	const pending = createDownloadTickets();
-	const server = Bun.serve({
-		unix: socket,
-		maxRequestBodySize: 256 * 1024,
-		async fetch(request, host) {
+	const timer = setInterval(() => pending.expire(), 30_000);
+	timer.unref();
+	return {
+		async handle(body, signal) {
 			try {
-				if (request.method !== "POST" || new URL(request.url).pathname !== "/read") throw denied();
-				host.timeout(request, 120);
-				const body = await request.json();
-				const scope = await project(roots, body.cwd);
+				const scope = await project(body.cwd);
 				if (body.action === "deliver") {
 					const plan = pending.take(body.id, scope.root);
 					if (!plan) throw denied();
 					return await deliver(plan);
 				}
-				if (body.action === "list") return await list(scope, body.path, body.search, request.signal);
+				if (body.action === "list") return await list(scope, body.path, body.search, signal);
 				if (body.action === "preview") {
 					const entry = await inspect(scope, body.path);
 					const type = imageTypes.get(extname(entry.path).toLowerCase());
@@ -203,7 +199,7 @@ export function serveFileReader({ roots, socket }) {
 					return binary(await readStream(scope, entry), basename(entry.path), entry.info.size, type);
 				}
 				if (body.action !== "download") throw denied();
-				const plan = await prepare(scope, body.paths, request.signal);
+				const plan = await prepare(scope, body.paths, signal);
 				await scope.check();
 				if (!body.reserve) return await deliver(plan);
 				const id = randomUUID();
@@ -214,8 +210,6 @@ export function serveFileReader({ roots, socket }) {
 				return failure(error instanceof FileError ? error : denied());
 			}
 		},
-	});
-	const timer = setInterval(() => pending.expire(), 30_000);
-	timer.unref();
-	return { stop() { clearInterval(timer); return server.stop(true); } };
+		stop() { clearInterval(timer); },
+	};
 }

@@ -217,24 +217,13 @@ describe("authorized project folders", () => {
 		expect(readdirSync(base)).not.toContain("other");
 	});
 
-	test("browsing alone never grants folder creation or imports", async () => {
-		const { root, base, fileEnv } = projects();
-		const readOnly = createProjectImports(root, {
-			...fileEnv, HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [base], browser: ["browse"] }),
-		});
-		for (const action of ["create", "start", "chunk", "finish", "info"]) {
-			const request = new Request("http://localhost/api/projects/" + action, { method: "POST" });
-			expect((await readOnly.handle(request, "paired")).status).toBe(403);
-		}
-		expect(readdirSync(base)).toHaveLength(0);
-	});
-
-	test("require configured file access for the specific client and root", async () => {
-		const { root, base, fileEnv, call } = projects();
-		expect((await call("folders", undefined, null)).status).toBe(403);
+	test("project folders allow access under OS user permissions without HERD_OMP_FILE_ACCESS", async () => {
+		const { root } = projects();
+		const service = createProjectImports(root);
 		const request = new Request("http://localhost/api/projects/folders", { method: "POST" });
-		for (const service of [createProjectImports(root), createProjectImports(base + "-outside", fileEnv)]) {
-			expect((await service.handle(request, "browser")).status).toBe(403);
-		}
+		expect((await service.handle(request, "browser")).status).toBe(200);
+		expect((await service.handle(request, null)).status).toBe(200);
+		const unconfigured = createProjectImports("");
+		expect((await unconfigured.handle(request, "browser")).status).toBe(503);
 	});
 });

@@ -97,7 +97,7 @@ export async function createManagerServer({
 	const globalSearch = createGlobalSearch(station, onListSessions);
 	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
 	const downloads = createDownloadTickets();
-	const workspaceFiles = createWorkspaceFiles(station, downloads, fileEnv);
+	const workspaceFiles = createWorkspaceFiles(station, downloads);
 	let idleTimer = null;
 	let closed = false;
 	let quitPromise = null;

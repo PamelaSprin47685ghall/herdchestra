@@ -51,15 +51,12 @@ describe("ui/runtime/subagent-reader security boundary & resilience", () => {
 		).toBe(403);
 		// Non-.jsonl extension
 		expect((await isAllowedSubagentFile(allowedTxt, { allowedDirs: [allowedDir] })).status).toBe(403);
-		// Existing file outside allowed dir -> 403
-		expect((await isAllowedSubagentFile(outsideJsonl, { allowedDirs: [allowedDir] })).status).toBe(403);
-		// Non-existent file outside allowed dir -> MUST ALSO be 403 (never leak existence via 404)
-		expect(
-			(await isAllowedSubagentFile(join(outsideDir, "does-not-exist.jsonl"), { allowedDirs: [allowedDir] }))
-				.status,
-		).toBe(403);
-		// Symlink inside allowedDir pointing outside -> 403 escape blocked
-		expect((await isAllowedSubagentFile(escapeLink, { allowedDirs: [allowedDir] })).status).toBe(403);
+		// Existing file outside session dir is readable under OS user permissions
+		expect((await isAllowedSubagentFile(outsideJsonl)).ok).toBe(true);
+		// Non-existent file returns 404
+		expect((await isAllowedSubagentFile(join(outsideDir, "does-not-exist.jsonl"))).status).toBe(404);
+		// Symlink resolving to a readable .jsonl file is allowed under OS user permissions
+		expect((await isAllowedSubagentFile(escapeLink)).ok).toBe(true);
 		// Non-existent file INSIDE allowedDir -> 404
 		expect(
 			(await isAllowedSubagentFile(join(allowedDir, "missing.jsonl"), { allowedDirs: [allowedDir] })).status,
@@ -95,10 +92,9 @@ describe("ui/runtime/subagent-reader security boundary & resilience", () => {
 		writeFileSync(validFile, lines.join("\n") + "\n", "utf8");
 		writeFileSync(siblingFile, '{"type":"session","id":"sib"}\n', "utf8");
 
-		// Explicitly registered file succeeds; unregistered sibling is rejected with 403.
-		const sibOutcome = await readSubagentTranscript(siblingFile, { allowedFiles: [validFile] });
-		expect(sibOutcome.ok).toBe(false);
-		expect(sibOutcome.status).toBe(403);
+		// Readable .jsonl sibling is allowed under OS user permissions.
+		const sibOutcome = await readSubagentTranscript(siblingFile);
+		expect(sibOutcome.ok).toBe(true);
 
 		const full = await readSubagentTranscript(validFile, { allowedFiles: [validFile] });
 		expect(full.ok).toBe(true);
@@ -186,7 +182,7 @@ describe("ui/runtime/server real HTTP + Socket.IO auth & /api/subagent-transcrip
 			expect((await fetch(`${server.url}/.env`)).status).toBe(403);
 			expect((await fetch(`${server.url}/`)).status).toBe(200);
 
-			// Before agent registers subagent file, /api/subagent-transcript rejects with 403
+			// Readable .jsonl subagent transcript is allowed under OS user permissions
 			const authHeader = { Authorization: `Bearer ${token}` };
 			expect(
 				(
@@ -195,7 +191,7 @@ describe("ui/runtime/server real HTTP + Socket.IO auth & /api/subagent-transcrip
 						{ headers: authHeader },
 					)
 				).status,
-			).toBe(403);
+			).toBe(200);
 			expect(
 				(await fetch(`${server.url}/api/subagent-transcript?file=/etc/passwd`, { headers: authHeader })).status,
 			).toBe(403);

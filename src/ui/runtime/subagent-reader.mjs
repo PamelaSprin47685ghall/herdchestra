@@ -1,10 +1,7 @@
 // Read-only sub-session JSONL transcript reader for independent QA / task workers.
 //
-// Security boundary:
-// - Rejects relative paths, NUL bytes, path traversal (`..`), non-.jsonl files,
-//   symlinks escaping allowed directories, and any file outside known sessionDirs
-//   or explicitly registered subagent sessionFiles.
-// - Enforces a byte budget (`maxBytes`) so a runaway log cannot OOM the manager.
+// OS user permissions are the security boundary. Keep basic path/format sanity checks
+// and a byte budget (`maxBytes`) so a runaway log cannot OOM the manager.
 
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, isAbsolute, resolve, sep } from "node:path";
@@ -25,19 +22,7 @@ function isWithinDir(targetPath, dirPath) {
 	return targetPath === dirPath || targetPath.startsWith(normalizedDir);
 }
 
-async function resolveRealDir(dirPath) {
-	if (typeof dirPath !== "string" || !dirPath || !isAbsolute(dirPath)) return null;
-	try {
-		return await realpath(dirPath);
-	} catch {
-		return resolve(dirPath);
-	}
-}
-
-export async function isAllowedSubagentFile(
-	filePath,
-	{ allowedDirs = [], allowedFiles = [] } = {},
-) {
+export async function isAllowedSubagentFile(filePath) {
 	if (typeof filePath !== "string" || !filePath || filePath.includes("\0")) {
 		return { ok: false, status: 403, code: "forbidden_path", message: "子代理文件路径无效：不能为空，也不能包含空字节。" };
 	}
@@ -49,11 +34,6 @@ export async function isAllowedSubagentFile(
 	}
 
 	const normalizedTarget = resolve(filePath);
-	const explicitSet = new Set(
-		(Array.isArray(allowedFiles) ? allowedFiles : [])
-			.filter((item) => typeof item === "string" && isAbsolute(item))
-			.map((item) => resolve(item)),
-	);
 
 	let realTarget = null;
 	let info = null;
@@ -61,12 +41,6 @@ export async function isAllowedSubagentFile(
 		info = await lstat(normalizedTarget);
 	} catch (error) {
 		if (error?.code === "ENOENT") {
-			// Check directory allowance first so probes outside allowed roots get 403, not 404.
-			const dirs = (await Promise.all((Array.isArray(allowedDirs) ? allowedDirs : []).map(resolveRealDir))).filter(Boolean);
-			const allowedByDir = dirs.some((dir) => isWithinDir(normalizedTarget, dir));
-			if (!explicitSet.has(normalizedTarget) && !allowedByDir) {
-				return { ok: false, status: 403, code: "forbidden_path", message: "该路径不在允许读取的会话目录范围内。" };
-			}
 			return { ok: false, status: 404, code: "not_found", message: "子代理转录文件不存在，可能已清理或路径已变更。" };
 		}
 		return { ok: false, status: 403, code: "unreadable", message: "无法读取该子代理转录文件，请检查文件权限后重试。" };
@@ -92,34 +66,17 @@ export async function isAllowedSubagentFile(
 		return { ok: false, status: 403, code: "forbidden_extension", message: "解析后的目标不是 .jsonl 文件。" };
 	}
 
-	const realDirs = (
-		await Promise.all((Array.isArray(allowedDirs) ? allowedDirs : []).map(resolveRealDir))
-	).filter(Boolean);
-	const inAllowedDir = realDirs.some((dir) => isWithinDir(realTarget, dir));
-	const inExplicit = explicitSet.has(normalizedTarget) && realTarget === normalizedTarget;
-
-	if (!inAllowedDir && !inExplicit) {
-		return {
-			ok: false,
-			status: 403,
-			code: "forbidden_path",
-			message: "子代理转录路径不在允许读取的会话目录范围内。",
-		};
-	}
-
 	return { ok: true, path: realTarget, size: info.size };
 }
 
 export async function readSubagentTranscript(
 	filePath,
 	{
-		allowedDirs = [],
-		allowedFiles = [],
 		maxBytes = DEFAULT_MAX_BYTES,
 		maxMessages = DEFAULT_MAX_MESSAGES,
 	} = {},
 ) {
-	const check = await isAllowedSubagentFile(filePath, { allowedDirs, allowedFiles });
+	const check = await isAllowedSubagentFile(filePath);
 	if (!check.ok) return check;
 
 	const budget =

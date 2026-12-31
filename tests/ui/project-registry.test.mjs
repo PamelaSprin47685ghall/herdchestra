@@ -21,10 +21,7 @@ function fixture() {
 		rmSync(base, { recursive: true, force: true });
 	});
 	let updates = 0;
-	const connect = () => createProjectImports(root, {
-		HERD_OMP_FILE_ACCESS: JSON.stringify({ roots: [root], browser: ["browse", "projects"], bearer: ["browse"] }),
-		HERD_OMP_FILE_SOCKET: join(base, "reader.sock"),
-	}, registry, () => updates++);
+	const connect = () => createProjectImports(root, {}, registry, () => updates++);
 	let service = connect();
 	const call = (action, value, owner = "browser") => {
 		const body = typeof value === "object" ? JSON.stringify(value) : value;
@@ -73,20 +70,18 @@ test("project UUID, display name and archive survive reconnects, with original d
 	expect(readFileSync(join(cwd, "note"), "utf8")).toBe("unchanged");
 });
 
-test("project metadata changes require the granted scope, a known ID and a valid name", async () => {
+test("project metadata changes require a known ID and a valid name", async () => {
 	const { call, attach, updated } = fixture();
 	const { projectId } = await (await call("create", "safe")).json();
 	const outside = attach([{ id: "outside", cwd: "/unrelated" }])[0];
 	expect((await call("archive", { projectId: outside.projectId })).status).toBe(404);
 	expect((await call("archive", { cwd: "safe" })).status).toBe(400);
-	expect((await call("archive", { projectId }, null)).status).toBe(403);
-	expect((await call("rename", { projectId, displayName: "bad" }, null)).status).toBe(403);
 	expect((await call("delete", { projectId })).ok).toBe(false);
 	for (const displayName of ["  ", "a\nb", "x".repeat(121), null]) {
 		expect((await call("rename", { projectId, displayName })).status).toBe(400);
 	}
 	expect(updated()).toBe(1);
 	const listing = await (await call("folders", undefined, null)).json();
-	expect(listing.canManage).toBe(false);
+	expect(listing.canManage).toBe(true);
 	expect(listing.projects[0].archived).toBe(false);
 });

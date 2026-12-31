@@ -4,7 +4,7 @@ import { mkdir, open, readFile, readdir, rename, rm, stat, statfs, writeFile } f
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesOrigin } from "./browser-auth.mjs";
-import { FileError, failure, filePolicy, json, permittedRoot, visible } from "./file-policy.mjs";
+import { FileError, failure, json, visible } from "./file-policy.mjs";
 
 const CHUNK = 4 * 1024 ** 2;
 const LIMIT = 16 * 1024 ** 3;
@@ -74,9 +74,8 @@ async function projectFolder(root, action, name) {
 
 // Only the configured root accepts imports. Every client gets an opaque
 // namespace, never a filesystem path supplied by the browser.
-export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_ROOT, env = {}, projects, changed) {
+export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_ROOT, _env = {}, projects, changed) {
 	const root = configuredRoot ?? "";
-	const policy = filePolicy(env);
 	const staging = join(root, ".incoming");
 	const busy = new Set();
 	let folderRequests = 0;
@@ -111,10 +110,8 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 		const action = url.pathname.slice("/api/projects/".length);
 		const origin = request.headers.get("origin");
 		requireInput(request.method === "POST" && (!origin || matchesOrigin(origin, url)), "请从工作台发起请求", 403);
-		const grants = owner ? policy?.browser : policy?.bearer;
 		const opening = action === "folders" || action === "open";
-		requireInput(configuredRoot && grants?.includes("browse") && permittedRoot(policy.roots, root)
-			&& (opening || grants.includes("projects")), "未获授权访问或创建项目，请联系工作台管理员。", 403);
+		requireInput(configuredRoot && isAbsolute(root), "服务器未配置项目目录", 503);
 		if (["rename", "archive", "restore"].includes(action)) {
 			requireInput(projects, "项目管理不可用。", 403);
 			let input;
@@ -138,7 +135,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 			if (action === "folders") {
 				const names = result.names.filter(item => validName(item) && visible(item)).sort();
 				if (!projects) return json({ root, names });
-				return json({ root, names, projects: projects.list(names.map(name => join(root, name))), canManage: grants.includes("projects") });
+				return json({ root, names, projects: projects.list(names.map(name => join(root, name))), canManage: true });
 			}
 			const cwd = join(root, name);
 			const info = lstatSync(cwd);

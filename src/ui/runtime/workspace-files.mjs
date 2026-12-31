@@ -1,15 +1,15 @@
 // The manager owns authentication, session identity and browser download tickets.
-// The private reader owns directory traversal and all file descriptors.
+// Reads files directly in-process under the running OS user's permissions.
 import { randomUUID } from "node:crypto";
-import { permittedRoot, filePolicy, fileHeaders, json, denied, changed, tooMany,
+import { fileHeaders, json, denied, changed, tooMany,
 	failure, FileError } from "./file-policy.mjs";
+import { createFileReader } from "./file-reader.mjs";
 
-function sessionScope(station, policy, { sessionId, cwd }, owner) {
+function sessionScope(station, { sessionId, cwd }, owner) {
 	const instance = sessionId && station.list().find(item => item.session?.id === sessionId);
 	if (!sessionId || !cwd) throw changed();
 	const preview = owner && station.previewScope?.(owner, sessionId, cwd);
 	if (!preview && instance?.session.cwd !== cwd) throw changed();
-	if (!permittedRoot(policy.roots, cwd)) throw denied();
 	const check = () => {
 		const current = preview ? station.previewScope(owner, sessionId, cwd) : station.agentById(instance.instanceId)?.session;
 		if (current?.id !== sessionId || current.cwd !== cwd) throw changed();
@@ -40,16 +40,14 @@ function forward(response, check) {
 	return new Response(body, { status: response.status, headers });
 }
 
-export function createWorkspaceFiles(station, tickets, env = {}) {
-	const policy = filePolicy(env);
+export function createWorkspaceFiles(station, tickets) {
+	const reader = createFileReader();
 	return async function handleFiles(request, path, owner) {
 		try {
-			if (!policy) throw denied();
-			const permissions = owner ? policy.browser : policy.bearer;
 			let scope;
 			let task;
 			if (request.method === "GET" && path.startsWith("/api/files/download/")) {
-				if (!owner || !permissions.includes("download")) throw denied();
+				if (!owner) throw denied();
 				const plan = tickets.take(path.slice("/api/files/download/".length), owner);
 				if (!plan) throw denied();
 				scope = plan.scope;
@@ -60,18 +58,13 @@ export function createWorkspaceFiles(station, tickets, env = {}) {
 				if (!length || length > 128 * 1024) throw tooMany();
 				const body = await request.json().catch(() => null);
 				if (!body || !["list", "preview", "download"].includes(body.action)) throw denied();
-				if (!permissions.includes(body.action === "list" ? "browse" : body.action)) throw denied();
-				scope = sessionScope(station, policy, body, owner);
+				scope = sessionScope(station, body, owner);
 				task = body.action === "download"
 					? { action: "download", paths: body.paths, reserve: Boolean(owner) }
 					: { action: body.action, path: body.path, search: body.search };
 			}
 			scope.check();
-			const response = await fetch("http://localhost/read", {
-				unix: policy.socket, method: "POST", redirect: "error", signal: request.signal,
-				headers: { "content-type": "application/json", "accept-encoding": "identity" },
-				body: JSON.stringify({ ...task, cwd: scope.cwd }),
-			});
+			const response = await reader.handle({ ...task, cwd: scope.cwd }, request.signal);
 			try { scope.check(); } catch (error) {
 				await response.body?.cancel();
 				throw error;

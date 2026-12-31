@@ -1,6 +1,4 @@
 // OS user permissions are the security boundary. Keep basic filename sanity checks only.
-import { isAbsolute, relative, resolve, sep, parse } from "node:path";
-
 const FORBIDDEN_CHARS = /[\\/:*?"<>|]/;
 
 function hasControlChar(name) {
@@ -13,34 +11,6 @@ function hasControlChar(name) {
 
 export function visible(name) {
 	return Boolean(name) && !FORBIDDEN_CHARS.test(name) && !hasControlChar(name) && !/[. ]$/.test(name);
-}
-
-function directory(path) {
-	if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) return false;
-	if (path === parse(path).root) return true;
-	return path.slice(parse(path).root.length).split(sep).every(visible);
-}
-
-export function filePolicy(env) {
-	try {
-		const { roots, browser = [], bearer = [] } = JSON.parse(env.HERD_OMP_FILE_ACCESS);
-		const socket = env.HERD_OMP_FILE_SOCKET;
-		if (!Array.isArray(roots) || !roots.length || !roots.every(directory) ||
-			typeof socket !== "string" || !isAbsolute(socket) ||
-			![browser, bearer].every(list => Array.isArray(list) &&
-				list.every(p => ["browse", "preview", "download", "projects"].includes(p)))) return null;
-		return { roots, browser, bearer, socket };
-	} catch {
-		return null;
-	}
-}
-
-export function permittedRoot(roots, cwd) {
-	if (!directory(cwd)) return;
-	return roots.find(root => {
-		const child = relative(root, cwd);
-		return !isAbsolute(child) && child !== ".." && !child.startsWith(".." + sep);
-	});
 }
 
 export const fileHeaders = { "cache-control": "private, no-store", "x-content-type-options": "nosniff",
