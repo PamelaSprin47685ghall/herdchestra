@@ -1,6 +1,7 @@
 import { deletedProjects, type DeletedProject } from "./ProjectTrash";
 import { readRecovered, saveRecovered, RecoveredDrafts } from "./RecoveredDrafts";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readReloadView, saveReloadView } from "../lib/reload-view";
 import type { BrowserSession } from "./BrowserLogin";
 import { WifiOffIcon } from "lucide-react";
 import { Toaster, toast } from "sonner";
@@ -95,6 +96,9 @@ export default function Workbench({
 }: BrowserSession & { client: BridgeClient }) {
 	const [state, setState] = useState<WebState>(createInitialWebState);
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
+	const [reloadView] = useState(readReloadView);
+	const savedDraft = useRef(reloadView);
+	useEffect(() => { saveReloadView(null); }, []);
 	const [visibility, setVisibility] = useState<ModelVisibility>();
 	const choices = useMemo(() => visibleModels(state.models, visibility?.keys), [state.models, visibility]);
 	const [projectTrash, setProjectTrash] = useState<DeletedProject[]>([]);
@@ -215,7 +219,9 @@ export default function Workbench({
 				const members = groups.flatMap(group => group.members);
 				const copies: ReturnType<typeof readRecovered> = [];
 				for (const { id, title } of [...members, ...items]) {
-					const text = edits.current.get(id) || localDrafts.current.get(id);
+					const text = edits.current.get(id) || localDrafts.current.get(id) ||
+						(savedDraft.current?.id === id ? savedDraft.current.draft?.text : undefined);
+					if (savedDraft.current?.id === id) savedDraft.current = null;
 					if (text) copies.push({ id, title, text });
 					edits.current.delete(id);
 					localDrafts.current.delete(id);
@@ -829,6 +835,11 @@ export default function Workbench({
 			.filter((cwd): cwd is string => typeof cwd === "string" && cwd.length > 0);
 		return { startingInstances, busyIds, liveIds, availableCwds };
 	}, [instances]);
+	const target = sidebarSessions.find(row => row.id === deleting);
+	const askDelete = (row: { id: string }) => {
+		setMobileSidebar(false);
+		setDeleting(row.id);
+	};
 	const showSettings = () => {
 		setMobileSidebar(false);
 		setSettingsOpen(true);
@@ -848,11 +859,6 @@ export default function Workbench({
 		void refreshSessions();
 	};
 	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd);
-	const target = sidebarSessions.find(row => row.id === deleting);
-	const askDelete = (row: { id: string }) => {
-		setMobileSidebar(false);
-		setDeleting(row.id);
-	};
 	const globalSearch = useGlobalSearch({
 		token, sessions: sidebarSessions, archived: sessionList.archived, current: liveId,
 		cwd: live?.cwd ?? null, opening, refresh: refreshSessions,
@@ -1057,7 +1063,6 @@ export default function Workbench({
 						</button>
 					</div> : <ComposerDock
 						key={`composer:${composerKey}:${activeSubagent?.id ?? "main"}`}
-						editedSessionId={activeSubagent ? undefined : liveId} rememberEdit={rememberEdit}
 						draft={activeSubagent ? subagentDrafts[subagentKey] ?? EMPTY_SUBAGENT_DRAFT
 							: readOnly ? { ...state.draft, origin: "web", text: localDrafts.current.get(composerKey) ?? "" } : state.draft}
 						models={choices}
@@ -1092,6 +1097,8 @@ export default function Workbench({
 						completion={activeSubagent ? EMPTY_COMPLETION : state.completion}
 						history={activeSubagent ? subagentPromptHistory : promptHistory}
 						onKeys={activeSubagent || readOnly ? ignore : handleKeys}
+						rememberEdit={activeSubagent ? undefined : rememberEdit}
+						editedSessionId={activeSubagent ? undefined : liveId}
 						onDraft={dispatchDraft}
 						onSubmit={dispatchSubmit}
 						onAbort={dispatchAbort}

@@ -2,14 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import type { Project } from "../lib/project-import";
-import { RemoveProject } from "./ProjectTrash";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { BrandMark } from "./BrandMark";
 import {
 	ArchiveIcon,
 	ArchiveRestoreIcon,
 	CheckIcon,
-	Trash2Icon,
 	ChevronRightIcon,
 	EllipsisIcon,
 	LinkIcon,
@@ -33,6 +31,7 @@ import {
 	SearchIcon,
 	SettingsIcon,
 	ShieldCheckIcon,
+	Trash2Icon,
 	XIcon,
 } from "lucide-react";
 import {
@@ -48,7 +47,7 @@ import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onDelete, onClose, busy, unread, onMark }: {
+function SessionActions(props: {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
@@ -62,7 +61,9 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	onClose?: () => void;
 	busy: boolean;
 }) {
+	const { session, modelLabel, projectName, onLocate, onRename, onClose, busy } = props;
 	const [confirming, setConfirming] = useState(false);
+	const { placement, onPlace, unread, onMark } = props;
 	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
 	const pinned = placement === "pinned";
@@ -140,8 +141,8 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 							</span>
 						</Menu.Item>
 					)}
-					{onDelete && (
-						<Menu.Item className="composer-choice text-destructive" disabled={busy} onSelect={onDelete}>
+					{props.onDelete && (
+						<Menu.Item className="composer-choice text-destructive" disabled={busy} onSelect={props.onDelete}>
 							<Trash2Icon />{busy ? "停止任务后可删除" : "删除对话"}
 						</Menu.Item>
 					)}
@@ -483,7 +484,6 @@ export function SessionSidebarContent({
 	projectCwds,
 	management,
 }: SidebarProps) {
-	const [removeProject, setRemoveProject] = useState<Project>();
 	const [editProject, setEditProject] = useState<Project>();
 	const [showProjectArchive, setShowProjectArchive] = useState(false);
 	const [collapsed, setCollapsed] = useState(() => new Set<string>());
@@ -686,7 +686,7 @@ export function SessionSidebarContent({
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
 						const menu = project && management.canManage && connection === "connected" &&
-							<ProjectMenu project={project} onRemove={() => setRemoveProject(project)} apply={management.apply} onRename={() => setEditProject(project)} />;
+							<ProjectMenu project={project} apply={management.apply} onRename={() => setEditProject(project)} />;
 						const start = () => {
 							setCollapsed(set => set.has(cwd) ? toggleFolder(set, cwd) : set);
 							onNew?.(cwd);
@@ -827,7 +827,6 @@ export function SessionSidebarContent({
 					);
 				})()}
 			</div>
-			{removeProject && <RemoveProject project={removeProject} close={() => setRemoveProject(undefined)} />}
 			{editProject && <ProjectDialog project={editProject} apply={management.apply} close={() => setEditProject(undefined)} />}
 			<SidebarFooter onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
 		</div>

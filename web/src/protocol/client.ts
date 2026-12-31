@@ -314,14 +314,14 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     return isRecord(value) ? value : { value };
   };
 
-  const submitTracked = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
+  const submitTracked = (type: string, payload: Record<string, unknown>, { privateResult = false } = {}): Promise<unknown> => {
     if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
     const requestId = newRequestId();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
       settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
-      privateResult: type === "manager.recycle" || type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
+      privateResult: privateResult || type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
     try { socket.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
@@ -466,7 +466,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       return id;
     },
     async recycle(action, sessionId, token) {
-      await submitTracked("manager.recycle", { action, sessionId, token, confirmed: action !== "restore" });
+      await submitTracked("manager.recycle", { action, sessionId, token, confirmed: action !== "restore" }, { privateResult: true });
     },
     async renameSession(sessionId, title) {
       await submitTracked("manager.rename_session", { sessionId, title });

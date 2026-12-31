@@ -1,7 +1,9 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, PencilIcon } from "lucide-react";
 import { useState } from "react";
+import { Trash2Icon } from "lucide-react";
+import { RemoveProject } from "./ProjectTrash";
 import { toast } from "sonner";
 import { dirLabel } from "../lib/session-list";
 import type { Project, ProjectChange } from "../lib/project-import";
@@ -12,12 +14,12 @@ export type ProjectManagement = {
 	apply: (change: ProjectChange) => Promise<void>;
 };
 
-export function ProjectMenu({ project, onRename, onRemove, apply }: {
+export function ProjectMenu({ project, onRename, apply }: {
 	project: Project;
 	onRename: () => void;
-	onRemove: () => void;
 	apply: ProjectManagement["apply"];
 }) {
+	const [removing, setRemoving] = useState(false);
 	const { archived, projectId } = project;
 	const ActionIcon = archived ? ArchiveRestoreIcon : ArchiveIcon;
 	async function changeArchive() {
@@ -28,7 +30,8 @@ export function ProjectMenu({ project, onRename, onRemove, apply }: {
 			toast.error((reason as Error).message);
 		}
 	}
-	return <Menu.Root>
+	return <>
+	<Menu.Root>
 		<Menu.Trigger asChild>
 			<button type="button" aria-label={"项目操作 · " + (project.displayName || dirLabel(project.cwd))} title="项目操作"
 				className="text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-10">
@@ -43,13 +46,15 @@ export function ProjectMenu({ project, onRename, onRemove, apply }: {
 				</Menu.Item>
 				{project.canRecycle !== undefined && <>
 					<Menu.Separator className="bg-border my-1 h-px" />
-					<Menu.Item className="composer-choice text-destructive" disabled={!project.canRecycle} onSelect={onRemove}>
+					<Menu.Item className="composer-choice text-destructive" disabled={!project.canRecycle} onSelect={() => setRemoving(true)}>
 						<Trash2Icon />删除项目{!project.canRecycle && "（不可用）"}
 					</Menu.Item>
 				</>}
 			</Menu.Content>
 		</Menu.Portal>
-	</Menu.Root>;
+	</Menu.Root>
+	{removing && <RemoveProject project={project} close={() => setRemoving(false)} />}
+	</>;
 }
 
 export function ProjectDialog({ project, apply, close }: {

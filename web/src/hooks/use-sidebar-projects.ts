@@ -18,7 +18,8 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		if (!connected) return;
 		const controller = new AbortController();
 		const { signal } = controller;
-		client.folders(signal).then(({ root, names, projects, canManage, canRecycle }) => {
+		client.folders(signal).then(listing => {
+			const { root, names, projects, canManage, canRecycle } = listing;
 			if (signal.aborted) return;
 			const prefix = root.replace(/\/+$/, "") + "/";
 			setByPath(new Map(projects?.map(project => [project.cwd, { ...project, canRecycle }])));

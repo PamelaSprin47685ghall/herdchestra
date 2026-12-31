@@ -118,8 +118,6 @@ function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }
 }
 
 type ComposerProps = {
-	editedSessionId?: string;
-	rememberEdit?: (id: string, text: string) => void;
 	draft: DraftState;
 	models: ModelRef[];
 	modelsFiltered?: boolean;
@@ -144,6 +142,8 @@ type ComposerProps = {
 	onResumeForSelection?: () => Promise<void>;
 	hideModelControls?: boolean;
 	onKeys: (data: string) => void;
+	editedSessionId?: string;
+	rememberEdit?: (id: string, text: string) => void;
 	onDraft: (text: string) => void;
 	onSubmit: (
 		text: string,
@@ -158,7 +158,6 @@ type ComposerProps = {
 };
 
 function ComposerForm({
-	editedSessionId, rememberEdit,
 	draft,
 	models,
 	modelsFiltered,
@@ -181,6 +180,7 @@ function ComposerForm({
 	history,
 	hideModelControls,
 	onKeys,
+	editedSessionId, rememberEdit,
 	onDraft,
 	onSubmit,
 	onAbort,

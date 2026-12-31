@@ -286,6 +286,9 @@ export async function createManagerServer({
 			return;
 		}
 		if (command.type === "manager.new_session") {
+			if (!remoteOnly && (station.projectBusy(command.cwd) || (typeof command.cwd === "string" && projects?.blocked(command.cwd)))) {
+				return station.result(client, requestId, false, "invalid_cwd");
+			}
 			if (remoteOnly) {
 				station.result(
 					client,
@@ -295,9 +298,6 @@ export async function createManagerServer({
 					"远端 Web 管理器暂不支持直接新建本地会话。",
 				);
 				return;
-			}
-			if (station.projectBusy(command.cwd) || (typeof command.cwd === "string" && projects?.blocked(command.cwd))) {
-				return station.result(client, requestId, false, "invalid_cwd");
 			}
 			newSessionTicket({ station, client, command, newSession }).catch((error) => {
 				report("manager-new-session", error);
