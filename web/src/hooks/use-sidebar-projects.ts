@@ -7,6 +7,7 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 	const client = useMemo(() => projectFolders(token), [token]);
 	const [paths, setPaths] = useState<ReadonlySet<string>>(() => new Set());
 	const [byPath, setByPath] = useState<ReadonlyMap<string, Project>>(() => new Map());
+	const [native, setNative] = useState(false);
 	const [canManage, setCanManage] = useState(false);
 	const [revision, setRevision] = useState(0);
 	const refresh = useCallback(() => setRevision(value => value + 1), []);
@@ -18,12 +19,13 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		if (!connected) return;
 		const controller = new AbortController();
 		const { signal } = controller;
-		client.folders(signal).then(({ root, names, projects, canManage }) => {
+		client.folders(signal).then(({ native, root, names, projects, canManage }) => {
 			if (signal.aborted) return;
 			const prefix = root.replace(/\/+$/, "") + "/";
+			setNative(native === true);
 			setByPath(new Map(projects?.map(project => [project.cwd, project])));
 			setCanManage(canManage === true);
-			setPaths(new Set(names.map(name => prefix + name)));
+			setPaths(new Set(native ? projects?.map(project => project.cwd) : names.map(name => prefix + name)));
 		}).catch(() => {
 			// Project browsing is optional. Session history remains independently available.
 			if (signal.aborted) return;
@@ -34,14 +36,40 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		return () => controller.abort();
 	}, [client, connected, revision]);
 
+	// Local OMP history may predate project registration. Explicitly register
+	// the exact displayed path, without launching a throwaway conversation.
+	async function register(cwd: string, show: (project: Project) => void) {
+		if (!connected || !native || !cwd.startsWith("/")) return;
+		cancelSelection();
+		const controller = new AbortController();
+		selection.current = controller;
+		try {
+			const choice = await client.browse(cwd, false, controller.signal);
+			if (choice.cwd !== cwd) throw new Error("项目目录已变化，请重新选择。");
+			const project = await client.native({ selection: choice.selection }, controller.signal);
+			if (!controller.signal.aborted) {
+				refresh();
+				show(project);
+			}
+		} catch (error) {
+			if (!controller.signal.aborted) toast.error((error as Error).message);
+		} finally {
+			if (selection.current === controller) selection.current = null;
+		}
+	}
+
 	// Listing a project doesn't grant permission to launch a session in it.
 	async function open(cwd: string, launch: (cwd: string) => void) {
+		if (connected && native && !paths.has(cwd)) return register(cwd, project => launch(project.cwd));
 		if (!connected || !paths.has(cwd)) return;
 		cancelSelection();
 		const controller = new AbortController();
 		selection.current = controller;
 		try {
-			const result = await client.select("open", dirLabel(cwd), controller.signal);
+			const project = byPath.get(cwd);
+			if (native && !project) return;
+			const result = native && project ? await client.native({ projectId: project.projectId }, controller.signal)
+				: await client.select("open", dirLabel(cwd), controller.signal);
 			if (controller.signal.aborted) return;
 			if (result.cwd !== cwd) throw new Error("项目目录已变化，请重新选择。");
 			launch(result.cwd);
@@ -58,5 +86,5 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		const updated = await client.change(change);
 		setByPath(current => new Map(current).set(updated.cwd, updated));
 	}
-	return { paths, refresh, open, cancelSelection, management: { byPath, canManage, apply } };
+	return { native, paths, refresh, open, cancelSelection, management: { byPath, canManage, apply, folders: native ? client : undefined, register: native ? register : undefined } };
 }

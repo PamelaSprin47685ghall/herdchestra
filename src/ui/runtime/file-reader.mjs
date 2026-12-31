@@ -20,12 +20,13 @@ function partsOf(path) {
 	return parts;
 }
 
-async function project(cwd) {
+async function project(cwd, identity) {
 	if (typeof cwd !== "string" || !cwd || await realpath(cwd) !== cwd) throw denied();
-	const initial = await lstat(cwd);
+	const initial = await lstat(cwd, { bigint: true });
+	if (identity && initial.dev + "/" + initial.ino !== identity) throw changed();
 	if (!initial.isDirectory()) throw denied();
 	const check = async () => {
-		const current = await lstat(cwd);
+		const current = await lstat(cwd, { bigint: true });
 		if (!current.isDirectory() || initial.dev !== current.dev || initial.ino !== current.ino ||
 			await realpath(cwd) !== cwd) throw changed();
 	};
@@ -184,7 +185,7 @@ export function createFileReader() {
 	return {
 		async handle(body, signal) {
 			try {
-				const scope = await project(body.cwd);
+				const scope = await project(body.cwd, body.identity);
 				if (body.action === "deliver") {
 					const plan = pending.take(body.id, scope.root);
 					if (!plan) throw denied();

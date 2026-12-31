@@ -55,11 +55,7 @@ export function FileMessage({ className, streaming, children }: {
       if (path === null) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!path) {
-        toast.error("文件不在当前工作目录内，无法下载。");
-        return;
-      }
-      void workspace.files.download([path]).catch(error => {
+      void workspace.downloadLink(href, path).catch(error => {
         if (error.name !== "AbortError") toast.error(error.message);
       });
     }}>

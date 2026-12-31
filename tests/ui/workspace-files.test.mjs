@@ -167,3 +167,77 @@ describe("read-only workspace files", () => {
 		expect(fileMention("https://example.org/logo.svg")).toBe(false);
 	});
 });
+
+test("native files follow live workspace membership for browsing, previews and one-use downloads", async () => {
+	const { cwd } = fixture();
+	const extra = join(cwd, "输出");
+	const agent = { instanceId: "a", session: { id: "live", cwd } };
+	let paths = [extra];
+	let active = agent;
+	const station = {
+		agentById: () => active,
+		agentBySessionId: () => active,
+		readWorkspace: async () => ({ cwd, paths }),
+		confirmWorkspaceRoot: () => true,
+	};
+	const files = createWorkspaceFiles(station, createDownloadTickets(), true);
+	function request(input, owner = "paired") {
+		const body = JSON.stringify({ sessionId: "live", cwd, workspace: extra, action: "list", path: "", ...input });
+		return files(new Request("http://localhost/api/files", {
+			body, method: "POST", headers: { "content-length": String(Buffer.byteLength(body)) },
+		}), "/api/files", owner);
+	}
+	const get = (url, owner = "paired") => files(new Request("http://localhost" + url), url, owner);
+	expect((await request({}, null)).status).toBe(403);
+	expect((await request({ workspace: tmpdir() })).status).toBe(403);
+	expect((await request({ sessionId: "old" })).status).toBe(409);
+	expect((await request({ path: "../" })).status).toBe(403);
+	expect((await request({ workspace: cwd })).ok).toBe(true);
+	expect((await (await request({})).json()).items.map(item => item.name).sort()).toEqual([".env", "empty", "icon.svg", "private.key"]);
+	expect(await (await request({ action: "preview", path: "icon.svg" })).text()).toBe("<svg/>");
+	const download = async () => (await (await request({ action: "download", paths: ["icon.svg"] })).json()).url;
+	const url = await download();
+	expect((await get(url, "other")).status).toBe(403);
+	expect(await (await get(url)).text()).toBe("<svg/>");
+	expect((await get(url)).status).toBe(403);
+	const stale = await download();
+	paths = [];
+	expect((await get(stale)).status).toBe(403);
+	expect((await request({})).status).toBe(403);
+	paths = [extra];
+	const old = await download();
+	active = { ...agent };
+	expect((await get(old)).status).toBe(409);
+});
+
+test("manager coalesces only in-flight live workspace reads and discards replies after disconnect", async () => {
+	const { createManagerStation } = await import("../../src/ui/station/manager-station.mjs");
+	const sent = [];
+	const station = createManagerStation({ send: (_, frame) => sent.push(frame) });
+	const bind = () => {
+		const ws = { data: {}, close() {} };
+		station.registerAgent(ws, { instanceId: "a", session: { id: "s", cwd: "/root" } });
+		return station.agentById("a");
+	};
+	const reply = (agent, frame, directories) => station.clientFrame(agent, {
+		clientId: frame.clientId, frame: { type: "command.result", requestId: frame.command.payload.requestId, ok: true, directories },
+	});
+	const first = bind();
+	const initial = station.readWorkspace(first);
+	expect(station.readWorkspace(first)).toBe(initial);
+	const old = sent.at(-1);
+	station.disconnectAgent(first.ws);
+	expect(await initial).toBeUndefined();
+	const current = bind();
+	const read = station.readWorkspace(current);
+	const live = { cwd: "/root", paths: ["/second"] };
+	reply(first, old, { cwd: "/root", paths: [] });
+	reply(current, sent.at(-1), live);
+	expect(await read).toEqual(live);
+	expect(station.confirmWorkspaceRoot(current, live, "/second", "dev/1")).toBe(true);
+	expect(station.confirmWorkspaceRoot(current, live, "/second", "dev/2")).toBe(false);
+	station.clientFrame(current, { clientId: "closed", frame: { type: "command.result", ok: true, directories: { cwd: "/root", paths: [] } } });
+	expect(station.confirmWorkspaceRoot(current, live, "/second", "dev/2")).toBe(true);
+	expect(station.readWorkspace(current)).not.toBe(read);
+	station.closeAll();
+});

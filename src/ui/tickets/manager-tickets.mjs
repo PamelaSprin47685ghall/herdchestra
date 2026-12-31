@@ -19,13 +19,21 @@ export async function savedPageTicket({ station, client, command, readSaved }) {
 	station.savedPage(client, preview, generation, command.requestId, page);
 }
 
+// OMP may include more directories from the project configuration or saved header.
+function matchesWorkspace(agent, cwd, paths) {
+	return agent.session?.cwd === cwd && Array.isArray(agent.launchDirectories) &&
+		paths.every(path => agent.launchDirectories.includes(path));
+}
+
 async function launchAndAwait({ station, id, ensureSession }) {
 	const outcome = await ensureSession(id, station.catalogOptions());
 	if (!outcome?.ok) return { outcome };
-	return {
-		outcome,
-		agent: station.agentById(outcome.instanceId) ?? (await station.waitForSession(id)),
-	};
+	const agent = station.agentById(outcome.instanceId) ?? (await station.waitForSession(id));
+	const desired = outcome.workspace;
+	if (agent && desired && !matchesWorkspace(agent, desired.cwd, desired.paths)) {
+		return { outcome: { ok: false, code: "workspace_mismatch" } };
+	}
+	return { outcome, agent };
 }
 
 export async function openSessionTicket({ station, client, command, ensureSession }) {
@@ -81,7 +89,7 @@ export async function openSessionTicket({ station, client, command, ensureSessio
 	}
 }
 
-export async function newSessionTicket({ station, client, command, newSession }) {
+export async function newSessionTicket({ station, client, command, newSession, additionalDirectories, native }) {
 	const requestId = command.requestId;
 	if (typeof newSession !== "function") {
 		station.result(client, requestId, false, "unavailable");
@@ -95,7 +103,7 @@ export async function newSessionTicket({ station, client, command, newSession })
 	const { operation, generation } = station.beginOperation(client, requestId);
 	try {
 		await Promise.resolve();
-		const outcome = await newSession({ cwd: command.cwd }, station.waitForLaunch);
+		const outcome = await newSession({ cwd: command.cwd, ...(additionalDirectories?.length && { additionalDirectories }) }, station.waitForLaunch);
 		if (!station.operationCurrent(client, operation) || !station.registered(client)) return;
 		station.releaseOperation(client, operation);
 		if (!outcome?.ok) {
@@ -105,6 +113,10 @@ export async function newSessionTicket({ station, client, command, newSession })
 		const agent = station.agentById(outcome.instanceId);
 		if (!agent || !outcome.launchId || agent.launchId !== outcome.launchId) {
 			station.result(client, requestId, false, "registration_failed");
+			return;
+		}
+		if (native && !matchesWorkspace(agent, command.cwd, outcome.additionalDirectories ?? additionalDirectories ?? [])) {
+			station.result(client, requestId, false, "workspace_mismatch");
 			return;
 		}
 		if (station.generationOf(client) === generation) {

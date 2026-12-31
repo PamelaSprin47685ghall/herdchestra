@@ -29,6 +29,7 @@ import { useGlobalSearch } from "./GlobalSearch";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
 import { TodoInline } from "./TodoInline";
+import { SessionDirectoryDialog } from "./SessionDirectoryDialog";
 import { ProjectFolders } from "./ProjectFolders";
 import { useProjectImport } from "./useProjectImport";
 import { WorkspaceFiles } from "./WorkspaceFiles";
@@ -119,7 +120,7 @@ export default function Workbench({
 	const modelKey = selectModelKey(state.model);
 	const { onSnapshot, preview } = useReplyAlerts(preferences.value);
 	const { theme } = appearance;
-	const { paths: projectCwds, open: openProject, refresh: refreshProjects, cancelSelection, management } = useSidebarProjects(token, connection === "connected");
+	const { native: nativeProjects, paths: projectCwds, open: openProject, refresh: refreshProjects, cancelSelection, management } = useSidebarProjects(token, connection === "connected");
 	const [refreshing, setRefreshing] = useState(false);
 	const [catalogStatus, setCatalogStatus] = useState<"idle" | "ready" | "stale">("idle");
 	const catalogStale = catalogStatus === "stale";
@@ -324,8 +325,11 @@ export default function Workbench({
 							code: typeof serverFrame.code === "string" ? serverFrame.code : null,
 							at: now,
 						};
+						const launchProblem = matchesCurrent && operation?.id === "" && (
+							serverFrame.code === "result_unknown" ? "未确认新会话是否启动，重连后请先检查侧栏，避免重复创建。" :
+							serverFrame.code === "not_connected" ? "连接已断开，未发送启动命令。请重连后从项目列表重新打开。" : null);
 						toast.error(
-							describeClientError(
+							launchProblem || describeClientError(
 								typeof serverFrame.code === "string" ? serverFrame.code : null,
 								typeof serverFrame.message === "string" ? serverFrame.message : null,
 							),
@@ -449,7 +453,7 @@ export default function Workbench({
 	);
 
 	const newSession = useCallback(
-		(explicitCwd?: string) => {
+		(explicitCwd?: string, additionalSelections?: string[]) => {
 			cancelSelection();
 			if (openingRef.current?.id === "") return;
 			const previousId = state.liveSession.session?.id ?? null;
@@ -466,7 +470,7 @@ export default function Workbench({
 				switched: false,
 			};
 			setOpening("正在启动新会话");
-			client.sendCommand("manager.new_session", { cwd });
+			client.sendCommand("manager.new_session", { cwd, ...(additionalSelections?.length && { additionalSelections }) });
 		},
 		[client, instances, state.liveSession.session?.id, cancelSelection],
 	);
@@ -689,6 +693,8 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
+	const [directorySession, setDirectorySession] = useState<string>();
+	useEffect(() => { setDirectorySession(undefined); }, [liveId, connected, activeSubagentId]);
 	const replyId = state.meta.historyReplyId;
 	// A new effective model or effort can retry a previously declined hint.
 	const predictionScope = visibility?.predictionModel === "session" ? modelKey : visibility?.predictionModel;
@@ -790,19 +796,19 @@ export default function Workbench({
 	};
 	const [foldersOpen, setFoldersOpen] = useState(false);
 	const showFolders = useCallback(() => { setMobileSidebar(false); setFoldersOpen(true); }, []);
-	const launchProject = useCallback((cwd: string) => {
+	const launchProject = useCallback((cwd: string, additionalSelections?: string[]) => {
 		refreshProjects();
-		newSession(cwd);
+		newSession(cwd, additionalSelections);
 	}, [newSession, refreshProjects]);
 	const newSidebarSession = (cwd?: string) => {
-		if (cwd && !availableCwds.includes(cwd)) void openProject(cwd, newSession);
+		if (cwd && (!availableCwds.includes(cwd) || nativeProjects)) void openProject(cwd, newSession);
 		else newSession(cwd);
 	};
 	const refreshSidebar = () => {
 		refreshProjects();
 		void refreshSessions();
 	};
-	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd);
+	const projectImport = useProjectImport(token, useCallback(() => setMobileSidebar(false), []), launchProject, state.liveSession.session?.cwd, !nativeProjects);
 	const globalSearch = useGlobalSearch({
 		token, sessions: sidebarSessions, archived: sessionList.archived, current: liveId,
 		cwd: live?.cwd ?? null, opening, refresh: refreshSessions,
@@ -820,6 +826,9 @@ export default function Workbench({
 			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
 				{globalSearch.dialog}
 				{projectImport.dialog}
+				{nativeProjects && connected && !activeSubagentId && liveId && liveId === directorySession &&
+					<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
+						onClose={() => setDirectorySession(undefined)} />}
 				{foldersOpen && <ProjectFolders token={token} onClose={() => setFoldersOpen(false)} onOpen={launchProject} />}
 				<SessionSidebar
 					onSearch={globalSearch.show}
@@ -842,7 +851,7 @@ export default function Workbench({
 					projectCwds={projectCwds}
 					management={management}
 					onFolders={showFolders}
-					onImport={projectImport.show}
+					onImport={nativeProjects ? undefined : projectImport.show}
 					onCollapse={() => setSidebarOpen(false)}
 					onQuit={quitManager}
 					liveIds={liveIds}
@@ -874,7 +883,7 @@ export default function Workbench({
 					projectCwds={projectCwds}
 					management={management}
 					onFolders={showFolders}
-					onImport={projectImport.show}
+					onImport={nativeProjects ? undefined : projectImport.show}
 					liveIds={liveIds}
 					busyIds={busyIds}
 					startingInstances={startingInstances}
@@ -883,9 +892,10 @@ export default function Workbench({
 					catalogStale={catalogStale}
 				/>
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<WorkspaceFiles sessionId={state.liveSession.session?.id} cwd={currentCwd} token={token}>
+					<WorkspaceFiles nativeClient={nativeProjects && !activeSubagentId ? client : undefined} sessionId={nativeProjects && !connected ? undefined : state.liveSession.session?.id} cwd={currentCwd} token={token}>
 					<TopHeader
 						state={state}
+						onDirectories={nativeProjects && connected && !readOnly && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
 						theme={theme}
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import type { Project } from "../lib/project-import";
+import { ProjectWorkspaceDialog } from "./ProjectWorkspaceDialog";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { BrandMark } from "./BrandMark";
 import {
@@ -19,6 +20,7 @@ import {
 	PencilIcon,
 	FolderIcon,
 	FolderSearchIcon,
+	FolderCogIcon,
 	ClockIcon,
 	CpuIcon,
 	Loader2Icon,
@@ -473,6 +475,7 @@ export function SessionSidebarContent({
 	projectCwds,
 	management,
 }: SidebarProps) {
+	const [workspaceProject, setWorkspaceProject] = useState<Project>();
 	const [editProject, setEditProject] = useState<Project>();
 	const [showProjectArchive, setShowProjectArchive] = useState(false);
 	const [collapsed, setCollapsed] = useState(() => new Set<string>());
@@ -673,8 +676,15 @@ export function SessionSidebarContent({
 					const projectArchive = folders.filter(folder => folder.project?.archived);
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
-						const menu = project && management.canManage && connection === "connected" &&
-							<ProjectMenu project={project} apply={management.apply} onRename={() => setEditProject(project)} />;
+						const menu = management.canManage && connection === "connected" && (project ?
+							<ProjectMenu project={project} onWorkspace={management.folders ? () => setWorkspaceProject(project) : undefined}
+								apply={management.apply} onRename={() => setEditProject(project)} /> :
+							management.register && cwd.startsWith("/") && <button type="button"
+								aria-label={"登记并管理工作目录 · " + label} title="登记并管理工作目录"
+								className="hover:bg-accent grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-10"
+								onClick={() => void management.register?.(cwd, setWorkspaceProject)}>
+								<FolderCogIcon className="size-4" />
+							</button>);
 						const start = () => {
 							setCollapsed(set => set.has(cwd) ? toggleFolder(set, cwd) : set);
 							onNew?.(cwd);
@@ -710,7 +720,7 @@ export function SessionSidebarContent({
 										{!open && <Activity busy={rows.some(row => busy.has(row.id))}
 											unread={rows.some(row => sessionList.unread?.has(row.id))} />}
 									</button>
-									{!project?.archived && onNew && (projectCwds.has(cwd) || uniqueCwds.includes(cwd)) && (
+									{!project?.archived && onNew && (projectCwds.has(cwd) || uniqueCwds.includes(cwd) || (management.register && cwd.startsWith("/"))) && (
 										<button type="button" title={"在 " + cwd + " 新建会话"} aria-label={"在 " + label + " 新建会话"}
 											className="hover:bg-accent grid size-8 shrink-0 place-items-center rounded-md"
 											onClick={start}>
@@ -815,6 +825,8 @@ export function SessionSidebarContent({
 					);
 				})()}
 			</div>
+			{workspaceProject && management.folders && connection === "connected" &&
+				<ProjectWorkspaceDialog project={workspaceProject} client={management.folders} close={() => setWorkspaceProject(undefined)} />}
 			{editProject && <ProjectDialog project={editProject} apply={management.apply} close={() => setEditProject(undefined)} />}
 			<SidebarFooter onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
 		</div>

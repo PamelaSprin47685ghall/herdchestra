@@ -15,7 +15,13 @@ export type SessionDetail = {
   session: SessionSummary & { messages?: UiMessage[] };
 };
 
+export type SessionDirectories = { cwd: string; paths: string[]; editable: boolean };
+export type DirectoryCommand = { action: "list" }
+  | { action: "add"; selection: string; expected: string[] }
+  | { action: "remove"; index: number; expected: string[] };
+
 export type BridgeClient = {
+  sessionDirectories(sessionId: string, command: DirectoryCommand): Promise<SessionDirectories>;
   readonly state: ConnectionState;
   reconnect(): void;
   networkInfo(): { handshake: number | null; reconnects: number };
@@ -86,7 +92,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     startup.abort();
   };
   const commands = new Map<string, number>();
-  const submissions = new Map<string, { settings: boolean; privateResult: boolean; resolve: (value?: unknown) => void; reject: (error: Error) => void; timer: number }>();
+  const submissions = new Map<string, { settings: boolean; directoryResult: boolean; privateResult: boolean; resolve: (value?: unknown) => void; reject: (error: Error) => void; timer: number }>();
   let historyRequest: { promise: Promise<Record<string, unknown>>; detached: boolean; id: string; resolve: (page: Record<string, unknown>) => void; reject: (error: Error) => void; timer: number } | null = null;
   const cancelHistory = () => { if (historyRequest) { const p = historyRequest; historyRequest = null; clearTimeout(p.timer); p.reject(new Error("历史请求已取消")); } };
   const rejectSubmissions = () => {
@@ -220,9 +226,9 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
           if (entry) {
             submissions.delete(frame.requestId);
             clearTimeout(entry.timer);
-            if (frame.ok === true) entry.resolve(entry.settings ? frame.settings : frame.branchSessionId);
+            if (frame.ok === true) entry.resolve(entry.settings ? frame.settings : entry.directoryResult ? frame.directories : frame.branchSessionId);
             else entry.reject(new Error(String(frame.code ?? "提交失败")));
-            if (entry.settings || entry.privateResult) return;
+            if (entry.settings || entry.directoryResult || entry.privateResult) return;
           }
         }
         if (isRecord(frame) && frame.type === "history.page" && (!historyRequest || frame.requestId !== historyRequest.id)) return;
@@ -317,6 +323,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
       settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
+      directoryResult: type === "session.directories",
       privateResult: type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
@@ -469,6 +476,12 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     },
     async setSessionModel(provider, modelId, newSession) {
       await submitTracked("session.set_model", { provider, modelId, newSession });
+    },
+    async sessionDirectories(sessionId, command) {
+      const data = await withSession("session.directories", { ...command, targetSessionId: sessionId }, sessionId);
+      if (!isRecord(data) || typeof data.cwd !== "string" || !Array.isArray(data.paths) ||
+          !data.paths.every(path => typeof path === "string")) throw new Error("directories_unavailable");
+      return { cwd: data.cwd, paths: data.paths, editable: data.editable === true };
     },
     projectSettings(payload) {
       return withSession(payload.patch ? "project.settings.save" : "project.settings.read", { ...payload, targetSessionId: payload.sessionId }, payload.sessionId);

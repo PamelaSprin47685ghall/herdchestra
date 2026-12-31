@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronRightIcon, FolderIcon, FolderPlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { NativeProjectFolders } from "./NativeProjectFolders";
 import { projectFolders, type ProjectListing } from "../lib/project-folders";
 
 export function ProjectFolders({ token, onClose, onOpen }: {
 	token: string | null;
 	onClose: () => void;
-	onOpen: (cwd: string) => void;
+	onOpen: (cwd: string, additionalSelections?: string[]) => void;
 }) {
 	const client = useMemo(() => projectFolders(token), [token]);
 	const [listing, setListing] = useState<ProjectListing>();
@@ -56,8 +57,11 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 					<Dialog.Close aria-label="关闭项目选择" disabled={pending} className="clearlooks-btn p-2"><XIcon className="size-4" /></Dialog.Close>
 				</div>
 				<Dialog.Description className="text-muted-foreground leading-5">
-					在远程电脑的授权目录内新建会话。只打开你信任的项目，启动时可能加载项目配置。
+					{listing?.native ? "浏览运行 OMP 的电脑。打开后可能加载项目配置和扩展，请只打开可信目录。" :
+						"在远程电脑的授权目录内新建会话。只打开你信任的项目，启动时可能加载项目配置。"}
 				</Dialog.Description>
+				{listing?.native ? <NativeProjectFolders client={client} listing={listing} signal={controller.signal}
+					pending={pending} setPending={setPending} onOpen={(cwd, extras) => { onClose(); onOpen(cwd, extras); }} /> : <>
 				<div className="bg-muted flex items-center gap-2 rounded-lg px-3 py-2">
 					<FolderIcon className="size-4 shrink-0" />
 					<span className="min-w-0 flex-1 break-all text-xs">{listing?.root ?? "项目目录"}</span>
@@ -88,7 +92,8 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 						</button>)}
 					</div>
 				</> : !error && <p role="status">正在读取项目目录…</p>}
-				{pending && <p role="status">正在打开项目…</p>}
+				</>}
+				{pending && <p role="status">{listing?.native ? "正在处理…" : "正在打开项目…"}</p>}
 			</Dialog.Content>
 		</Dialog.Portal>
 	</Dialog.Root>;

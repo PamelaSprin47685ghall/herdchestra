@@ -43,7 +43,7 @@ export function fileMention(text: string) {
 		!text.startsWith("//") && !text.split("/").includes("..");
 }
 
-export function createFileAccess(sessionId: string, cwd: string, token: string | null) {
+export function createFileAccess(sessionId: string, cwd: string, token: string | null, workspace?: string) {
 	const lifetime = new AbortController();
 	async function request(options: object, signal = lifetime.signal) {
 		const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -51,7 +51,7 @@ export function createFileAccess(sessionId: string, cwd: string, token: string |
 		else headers["X-Herd-Browser"] = "1";
 		const response = await fetch("/api/files", {
 			method: "POST", headers, cache: "no-store", signal,
-			body: JSON.stringify({ ...options, sessionId, cwd }),
+			body: JSON.stringify({ workspace, ...options, sessionId, cwd }),
 		});
 		if (!response.ok) {
 			const error = await response.json().catch(() => null);
@@ -61,7 +61,7 @@ export function createFileAccess(sessionId: string, cwd: string, token: string |
 	}
 
 	return {
-		cwd,
+		cwd: workspace ?? cwd,
 		dispose: () => lifetime.abort(),
 		async list(path: string, search: string, signal: AbortSignal): Promise<FileList> {
 			const response = await request({ action: "list", path, search }, signal);
@@ -73,8 +73,9 @@ export function createFileAccess(sessionId: string, cwd: string, token: string |
 			if (!type?.startsWith("image/")) throw new Error("不支持预览此文件。");
 			return new Blob([await response.blob()], { type });
 		},
-		async download(paths: string[]) {
-			const response = await request({ action: "download", paths });
+		async download(paths: string[], selectedRoot = workspace) {
+			lifetime.signal.throwIfAborted();
+			const response = await request({ action: "download", paths, workspace: selectedRoot });
 			const link = document.createElement("a");
 			if (response.headers.get("content-type")?.startsWith("application/json")) {
 				const ticket = await response.json();

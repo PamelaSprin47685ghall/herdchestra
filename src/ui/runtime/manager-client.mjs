@@ -337,6 +337,7 @@ export async function createManagerClient(options = {}) {
 						type: "agent.register",
 						instanceId,
 						pid: process.pid,
+						launchDirectories: options.launchDirectories?.(),
 						launchId: process.env.OMP_UI_LAUNCH_ID ?? process.env.HERD_OMP_UI_LAUNCH_ID,
 						mode: options.mode,
 						capabilities: options.instanceCapabilities,

@@ -10,6 +10,7 @@ import { createSubagentTickets } from "./tickets/subagent-tickets.mjs";
 import { createSubagentHub } from "./runtime/subagent-hub.mjs";
 import { createUiBridge } from "./tickets/interaction-bridge.mjs";
 import { mountTuiFence } from "./tickets/fence-ticket.mjs";
+import { createSessionDirectoriesTicket } from "./tickets/session-directories.mjs";
 import { createSessionAdapter } from "./runtime/session-adapter.mjs";
 import {
 	createStartRuntimeTicket,
@@ -142,6 +143,12 @@ export function wireUiExtension(pi, env = {}) {
 			});
 			const subagentHub = createSubagentHub({ pi, record });
 			const tickets = {
+				sessionDirectoriesTicket: createSessionDirectoriesTicket({
+					ctx,
+					capture: () => runtimeRef.capture,
+					current: () => runtime === runtimeRef && !runtimeRef.disposed,
+					snapshot: () => station.snapshot(),
+				}),
 				historyPredictionTicket: createHistoryPredictionTicket({
 					ctx,
 					capture: () => runtimeRef.capture,

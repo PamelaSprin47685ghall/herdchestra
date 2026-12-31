@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import {
 	BotIcon,
+	FolderOpenIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	CompassIcon,
@@ -87,6 +88,7 @@ export function TopHeader({
 	onSelectSubagent,
 	onMenu,
 	onToggleSidebar,
+	onDirectories,
 	onToggleTheme,
 }: {
 	state: WebState;
@@ -99,6 +101,7 @@ export function TopHeader({
 	onSelectSubagent: (id: string | null) => void;
 	onMenu: () => void;
 	onToggleSidebar: () => void;
+	onDirectories?: () => void;
 	onToggleTheme: () => void;
 }) {
 	const tablistRef = useRef<HTMLDivElement | null>(null);
@@ -428,6 +431,8 @@ export function TopHeader({
 						</Tooltip>}
 					</>
 				)}
+				{onDirectories && <button type="button" className="clearlooks-btn inline-flex size-7 items-center justify-center"
+					onClick={onDirectories} title="会话目录" aria-label="会话目录"><FolderOpenIcon className="size-4" /></button>}
 				<KeyboardShortcuts />
 				<Tooltip>
 					<TooltipTrigger asChild>

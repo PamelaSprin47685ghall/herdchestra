@@ -5,7 +5,7 @@ import { Deferred } from "./Deferred";
 const ProjectImport = lazy(() => import("./ProjectImport"));
 export type ImportRequest = { entry?: FileSystemEntry; file?: File };
 
-export function useProjectImport(token: string | null, closeSidebar: () => void, openSession: (cwd: string) => void, activeCwd?: string | null) {
+export function useProjectImport(token: string | null, closeSidebar: () => void, openSession: (cwd: string) => void, activeCwd?: string | null, enabled = true) {
 	const [request, setRequest] = useState<ImportRequest>();
 	// Keep the panel mounted after first use so closing it doesn't interrupt uploads.
 	const [mounted, setMounted] = useState(false);
@@ -16,7 +16,7 @@ export function useProjectImport(token: string | null, closeSidebar: () => void,
 		};
 		const drop = (event: DragEvent) => {
 			const transfer = event.dataTransfer;
-			if (!transfer || transfer.items.length !== 1) return;
+			if (!enabled || !transfer || transfer.items.length !== 1) return;
 			// Drag data is only readable during this event. Capture it before importing.
 			const entry = transfer.items[0].webkitGetAsEntry?.();
 			const file = transfer.files[0];
@@ -31,7 +31,7 @@ export function useProjectImport(token: string | null, closeSidebar: () => void,
 			window.removeEventListener("dragover", drag, true);
 			window.removeEventListener("drop", drop, true);
 		};
-	}, [closeSidebar]);
+	}, [closeSidebar, enabled]);
 
 	const show = () => { closeSidebar(); setRequest({}); };
 	const dialog = (request || mounted) && (

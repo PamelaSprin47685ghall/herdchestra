@@ -155,7 +155,10 @@ const CLIENT_ERROR_COPY: Record<string, string> = {
 	catalog_failed: "读取会话目录失败，请重试。",
 	missing_cwd: "该会话缺少工作目录记录，无法重新启动。",
 	missing_path: "该会话缺少会话文件路径，无法重新启动。",
-	invalid_cwd: "工作目录无效，无法启动会话。",
+	invalid_cwd: "工作目录已变化或不可用，请重新选择项目目录。",
+	workspace_unavailable: "常用目录已移动或不可用，请通过「管理工作目录」移除后重新选择。",
+	workspace_mismatch: "OMP 实际打开的目录与所选目录不符，请在侧栏检查该会话。",
+	directory_changed: "目录已变化或选择已过期，请重新选择目录。",
 };
 
 /**

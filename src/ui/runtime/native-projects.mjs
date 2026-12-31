@@ -1,0 +1,179 @@
+import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname } from "node:path";
+import { nativePath, validFolderName } from "../domain/native-directories.mjs";
+import { createDirectoryStation } from "../station/directory-station.mjs";
+import { matchesOrigin } from "./browser-auth.mjs";
+import { FileError, changed, failure, json } from "./file-policy.mjs";
+import { projectFolder } from "./project-folder-worker.mjs";
+
+function requireValid(ok) {
+	if (!ok) throw new FileError(400, "请选择有效的目录或文件夹名称。");
+}
+
+function sameDirectory(cwd, identity) {
+	try {
+		const info = lstatSync(cwd, { bigint: true });
+		return info.isDirectory() && info.dev + "/" + info.ino === identity && realpathSync(cwd) === cwd;
+	} catch { return false; }
+}
+
+// Only the exact registered working directory inherits these preferences.
+// OMP merges its own config and persisted session header with --add-dir.
+export function projectLaunchDirectories(projects, cwd, extras = []) {
+	const workspace = projects?.nativeWorkspace(cwd);
+	if (!workspace) return extras;
+	if (!sameDirectory(cwd, workspace.identity)) throw Object.assign(new Error("项目已移动或替换，请重新选择项目目录。"), { code: "invalid_cwd" });
+	const defaults = workspace.entries.map(entry => {
+		if (!sameDirectory(entry.cwd, entry.identity)) {
+			throw Object.assign(new Error("常用目录已移动或不可用，请通过「管理工作目录」移除后重新选择。"), { code: "workspace_unavailable" });
+		}
+		return entry.cwd;
+	});
+	return [...new Set([...defaults, ...extras])];
+}
+
+async function payload(request) {
+	const length = Number(request.headers.get("content-length"));
+	if (!(length > 0 && length <= 16384)) throw new FileError(413, "目录参数过长或为空。");
+	const input = await request.json().catch(() => null);
+	requireValid(input && typeof input === "object" && !Array.isArray(input));
+	return input;
+}
+
+// Additional launch directories are bound to the browser that opened the project.
+// Ordinary single-directory launches retain the manager's existing behavior.
+export function createNativeProjects(projects, notify, home = homedir()) {
+	const station = createDirectoryStation();
+
+	// Resolve only choices made by this browser. Recheck before creating a folder
+	// and again on launch, since the two requests can be separated by a reconnect.
+	function launchDirectories(owner, cwd, selections) {
+		if (!owner || !Array.isArray(selections) || selections.length > 32) return;
+		const paths = new Set();
+		for (const selection of selections) {
+			const entry = station.selection(owner, selection);
+			if (!entry || entry.cwd === cwd || paths.has(entry.cwd) ||
+				!sameDirectory(entry.cwd, entry.identity)) return;
+			paths.add(entry.cwd);
+		}
+		return [...paths];
+	}
+
+	function workspace(input, owner) {
+		const { projectId, op, revision, index, selection } = input;
+		requireValid(typeof projectId === "string");
+		const project = projects.nativeProject(projectId);
+		if (!project || !sameDirectory(project.cwd, project.identity)) throw changed();
+		const current = projects.directories(projectId);
+		function view(state) {
+			return json({ revision: state.revision, directories: state.entries.map(({ cwd, identity }) =>
+				({ cwd, available: sameDirectory(cwd, identity) })) });
+		}
+		if (op === "list") return view(current);
+		if (revision !== current.revision) throw new FileError(409, "目录已在其他设备更改，请刷新后重试。");
+		const entries = current.entries;
+		if (op === "add") {
+			const entry = station.selection(owner, selection);
+			if (!entry || !sameDirectory(entry.cwd, entry.identity)) throw changed();
+			if (entry.cwd === project.cwd || entries.some(item => item.cwd === entry.cwd)) {
+				throw new FileError(409, "此目录已经是主目录或常用目录。");
+			}
+			if (entries.length >= 32) throw new FileError(400, "每个项目最多保存 32 个常用目录。");
+			entries.push({ cwd: entry.cwd, identity: entry.identity });
+		} else {
+			requireValid(op === "remove" && Number.isInteger(index) && index >= 0 && index < entries.length);
+			entries.splice(index, 1);
+		}
+		const saved = projects.saveDirectories(projectId, revision, entries);
+		notify();
+		return view(saved);
+	}
+
+	async function directoryTicket(action, input, owner, signal) {
+		if (action === "workspace") return workspace(input, owner);
+		if (action === "browse") {
+			const target = nativePath(input.path, home);
+			requireValid(target);
+			const result = await projectFolder(target, "browse", input.hidden === true ? "hidden" : "", "");
+			if (signal.aborted || !sameDirectory(result.cwd, result.directory)) throw changed();
+			const selection = crypto.randomUUID();
+			station.offer(owner, selection, result.cwd, result.directory);
+			return json({ selection, cwd: result.cwd, parent: dirname(result.cwd), names: result.names, truncated: result.truncated, writable: result.writable });
+		}
+		if (action === "favorite" && input.enabled === false) {
+			requireValid(nativePath(input.path, home) === input.path && input.path);
+			projects.favorite(input.path, false);
+			return json({ ok: true });
+		}
+		if (["rename", "archive", "restore"].includes(action)) {
+			requireValid(typeof input.projectId === "string");
+			const entry = projects.nativeProject(input.projectId);
+			if (!entry) throw new FileError(404, "未登记此项目。");
+			const updated = projects.update(input.projectId, action, input.displayName, cwd => cwd === entry.cwd);
+			notify();
+			return json(updated);
+		}
+		requireValid(["open", "create", "favorite"].includes(action));
+		const reopen = action === "open" && typeof input.projectId === "string";
+		const entry = reopen ? projects.nativeProject(input.projectId) : station.selection(owner, input.selection);
+		if (!entry) throw changed();
+		const creating = action === "create";
+		if (creating) requireValid(validFolderName(input.name));
+		if (input.additionalSelections !== undefined &&
+			!launchDirectories(owner, creating ? undefined : entry.cwd, input.additionalSelections)) {
+			throw new FileError(409, "附加目录重复、已变化或选择已过期，请重新选择。");
+		}
+		const { cwd, directory } = await projectFolder(entry.cwd, creating ? "mkdir" : "verify",
+			creating ? input.name : "", entry.identity);
+		if (signal.aborted || !sameDirectory(cwd, directory) ||
+			(reopen ? projects.nativeProject(input.projectId)?.identity !== entry.identity :
+				station.selection(owner, input.selection) !== entry)) throw changed();
+		if (action === "favorite") {
+			requireValid(input.enabled === true);
+			projects.favorite(cwd, true);
+			return json({ ok: true });
+		}
+		const project = projects.registerNative(cwd, directory);
+		station.authorize(owner, cwd, directory);
+		notify();
+		return json(project);
+	}
+
+	return {
+		async handle(request, owner) {
+			try {
+				const url = new URL(request.url);
+				const origin = request.headers.get("origin");
+				if (!owner || request.method !== "POST" || (origin && !matchesOrigin(origin, url))) {
+					throw new FileError(403, "请从已登录的工作台选择目录。");
+				}
+				const action = url.pathname.slice("/api/projects/".length);
+				if (action === "folders") {
+					return json({ native: true, root: home, names: [], canManage: true, ...projects.nativeListing() });
+				}
+				if (!["browse", "open", "create", "favorite", "workspace", "rename", "archive", "restore"].includes(action)) {
+					throw new FileError(403, "本机目录模式未启用此操作。");
+				}
+				const input = await payload(request);
+				if (request.signal.aborted) throw changed();
+				if (!station.admit()) throw new FileError(429, "目录忙，请稍后重试。");
+				try { return await directoryTicket(action, input, owner, request.signal); }
+				finally { station.finish(); }
+			} catch (error) { return failure(error); }
+		},
+		launchDirectories,
+		// An attachment never registers a project or grants a new-session launch.
+		sessionDirectory(owner, selection) {
+			const entry = owner && station.selection(owner, selection);
+			if (entry && sameDirectory(entry.cwd, entry.identity)) {
+				return { path: entry.cwd, identity: entry.identity };
+			}
+		},
+		permits(cwd, owner) {
+			if (!owner || typeof cwd !== "string") return false;
+			const identity = station.authorizedIdentity(owner, cwd);
+			return Boolean(identity && sameDirectory(cwd, identity));
+		},
+	};
+}

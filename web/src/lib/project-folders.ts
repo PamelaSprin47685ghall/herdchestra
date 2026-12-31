@@ -1,5 +1,9 @@
-export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean };
-export type ProjectListing = { root: string; names: string[]; projects?: Project[]; canManage?: boolean };
+export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; canRecycle?: boolean };
+export type NativeDirectory = { cwd: string; parent: string; writable: boolean; truncated: boolean; names: string[]; selection: string };
+export type ProjectListing = { native?: boolean; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; retired?: Project[] };
+export type ProjectWorkspace = { revision: string; directories: { cwd: string; available: boolean }[] };
+export type WorkspaceEdit = { op: "list" } | { op: "add"; selection: string; revision: string } |
+	{ op: "remove"; index: number; revision: string };
 export type ProjectChange = { action: "rename"; projectId: string; displayName: string }
 	| { action: "archive" | "restore"; projectId: string };
 
@@ -19,6 +23,14 @@ export function projectFolders(token: string | null, request = fetch) {
 	return {
 		post,
 		folders: (signal: AbortSignal) => post<ProjectListing>("folders", signal),
+		browse: (path: string, hidden: boolean, signal: AbortSignal) =>
+			post<NativeDirectory>("browse", signal, new Blob([JSON.stringify({ path, hidden })])),
+		favorite: (selection: string | undefined, path: string, enabled: boolean, signal: AbortSignal) =>
+			post("favorite", signal, new Blob([JSON.stringify({ selection, path, enabled })])),
+		native: (input: { projectId: string } | { selection: string; name?: string; additionalSelections?: string[] }, signal: AbortSignal) =>
+			post<Project>("name" in input ? "create" : "open", signal, new Blob([JSON.stringify(input)])),
+		workspace: (projectId: string, edit: WorkspaceEdit, signal: AbortSignal) =>
+			post<ProjectWorkspace>("workspace", signal, new Blob([JSON.stringify({ projectId, ...edit })])),
 		change: ({ action, ...input }: ProjectChange) =>
 			post<Project>(action, new AbortController().signal, new Blob([JSON.stringify(input)])),
 		select: (action: "create" | "open", name: string, signal: AbortSignal) =>

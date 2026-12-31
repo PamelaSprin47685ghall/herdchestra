@@ -234,6 +234,7 @@ export function createManagerStation({
 			busy: snapshotBusy(frame.snapshot),
 			model: snapshotModel(frame.snapshot),
 			launchId: frame.launchId,
+			launchDirectories: frame.launchDirectories,
 			mode: frame.mode,
 			capabilities: frame.capabilities,
 		};
@@ -325,7 +326,48 @@ export function createManagerStation({
 		} });
 	}
 
+	// The live TUI is authoritative even after a local /add-dir or /remove-dir.
+	// Share only the current read. Never use a previously observed directory list.
+	function readWorkspace(agent) {
+		const owners = id => [...agents.values()].filter(item => item.session?.id === id);
+		const sessionId = agent.session?.id;
+		if (closed || !sessionId || owners(sessionId).length !== 1 || agents.get(agent.instanceId) !== agent) return;
+		if (agent.workspaceRead?.sessionId === sessionId) return agent.workspaceRead.promise;
+		agent.workspaceRead?.finish();
+		const requestId = crypto.randomUUID();
+		const { promise, resolve } = Promise.withResolvers();
+		const finish = directories => {
+			if (agent.workspaceRead?.requestId !== requestId) return;
+			clearTimer(agent.workspaceRead.timer);
+			delete agent.workspaceRead;
+			resolve(agent.session?.id === sessionId && owners(sessionId).length === 1 ? directories : undefined);
+		};
+		agent.workspaceRead = { sessionId, requestId, promise, finish, timer: schedule(finish, 5000) };
+		say(agent.ws, { type: "manager.command", clientId: requestId, command: {
+			type: "session.directories", payload: { action: "list", requestId, targetSessionId: sessionId },
+		} });
+		return promise;
+	}
+
+	function forgetRemovedRoots(agent, live) {
+		if (live?.cwd !== agent.session?.cwd || !Array.isArray(live?.paths) ||
+			agent.rootIdentities?.sessionId !== agent.session?.id || !agent.rootIdentities) return;
+		const { roots } = agent.rootIdentities;
+		for (const path of roots.keys()) if (path !== live.cwd && !live.paths.includes(path)) roots.delete(path);
+	}
+
 	function clientFrame(agent, frame) {
+		if (frame.frame?.type === "command.result" && frame.frame.ok && frame.frame.directories) {
+			forgetRemovedRoots(agent, frame.frame.directories);
+		}
+		const read = agent.workspaceRead;
+		if (read && frame.clientId === read.requestId) {
+			const reply = frame.frame;
+			if (reply?.type === "command.result" && reply.requestId === read.requestId) {
+				read.finish(reply.ok ? reply.directories : undefined);
+			}
+			return;
+		}
 		const client = clients.get(frame.clientId);
 		const rename = client?.rename;
 		if (rename?.agent === agent && frame.frame?.type === "command.result" && frame.frame.requestId === rename.requestId) {
@@ -422,6 +464,7 @@ export function createManagerStation({
 	function disconnectAgent(ws) {
 		const agent = agents.get(ws.data.instanceId);
 		if (!agent || agent.ws !== ws) return { idle: false };
+		agent.workspaceRead?.finish();
 		agents.delete(agent.instanceId);
 		for (const client of clients.values()) {
 			if (client.rename?.agent === agent) {
@@ -469,6 +512,7 @@ export function createManagerStation({
 			}
 		}
 		for (const agent of agents.values()) {
+			agent.workspaceRead?.finish();
 			try {
 				agent.ws.close();
 			} catch {
@@ -540,6 +584,17 @@ export function createManagerStation({
 		closeAll,
 		waitForSession,
 		waitForLaunch,
+		readWorkspace,
+		confirmWorkspaceRoot(agent, live, root, identity) {
+			if (agents.get(agent.instanceId) !== agent || !agent.session?.id || agent.session.cwd !== live.cwd) return false;
+			if (agent.rootIdentities?.sessionId !== agent.session.id) {
+				agent.rootIdentities = { sessionId: agent.session.id, roots: new Map() };
+			}
+			const { roots } = agent.rootIdentities;
+			forgetRemovedRoots(agent, live);
+			if (!roots.has(root)) roots.set(root, identity);
+			return roots.get(root) === identity;
+		},
 
 		clientById: (id) => clients.get(id),
 		agentById: (instanceId) => agents.get(instanceId),

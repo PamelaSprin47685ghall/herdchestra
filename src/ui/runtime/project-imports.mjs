@@ -1,3 +1,4 @@
+import { projectFolder } from "./project-folder-worker.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, renameSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
@@ -53,23 +54,6 @@ async function unpack(dir, kind) {
 function validName(name) {
 	return typeof name === "string" && /^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.()+-]{0,119}$/u.test(name)
 		&& !/[. ]$/.test(name) && Buffer.byteLength(name) <= 240;
-}
-
-const folderWorker = fileURLToPath(new URL("./project-folders.py", import.meta.url));
-async function projectFolder(root, action, name) {
-	const child = Bun.spawn(["python3", "-I", "-B", folderWorker, root, action, name], {
-		stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { PATH: process.env.PATH },
-	});
-	const timer = setTimeout(() => child.kill(), 10000);
-	let output;
-	try { output = await new Response(child.stdout).json(); }
-	finally { clearTimeout(timer); }
-	requireInput(await child.exited === 0, "无法访问项目目录", 503);
-	requireInput(output.error !== "exists", "同名项目已存在，请直接打开或更换名称。", 409);
-	requireInput(output.error !== "denied", "没有此项目目录的访问或创建权限。", 403);
-	requireInput(output.error !== "limit", "项目目录中的条目过多。", 413);
-	requireInput(!output.error, "项目文件夹不可用，请刷新后重试。", 409);
-	return output;
 }
 
 // Only the configured root accepts imports. Every client gets an opaque

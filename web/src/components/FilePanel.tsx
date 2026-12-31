@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon,
 	Loader2Icon, RefreshCwIcon, SearchIcon, XIcon } from "lucide-react";
+import type { BridgeClient } from "../protocol/client";
 import * as Dialog from "@radix-ui/react-dialog";
-import { fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
+import { createFileAccess, fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
 
 function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	const [url, setUrl] = useState("");
@@ -48,8 +49,44 @@ function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	);
 }
 
-export default function FilePanel({ files, close }: { files: FileAccess; close: () => void }) {
-	const [folder, setFolder] = useState("");
+type PanelProps = { initialPath?: string; files: FileAccess; close: () => void };
+type NativeSource = { sessionId: string; client: BridgeClient; token: string | null };
+type Roots = { paths: string[]; choose: (path: string) => void; refresh: () => void };
+
+export default function FilePanel({ native, ...props }: PanelProps & { native?: NativeSource }) {
+	return native ? <NativePanel {...props} {...native} /> : <DirectoryPanel {...props} />;
+}
+
+function NativePanel({ files, client, sessionId, token, initialPath, close }: PanelProps & NativeSource) {
+	const [paths, setPaths] = useState([files.cwd]);
+	const [root, choose] = useState(files.cwd);
+	const [revision, setRevision] = useState(0);
+	const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+	const current = useMemo(() => createFileAccess(sessionId, files.cwd, token, root), [sessionId, files, token, root]);
+	useEffect(() => () => current.dispose(), [current]);
+	useEffect(() => {
+		let active = true;
+		client.sessionDirectories(sessionId, { action: "list" }).then(data => {
+			if (!active) return;
+			if (data.cwd !== files.cwd) throw new Error("workspace changed");
+			const next = [files.cwd, ...data.paths];
+			setPaths(next);
+			choose(value => next.includes(value) ? value : files.cwd);
+			setState("ready");
+		}).catch(() => { if (active) setState("error"); });
+		return () => { active = false; };
+	}, [client, sessionId, files, revision]);
+	const refresh = () => { setState("loading"); setRevision(n => n + 1); };
+	return <DirectoryPanel key={root} files={current} initialPath={root === files.cwd ? initialPath : undefined}
+		roots={{ paths, choose, refresh }} sourceState={state} close={close} />;
+}
+
+// Switching roots remounts this panel so searches, previews, selection and
+// in-flight downloads can never carry over to another directory.
+function DirectoryPanel({ files, close, initialPath, roots, sourceState = "ready" }: PanelProps & {
+	roots?: Roots; sourceState?: "loading" | "ready" | "error";
+}) {
+	const [folder, setFolder] = useState(() => initialPath?.split("/").slice(0,-1).join("/") ?? "");
 	const [search, setSearch] = useState("");
 	const [revision, setRevision] = useState(0);
 	const [listing, setListing] = useState<FileList | null>(null);
@@ -65,6 +102,11 @@ export default function FilePanel({ files, close }: { files: FileAccess; close: 
 	const query = search.trim();
 
 	useEffect(() => {
+		if (sourceState !== "ready") {
+			setListing(null);
+			setError(sourceState === "error" ? "无法确认当前会话目录，请检查连接并刷新。" : "");
+			return;
+		}
 		const controller = new AbortController();
 		setListing(null);
 		setError("");
@@ -77,7 +119,7 @@ export default function FilePanel({ files, close }: { files: FileAccess; close: 
 			});
 		}, query ? 250 : 0);
 		return () => { window.clearTimeout(timer); controller.abort(); };
-	}, [files, folder, query, revision]);
+	}, [files, folder, query, revision, sourceState]);
 
 	function navigate(path: string) {
 		setSearch("");
@@ -110,12 +152,20 @@ export default function FilePanel({ files, close }: { files: FileAccess; close: 
 						{preview ? <button type="button" aria-label="返回文件列表" onClick={() => setPreview(null)}><ArrowLeftIcon /></button>
 							: <FolderIcon aria-hidden className="ml-1 size-5" />}
 						<Dialog.Title className="flex-1 text-base font-semibold">{preview ? "图片预览" : "工作目录"}</Dialog.Title>
-						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => setRevision(n => n + 1)}><RefreshCwIcon /></button>}
+						{!preview && <button type="button" aria-label="刷新文件列表" onClick={() => { setSelected([]); if (roots) roots.refresh(); else setRevision(n => n + 1); }}><RefreshCwIcon /></button>}
 						<Dialog.Close aria-label="关闭文件浏览器"><XIcon /></Dialog.Close>
 					</div>
 					<Dialog.Description className="sr-only">只读浏览 {files.cwd}，不会切换会话的工作目录。</Dialog.Description>
 					{preview && <Preview files={files} item={preview} />}
 					<div className={preview ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+						{roots && roots.paths.length > 1 && <label className="mx-4 mb-3 flex items-center gap-2 text-sm">
+							<span className="shrink-0">会话目录</span>
+							<select className="bg-background min-h-11 min-w-0 flex-1 truncate rounded-lg border px-2 text-base"
+								aria-label="切换文件目录" value={files.cwd} disabled={sourceState !== "ready"}
+								onChange={event => roots.choose(event.target.value)}>
+								{roots.paths.map((path, index) => <option key={path} value={path}>{index ? "附加" : "主目录"} · {path}</option>)}
+							</select>
+						</label>}
 						<nav aria-label="文件路径" className="flex flex-wrap items-center gap-1 px-4 pb-2 text-sm">
 							{[root, ...crumbs].map((name, i) => (
 								<span key={i} className="flex min-w-0 items-center">

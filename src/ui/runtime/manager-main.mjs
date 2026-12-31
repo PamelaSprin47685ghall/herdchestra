@@ -7,6 +7,8 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { projectLaunchDirectories } from "./native-projects.mjs";
+import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import { consumeLaunchContext, createLaunchContext, pruneLaunchContexts, removeLaunchContext } from "./launch-context.mjs";
 import { scanMachineSessions } from "./machine-catalog.mjs";
@@ -63,9 +65,10 @@ function createLocalLaunch({ env, url, port, token }) {
 		};
 		try {
 			const ompPath = resolveOmpPath(env);
+			const nativeProjects = nativeProjectsEnabled(env);
 			const spec = session
-				? buildResumeLaunch({ session, ompPath, launchId: plan.launchId, contextPath: path })
-				: buildNewLaunch({ cwd: plan.cwd, ompPath, launchId: plan.launchId, contextPath: path });
+				? buildResumeLaunch({ session, additionalDirectories: plan.additionalDirectories, nativeProjects, ompPath, launchId: plan.launchId, contextPath: path })
+				: buildNewLaunch({ cwd: plan.cwd, nativeProjects, additionalDirectories: plan.additionalDirectories, ompPath, launchId: plan.launchId, contextPath: path });
 			const run = createTmuxRunner();
 			const hasSession = async (name) => {
 				const result = await run("tmux", ["list-sessions", "-F", "#{session_name}"]);
@@ -154,12 +157,15 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 			};
 
 	const agentSocket = env.HERD_OMP_AGENT_SOCKET;
+	const native = !remoteOnly && nativeProjectsEnabled(env);
+	const launchDirectories = (cwd, extras) => native
+		? projectLaunchDirectories(projects, cwd, extras) : undefined;
 	const sessionService = remoteOnly
 		? undefined
 		: createSessionService({
 				loadSessions: listSessions,
-				buildNewPlan: ({ cwd }) => buildNewLaunch({ cwd, ompPath: resolveOmpPath(env) }),
-				buildPlan: (session) => buildResumeLaunch({ session, ompPath: resolveOmpPath(env) }),
+				buildNewPlan: ({ cwd, additionalDirectories }) => buildNewLaunch({ cwd, additionalDirectories: launchDirectories(cwd, additionalDirectories), ompPath: resolveOmpPath(env) }),
+				buildPlan: (session) => buildResumeLaunch({ session, nativeProjects: native, additionalDirectories: launchDirectories(session.cwd), ompPath: resolveOmpPath(env) }),
 				launch: createLocalLaunch({ env, url: config.managerUrl, port: config.port, token }),
 			});
 
@@ -236,7 +242,7 @@ export async function runManagerMain(argv = process.argv.slice(2), env = process
 		}
 	}
 	try {
-		const importRoot = remoteOnly ? undefined : (env.HERD_IMPORT_ROOT || join(homedir(), "Projects"));
+		const importRoot = remoteOnly || native ? undefined : (env.HERD_IMPORT_ROOT || join(homedir(), "Projects"));
 		if (!remoteOnly) projects = openProjectRegistry({ directory, managerUrl: config.managerUrl });
 		modelVisibility = openModelVisibility({ directory, managerUrl: config.managerUrl });
 		sessionList = openSessionList({ directory, managerUrl: config.managerUrl });
