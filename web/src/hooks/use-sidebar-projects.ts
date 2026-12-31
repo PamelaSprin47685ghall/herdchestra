@@ -19,13 +19,14 @@ export function useSidebarProjects(token: string | null, connected: boolean) {
 		if (!connected) return;
 		const controller = new AbortController();
 		const { signal } = controller;
-		client.folders(signal).then(({ native, root, names, projects, canManage }) => {
+		client.folders(signal).then(listing => {
+			const { root, names, projects, canManage, canRecycle } = listing;
 			if (signal.aborted) return;
 			const prefix = root.replace(/\/+$/, "") + "/";
-			setNative(native === true);
-			setByPath(new Map(projects?.map(project => [project.cwd, project])));
+			setByPath(new Map(projects?.map(project => [project.cwd, { ...project, canRecycle }])));
 			setCanManage(canManage === true);
-			setPaths(new Set(native ? projects?.map(project => project.cwd) : names.map(name => prefix + name)));
+			setNative(listing.native === true);
+			setPaths(new Set(listing.native ? projects?.map(project => project.cwd) : names.map(name => prefix + name)));
 		}).catch(() => {
 			// Project browsing is optional. Session history remains independently available.
 			if (signal.aborted) return;

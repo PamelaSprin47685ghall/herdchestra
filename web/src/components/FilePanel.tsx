@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon,
 	Loader2Icon, RefreshCwIcon, SearchIcon, XIcon } from "lucide-react";
-import type { BridgeClient } from "../protocol/client";
 import * as Dialog from "@radix-ui/react-dialog";
-import { createFileAccess, fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
+import { fileSize, type FileAccess, type FileItem, type FileList } from "../lib/workspace-files";
+
+export const RootSelector = createContext<{
+	paths: string[]; choose: (path: string) => void; refresh: () => void; state: "loading" | "ready" | "error";
+} | null>(null);
 
 function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	const [url, setUrl] = useState("");
@@ -49,45 +52,11 @@ function Preview({ files, item }: { files: FileAccess; item: FileItem }) {
 	);
 }
 
-type PanelProps = { initialPath?: string; files: FileAccess; close: () => void };
-type NativeSource = { sessionId: string; client: BridgeClient; token: string | null };
-type Roots = { paths: string[]; choose: (path: string) => void; refresh: () => void };
-
-export default function FilePanel({ native, ...props }: PanelProps & { native?: NativeSource }) {
-	return native ? <NativePanel {...props} {...native} /> : <DirectoryPanel {...props} />;
-}
-
-function NativePanel({ files, client, sessionId, token, initialPath, close }: PanelProps & NativeSource) {
-	const [paths, setPaths] = useState([files.cwd]);
-	const [root, choose] = useState(files.cwd);
-	const [revision, setRevision] = useState(0);
-	const [state, setState] = useState<"loading" | "ready" | "error">("loading");
-	const current = useMemo(() => createFileAccess(sessionId, files.cwd, token, root), [sessionId, files, token, root]);
-	useEffect(() => () => current.dispose(), [current]);
-	useEffect(() => {
-		let active = true;
-		client.sessionDirectories(sessionId, { action: "list" }).then(data => {
-			if (!active) return;
-			if (data.cwd !== files.cwd) throw new Error("workspace changed");
-			const next = [files.cwd, ...data.paths];
-			setPaths(next);
-			choose(value => next.includes(value) ? value : files.cwd);
-			setState("ready");
-		}).catch(() => { if (active) setState("error"); });
-		return () => { active = false; };
-	}, [client, sessionId, files, revision]);
-	const refresh = () => { setState("loading"); setRevision(n => n + 1); };
-	return <DirectoryPanel key={root} files={current} initialPath={root === files.cwd ? initialPath : undefined}
-		roots={{ paths, choose, refresh }} sourceState={state} close={close} />;
-}
-
-// Switching roots remounts this panel so searches, previews, selection and
-// in-flight downloads can never carry over to another directory.
-function DirectoryPanel({ files, close, initialPath, roots, sourceState = "ready" }: PanelProps & {
-	roots?: Roots; sourceState?: "loading" | "ready" | "error";
-}) {
+export default function FilePanel({ files, close, initialPath }: { initialPath?: string; files: FileAccess; close: () => void }) {
 	const [folder, setFolder] = useState(() => initialPath?.split("/").slice(0,-1).join("/") ?? "");
 	const [search, setSearch] = useState("");
+	const roots = useContext(RootSelector);
+	const sourceState = roots?.state ?? "ready";
 	const [revision, setRevision] = useState(0);
 	const [listing, setListing] = useState<FileList | null>(null);
 	const [error, setError] = useState("");

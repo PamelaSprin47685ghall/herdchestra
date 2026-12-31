@@ -322,8 +322,8 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
-      settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
       directoryResult: type === "session.directories",
+      settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
       privateResult: type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });

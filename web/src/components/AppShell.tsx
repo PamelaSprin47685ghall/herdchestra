@@ -22,6 +22,8 @@ import type {
 	WebState,
 } from "../protocol/types";
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
+import { NativeSource } from "./NativeSource";
+import { SessionDirectoryDialog } from "./SessionDirectoryDialog";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
 import { normalizeSessionList, syncSessionList, unreadMarkers, type Placement, type SessionList } from "../lib/session-list";
@@ -29,7 +31,6 @@ import { useGlobalSearch } from "./GlobalSearch";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
 import { TodoInline } from "./TodoInline";
-import { SessionDirectoryDialog } from "./SessionDirectoryDialog";
 import { ProjectFolders } from "./ProjectFolders";
 import { useProjectImport } from "./useProjectImport";
 import { WorkspaceFiles } from "./WorkspaceFiles";
@@ -86,6 +87,7 @@ function toastLevel(level: string): "info" | "success" | "warning" | "error" {
 	return "info";
 }
 
+const NativeFilePanel = lazy(() => import("./NativeFilePanel"));
 const SettingsCenter = lazy(() => import("./SettingsCenter"));
 
 export default function Workbench({
@@ -693,6 +695,8 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
+	const nativeSource = useMemo(() => nativeProjects && !activeSubagentId && liveId && connected
+		? { client, sessionId: liveId, token } : null, [nativeProjects, activeSubagentId, liveId, connected, client, token]);
 	const [directorySession, setDirectorySession] = useState<string>();
 	useEffect(() => { setDirectorySession(undefined); }, [liveId, connected, activeSubagentId]);
 	const replyId = state.meta.historyReplyId;
@@ -826,9 +830,6 @@ export default function Workbench({
 			<div className="bg-background text-foreground flex h-dvh overflow-hidden">
 				{globalSearch.dialog}
 				{projectImport.dialog}
-				{nativeProjects && connected && !activeSubagentId && liveId && liveId === directorySession &&
-					<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
-						onClose={() => setDirectorySession(undefined)} />}
 				{foldersOpen && <ProjectFolders token={token} onClose={() => setFoldersOpen(false)} onOpen={launchProject} />}
 				<SessionSidebar
 					onSearch={globalSearch.show}
@@ -892,14 +893,15 @@ export default function Workbench({
 					catalogStale={catalogStale}
 				/>
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<WorkspaceFiles nativeClient={nativeProjects && !activeSubagentId ? client : undefined} sessionId={nativeProjects && !connected ? undefined : state.liveSession.session?.id} cwd={currentCwd} token={token}>
+					<NativeSource.Provider value={nativeSource}>
+					<WorkspaceFiles panel={nativeSource ? NativeFilePanel : undefined} sessionId={nativeProjects && !connected ? undefined : state.liveSession.session?.id} cwd={currentCwd} token={token}>
 					<TopHeader
 						state={state}
-						onDirectories={nativeProjects && connected && !readOnly && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
 						theme={theme}
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}
 						activeSubagentId={activeSubagentId}
+						onDirectories={nativeProjects && connected && !readOnly && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
 						showPagerSlot
 						onPagerSlot={setPagerSlot}
 						onSelectSubagent={setActiveSubagentId}
@@ -907,6 +909,9 @@ export default function Workbench({
 						onToggleTheme={() => appearance.change({ theme: theme === "dark" ? "light" : "dark" })}
 						onMenu={() => setMobileSidebar(true)}
 					/>
+					{nativeSource && liveId && liveId === directorySession &&
+						<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
+							onClose={() => setDirectorySession(undefined)} />}
 					{settingsOpen && (
 						<Deferred label="设置" onClose={() => setSettingsOpen(false)}>
 							<SettingsCenter
@@ -1039,6 +1044,7 @@ export default function Workbench({
 						onMode={activeSubagent ? ignore : handleMode}
 					/>
 					</WorkspaceFiles>
+					</NativeSource.Provider>
 				</main>
 			</div>
 

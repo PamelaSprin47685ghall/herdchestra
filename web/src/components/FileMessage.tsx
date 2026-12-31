@@ -1,7 +1,8 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { IncremarkInline, type Paragraph, type PhrasingContent } from "@incremark/react";
 import { toast } from "sonner";
-import { fileMention, relativeFileLink } from "../lib/workspace-files";
+import { type FileAccess, fileMention, relativeFileLink } from "../lib/workspace-files";
+import { NativeSource } from "./NativeSource";
 import { useWorkspaceFiles } from "./WorkspaceFiles";
 
 const Linkify = createContext(false);
@@ -40,12 +41,28 @@ export function FileParagraph({ node }: { node: Paragraph }) {
   return <p className="incremark-paragraph"><IncremarkInline nodes={nodes} /></p>;
 }
 
+async function downloadLink(files: FileAccess, source: React.ContextType<typeof NativeSource>, href: string, path: string) {
+  if (source) {
+    const live = await source.client.sessionDirectories(source.sessionId, { action: "list" });
+    if (live.cwd !== files.cwd) throw new Error("会话已切换，请重新选择文件。");
+    if (!path) {
+      for (const root of live.paths) {
+        const relative = relativeFileLink(href, root);
+        if (relative) return files.download([relative], root);
+      }
+    }
+  }
+  if (!path) throw new Error("文件不在当前工作目录内，无法下载。");
+  return files.download([path]);
+}
+
 export function FileMessage({ className, streaming, children }: {
   className?: string;
   streaming: boolean;
   children: ReactNode;
 }) {
   const workspace = useWorkspaceFiles();
+  const source = useContext(NativeSource);
   return (
     <div className={className} onClickCapture={event => {
       if (!workspace || !(event.target instanceof Element) || !event.nativeEvent.isTrusted) return;
@@ -55,7 +72,7 @@ export function FileMessage({ className, streaming, children }: {
       if (path === null) return;
       event.preventDefault();
       event.stopPropagation();
-      void workspace.downloadLink(href, path).catch(error => {
+      void downloadLink(workspace.files, source, href, path).catch(error => {
         if (error.name !== "AbortError") toast.error(error.message);
       });
     }}>

@@ -10,7 +10,7 @@ import { createGlobalSearch } from "./global-search.mjs";
 import { createDownloadTickets } from "../station/download-tickets.mjs";
 import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
 import { createNativeProjects } from "./native-projects.mjs";
-import { createProjectImports } from "./project-imports.mjs";
+import { createProjectImports as createFolderImports } from "./project-imports.mjs";
 import { createWorkspaceFiles } from "./workspace-files.mjs";
 import { browserAuth, matchesOrigin } from "./browser-auth.mjs";
 import { createBrowserSessions } from "../station/browser-sessions.mjs";
@@ -85,6 +85,11 @@ export async function createManagerServer({
 			// Diagnostics must never throw.
 		}
 	};
+	const native = Boolean(isLoopback && !remoteOnly && !agentSocket && importRoot == null && projects && nativeProjectsEnabled(fileEnv));
+	function createProjectImports(root, env, registry, notify, trash) {
+		return native ? createNativeProjects(registry, notify, undefined, trash)
+			: createFolderImports(root, env, registry, notify, trash);
+	}
 	const send = (ws, value) => {
 		try {
 			ws.send(JSON.stringify(value));
@@ -97,10 +102,7 @@ export async function createManagerServer({
 
 	const probes = createNetworkProbes(networkHistory, send, report);
 	const globalSearch = createGlobalSearch(station, onListSessions);
-	const native = Boolean(isLoopback && !remoteOnly && !agentSocket && importRoot == null && projects && nativeProjectsEnabled(fileEnv));
-	const imports = native
-		? createNativeProjects(projects, station.projectsChanged)
-		: createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
+	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
 	const downloads = createDownloadTickets();
 	const workspaceFiles = createWorkspaceFiles(station, downloads, native, projects);
 	let idleTimer = null;

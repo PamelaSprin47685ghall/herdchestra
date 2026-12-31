@@ -25,7 +25,7 @@ export function projectLaunchDirectories(projects, cwd, extras = []) {
 	if (!workspace) return extras;
 	if (!sameDirectory(cwd, workspace.identity)) throw Object.assign(new Error("项目已移动或替换，请重新选择项目目录。"), { code: "invalid_cwd" });
 	const defaults = workspace.entries.map(entry => {
-		if (!sameDirectory(entry.cwd, entry.identity)) {
+		if (projects.blocked?.(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) {
 			throw Object.assign(new Error("常用目录已移动或不可用，请通过「管理工作目录」移除后重新选择。"), { code: "workspace_unavailable" });
 		}
 		return entry.cwd;
@@ -43,8 +43,9 @@ async function payload(request) {
 
 // Additional launch directories are bound to the browser that opened the project.
 // Ordinary single-directory launches retain the manager's existing behavior.
-export function createNativeProjects(projects, notify, home = homedir()) {
+export function createNativeProjects(projects, notify, home = homedir(), trash) {
 	const station = createDirectoryStation();
+	const unavailable = cwd => projects.blocked?.(cwd) || trash?.busy(cwd);
 
 	// Resolve only choices made by this browser. Recheck before creating a folder
 	// and again on launch, since the two requests can be separated by a reconnect.
@@ -53,7 +54,7 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 		const paths = new Set();
 		for (const selection of selections) {
 			const entry = station.selection(owner, selection);
-			if (!entry || entry.cwd === cwd || paths.has(entry.cwd) ||
+			if (!entry || entry.cwd === cwd || paths.has(entry.cwd) || unavailable(entry.cwd) ||
 				!sameDirectory(entry.cwd, entry.identity)) return;
 			paths.add(entry.cwd);
 		}
@@ -64,18 +65,18 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 		const { projectId, op, revision, index, selection } = input;
 		requireValid(typeof projectId === "string");
 		const project = projects.nativeProject(projectId);
-		if (!project || !sameDirectory(project.cwd, project.identity)) throw changed();
+		if (!project || unavailable(project.cwd) || !sameDirectory(project.cwd, project.identity)) throw changed();
 		const current = projects.directories(projectId);
 		function view(state) {
 			return json({ revision: state.revision, directories: state.entries.map(({ cwd, identity }) =>
-				({ cwd, available: sameDirectory(cwd, identity) })) });
+				({ cwd, available: !unavailable(cwd) && sameDirectory(cwd, identity) })) });
 		}
 		if (op === "list") return view(current);
 		if (revision !== current.revision) throw new FileError(409, "目录已在其他设备更改，请刷新后重试。");
 		const entries = current.entries;
 		if (op === "add") {
 			const entry = station.selection(owner, selection);
-			if (!entry || !sameDirectory(entry.cwd, entry.identity)) throw changed();
+			if (!entry || unavailable(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) throw changed();
 			if (entry.cwd === project.cwd || entries.some(item => item.cwd === entry.cwd)) {
 				throw new FileError(409, "此目录已经是主目录或常用目录。");
 			}
@@ -92,6 +93,13 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 
 	async function directoryTicket(action, input, owner, signal) {
 		if (action === "workspace") return workspace(input, owner);
+		if (action.startsWith("trash_")) {
+			requireValid(typeof input.projectId === "string");
+			const item = projects.nativeProject(input.projectId);
+			if (!trash || !item) throw new FileError(403, "未启用该项目的回收站。");
+			if (action !== "trash_purge" && !sameDirectory(item.cwd, item.identity)) throw changed();
+			return json(await trash.change(action.slice(6), input));
+		}
 		if (action === "browse") {
 			const target = nativePath(input.path, home);
 			requireValid(target);
@@ -110,6 +118,7 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 			requireValid(typeof input.projectId === "string");
 			const entry = projects.nativeProject(input.projectId);
 			if (!entry) throw new FileError(404, "未登记此项目。");
+			if (unavailable(entry.cwd) || !sameDirectory(entry.cwd, entry.identity)) throw changed();
 			const updated = projects.update(input.projectId, action, input.displayName, cwd => cwd === entry.cwd);
 			notify();
 			return json(updated);
@@ -134,6 +143,10 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 			projects.favorite(cwd, true);
 			return json({ ok: true });
 		}
+		if (trash?.busy(cwd)) throw changed();
+		const phase = projects.blocked?.(cwd);
+		if (phase === "retired" && !reopen) projects.readd(projects.retired(cwd).projectId);
+		else if (phase) throw changed();
 		const project = projects.registerNative(cwd, directory);
 		station.authorize(owner, cwd, directory);
 		notify();
@@ -150,9 +163,12 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 				}
 				const action = url.pathname.slice("/api/projects/".length);
 				if (action === "folders") {
-					return json({ native: true, root: home, names: [], canManage: true, ...projects.nativeListing() });
+					const listing = projects.nativeListing();
+					return json({ native: true, root: home, names: [], canManage: true, ...(trash && { canRecycle: true }),
+						...listing, projects: listing.projects.filter(row => !projects.blocked?.(row.cwd)) });
 				}
-				if (!["browse", "open", "create", "favorite", "workspace", "rename", "archive", "restore"].includes(action)) {
+				if (!["browse", "open", "create", "favorite", "workspace", "rename", "archive", "restore",
+					"trash_preview", "trash_delete", "trash_restore", "trash_purge"].includes(action)) {
 					throw new FileError(403, "本机目录模式未启用此操作。");
 				}
 				const input = await payload(request);
@@ -166,14 +182,14 @@ export function createNativeProjects(projects, notify, home = homedir()) {
 		// An attachment never registers a project or grants a new-session launch.
 		sessionDirectory(owner, selection) {
 			const entry = owner && station.selection(owner, selection);
-			if (entry && sameDirectory(entry.cwd, entry.identity)) {
+			if (entry && !unavailable(entry.cwd) && sameDirectory(entry.cwd, entry.identity)) {
 				return { path: entry.cwd, identity: entry.identity };
 			}
 		},
 		permits(cwd, owner) {
 			if (!owner || typeof cwd !== "string") return false;
 			const identity = station.authorizedIdentity(owner, cwd);
-			return Boolean(identity && sameDirectory(cwd, identity));
+			return Boolean(identity && !unavailable(cwd) && sameDirectory(cwd, identity));
 		},
 	};
 }

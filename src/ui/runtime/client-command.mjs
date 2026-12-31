@@ -28,16 +28,16 @@ export function createClientCommandHandler({ getStation, getTickets, getBridge, 
 			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
 			return;
 		}
-		if (command?.type === "session.directories") {
-			const { requestId } = command.payload;
-			const result = await getTickets().sessionDirectoriesTicket(command.payload);
-			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
-			return;
-		}
 		if (command?.type === "session.fork") {
 			const requestId = command.payload?.requestId;
 			if (typeof requestId !== "string" || !requestId) return;
 			const result = await getTickets().forkReplyTicket(command.payload);
+			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
+			return;
+		}
+		if (command?.type === "session.directories") {
+			const { requestId } = command.payload;
+			const result = await getTickets().sessionDirectoriesTicket(command.payload);
 			getServer().sendToClient(clientId, { type: "command.result", requestId, ...result });
 			return;
 		}

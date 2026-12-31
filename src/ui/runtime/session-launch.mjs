@@ -1,7 +1,6 @@
 // Host-side session launch orchestration: tmux spawn, launch context, catalog wiring,
 // station hydration, bootstrap snapshot, shutdown adapter, and surface watcher.
 
-import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
 import { renameSessionTicket } from "../tickets/rename-session.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import { buildNewLaunch, buildResumeLaunch } from "./session-catalog.mjs";
 import { observeModels } from "./model-catalog.mjs";
 import { createClientCommandHandler } from "./client-command.mjs";
 import { createManagerClient, sharedManagerToken } from "./manager-client.mjs";
+import { nativeProjectsEnabled } from "../domain/native-directories.mjs";
 import { resolveManagerConfig } from "../domain/manager-config.mjs";
 import {
 	consumeLaunchContext,

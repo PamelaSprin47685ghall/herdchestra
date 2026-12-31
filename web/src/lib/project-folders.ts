@@ -1,12 +1,12 @@
 export type Project = { projectId: string; cwd: string; displayName: string | null; archived: boolean; canRecycle?: boolean };
-export type NativeDirectory = { cwd: string; parent: string; writable: boolean; truncated: boolean; names: string[]; selection: string };
-export type ProjectListing = { native?: boolean; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; retired?: Project[] };
-export type ProjectWorkspace = { revision: string; directories: { cwd: string; available: boolean }[] };
-export type WorkspaceEdit = { op: "list" } | { op: "add"; selection: string; revision: string } |
-	{ op: "remove"; index: number; revision: string };
+export type ProjectListing = { native?: boolean; favorites?: string[]; root: string; names: string[]; projects?: Project[]; canManage?: boolean; canRecycle?: boolean; retired?: Project[] };
 export type ProjectChange = { action: "rename"; projectId: string; displayName: string }
 	| { action: "archive" | "restore"; projectId: string };
 
+export type NativeDirectory = { cwd: string; parent: string; writable: boolean; truncated: boolean; names: string[]; selection: string };
+export type ProjectWorkspace = { revision: string; directories: { cwd: string; available: boolean }[] };
+export type WorkspaceEdit = { op: "list" } | { op: "add"; selection: string; revision: string } |
+	{ op: "remove"; index: number; revision: string };
 export function projectFolders(token: string | null, request = fetch) {
 	async function post<T>(path: string, signal: AbortSignal, body?: Blob, hash?: string): Promise<T> {
 		const headers: Record<string, string> = token ? { Authorization: "Bearer " + token } : { "X-Herd-Browser": "1" };

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { NativeProjectFolders } from "./NativeProjectFolders";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronRightIcon, FolderIcon, FolderPlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
-import { NativeProjectFolders } from "./NativeProjectFolders";
 import { projectFolders, type ProjectListing } from "../lib/project-folders";
 
 export function ProjectFolders({ token, onClose, onOpen }: {
