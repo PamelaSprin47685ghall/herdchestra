@@ -1,6 +1,7 @@
 // Host-side session launch orchestration: tmux spawn, launch context, catalog wiring,
 // station hydration, bootstrap snapshot, shutdown adapter, and surface watcher.
 
+import { trashIdle } from "../domain/session-trash.mjs";
 import { renameSessionTicket } from "../tickets/rename-session.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -291,6 +292,8 @@ export function createStartRuntimeTicket({ record }) {
 				newSession: (input, waitForLaunch) => host.sessionService.newSession(input, waitForLaunch),
 				onClientConnect: (clientId) => runtimeRef.station.onClientConnected?.(clientId),
 				onClientDisconnect: (clientId) => runtimeRef.station.onClientDisconnected?.(clientId),
+				canExitSession: id => Boolean(id && ctx.sessionManager?.getSessionId() === id &&
+					ctx.isIdle?.() === true && !ctx.hasPendingMessages?.() && trashIdle(runtimeRef.station.snapshot())),
 				onShutdown: createShutdownHandler({ ctx, pi: runtimeRef.pi, record }),
 				onClientCommand: createClientCommandHandler({
 					getStation: () => runtimeRef.station,

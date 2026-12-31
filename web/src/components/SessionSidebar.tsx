@@ -2,12 +2,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import type { Project } from "../lib/project-import";
+import { RemoveProject } from "./ProjectTrash";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { BrandMark } from "./BrandMark";
 import {
 	ArchiveIcon,
 	ArchiveRestoreIcon,
 	CheckIcon,
+	Trash2Icon,
 	ChevronRightIcon,
 	EllipsisIcon,
 	LinkIcon,
@@ -46,7 +48,7 @@ import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onClose, busy, unread, onMark }: {
+function SessionActions({ session, modelLabel, projectName, onLocate, placement, onPlace, onRename, onDelete, onClose, busy, unread, onMark }: {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
@@ -56,6 +58,7 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 	unread: boolean;
 	onMark: () => void;
 	onRename?: () => void;
+	onDelete?: () => void;
 	onClose?: () => void;
 	busy: boolean;
 }) {
@@ -135,6 +138,11 @@ function SessionActions({ session, modelLabel, projectName, onLocate, placement,
 									{busy ? "将中断任务，保留记录" : "保留聊天记录"}
 								</span>
 							</span>
+						</Menu.Item>
+					)}
+					{onDelete && (
+						<Menu.Item className="composer-choice text-destructive" disabled={busy} onSelect={onDelete}>
+							<Trash2Icon />{busy ? "停止任务后可删除" : "删除对话"}
 						</Menu.Item>
 					)}
 					<Menu.Separator className="bg-border mx-1 my-1 h-px" />
@@ -350,6 +358,7 @@ type SidebarProps = {
 	projectCwds: ReadonlySet<string>;
 	management: ProjectManagement;
 	onOpen: (id: string) => void;
+	onDelete?: (session: SessionSummary) => void;
 	onRename?: (id: string, title: string) => Promise<void>;
 	onNew?: (cwd?: string) => void;
 	onFolders?: () => void;
@@ -454,6 +463,7 @@ export function SessionSidebarContent({
 	connection = "connected",
 	onOpen,
 	onRename,
+	onDelete,
 	onRefresh,
 	onNew,
 	onImport,
@@ -473,6 +483,7 @@ export function SessionSidebarContent({
 	projectCwds,
 	management,
 }: SidebarProps) {
+	const [removeProject, setRemoveProject] = useState<Project>();
 	const [editProject, setEditProject] = useState<Project>();
 	const [showProjectArchive, setShowProjectArchive] = useState(false);
 	const [collapsed, setCollapsed] = useState(() => new Set<string>());
@@ -663,6 +674,7 @@ export function SessionSidebarContent({
 									onMark={() => onMark(session.id, !marker, marker?.revision)}
 									busy={isBusy}
 									onPlace={next => onPlace(session.id, next, isBusy)}
+									onDelete={onDelete ? () => onDelete(session) : undefined}
 									onRename={onRename ? () => setEditing({ id: session.id, section }) : undefined}
 									onClose={isLive ? () => onCloseInstance(session.id) : undefined}
 								/>
@@ -674,7 +686,7 @@ export function SessionSidebarContent({
 					const renderFolder = ({ cwd, label, sessions: rows, starting: launches, project }: typeof folders[number], index: number) => {
 						const headerRef = destination?.cwd === cwd ? destinationHeader : undefined;
 						const menu = project && management.canManage && connection === "connected" &&
-							<ProjectMenu project={project} apply={management.apply} onRename={() => setEditProject(project)} />;
+							<ProjectMenu project={project} onRemove={() => setRemoveProject(project)} apply={management.apply} onRename={() => setEditProject(project)} />;
 						const start = () => {
 							setCollapsed(set => set.has(cwd) ? toggleFolder(set, cwd) : set);
 							onNew?.(cwd);
@@ -815,6 +827,7 @@ export function SessionSidebarContent({
 					);
 				})()}
 			</div>
+			{removeProject && <RemoveProject project={removeProject} close={() => setRemoveProject(undefined)} />}
 			{editProject && <ProjectDialog project={editProject} apply={management.apply} close={() => setEditProject(undefined)} />}
 			<SidebarFooter onSettings={onSettings} onRemember={onRemember} onSignOut={onSignOut} />
 		</div>

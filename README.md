@@ -164,6 +164,14 @@ For a trusted private deployment only, omit `HERD_RELAY_SIGNER` and `HERD_RELAY_
 
 For the public service, unset those three variables and remove any private URL/domain overrides before restarting the manager. Old files under `~/.omp/herd-omp-ui/` no longer select a mode. A partial credential configuration fails instead of silently publishing to a public relay.
 
+### Recycle conversations and projects
+
+Set `HERD_OMP_UI_TRASH=on` before starting a local manager on Linux or macOS with Python 3 available as `python3`. Restart the manager and update the OMP extension in active sessions. The feature is off by default. Use one manager for the profile.
+
+In a signed-in browser, choose **删除对话** or **删除项目** from the sidebar menu. Review the project name and affected conversations before confirming. Finish running work and save drafts first. An idle writer must acknowledge shutdown and disconnect before a move. If another tab removes a conversation while you are editing offline, copy the recovered text when you reconnect, before closing the tab.
+
+Open **设置 → 数据管理** to restore or permanently remove an entry. The manager keeps deleted records for 30 days under `~/.omp/agent/sessions/.herd-trash` and processes expired entries while running. Keep this hidden directory with the rest of the session tree when migrating. A project removal leaves the project folder and its contents in place. Restore refuses to overwrite a recreated file or reuse a replacement project directory.
+
 ### Historical input suggestions
 
 Opening a saved conversation can trigger an additional model request to generate a missing suggestion. This can incur provider charges. In Settings → Model list, choose the model for these requests or disable them. The manager stores this choice for all browsers, independently of the model checkboxes. The default follows the active OMP session model. A fixed model can use a specific effort from its declared levels. An unavailable fixed model skips backfill. An unavailable effort reverts to automatic. Native OMP suggestions still use the active chat model.

@@ -1,8 +1,10 @@
+import { projectTrashTickets } from "../tickets/project-trash.mjs";
 // Machine-local manager server: HTTP/static serving, token & origin authentication,
 // Socket.IO long polling, and thin frame dispatch to ManagerStation and manager tickets
 // (plus subagent transcript reads guarded by the allowed-directory policy).
 // Mutable state lives in ManagerStation; async workflows live in tickets/manager-tickets.mjs.
 
+import { sessionTrashTicket } from "../tickets/session-trash.mjs";
 import { staticAsset } from "./static-assets.mjs";
 import { createManagerPolling } from "./manager-polling.mjs";
 import { createNetworkProbes } from "./network-probes.mjs";
@@ -57,6 +59,7 @@ export async function createManagerServer({
 	lan,
 	importRoot,
 	projects,
+	recycler,
 	onListSessions,
 	ensureSession,
 	newSession,
@@ -91,11 +94,21 @@ export async function createManagerServer({
 			return false;
 		}
 	};
-	const station = createManagerStation({ send, schedule: setTimeout, clearTimer: clearTimeout });
+	const recycle = !remoteOnly && recycler;
+	const items = recycle ? (await recycle({ action: "list" })).items : undefined;
+	if (recycle && !Array.isArray(items)) throw new Error("回收站初始化失败");
+	const projectItems = items?.filter(row => row.kind === "project") ?? [];
+	const trashItems = items?.filter(row => row.kind !== "project");
+	if (recycle) projects?.reconcile(projectItems);
+	const station = createManagerStation({ send, trashItems, projectItems, schedule: setTimeout, clearTimer: clearTimeout });
 
 	const probes = createNetworkProbes(networkHistory, send, report);
 	const globalSearch = createGlobalSearch(station, onListSessions);
-	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged);
+	const runTrash = plan => sessionTrashTicket({ station, recycle, projects, list: onListSessions, sessionList, search: globalSearch, report }, plan)
+		.catch(error => report("manager-trash", error));
+	const projectTrash = recycle && projects && sessionList && onListSessions
+		? projectTrashTickets({ station, recycle, projects, list: onListSessions, sessionList, search: globalSearch, report }) : undefined;
+	const imports = createProjectImports(importRoot ?? fileEnv?.HERD_IMPORT_ROOT, fileEnv, projects, station.projectsChanged, projectTrash);
 	const downloads = createDownloadTickets();
 	const workspaceFiles = createWorkspaceFiles(station, downloads);
 	let idleTimer = null;
@@ -165,6 +178,7 @@ export async function createManagerServer({
 		}
 		const agent = station.agentById(ws.data.instanceId);
 		if (!agent || agent.ws !== ws) return;
+		if (frame.type === "agent.idle_exit") return station.confirmIdleExit(agent, frame);
 		if (frame.type === "agent.frame" && frame.frame && typeof frame.frame === "object") {
 			station.agentFrame(agent, frame);
 			if (frame.frame.type === "snapshot" && frame.frame.replyCompleted === true) {
@@ -191,6 +205,15 @@ export async function createManagerServer({
 				: frame;
 		const requestId = command.requestId;
 
+		if (command.type === "manager.recycle") {
+			if (typeof requestId !== "string" || !requestId) return;
+			return station.onTrash(client, command, runTrash);
+		}
+		if (["manager.preview_session", "manager.open_session", "manager.rename_session", "manager.place_session",
+			"manager.set_unread", "manager.close_instance"].includes(command.type) &&
+			station.unavailable(command.type === "manager.close_instance" ? station.agentById(command.instanceId)?.session?.id : command.sessionId)) {
+			return station.result(client, requestId, false, "unknown_session");
+		}
 		if (command.type === "manager.select") {
 			station.select(client, command.instanceId, requestId);
 			return;
@@ -273,6 +296,9 @@ export async function createManagerServer({
 				);
 				return;
 			}
+			if (station.projectBusy(command.cwd) || (typeof command.cwd === "string" && projects?.blocked(command.cwd))) {
+				return station.result(client, requestId, false, "invalid_cwd");
+			}
 			newSessionTicket({ station, client, command, newSession }).catch((error) => {
 				report("manager-new-session", error);
 				station.result(client, requestId, false, "failed");
@@ -297,6 +323,7 @@ export async function createManagerServer({
 			return;
 		}
 		const agent = station.agentById(client.selected);
+		if (station.unavailable(agent?.session?.id)) return station.result(client, requestId, false, "selection_superseded");
 		if (command.targetSessionId && (agent?.session?.id !== command.targetSessionId || client.barrier || client.operation)) {
 			return station.result(client, requestId, false, "selection_superseded");
 		}
@@ -452,7 +479,8 @@ export async function createManagerServer({
 					}
 					if (path === "/api/sessions") {
 						if (remoteOnly) return privateJson([]);
-						return privateJson((await onListSessions?.(station.catalogOptions())) ?? []);
+						const catalog = (await onListSessions?.(station.catalogOptions())) ?? [];
+						return privateJson(catalog.filter(item => !station.unavailable(item.id)));
 					}
 					if (path === "/api/instances") return privateJson(station.list());
 					if (path === "/api/bootstrap") return privateJson({ instances: station.list() });
@@ -599,8 +627,12 @@ export async function createManagerServer({
 	if (localNetwork) {
 		localNetwork.bind(server.port, (request, host, network) => handlers.fetch(request, host, { network }));
 	}
+	projectTrash?.expire();
+	station.onTrashExpiry(runTrash);
 	const expiryTimer = setInterval(() => {
 		try {
+			projectTrash?.expire();
+			station.onTrashExpiry(runTrash);
 			sessions.expire();
 			downloads.expire();
 		} catch (error) {

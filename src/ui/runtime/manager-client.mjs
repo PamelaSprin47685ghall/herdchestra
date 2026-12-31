@@ -393,6 +393,11 @@ export async function createManagerClient(options = {}) {
 								}),
 							)
 							.catch((error) => report("manager-snapshot", error));
+					} else if (frame.type === "manager.idle_exit") {
+						const ready = options.canExitSession?.(frame.sessionId) === true;
+						send({ type: "agent.idle_exit", sessionId: frame.sessionId, ready });
+						if (ready) void Promise.resolve().then(() => options.onShutdown?.(frame))
+							.catch(error => report("manager-idle-exit", error));
 					} else if (frame.type === "manager.shutdown") {
 						Promise.resolve()
 							.then(() => options.onShutdown?.(frame))

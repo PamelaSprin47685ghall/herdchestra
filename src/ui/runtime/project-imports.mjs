@@ -74,8 +74,9 @@ async function projectFolder(root, action, name) {
 
 // Only the configured root accepts imports. Every client gets an opaque
 // namespace, never a filesystem path supplied by the browser.
-export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_ROOT, _env = {}, projects, changed) {
+export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_ROOT, _env = {}, projects, changed, trash) {
 	const root = configuredRoot ?? "";
+	const available = cwd => requireInput(!projects?.blocked(cwd) && !trash?.busy(cwd), "请先恢复或重新添加该项目。", 409);
 	const staging = join(root, ".incoming");
 	const busy = new Set();
 	let folderRequests = 0;
@@ -112,12 +113,27 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 		requireInput(request.method === "POST" && (!origin || matchesOrigin(origin, url)), "请从工作台发起请求", 403);
 		const opening = action === "folders" || action === "open";
 		requireInput(configuredRoot && isAbsolute(root), "服务器未配置项目目录", 503);
-		if (["rename", "archive", "restore"].includes(action)) {
+		if (["rename", "archive", "restore", "readd", "trash_preview", "trash_delete", "trash_restore", "trash_purge"].includes(action)) {
 			requireInput(projects, "项目管理不可用。", 403);
 			let input;
 			try { input = JSON.parse(new TextDecoder().decode(await body(request, 2048))); }
 			catch { throw new FileError(400, "项目操作参数无效。"); }
 			requireInput(typeof input?.projectId === "string" && input.projectId.length === 36, "无效的项目标识。");
+			const row = projects.get(input.projectId);
+			requireInput(row && dirname(row.cwd) === root && validName(basename(row.cwd)) && visible(basename(row.cwd)),
+				"找不到该项目，请刷新后重试。", 404);
+			requireInput(!trash?.busy(row.cwd), "项目正在处理。", 409);
+			if (action === "readd" || action.startsWith("trash_")) {
+				requireInput(owner && trash, "请先登录并启用回收站。", 403);
+				if (action === "readd") {
+					await projectFolder(root, "open", basename(row.cwd));
+					requireInput(identity(row.cwd) && realpathSync(row.cwd) === row.cwd, "目录已变化。", 409);
+					const added = projects.readd(row.projectId);
+					changed?.();
+					return json(added);
+				}
+				return json(await trash.change(action.slice(6), input));
+			}
 			const project = projects.update(input.projectId, action, input.displayName, cwd =>
 				dirname(cwd) === root && validName(basename(cwd)) && visible(basename(cwd)));
 			changed?.();
@@ -127,6 +143,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 		if (opening || action === "create") {
 			const name = action === "folders" ? "" : new TextDecoder("utf-8", { ignoreBOM: true }).decode(await body(request, 240, "请输入有效的项目名称"));
 			requireInput(action === "folders" || (validName(name) && visible(name)), "请输入有效的项目名，不含路径分隔符");
+			if (name) available(join(root, name));
 			requireInput(folderRequests < 4, "项目目录忙，请稍后重试。", 429);
 			let result;
 			folderRequests++;
@@ -135,9 +152,15 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 			if (action === "folders") {
 				const names = result.names.filter(item => validName(item) && visible(item)).sort();
 				if (!projects) return json({ root, names });
-				return json({ root, names, projects: projects.list(names.map(name => join(root, name))), canManage: true });
+				const paths = names.map(name => join(root, name));
+				const active = projects.list(paths);
+				const canRecycle = Boolean(trash && owner);
+				const retired = canRecycle ? paths.filter(cwd => projects.blocked(cwd) === "retired")
+					.map(cwd => projects.retired(cwd)) : [];
+				return json({ root, names: active.map(row => basename(row.cwd)), projects: active, canManage: true, ...(canRecycle && { canRecycle, retired }) });
 			}
 			const cwd = join(root, name);
+			available(cwd);
 			const info = lstatSync(cwd);
 			requireInput(info.isDirectory() && realpathSync(cwd) === cwd && result.directory === info.dev + "/" + info.ino,
 				"目录已变化，请刷新后重试。", 409);
@@ -153,7 +176,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 		const metadata = join(dir, "state.json");
 		const payload = join(dir, "payload");
 		const done = completed.get(key);
-		if (done) return json(done.result);
+		if (done) { available(done.result.cwd); return json(done.result); }
 		requireInput(!busy.has(key), "同一项目正在处理，请稍后重试", 409);
 		requireInput(busy.size < 8, "同时上传的任务过多，请稍后重试", 429);
 		busy.add(key);
@@ -184,6 +207,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 				const { name, size, kind } = input ?? {};
 				requireInput(validName(name) && visible(name), "请输入有效的项目名，不含路径分隔符");
 				requireInput(["folder", "zip", "tar"].includes(kind) && Number.isSafeInteger(size) && size > 0 && size <= LIMIT);
+				available(join(root, name));
 				requireInput(vacant(join(root, name)), "同名项目已存在，请修改名称", 409);
 				if (state) {
 					requireInput(name === state.name && size === state.size && kind === state.kind, "文件已变化，请重新选择", 409);
@@ -230,6 +254,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 				realpathSync(dir) === dir, "项目路径已变化", 409);
 			const target = join(root, state.name);
 			// No await between checking the destination and reserving the name.
+			available(target);
 			requireInput(vacant(target), "同名项目已存在，请修改名称", 409);
 			renameSync(result.cwd, target);
 			result.cwd = target;
@@ -245,6 +270,7 @@ export function createProjectImports(configuredRoot = process.env.HERD_IMPORT_RO
 			try { return await handle(request, owner); } catch (error) { return failure(error); }
 		},
 		permits(cwd, owner) {
+			if (typeof cwd !== "string" || projects?.blocked(cwd) || trash?.busy(cwd)) return false;
 			for (const entry of completed.values()) {
 				if (entry.owner !== owner || entry.result.cwd !== cwd || !entry.identity) continue;
 				try { if (realpathSync(cwd) === cwd && identity(cwd) === entry.identity) return true; }

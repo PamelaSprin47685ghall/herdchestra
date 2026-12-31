@@ -93,6 +93,7 @@ export async function newSessionTicket({ station, client, command, newSession })
 	}
 
 	const { operation, generation } = station.beginOperation(client, requestId);
+	station.launchStarted(command.cwd);
 	try {
 		await Promise.resolve();
 		const outcome = await newSession({ cwd: command.cwd }, station.waitForLaunch);
@@ -116,6 +117,8 @@ export async function newSessionTicket({ station, client, command, newSession })
 		if (!station.operationCurrent(client, operation) || !station.registered(client)) return;
 		station.releaseOperation(client, operation);
 		throw error;
+	} finally {
+		station.launchFinished(command.cwd);
 	}
 }
 

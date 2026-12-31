@@ -1,6 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, PencilIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, EllipsisIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { dirLabel } from "../lib/session-list";
@@ -12,9 +12,10 @@ export type ProjectManagement = {
 	apply: (change: ProjectChange) => Promise<void>;
 };
 
-export function ProjectMenu({ project, onRename, apply }: {
+export function ProjectMenu({ project, onRename, onRemove, apply }: {
 	project: Project;
 	onRename: () => void;
+	onRemove: () => void;
 	apply: ProjectManagement["apply"];
 }) {
 	const { archived, projectId } = project;
@@ -40,6 +41,12 @@ export function ProjectMenu({ project, onRename, apply }: {
 				<Menu.Item className="composer-choice" onSelect={() => void changeArchive()}>
 					<ActionIcon />{archived ? "恢复项目" : "归档项目"}
 				</Menu.Item>
+				{project.canRecycle !== undefined && <>
+					<Menu.Separator className="bg-border my-1 h-px" />
+					<Menu.Item className="composer-choice text-destructive" disabled={!project.canRecycle} onSelect={onRemove}>
+						<Trash2Icon />删除项目{!project.canRecycle && "（不可用）"}
+					</Menu.Item>
+				</>}
 			</Menu.Content>
 		</Menu.Portal>
 	</Menu.Root>;

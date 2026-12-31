@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronRightIcon, FolderIcon, FolderPlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { projectAction, type DeletedProject } from "./ProjectTrash";
 import { projectFolders, type ProjectListing } from "../lib/project-folders";
 
-export function ProjectFolders({ token, onClose, onOpen }: {
+export function ProjectFolders({ token, deleted = [], onClose, onOpen }: {
+	deleted?: DeletedProject[];
 	token: string | null;
 	onClose: () => void;
 	onOpen: (cwd: string) => void;
@@ -43,6 +45,15 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 				setError((reason as Error).message);
 			}
 		}
+	}
+
+	async function recover(id: string, token?: string) {
+		setPending(true);
+		try {
+			await projectAction(token ? "trash_restore" : "readd", id, { token });
+			setRevision(value => value + 1);
+		} catch (reason) { setError((reason as Error).message); }
+		finally { setPending(false); }
 	}
 
 	const projects = listing?.names.map((name, index) => ({ name, project: listing.projects?.[index] }))
@@ -86,6 +97,16 @@ export function ProjectFolders({ token, onClose, onOpen }: {
 							</span>
 							<ChevronRightIcon className="text-muted-foreground size-4 shrink-0" />
 						</button>)}
+						{listing.canRecycle && deleted.map(item => <div className="flex items-center gap-2 py-2" key={item.id}>
+							<span className="text-muted-foreground min-w-0 flex-1 break-all">{item.title} · 在回收站</span>
+							<button className="clearlooks-btn min-h-10 rounded-lg px-2" disabled={pending}
+								onClick={() => void recover(item.id, item.token)}>整组恢复</button>
+						</div>)}
+						{listing.retired?.map(item => <div className="flex items-center gap-2 py-2" key={item.projectId}>
+							<span className="text-muted-foreground min-w-0 flex-1 break-all">{item.cwd}</span>
+							<button className="clearlooks-btn min-h-10 rounded-lg px-2" disabled={pending}
+								onClick={() => void recover(item.projectId)}>重新添加</button>
+						</div>)}
 					</div>
 				</> : !error && <p role="status">正在读取项目目录…</p>}
 				{pending && <p role="status">正在打开项目…</p>}

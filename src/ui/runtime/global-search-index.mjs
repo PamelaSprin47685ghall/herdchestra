@@ -207,5 +207,5 @@ export function createGlobalIndex() {
 			allowed.get(b.sessionId).modified - allowed.get(a.sessionId).modified);
 		return { hits: sorted.slice(0, limit).map(({ score, ...item }) => item), total: sorted.length, partial };
 	}
-	return { search, close: () => db.close() };
+	return { search, forget(id) { remove.run(id); files.delete(id); }, close: () => db.close() };
 }

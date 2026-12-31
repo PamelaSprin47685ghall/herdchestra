@@ -55,14 +55,20 @@ export function createGlobalSearch(station, listSessions) {
 			sessions.set(session.id, { ...saved, id: session.id, cwd: session.cwd || saved?.cwd, live,
 				modified: +new Date(session.modified) || saved?.modified || 0 });
 		}
+		for (const id of sessions.keys()) if (station.unavailable?.(id)) sessions.delete(id);
 		const result = await run([...sessions.values()], { query: input.query.trim(), cwd, role, extras, limit }, request.signal);
+		if (result?.hits) {
+			const visible = result.hits.filter(hit => !station.unavailable?.(hit.sessionId));
+			result.total -= result.hits.length - visible.length;
+			result.hits = visible;
+		}
 		return result ? reply(200, result) : reply(503);
 	}
 	async function readSaved(id, page) {
 		const sessions = await listSessions?.(station.catalogOptions());
 		const session = sessions?.find(item => item.id === id);
-		if (!session?.path) return null;
+		if (!session?.path || station.unavailable?.(id)) return null;
 		return run([session], { saved: true, page }, AbortSignal.timeout(20000));
 	}
-	return { handle, readSaved, close() { closed = true; stop(); } };
+	return { handle, readSaved, invalidate(id) { worker?.postMessage({ forget: id }); }, close() { closed = true; stop(); } };
 }

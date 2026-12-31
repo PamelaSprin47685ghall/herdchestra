@@ -1,6 +1,6 @@
 import { usePreferences } from "../hooks/use-preferences";
 import { composerEnter, sendKeys } from "../lib/preferences";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	ArrowUpIcon,
 	CircleStopIcon,
@@ -118,6 +118,8 @@ function AttachmentCard({ file, onRemove }: { file: File; onRemove: () => void }
 }
 
 type ComposerProps = {
+	editedSessionId?: string;
+	rememberEdit?: (id: string, text: string) => void;
 	draft: DraftState;
 	models: ModelRef[];
 	modelsFiltered?: boolean;
@@ -156,6 +158,7 @@ type ComposerProps = {
 };
 
 function ComposerForm({
+	editedSessionId, rememberEdit,
 	draft,
 	models,
 	modelsFiltered,
@@ -169,7 +172,7 @@ function ComposerForm({
 	queue,
 	connected,
 	connection,
-	blocked: unavailable,
+	blocked: unavailable, allowOffline,
 	onResumeForSelection,
 	prediction,
 	onPredict,
@@ -185,7 +188,7 @@ function ComposerForm({
 	onModel,
 	onThinking,
 	onMode,
-}: Omit<ComposerProps, "disabled"> & { blocked: boolean }) {
+}: Omit<ComposerProps, "disabled"> & { blocked: boolean; allowOffline: boolean }) {
 	const controller = usePromptInputController();
 	const preferences = usePreferences();
 	const shortcut = sendKeys[preferences.sendKey];
@@ -353,8 +356,13 @@ function ComposerForm({
 		}
 	}, [controller, draft.rev, draft.origin, draft.text, draftText, excerpts, resumeOnSend]);
 
+	// Snapshot local edits before the network debounce or a disconnect unmounts the editor.
+	useLayoutEffect(() => {
+		if (userEdited.current && editedSessionId) rememberEdit?.(editedSessionId, draftText);
+	}, [draftText, editedSessionId, rememberEdit]);
+
 	useEffect(() => {
-		if (!userEdited.current || sending) return;
+		if (!userEdited.current || sending || !connected) return;
 		const closingSlash = completionRef.current.open && text === "";
 		if (composing || (!closingSlash && draftText === draft.text)) return;
 		const timer = setTimeout(() => {
@@ -362,7 +370,7 @@ function ComposerForm({
 			onDraftRef.current(draftText);
 		}, 80);
 		return () => clearTimeout(timer);
-	}, [composing, text, draftText, draft.text, sending, resumeOnSend]);
+	}, [composing, text, draftText, draft.text, sending, resumeOnSend, connected]);
 
 	const changeQuotes = (next: Excerpt[]) => {
 		userEdited.current = false;
@@ -654,7 +662,7 @@ function ComposerForm({
 							}
 						}}
 						className="min-h-16 px-4 pt-3 text-sm"
-						disabled={unavailable}
+						disabled={unavailable && !(allowOffline && editedSessionId)}
 						readOnly={sending}
 						onKeyDown={(event) => {
 							if (sending) {
@@ -839,6 +847,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.onPredict === b.onPredict &&
 		a.completion === b.completion &&
 		a.onKeys === b.onKeys &&
+		a.editedSessionId === b.editedSessionId && a.rememberEdit === b.rememberEdit &&
 		a.onDraft === b.onDraft &&
 		a.onSubmit === b.onSubmit &&
 		a.onAbort === b.onAbort &&
@@ -900,7 +909,9 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 				</div>
 			) : null}
 			<PromptInputProvider initialInput={props.draft.text}>
-				<ComposerForm {...props} connected={effectiveConnection === "connected"} connection={effectiveConnection} blocked={blocked} />
+				<ComposerForm {...props} connected={effectiveConnection === "connected"} connection={effectiveConnection} blocked={blocked}
+					allowOffline={!props.disabled && props.capabilities?.canCompose !== false &&
+						(effectiveConnection === "offline" || effectiveConnection === "reconnecting")} />
 			</PromptInputProvider>
 		</div>
 	);
