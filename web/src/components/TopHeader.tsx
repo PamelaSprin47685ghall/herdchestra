@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import {
 	BotIcon,
-	FolderOpenIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	CompassIcon,
@@ -88,7 +87,6 @@ export function TopHeader({
 	onSelectSubagent,
 	onMenu,
 	onToggleSidebar,
-	onDirectories,
 	onToggleTheme,
 }: {
 	state: WebState;
@@ -101,7 +99,6 @@ export function TopHeader({
 	onSelectSubagent: (id: string | null) => void;
 	onMenu: () => void;
 	onToggleSidebar: () => void;
-	onDirectories?: () => void;
 	onToggleTheme: () => void;
 }) {
 	const tablistRef = useRef<HTMLDivElement | null>(null);
@@ -431,10 +428,6 @@ export function TopHeader({
 						</Tooltip>}
 					</>
 				)}
-				{onDirectories && <button type="button" className="clearlooks-btn inline-flex h-8 shrink-0 items-center justify-center gap-1 px-1.5 text-xs"
-					onClick={onDirectories} title="管理当前对话的附加目录" aria-label="会话目录">
-					<FolderOpenIcon className="size-4" /><span className="hidden sm:inline">会话目录</span><span className="sm:hidden">目录</span>
-				</button>}
 				<KeyboardShortcuts />
 				<Tooltip>
 					<TooltipTrigger asChild>

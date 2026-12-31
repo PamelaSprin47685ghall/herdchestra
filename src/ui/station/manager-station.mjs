@@ -629,6 +629,10 @@ export function createManagerStation({
 			if (!page?.ok) return result(client.ws, requestId, false, page?.code ?? "history_unavailable");
 			say(client.ws, { type: "history.page", requestId, ...page });
 		},
+		ownsWorkspace(owner, agent) {
+			return [...clients.values()].some(client => client.ws.data.sessionId === owner &&
+				client.selected === agent.instanceId && !client.preview && !client.detached);
+		},
 		previewScope(owner, sessionId, cwd) {
 			return [...clients.values()].find(client => client.ws.data.sessionId === owner &&
 				client.preview?.id === sessionId && client.preview.cwd === cwd)?.preview;

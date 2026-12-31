@@ -63,6 +63,7 @@ describe("read-only workspace files", () => {
 		const preview = { action: "preview", path: "输出/icon.svg" };
 		const download = { action: "download", paths: ["输出"] };
 		expect((await (await post(listing, "paired")).json()).items).toHaveLength(1);
+		expect((await post({ ...listing, selection: "native", workspace: "/" }, "paired")).status).toBe(403);
 		expect(await (await post(preview, "paired")).text()).toBe("<svg/>");
 		expect((await post(download, "paired")).status).toBe(200);
 		expect((await (await post(listing)).json()).items).toHaveLength(1);

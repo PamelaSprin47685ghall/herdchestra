@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { ListChecksIcon, Loader2Icon, CheckIcon, ChevronDownIcon, FolderIcon, PaperclipIcon, PlusIcon, ZapIcon } from "lucide-react";
+import { ListChecksIcon, Loader2Icon, CheckIcon, ChevronDownIcon, FolderOpenIcon, FolderIcon, PaperclipIcon, PlusIcon, ZapIcon } from "lucide-react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Sheet, SheetTrigger, SheetContent, SheetDescription, SheetTitle } from "@herd/deer-flow-ui/ui/sheet";
 import { selectModeStatus, selectModelKey } from "../../protocol/store";
 import { compactModelName, formatThinkingLabel, modelNickname, resolveThinkingOptions } from "../../lib/model-display";
 import { dirLabel } from "../../lib/session-list";
+import { NativeSource } from "../NativeSource";
 import { useWorkspaceFiles } from "../WorkspaceFiles";
 import { useIsMobile } from "../../hooks/use-mobile";
 import type { ModelRef, WebState } from "../../protocol/types";
@@ -185,6 +186,7 @@ export function ComposerActions({ modes, disabled, noAttachments, onAttach, onMo
 	onMode: (mode: "plan" | "vibe", action: "enter" | "exit") => void;
 }) {
 	const workspace = useWorkspaceFiles();
+	const source = useContext(NativeSource);
 	const vibe = selectModeStatus(modes, "vibe") === "active";
 	const status = selectModeStatus(modes, "plan");
 	const plan = status === "active" || status === "paused";
@@ -196,10 +198,10 @@ export function ComposerActions({ modes, disabled, noAttachments, onAttach, onMo
 			aria-label={"退出 " + label} title={"退出 " + label} onClick={() => onMode(plan ? "plan" : "vibe", "exit")}>
 			{plan ? <ListChecksIcon size={15}/> : <ZapIcon size={15}/>}{label} ×
 		</button>}
-		<Menu.Root>
+		<Menu.Root onOpenChange={open => { if (open) source?.refresh(); }}>
 			<Menu.Trigger asChild>
 				<button type="button" className="clearlooks-btn relative inline-flex shrink-0 items-center justify-center disabled:opacity-50"
-					disabled={disabled || (!modes && noAttachments)}
+					disabled={disabled || (!modes && !source && noAttachments)}
 					aria-label={vibe ? "更多操作，Vibe 已开启" : "更多操作"} title={vibe ? "Vibe 已开启" : "附件与会话工具"}>
 					<PlusIcon className="size-5" />
 					{vibe && <ZapIcon aria-hidden="true" className="bg-card absolute top-0 right-0 size-3 fill-current text-amber-500" />}
@@ -210,11 +212,15 @@ export function ComposerActions({ modes, disabled, noAttachments, onAttach, onMo
 					<Menu.Item className="composer-choice min-h-11" disabled={noAttachments} onSelect={onAttach}>
 						<PaperclipIcon className="size-4 shrink-0" />添加附件
 					</Menu.Item>
-					{modes && workspace && <Menu.Item aria-label="浏览项目文件" className="composer-choice min-h-11" onSelect={workspace.browse}>
+					{(modes || source) && workspace && <Menu.Item aria-label="浏览文件" className="composer-choice min-h-11" onSelect={workspace.browse}>
 						<FolderIcon className="size-4 shrink-0" />
-						<span className="min-w-0">浏览项目文件
+						<span className="min-w-0">浏览文件
 							<span className="text-muted-foreground block truncate text-xs" title={workspace.files.cwd}>{dirLabel(workspace.files.cwd)}</span>
 						</span>
+					</Menu.Item>}
+					{source && <Menu.Item className="composer-choice min-h-11" onSelect={source.manage}>
+						<FolderOpenIcon className="size-4 shrink-0" />
+						管理会话目录{source.paths && "（" + source.paths.length + "）"}
 					</Menu.Item>}
 					{modes && <>
 						<Menu.Separator className="bg-border mx-2 my-1 h-px" />

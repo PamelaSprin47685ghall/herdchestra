@@ -9,6 +9,7 @@ import { readEntries } from "./global-search-index.mjs";
 function readBranch(session) {
 	const entries = new Map();
 	let leaf = null;
+	let savedDirectories;
 	for (const path of [...(session.previousPaths ?? []), session.path]) {
 		const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
@@ -21,6 +22,9 @@ function readBranch(session) {
 				if (entry.type === "session") {
 					if (header || entry.id !== session.id || isSubagentSession(entry)) throw new Error("unexpected session");
 					header = true;
+					const paths = entry.additionalDirectories;
+					savedDirectories = Array.isArray(paths) && paths.every(path => typeof path === "string" && path.startsWith("/"))
+						? [...new Set(paths.filter(path => path !== session.cwd))] : undefined;
 					return;
 				}
 				if (!header || typeof entry.id !== "string" || !entry.id || entries.has(entry.id)) return;
@@ -39,12 +43,12 @@ function readBranch(session) {
 		branch.push(entry);
 		leaf = parent;
 	}
-	return branch.reverse();
+	return { branch: branch.reverse(), savedDirectories };
 }
 
 export function savedHistory(session, page) {
 	const { id, cwd, title } = session;
-	const branch = readBranch(session);
+	const { branch, savedDirectories } = readBranch(session);
 	const { model, thinkingLevel } = savedSelection(branch);
 	let snapshot;
 	const view = createUiBridgeStation({ capabilities: {
@@ -55,6 +59,6 @@ export function savedHistory(session, page) {
 	view.onSessionHydrate({ id, cwd, title, model }, branch);
 	if (page) return view.historyPage(page);
 	// A saved level is a display value, never a list of supported options.
-	const meta = { ...snapshot.meta, model: model ?? null, thinkingLevel, thinkingLevels: [] };
+	const meta = { ...snapshot.meta, ...(savedDirectories && { savedDirectories }), model: model ?? null, thinkingLevel, thinkingLevels: [] };
 	return { type: "snapshot", ...snapshot, meta, thinkingLevel, thinkingLevels: [], readOnlyHistory: true };
 }

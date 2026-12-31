@@ -22,7 +22,7 @@ import type {
 	WebState,
 } from "../protocol/types";
 import { ComposerDock, type SubmitMode } from "./ComposerDock";
-import { NativeSource } from "./NativeSource";
+import { NativeSource, useNativeSource } from "./NativeSource";
 import { SessionDirectoryDialog } from "./SessionDirectoryDialog";
 import { ConversationView } from "./ConversationView";
 import { InteractionInline } from "./InteractionInline";
@@ -695,9 +695,11 @@ export default function Workbench({
 	}, [connection, expired]);
 	const live = state.liveSession.session;
 	const liveId = live?.id;
-	const nativeSource = useMemo(() => nativeProjects && !readOnly && !activeSubagentId && liveId && connected
-		? { client, sessionId: liveId, token } : null, [nativeProjects, readOnly, activeSubagentId, liveId, connected, client, token]);
 	const [directorySession, setDirectorySession] = useState<string>();
+	const manageDirectories = useCallback(() => setDirectorySession(liveId), [liveId]);
+	const nativeSource = useNativeSource(client, token,
+		nativeProjects && connected && !activeSubagentId && opening === null ? liveId : undefined,
+		live?.cwd ?? undefined, readOnly, state.meta.savedDirectories, manageDirectories);
 	const showSessionDirectories = nativeProjects && connected ? (id: string) => {
 		setMobileSidebar(false);
 		setActiveSubagentId(null);
@@ -906,14 +908,13 @@ export default function Workbench({
 				/>
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col">
 					<NativeSource.Provider value={nativeSource}>
-					<WorkspaceFiles panel={nativeSource ? NativeFilePanel : undefined} sessionId={nativeProjects && !connected ? undefined : state.liveSession.session?.id} cwd={currentCwd} token={token}>
+					<WorkspaceFiles panel={nativeSource ? NativeFilePanel : undefined} sessionId={opening !== null || (nativeProjects && !connected) ? undefined : liveId} cwd={currentCwd} token={token}>
 					<TopHeader
 						state={state}
 						theme={theme}
 						sidebarOpen={sidebarOpen}
 						subagents={state.subagents}
 						activeSubagentId={activeSubagentId}
-						onDirectories={showSessionDirectories && !disabled && !activeSubagentId && liveId ? () => setDirectorySession(liveId) : undefined}
 						showPagerSlot
 						onPagerSlot={setPagerSlot}
 						onSelectSubagent={setActiveSubagentId}
@@ -923,7 +924,7 @@ export default function Workbench({
 					/>
 					{showSessionDirectories && !activeSubagentId && !opening && liveId && liveId === directorySession &&
 						<SessionDirectoryDialog key={liveId} sessionId={liveId} token={token} client={client}
-							onClose={() => setDirectorySession(undefined)} />}
+							onClose={() => { setDirectorySession(undefined); nativeSource?.refresh(); }} />}
 					{settingsOpen && (
 						<Deferred label="设置" onClose={() => setSettingsOpen(false)}>
 							<SettingsCenter

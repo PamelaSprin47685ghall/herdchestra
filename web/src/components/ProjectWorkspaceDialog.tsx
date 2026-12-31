@@ -58,7 +58,7 @@ export function ProjectWorkspaceDialog({ project, client, close }: {
 					<Dialog.Close className="clearlooks-btn p-2" aria-label="关闭工作目录" disabled={pending}><X className="size-4" /></Dialog.Close>
 				</div>
 				<Dialog.Description className="text-muted-foreground text-xs">
-					新建或恢复此项目的对话时，会自动加入默认附加目录。只想调整当前对话，请用顶栏的「会话目录」。
+					新建或恢复此项目的对话时，会自动加入默认附加目录。只想调整当前对话，请用输入框的「＋ → 管理会话目录」。
 				</Dialog.Description>
 				{error && <p role="alert" className="text-destructive break-words">{error}</p>}
 				{data && (picker && controller ?
@@ -69,7 +69,6 @@ export function ProjectWorkspaceDialog({ project, client, close }: {
 						<div className="bg-muted rounded-lg p-3"><strong>主目录</strong><p className="break-all">{project.cwd}</p></div>
 						<h3 className="font-medium">默认附加目录（{data.directories.length}）</h3>
 						<div className="max-h-[38dvh] overflow-y-auto overscroll-contain">
-							{!data.directories.length && <p className="text-muted-foreground py-3 text-center">添加前端、共享库等常用文件夹</p>}
 							{data.directories.map(({ cwd, available }, index) => <div key={cwd} className="flex items-center gap-2 border-b py-1">
 								<div className="min-w-0 flex-1 break-all">{cwd}{!available && <p className="text-destructive">目录已移动或不可用，请移除后重新选择。</p>}</div>
 								<button className="clearlooks-btn min-h-11 px-3" disabled={pending}

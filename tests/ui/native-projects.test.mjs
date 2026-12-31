@@ -392,3 +392,60 @@ test("creating a folder requires the originally selected parent to still be in p
 	expect(existsSync(join(home, "extra"))).toBe(false);
 	expect(existsSync(join(moved, "extra"))).toBe(false);
 });
+
+test("native file browsing uses a selected browser and directory without granting a launch or editing defaults", async () => {
+	const { createWorkspaceFiles } = await import("../../src/ui/runtime/workspace-files.mjs");
+	const { createDownloadTickets } = await import("../../src/ui/station/download-tickets.mjs");
+	const { base, home, call, permits, attachment, launch } = fixture();
+	const other = join(base, "Other");
+	mkdirSync(other);
+	writeFileSync(join(other, "icon.svg"), "<svg/>");
+	const agent = { instanceId: "agent", session: { id: "session", cwd: home } };
+	let selected = true;
+	let preview;
+	const station = {
+		agentBySessionId: () => preview ? null : agent,
+		agentById: () => agent,
+		ownsWorkspace: owner => selected && owner === "first",
+		previewScope: (owner, id, cwd) => owner === "first" && id === "session" && cwd === home ? preview : undefined,
+	};
+	const files = createWorkspaceFiles(station, createDownloadTickets(), true, undefined, attachment);
+	const { selection } = await call("browse", { path: other });
+	const post = (input, owner = "first") => {
+		const body = JSON.stringify({ sessionId: "session", cwd: home, workspace: other, selection, action: "list", path: "", ...input });
+		return files(new Request("http://localhost/api/files", {
+			body, method: "POST", headers: { "content-length": String(Buffer.byteLength(body)) },
+		}), "/api/files", owner);
+	};
+	const get = url => files(new Request("http://localhost" + url), url, "first");
+	try {
+		expect((await call("locations")).home).toBe(home);
+		expect((await call("locations", {}, null)).status).toBe(403);
+		expect((await post({}, null)).status).toBe(403);
+		expect((await post({}, "other")).status).toBe(403);
+		expect((await post({ selection: "unknown" })).status).toBe(403);
+		expect((await post({ workspace: "/" })).status).toBe(403);
+		expect((await post({ path: "../home" })).status).toBe(403);
+		const root = await call("browse", { path: "/" });
+		expect((await post({ workspace: "/", selection: root.selection })).ok).toBe(true);
+		expect((await post({ workspace: "/", selection: root.selection, path: "dev" })).status).toBe(403);
+		const listing = await (await post({ search: "icon" })).json();
+		expect(listing.items.map(item => item.name)).toEqual(["icon.svg"]);
+		expect((await call("browse", { path: other, expectedIdentity: "wrong" })).status).toBe(409);
+		expect((await call("browse", { path: other, expectedIdentity: listing.identity })).status).toBe(200);
+		const download = async () => (await (await post({ action: "download", paths: ["icon.svg"] })).json()).url;
+		const stale = await download();
+		selected = false;
+		expect((await get(stale)).status).toBe(403);
+		expect((await post({})).status).toBe(403);
+		preview = agent.session;
+		expect(await (await post({ action: "preview", path: "icon.svg" })).text()).toBe("<svg/>");
+		expect(await (await get(await download())).text()).toBe("<svg/>");
+		expect(permits(other)).toBe(false);
+		expect(launch(home)).toEqual([]);
+		expect((await call("folders")).projects).toEqual([]);
+		renameSync(other, other + "-old");
+		mkdirSync(other);
+		expect((await post({})).ok).toBe(false);
+	} finally { files.stop(); }
+});

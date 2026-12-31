@@ -103,3 +103,19 @@ test("selector labels follow the saved branch without leaking other branches or 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("saved directory shortcuts use only the current header and reset when unknown", () => {
+	const dir = mkdtempSync(join(tmpdir(), "saved-directories-"));
+	const session = { id: "saved", cwd: "/work", path: join(dir, "last") };
+	function read(previous, additionalDirectories) {
+		writeFileSync(session.path, JSON.stringify({ type: "session", id: session.id, additionalDirectories }) + "\n");
+		return reduceWebState(previous, savedHistory(session));
+	}
+	try {
+		const saved = read(createInitialWebState(), ["/work", "/data", "/data", "/more"]);
+		expect(saved.meta.savedDirectories).toEqual(["/data", "/more"]);
+		expect(read(saved, undefined).meta.savedDirectories).toBeUndefined();
+		expect(read(saved, []).meta.savedDirectories).toEqual([]);
+		expect(read(saved, ["relative"]).meta.savedDirectories).toBeUndefined();
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});

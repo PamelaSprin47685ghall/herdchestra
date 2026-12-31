@@ -5,7 +5,7 @@ import type { BridgeClient, DirectoryCommand, SessionDirectories } from "../prot
 import { projectFolders, type ProjectListing } from "../lib/project-folders";
 import { NativeProjectFolders } from "./NativeProjectFolders";
 
-const messages: Record<string, string> = {
+export const messages: Record<string, string> = {
 	directories_unavailable: "当前 OMP 未提供目录管理。请检查原生模式、工作台扩展和 OMP 版本。",
 	directories_busy: "会话正在处理任务，请等会话空闲后重试。",
 	directories_stale: "目录列表已变化，请刷新后重新选择。",

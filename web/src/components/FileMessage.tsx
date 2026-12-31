@@ -42,7 +42,7 @@ export function FileParagraph({ node }: { node: Paragraph }) {
 }
 
 async function downloadLink(files: FileAccess, source: React.ContextType<typeof NativeSource>, href: string, path: string) {
-  if (source && !path) {
+  if (source && !source.history && !path) {
     const live = await source.client.sessionDirectories(source.sessionId, { action: "list" });
     if (live.cwd !== files.cwd) throw new Error("会话已切换，请重新选择文件。");
     for (const root of live.paths) {

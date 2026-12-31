@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
+import { fileLocations } from "./native-file-locations.mjs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { nativePath, validFolderName } from "../domain/native-directories.mjs";
@@ -113,6 +114,7 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 	}
 
 	async function directoryTicket(action, input, owner, signal) {
+		if (action === "locations") return json(await fileLocations(home));
 		if (action === "workspace") return workspace(input, owner);
 		if (action.startsWith("trash_")) {
 			requireValid(typeof input.projectId === "string");
@@ -125,7 +127,8 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 			const target = nativePath(input.path, home);
 			requireValid(target);
 			const result = await projectFolder(target, "browse", input.hidden === true ? "hidden" : "", "");
-			if (signal.aborted || !sameDirectory(result.cwd, result.directory)) throw changed();
+			if (signal.aborted || (input.expectedIdentity !== undefined && input.expectedIdentity !== result.directory) ||
+				!sameDirectory(result.cwd, result.directory)) throw changed();
 			const selection = crypto.randomUUID();
 			station.offer(owner, selection, result.cwd, result.directory);
 			return json({ selection, cwd: result.cwd, parent: dirname(result.cwd), names: result.names, truncated: result.truncated, writable: result.writable });
@@ -202,7 +205,7 @@ export function createNativeProjects(projects, notify, home = homedir(), trash) 
 					!(await request.clone().text()).trimStart().startsWith("{")) {
 					return imports.handle(request, owner);
 				}
-				if (!["browse", "open", "create", "mkdir", "favorite", "workspace", "rename", "archive", "restore",
+				if (!["locations", "browse", "open", "create", "mkdir", "favorite", "workspace", "rename", "archive", "restore",
 					"trash_preview", "trash_delete", "trash_restore", "trash_purge"].includes(action)) {
 					throw new FileError(403, "本机目录模式未启用此操作。");
 				}

@@ -6,7 +6,7 @@ export type FileItem = {
 	modified: number;
 	image: boolean;
 };
-export type FileList = { items: FileItem[]; truncated: boolean };
+export type FileList = { items: FileItem[]; truncated: boolean; identity?: string };
 
 export function fileSize(size: number) {
 	if (size < 1024) return size + " B";
@@ -43,7 +43,7 @@ export function fileMention(text: string) {
 		!text.startsWith("//") && !text.split("/").includes("..");
 }
 
-export function createFileAccess(sessionId: string, cwd: string, token: string | null, workspace?: string) {
+export function createFileAccess(sessionId: string, cwd: string, token: string | null, workspace?: string, selection?: string) {
 	const lifetime = new AbortController();
 	async function request(options: object, signal = lifetime.signal) {
 		const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -51,7 +51,7 @@ export function createFileAccess(sessionId: string, cwd: string, token: string |
 		else headers["X-Herd-Browser"] = "1";
 		const response = await fetch("/api/files", {
 			method: "POST", headers, cache: "no-store", signal,
-			body: JSON.stringify({ workspace, ...options, sessionId, cwd }),
+			body: JSON.stringify({ workspace, selection, ...options, sessionId, cwd }),
 		});
 		if (!response.ok) {
 			const error = await response.json().catch(() => null);
