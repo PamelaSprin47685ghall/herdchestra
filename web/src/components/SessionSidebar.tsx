@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { RenameSessionForm } from "./RenameSessionForm";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { SessionMenuItems, type SessionListActions } from "./SessionMenu";
+import { SessionMenuItems } from "./SessionMenu";
 import type { Project } from "../lib/project-import";
 import { ProjectDialog, ProjectMenu, type ProjectManagement } from "./ProjectMenu";
 import { ResizableSidebar } from "./ResizableSidebar";
@@ -42,15 +42,20 @@ import { resolveSidebarRowState } from "../lib/shell-view";
 import type { ConnectionState } from "../protocol/client";
 import type { SessionSummary, WebState } from "../protocol/types";
 
-function SessionActions({ session, modelLabel, projectName, onLocate, onRename, onClose, busy, ...actions }: SessionListActions & {
+function SessionActions(props: {
 	session: SessionSummary;
 	modelLabel: string;
 	projectName?: string;
 	onLocate?: () => void;
+	placement: Placement;
+	onPlace: (next: Placement) => void;
+	unread: boolean;
+	onMark: () => void;
 	onRename?: () => void;
 	onClose?: () => void;
 	busy: boolean;
 }) {
+	const { session, modelLabel, projectName, onLocate, onRename, onClose, busy } = props;
 	const [confirming, setConfirming] = useState(false);
 	const locateOnClose = useRef<(() => void) | undefined>(undefined);
 	const stamp = formatStamp(session.modified);
@@ -79,7 +84,7 @@ function SessionActions({ session, modelLabel, projectName, onLocate, onRename, 
 							<FolderSearchIcon />在侧栏定位项目
 						</Menu.Item>
 					)}
-					<SessionMenuItems sessionId={session.id} actions={actions} onRename={onRename} />
+					<SessionMenuItems sessionId={session.id} actions={props} onRename={onRename} />
 					{onClose && (
 						<Menu.Item className="composer-choice text-destructive" onSelect={event => {
 							if (!confirming) {

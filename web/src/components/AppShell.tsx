@@ -1,4 +1,5 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readReloadView, saveReloadView } from "../lib/reload-view";
 import type { BrowserSession } from "./BrowserLogin";
 import { WifiOffIcon } from "lucide-react";
 import { Toaster, toast } from "sonner";
@@ -48,7 +49,6 @@ import {
 } from "../lib/instance-capabilities";
 import { describeClientError } from "../lib/shell-view";
 
-import { readReloadView, saveReloadView } from "../lib/reload-view";
 
 const SIDEBAR_KEY = "herd.omp-ui.sidebar";
 const PINNED_KEY = "herd.omp-ui.sidebar.pinnedOpen";
@@ -96,6 +96,9 @@ export default function Workbench({
 	const showSteps = useRef<(() => void) | null>(null);
 	const revealSteps = useCallback(() => showSteps.current?.(), []);
 	const [connection, setConnection] = useState<ConnectionState>(client.state);
+	const [reloadView] = useState(readReloadView);
+	const savedDraft = useRef(reloadView);
+	useEffect(() => { saveReloadView(null); }, []);
 	const [visibility, setVisibility] = useState<ModelVisibility>();
 	const choices = useMemo(() => visibleModels(state.models, visibility?.keys), [state.models, visibility]);
 	const [sessionList, setSessionList] = useState<SessionList>({ pinned: [], archived: [] });
@@ -668,22 +671,19 @@ export default function Workbench({
 		return () => { cancelled = true; };
 	}, [client, connected]);
 
-	const [reloadView] = useState(readReloadView);
 	const resumeId = useRef(reloadView?.id);
-	const savedDraft = useRef(reloadView);
 	const takeReloadDraft = useCallback((id: string) => {
 		if (savedDraft.current?.id !== id) return;
 		const copy = savedDraft.current.draft;
 		savedDraft.current = null;
 		return copy;
 	}, []);
-	useEffect(() => { saveReloadView(null); }, []);
 	// Only resolve a private link against the authenticated session catalog.
 	useEffect(() => {
 		if (!connected || catalogStatus === "idle") return;
 		const url = new URL(location.href);
 		const linked = url.searchParams.get("session");
-		const id = linked ?? resumeId.current;
+		const id = linked ?? (savedDraft.current ? resumeId.current : undefined);
 		if (!id) return;
 		resumeId.current = undefined;
 		if (linked) {
@@ -822,6 +822,7 @@ export default function Workbench({
 		if (cwd && !availableCwds.includes(cwd)) void openProject(cwd, newSession);
 		else newSession(cwd);
 	};
+	const currentSession = liveId ? sidebarSessions.find(session => session.id === liveId) : undefined;
 	const refreshSidebar = () => {
 		refreshProjects();
 		void refreshSessions();
@@ -838,8 +839,7 @@ export default function Workbench({
 	const disabled = Boolean(opening);
 	const progress = progressSession && progressSession === liveId && connected && !disabled && !activeSubagent ? selectTurnProgress(state) : null;
 	const sidebarState = { ...state, sessions: sidebarSessions };
-	const currentCwd = state.session?.cwd ?? live?.cwd ?? null;
-	const currentSession = liveId ? sidebarSessions.find(session => session.id === liveId) : undefined;
+	const currentCwd = state.session?.cwd ?? state.liveSession.session?.cwd ?? null;
 	return (
 		<PreferencesProvider value={preferences.value}>
 		<TooltipProvider>

@@ -349,14 +349,14 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     return isRecord(value) ? value : { value };
   };
 
-  const submitTracked = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
+  const submitTracked = (type: string, payload: Record<string, unknown>, { privateResult = false } = {}): Promise<unknown> => {
     if (!socket?.connected) return Promise.reject(new Error("未连接，未发送"));
     const requestId = newRequestId();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = window.setTimeout(() => { submissions.delete(requestId); reject(new Error("提交超时，结果未知")); }, 30000);
     submissions.set(requestId, {
       settings: type.startsWith("project.settings.") || type === "manager.set_model_visibility",
-      privateResult: type === "session.queue_change" || type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
+      privateResult: privateResult || type === "manager.open_session" || type === "session.fork" || type === "manager.sync_session_list" || type === "manager.place_session" || type === "manager.set_unread",
       resolve, reject, timer,
     });
     try { socket.send(JSON.stringify({ type, payload: { ...payload, requestId } })); }
@@ -496,7 +496,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       await submitTracked("manager.place_session", { sessionId, placement });
     },
     async changeQueue(sessionId, itemId, action, text) {
-      await submitTracked("session.queue_change", { targetSessionId: sessionId, itemId, action, text });
+      await submitTracked("session.queue_change", { targetSessionId: sessionId, itemId, action, text }, { privateResult: true });
     },
     async forkReply(sessionId, messageId, timestamp) {
       const id = await withSession("session.fork", { targetSessionId: sessionId, messageId, timestamp }, sessionId);

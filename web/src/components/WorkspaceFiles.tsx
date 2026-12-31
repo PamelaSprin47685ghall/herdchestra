@@ -3,11 +3,12 @@ import type { ReactNode } from "react";
 import { createFileAccess, type FileAccess } from "../lib/workspace-files";
 import { Deferred } from "./Deferred";
 
-const FilePanel = lazy(() => import("./FilePanel"));
+const DefaultPanel = lazy(() => import("./FilePanel"));
 const WorkspaceContext = createContext<{ files: FileAccess; browse: () => void; reveal: (path: string) => void } | null>(null);
 export const useWorkspaceFiles = () => useContext(WorkspaceContext);
 
-export function WorkspaceFiles({ sessionId, cwd, token, children }: {
+export function WorkspaceFiles({ sessionId, cwd, token, children, panel: FilePanel = DefaultPanel }: {
+	panel?: typeof DefaultPanel;
 	sessionId?: string; cwd: string | null; token: string | null; children: ReactNode;
 }) {
 	const [opened, setOpened] = useState<{ files: FileAccess; path?: string } | null>(null);
