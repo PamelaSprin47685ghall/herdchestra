@@ -5,9 +5,6 @@ import { predictionEfforts } from "../domain/prediction-effort.mjs";
 import { predictionContext } from "../domain/prediction-context.mjs";
 import { availableModels } from "../runtime/model-catalog.mjs";
 
-// Backfills have their own deadline, independent of OMP's native predictions.
-const HISTORY_PREDICTION_TIMEOUT_MS = 30_000;
-
 // OMP's extension loader resolves this literal against its bundled pi-ai.
 // A detached completion never inherits the agent prompt, tools or transcript.
 async function loadCompletion() {
@@ -96,12 +93,13 @@ export function createHistoryPredictionTicket({ ctx, capture, current, load = lo
 		const text = await generateOnce(path, scope, async () => {
 			if (!eligible() || !stillSelected()) return false;
 			const owner = { sessionId, parentId: manager.getLeafId() };
+			const timeout = setting(capture().mode.settings, "predictionTimeoutMs", "number");
 			const message = await complete(model, context, {
 				apiKey: ctx.modelRegistry.resolver(model, sessionId),
 				// disableReasoning alone still allows OMP to probe an unfamiliar model.
 				...(effort ? { reasoning: effort } : { forceReasoningOff: true }),
 				maxTokens: 100,
-				signal: AbortSignal.any([signal, AbortSignal.timeout(HISTORY_PREDICTION_TIMEOUT_MS)]),
+				signal: AbortSignal.any([signal, AbortSignal.timeout(Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 15000)]),
 			});
 			const reply = message.content?.filter(part => part.type === "text").map(part => part.text).join("");
 			const hint = generatedOffer(message.stopReason, reply);

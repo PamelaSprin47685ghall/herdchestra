@@ -621,7 +621,7 @@ function ComposerForm({
 							card?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled)")?.focus({ preventScroll: true });
 						}}>{progressText}</button> :
 						<span className="min-w-0 truncate">{progressText || (sending ? "正在发送…" : working)}</span>}
-					{todoPhases && <TodoInline phases={todoPhases} />}
+					{todoPhases && <TodoInline inline phases={todoPhases} />}
 				</div>
 			)}
 			{!blocked && (

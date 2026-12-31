@@ -27,9 +27,13 @@ export function PendingQueue({ queue, change }: { queue: QueueState; change?: Qu
 		} finally { setPending(false); }
 	}
 	return <section className="mb-1 min-w-0 text-sm">
-		<button type="button" className="text-muted-foreground flex min-h-11 items-center gap-2"
+		<button type="button" className="text-muted-foreground flex min-h-11 max-w-full items-center gap-2"
 			aria-controls={listId} aria-expanded={open} onClick={() => setOpen(!open)}>
-			<ListEndIcon size={15}/>待发送 {count} 条<ChevronDownIcon size={14} className={open ? "rotate-180" : ""}/>
+			<ListEndIcon size={15} className="shrink-0"/><span className="shrink-0">待发送 {count} 条</span>
+			{!open && count > 0 && <span className="truncate text-xs">
+				{queue.steering.length ? "引导：" + queue.steering[0] : "排队：" + queue.followUp[0]}
+			</span>}
+			<ChevronDownIcon size={14} className={open ? "rotate-180" : ""}/>
 		</button>
 		{open && <div id={listId} className="max-h-[min(35dvh,18rem)] overflow-y-auto overscroll-contain rounded-lg border px-3">
 			{(["steering","followUp"] as const).map(lane => queue[lane].map((text,i) => {

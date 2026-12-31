@@ -387,3 +387,34 @@ test("failed resume never submits the draft and permits an explicit retry", asyn
 		await retry;
 	});
 });
+
+test("a missing restore snapshot cannot strand the tab or replay the selection forever", async () => {
+	await withBridge(async (client, sockets) => {
+		const instances = [{ instanceId: "two", session: { id: "B" } }];
+		const [first] = sockets;
+		first.onopen();
+		first.frame({ type: "manager.instances", instances });
+		first.frame({ type: "snapshot", session: { id: "B" } });
+		first.emit("disconnect");
+		await new Promise(resolve => setTimeout(resolve, 0));
+		client.reconnect();
+		const retry = sockets[1];
+		let expire;
+		window.setTimeout = (fn, ms) => {
+			if (ms === 30000) { expire = fn; return 0; }
+			return setTimeout(fn, ms);
+		};
+		retry.onopen();
+		retry.frame({ type: "manager.instances", instances });
+		expect(retry.sent).toHaveLength(1);
+		expire();
+		expect(retry.closed).toBe(true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		client.reconnect();
+		const fresh = sockets[2];
+		fresh.onopen();
+		fresh.frame({ type: "manager.instances", instances });
+		expect(fresh.sent).toHaveLength(0);
+		expect(client.state).toBe("connected");
+	});
+});

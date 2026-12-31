@@ -26,7 +26,7 @@ export function resolveComposerSubmit(input: {
 	preferences?: Interaction;
 }): ComposerAction {
 	if (input.working) return input.hasContent ? input.preferences?.delivery ?? "aside"
-		: input.preferences?.emptyStop ? "stop" : "disabled";
+		: input.preferences?.emptyStop === false ? "disabled" : "stop";
 	return input.hasContent ? "send" : "disabled";
 }
 
@@ -181,7 +181,7 @@ export function resolveComposerPlaceholder(input: {
 		const prefs = input.preferences;
 		const shortcut = sendKeys[prefs?.sendKey ?? "enter"];
 		const mode = deliveries[prefs?.delivery ?? "aside"];
-		return `运行中可打断、引导、择机或排队。${shortcut} 默认${mode}${prefs?.emptyStop ? "，留空回车停止" : ""}`;
+		return `运行中可打断、引导、择机或排队。${shortcut} 默认${mode}${prefs?.emptyStop === false ? "" : "，留空回车停止"}`;
 	}
 	return input.canAttachments
 		? "描述任务，或拖放文件…"

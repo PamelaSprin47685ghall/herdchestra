@@ -28,6 +28,7 @@ import { busySessions, normalizeSessionList, syncSessionList, unreadMarkers, typ
 import { useGlobalSearch } from "./GlobalSearch";
 import { SessionSidebar, SessionSidebarSheet } from "./SessionSidebar";
 import { SubagentView } from "./SubagentView";
+import { TodoInline } from "./TodoInline";
 import { selectTurnProgress } from "../lib/turn-progress";
 import { ProjectFolders } from "./ProjectFolders";
 import { useProjectImport } from "./useProjectImport";
@@ -1011,6 +1012,7 @@ export default function Workbench({
 									: state.draft.text || state.draft.images?.length || state.draft.texts?.length ? "请先处理输入框中的草稿" : undefined}
 								onInspectSubagent={handleInspectSubagent}
 							/>
+							{!progress && <TodoInline phases={state.todoPhases} />}
 							<InteractionInline
 								items={state.openInteractions}
 								errors={state.interactionErrors}

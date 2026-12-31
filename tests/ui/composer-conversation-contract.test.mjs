@@ -61,9 +61,9 @@ describe("R1-R4 composer 提交语义表（生成×内容×连接 全积 8 行�
     }
   });
 
-  test("运行中 Enter 有内容择机、无内容默认不停止，空闲时仍按普通消息发送", () => {
+  test("运行中 Enter 有内容择机、无内容停止，空闲时仍按普通消息发送", () => {
     expect(resolveComposerSubmit({ working: true, hasContent: true })).toBe("aside");
-    expect(resolveComposerSubmit({ working: true, hasContent: false })).toBe("disabled");
+    expect(resolveComposerSubmit({ working: true, hasContent: false })).toBe("stop");
     expect(resolveComposerSubmit({ working: false, hasContent: true })).toBe("send");
     expect(resolveComposerSubmit({ working: false, hasContent: false })).toBe("disabled");
     expect(composerAction.DELIVERY_LABELS).toEqual({

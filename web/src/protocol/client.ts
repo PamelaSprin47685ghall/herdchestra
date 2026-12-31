@@ -70,6 +70,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
   let attempt = 0;
   let closed = false;
   let reconnectTimer: number | undefined;
+  let restoreTimer: number | undefined;
   let pending: unknown[] = [];
   let hydrated = false;
   let latestSnapshot: unknown = null;
@@ -154,6 +155,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
 
   const disconnect = () => {
     discardCatalog();
+    clearTimeout(restoreTimer);
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     stopNetwork?.();
@@ -210,6 +212,13 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       network.opened(performance.now() - started);
       attempt = 0;
       if (!restoring) changeState("connected");
+      else restoreTimer = window.setTimeout(() => {
+        if (socket !== peer || !restoring) return;
+        // A connected manager may never receive the requested snapshot.
+        // Start a clean view without replaying the previous tab's commands.
+        emit({ type: "manager.instance_gone" });
+        lost();
+      }, 30000);
     });
     peer.on("message", (data: string) => {
       if (socket !== peer) return;
@@ -231,6 +240,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
         if (restoring && isRecord(frame)) {
           if (selectionVersion !== restoreVersion) {
             // An explicit selection in this tab takes precedence.
+            clearTimeout(restoreTimer);
             restoring = null;
             changeState("connected");
           } else if (frame.type === "manager.instances" && Array.isArray(frame.instances) && !restoreRequest) {
@@ -245,6 +255,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
             lost();
             return;
           } else if (frame.type === "snapshot" && isRecord(frame.session) && frame.session.id === restoring) {
+            clearTimeout(restoreTimer);
             restoring = null;
             changeState("connected");
           } else if (!String(frame.type).startsWith("manager.")) {

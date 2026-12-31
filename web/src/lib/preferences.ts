@@ -14,7 +14,7 @@ export type Interaction = {
 	sound: boolean;
 };
 export const interactionDefaults: Interaction = {
-	sendKey: "enter", delivery: "aside", emptyStop: false, notify: false, sound: false,
+	sendKey: "enter", delivery: "aside", emptyStop: true, notify: false, sound: false,
 };
 export type Preferences = Reading & Interaction;
 export const preferenceDefaults = { ...readingDefaults, ...interactionDefaults };

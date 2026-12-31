@@ -17,14 +17,14 @@ test("diagnostics in live or restored predictions cannot become drafts", () => {
 	}
 });
 
-test("empty Enter is opt-in, including existing browser preferences and keyboard help", () => {
+test("empty Enter stops by default and respects a saved opt-out across submit, hint and help", () => {
 	for (const saved of [undefined, false, true]) {
 		const preferences = normalizePreferences({ emptyStop: saved });
 		const input = { working: true, hasContent: false, canAttachments: true, preferences };
-		expect(resolveComposerSubmit(input)).toBe(saved ? "stop" : "disabled");
-		expect(resolveComposerPlaceholder(input).includes("回车停止")).toBe(!!saved);
+		expect(resolveComposerSubmit(input)).toBe(saved === false ? "disabled" : "stop");
+		expect(resolveComposerPlaceholder(input).includes("回车停止")).toBe(saved !== false);
 		expect(shortcutGuide(true, preferences).columns.flat().flatMap(group => group.rows)
-			.some(row => row.action.includes("停止任务"))).toBe(!!saved);
+			.some(row => row.action.includes("停止任务"))).toBe(saved !== false);
 	}
 });
 

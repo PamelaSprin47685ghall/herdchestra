@@ -84,14 +84,14 @@ test("two openers, repeated visits and restart spend once per reply, including n
 	}
 });
 
-test("backfills have a separate 30s deadline and still stop on caller cancellation", async () => {
-	for (const source of ["deadline", "caller"]) {
+test("backfills honor configured deadlines, default to 15s and stop on caller cancellation", async () => {
+	for (const [source, configured, expected] of [["deadline", 45000, 45000], ["caller", 3000, 3000], ["deadline", undefined, 15000]]) {
 		await fixture(async ({ ticket, ctx, view }) => {
 			const deadline = new AbortController();
 			const caller = new AbortController();
 			const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
 			try {
-				view.mode.settings.rawValue = ({ id }) => id === "composer.predictionTimeoutMs" ? 15000 : true;
+				view.mode.settings.rawValue = ({ id }) => id === "composer.predictionTimeoutMs" ? configured : true;
 				let signal;
 				ctx.complete = async (_, __, options) => {
 					signal = options.signal;
@@ -100,7 +100,7 @@ test("backfills have a separate 30s deadline and still stop on caller cancellati
 					return { stopReason: "aborted" };
 				};
 				const result = await ticket()({ ...spec, signal: caller.signal });
-				expect(timeout).toHaveBeenCalledWith(30_000);
+				expect(timeout).toHaveBeenCalledWith(expected);
 				expect(signal.aborted).toBe(true);
 				expect(result?.text).toBeFalsy();
 			} finally {

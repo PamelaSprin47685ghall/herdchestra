@@ -74,7 +74,7 @@ export function ModelList({ models, value, disabled, onPick, mobile }: {
 									<span>{label}</span>
 									{route && <span className="text-muted-foreground max-w-[45%] shrink-0 text-right text-xs">{route}</span>}
 								</span>
-								{ambiguous && <span className="text-muted-foreground block text-xs">{key}</span>}
+								<span className="text-muted-foreground block break-all text-xs">{key}</span>
 							</span>
 							{key === value && <CheckIcon className="size-4 shrink-0" />}
 						</button>
