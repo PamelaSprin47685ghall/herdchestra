@@ -46,7 +46,7 @@ export function orchestrationDefaults(cwd, agentDir) {
 	try { global = globalConfig(agentDir).config.herdchestra; } catch { /* Use built-in defaults. */ }
 	const flag = (key, fallback) => typeof local?.[key] === "boolean" ? local[key]
 		: typeof global?.[key] === "boolean" ? global[key] : fallback;
-	const review = [local?.review, global?.review].find(v => ["off", "on", "plus"].includes(v)) ?? "off";
+	const review = [local?.review, global?.review].find(v => ["off", "on", "plus", "plusplus"].includes(v)) ?? "off";
 	return { enabled: flag("enabled", true), vibe: flag("vibe", false), review };
 }
 

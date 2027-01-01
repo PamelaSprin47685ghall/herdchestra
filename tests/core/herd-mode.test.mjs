@@ -5,6 +5,8 @@ import {
 	HERD_PRIVILEGED_TOOLS,
 	HERD_REVIEW_PROMPT,
 	HERD_REVIEW_PLUS_PROMPT,
+	HERD_REVIEW_PLUS_PLUS_PROMPT,
+	HERD_REVIEW_COMPRESS_PROMPT,
 	isEditSemanticCall,
 	defaultHerdMode,
 	toggleHerdMode,
@@ -85,7 +87,7 @@ function makeMockPi() {
 }
 
 describe("herd-mode pure domain", () => {
-	test("vibe x 3-state review toggles and command parsing", () => {
+	test("vibe x 4-state review toggles and command parsing (including review++ and research aliases)", () => {
 		let mode = defaultHerdMode();
 		expect(mode).toEqual({ vibe: false, review: "off" });
 		mode = toggleHerdMode(mode, "vibe");
@@ -96,6 +98,9 @@ describe("herd-mode pure domain", () => {
 		expect(mode).toEqual({ vibe: true, review: "plus" });
 		expect(formatHerdModeStatus(mode)).toBe("Herd mode: vibe=on, review=review+");
 		mode = toggleHerdMode(mode, "review");
+		expect(mode).toEqual({ vibe: true, review: "plusplus" });
+		expect(formatHerdModeStatus(mode)).toBe("Herd mode: vibe=on, review=review++");
+		mode = toggleHerdMode(mode, "review");
 		expect(mode).toEqual({ vibe: true, review: "off" });
 		mode = toggleHerdMode(mode, "vibe", false);
 		mode = toggleHerdMode(mode, "review", true);
@@ -103,15 +108,44 @@ describe("herd-mode pure domain", () => {
 		expect(formatHerdModeStatus(mode)).toBe("Herd mode: vibe=off, review=on");
 		mode = toggleHerdMode(mode, "review", "review+");
 		expect(mode).toEqual({ vibe: false, review: "plus" });
+		for (const alias of [
+			"plusplus",
+			"plus-plus",
+			"review++",
+			"review-plus-plus",
+			"research",
+			"review-research",
+			"REVIEW++",
+			"Research",
+		]) {
+			expect(toggleHerdMode(defaultHerdMode(), "review", alias)).toEqual({ vibe: false, review: "plusplus" });
+		}
 
 		expect(parseHerdCommandArgs("")).toEqual({ ok: true, action: "status", flag: null, value: undefined });
 		expect(parseHerdCommandArgs("vibe")).toEqual({ ok: true, action: "toggle", flag: "vibe", value: undefined });
 		expect(parseHerdCommandArgs("review on")).toEqual({ ok: true, action: "set", flag: "review", value: "on" });
 		expect(parseHerdCommandArgs("review plus")).toEqual({ ok: true, action: "set", flag: "review", value: "plus" });
 		expect(parseHerdCommandArgs("review+")).toEqual({ ok: true, action: "set", flag: "review", value: "plus" });
+		for (const cmdStr of [
+			"review++",
+			"review-plus-plus",
+			"REVIEW++",
+			"review plusplus",
+			"review plus-plus",
+			"review review++",
+			"review review-plus-plus",
+			"review research",
+			"review review-research",
+			"review RESEARCH",
+		]) {
+			expect(parseHerdCommandArgs(cmdStr)).toEqual({ ok: true, action: "set", flag: "review", value: "plusplus" });
+		}
 		expect(parseHerdCommandArgs("review off")).toEqual({ ok: true, action: "set", flag: "review", value: "off" });
 		expect(parseHerdCommandArgs("vibe off")).toEqual({ ok: true, action: "set", flag: "vibe", value: false });
 		expect(parseHerdCommandArgs("bogus").ok).toBe(false);
+		expect(parseHerdCommandArgs("review bogus").ok).toBe(false);
+		expect(parseHerdCommandArgs("review++ extra").ok).toBe(false);
+		expect(parseHerdCommandArgs("review research extra").ok).toBe(false);
 	});
 
 	test("isEditSemanticCall and bash forEdit schema helpers", () => {
@@ -343,6 +377,160 @@ describe("herd-mode host integration", () => {
 		}
 	});
 
+	test("review++ combinatorial state machine: clean 3-yield, dirty-review, dirty-compress loop-back, and non-devops bypass", () => {
+		expect(typeof HERD_REVIEW_PLUS_PLUS_PROMPT).toBe("string");
+		expect(HERD_REVIEW_PLUS_PLUS_PROMPT.length).toBeGreaterThan(40);
+		expect(typeof HERD_REVIEW_COMPRESS_PROMPT).toBe("string");
+		expect(HERD_REVIEW_COMPRESS_PROMPT.length).toBeGreaterThan(40);
+		expect(HERD_REVIEW_COMPRESS_PROMPT).not.toBe(HERD_REVIEW_PLUS_PLUS_PROMPT);
+
+		// Table-driven trajectories over (origin, actions[]) -> expected observable gate sequence
+		const scenarios = [
+			{
+				name: "clean 3-yield trajectory (async devops) with read-only bash in both gates",
+				origin: "async",
+				steps: [
+					{ kind: "yield", id: "y1", expected: { intercept: true, reason: "first-yield", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 1 } },
+					{ kind: "tool", tool: "bash", args: { command: "bun test" }, dirty: false },
+					{ kind: "yield", id: "y2", expected: { intercept: true, reason: "compress-gate", prompt: HERD_REVIEW_COMPRESS_PROMPT, maskCount: 2 } },
+					{ kind: "tool", tool: "bash", args: { command: "bun test" }, dirty: false },
+					{ kind: "yield", id: "y3", expected: { intercept: false, maskCount: 2 } },
+				],
+			},
+			{
+				name: "dirty edit in reviewing stays in reviewing before advancing to compress-gate (sync devops)",
+				origin: "sync",
+				steps: [
+					{ kind: "yield", id: "y1", expected: { intercept: true, reason: "first-yield", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 1 } },
+					{ kind: "tool", tool: "edit", args: { path: "src/a.js" }, dirty: true },
+					{ kind: "yield", id: "y2", expected: { intercept: true, reason: "dirty-review", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 2 } },
+					{ kind: "yield", id: "y3", expected: { intercept: true, reason: "compress-gate", prompt: HERD_REVIEW_COMPRESS_PROMPT, maskCount: 3 } },
+					{ kind: "yield", id: "y4", expected: { intercept: false, maskCount: 3 } },
+				],
+			},
+			{
+				name: "dirty edit during compressing cycles back to reviewing, requiring compress-gate again before exit",
+				origin: "async",
+				steps: [
+					{ kind: "yield", id: "y1", expected: { intercept: true, reason: "first-yield", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 1 } },
+					{ kind: "yield", id: "y2", expected: { intercept: true, reason: "compress-gate", prompt: HERD_REVIEW_COMPRESS_PROMPT, maskCount: 2 } },
+					{ kind: "tool", tool: "bash", args: { command: "sed -i", forEdit: true }, dirty: true },
+					{ kind: "yield", id: "y3", expected: { intercept: true, reason: "dirty-review", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 3 } },
+					{ kind: "yield", id: "y4", expected: { intercept: true, reason: "compress-gate", prompt: HERD_REVIEW_COMPRESS_PROMPT, maskCount: 4 } },
+					{ kind: "tool", tool: "write", args: { path: "src/b.js", content: "x" }, dirty: true },
+					{ kind: "yield", id: "y5", expected: { intercept: true, reason: "dirty-review", prompt: HERD_REVIEW_PLUS_PLUS_PROMPT, maskCount: 5 } },
+					{ kind: "yield", id: "y6", expected: { intercept: true, reason: "compress-gate", prompt: HERD_REVIEW_COMPRESS_PROMPT, maskCount: 6 } },
+					{ kind: "yield", id: "y7", expected: { intercept: false, maskCount: 6 } },
+				],
+			},
+		];
+
+		for (const sc of scenarios) {
+			const trees = createTreeRegistry();
+			const station = createScopeStation({ trees });
+			const mainMgr = makeManager(`main-${sc.name}`);
+			station.registerSession(mainMgr);
+			station.setHerdModeFlag(mainMgr, "review", "plusplus");
+			expect(station.getHerdReviewMode(mainMgr)).toBe("plusplus");
+
+			let targetMgr = mainMgr;
+			const isWorker = sc.origin === "async";
+			if (isWorker) {
+				targetMgr = makeManager(`child-${sc.name}`);
+				station.bindChildSession(mainMgr, targetMgr, []);
+				station.setChildMeta(targetMgr, { slug: "d-pp", role: "devops", origin: "async" });
+			} else {
+				station.planTaskCall("tc-pp", { context: "c", sync: { agent: "devops", slug: "d-sync-pp", task: "impl" }, async: [] }, mainMgr);
+			}
+
+			for (const step of sc.steps) {
+				if (step.kind === "tool") {
+					expect(station.recordEditActivity(targetMgr, step.tool, step.args)).toBe(step.dirty);
+				} else {
+					const res = station.interceptYieldForReview(targetMgr, step.id, { isWorker });
+					expect(res.intercept).toBe(step.expected.intercept);
+					if (step.expected.intercept) {
+						expect(res.reason).toBe(step.expected.reason);
+						expect(res.mask.reviewPrompt).toBe(step.expected.prompt);
+						expect(res.mask.anchorMode).toBe(isWorker ? "async" : "sync");
+					}
+					expect(station.getPermanentReviewMasks(targetMgr)).toHaveLength(step.expected.maskCount);
+				}
+			}
+		}
+
+		// Non-devops roles (scout, qa, side) bypass review++ in both async and sync scopes
+		const trees = createTreeRegistry();
+		const station = createScopeStation({ trees });
+		const mainMgr = makeManager("main-bypass");
+		station.registerSession(mainMgr);
+		station.setHerdModeFlag(mainMgr, "review", "plusplus");
+		for (const role of ["scout", "qa", "side"]) {
+			const child = makeManager(`child-${role}`);
+			station.bindChildSession(mainMgr, child, []);
+			station.setChildMeta(child, { slug: `${role}-async`, role, origin: "async" });
+			expect(station.interceptYieldForReview(child, "y-async", { isWorker: true }).intercept).toBe(false);
+
+			const syncMain = makeManager(`main-sync-${role}`);
+			station.registerSession(syncMain);
+			station.setHerdModeFlag(syncMain, "review", "plusplus");
+			station.planTaskCall(`tc-${role}`, { context: "c", sync: { agent: role, slug: `${role}-sync`, task: "check" }, async: [] }, syncMain);
+			expect(station.interceptYieldForReview(syncMain, "y-sync", { isWorker: false }).intercept).toBe(false);
+		}
+
+		// Chained permanent masks across first-yield + compress-gate preserve prefix stability
+		const msgs = [
+			{ role: "user", content: "Implement feature" },
+			{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "task", arguments: {} }] },
+			{ role: "toolResult", toolCallId: "t1", toolName: "task", content: "Sync scope active: impl (devops)." },
+			{ role: "assistant", content: [{ type: "toolCall", id: "w1", name: "edit", arguments: {} }] },
+			{ role: "toolResult", toolCallId: "w1", toolName: "edit", content: "draft edit" },
+			{ role: "assistant", content: [{ type: "toolCall", id: "y1", name: "yield", arguments: { data: "v1" } }] },
+			{ role: "toolResult", toolCallId: "y1", toolName: "yield", content: "Review gate engaged." },
+			{ role: "assistant", content: [{ type: "toolCall", id: "r1", name: "read", arguments: {} }] },
+			{ role: "toolResult", toolCallId: "r1", toolName: "read", content: "verified clean" },
+			{ role: "assistant", content: [{ type: "toolCall", id: "y2", name: "yield", arguments: { data: "v2" } }] },
+			{ role: "toolResult", toolCallId: "y2", toolName: "yield", content: "Compression gate engaged." },
+		];
+		const masks = [
+			{ yieldCallId: "y1", taskCallId: "t1", anchorMode: "sync", reviewPrompt: HERD_REVIEW_PLUS_PLUS_PROMPT },
+			{ yieldCallId: "y2", taskCallId: "t1", anchorMode: "sync", reviewPrompt: HERD_REVIEW_COMPRESS_PROMPT },
+		];
+		const duringCompress = applyPermanentReviewMasks(msgs, masks);
+		expect(duringCompress.some((m) => m.toolCallId === "w1")).toBe(false);
+		expect(duringCompress.some((m) => m.toolCallId === "r1")).toBe(false);
+		expect(duringCompress.at(-1)?.content).toBe(HERD_REVIEW_COMPRESS_PROMPT);
+
+		// Sequential sync devops dispatch resets review++ phase to working while retaining prior permanent masks
+		const seqMain = makeManager("main-seq-sync");
+		station.registerSession(seqMain);
+		station.setHerdModeFlag(seqMain, "review", "plusplus");
+		station.planTaskCall("tc-seq-1", { context: "c", sync: { agent: "devops", slug: "d1", task: "first" }, async: [] }, seqMain);
+		expect(station.interceptYieldForReview(seqMain, "s1-y1", { isWorker: false }).reason).toBe("first-yield");
+		expect(station.interceptYieldForReview(seqMain, "s1-y2", { isWorker: false }).reason).toBe("compress-gate");
+		expect(station.interceptYieldForReview(seqMain, "s1-y3", { isWorker: false }).intercept).toBe(false);
+		expect(station.getPermanentReviewMasks(seqMain)).toHaveLength(2);
+		station.planTaskCall("tc-seq-2", { context: "c", sync: { agent: "devops", slug: "d2", task: "second" }, async: [] }, seqMain);
+		expect(station.interceptYieldForReview(seqMain, "s2-y1", { isWorker: false }).reason).toBe("first-yield");
+		expect(station.interceptYieldForReview(seqMain, "s2-y2", { isWorker: false }).reason).toBe("compress-gate");
+		expect(station.interceptYieldForReview(seqMain, "s2-y3", { isWorker: false }).intercept).toBe(false);
+		expect(station.getPermanentReviewMasks(seqMain)).toHaveLength(4);
+
+		// Live mode downgrade (plusplus -> plus) during dirty compressing still enforces dirty-review
+		const downChild = makeManager("child-downgrade");
+		station.bindChildSession(mainMgr, downChild, []);
+		station.setChildMeta(downChild, { slug: "d-down", role: "devops", origin: "async" });
+		expect(station.interceptYieldForReview(downChild, "dy1", { isWorker: true }).reason).toBe("first-yield");
+		expect(station.interceptYieldForReview(downChild, "dy2", { isWorker: true }).reason).toBe("compress-gate");
+		station.recordEditActivity(downChild, "ast_edit", { path: "src/c.js" });
+		station.setHerdModeFlag(mainMgr, "review", "plus");
+		const downgraded = station.interceptYieldForReview(downChild, "dy3", { isWorker: true });
+		expect(downgraded.intercept).toBe(true);
+		expect(downgraded.reason).toBe("dirty-review");
+		expect(downgraded.mask.reviewPrompt).toBe(HERD_REVIEW_PLUS_PROMPT);
+		expect(station.interceptYieldForReview(downChild, "dy4", { isWorker: true }).intercept).toBe(false);
+	});
+
 	test("hindsight-station records eval prelude bypass and drains pug broadcast into MAIN", () => {
 		const trees = createTreeRegistry();
 		const hs = createHindsightStation({ trees, hindsight: hindsightSchema(z) });
@@ -382,11 +570,15 @@ describe("herd-mode host integration", () => {
 		expect(out).toBe("Herd mode: vibe=on, review=off");
 		expect(herd.getHerdMode(mainMgr)).toEqual({ vibe: true, review: "off" });
 
-		// /herd review cycles off -> on -> review+ -> off
+		// /herd review cycles off -> on -> review+ -> review++ -> off
 		expect(await cmd.handler("review", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=on");
 		expect(await cmd.handler("review", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=review+");
+		expect(await cmd.handler("review", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=review++");
 		expect(await cmd.handler("review", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=off");
+		expect(await cmd.handler("review research", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=review++");
+		expect(await cmd.handler("review off", { session: mainSession, sessionManager: mainMgr })).toBe("Herd mode: vibe=on, review=off");
 		expect(cmd.getArgumentCompletions("review").map((o) => o.value)).toContain("review+");
+		expect(cmd.getArgumentCompletions("review").map((o) => o.value)).toContain("review++");
 
 		// bash tool gets optional forEdit: true schema param and strips it before native execution
 		let receivedBashArgs = null;
@@ -426,5 +618,60 @@ describe("herd-mode host integration", () => {
 		expect(childPrompt?.systemPrompt).toBe(parentPrompt.systemPrompt);
 
 		expect(maskMessagesForReview([{ role: "user", content: "task" }]).at(-1)?.customType).toBe("herd-review-gate");
+	});
+
+	test("activateHerd yield tool emits compress-gate message and cycles back to dirty-review on edit during compressing", async () => {
+		const pi = makeMockPi();
+		const herd = activateHerd(pi, { status: false });
+		const mainMgr = makeManager("main-pp-e2e", [], "/tmp/main-pp-e2e.jsonl");
+		const workerMgr = makeManager("worker-pp-e2e");
+		const mainSession = { agent: { state: { tools: [] } } };
+		const workerSession = { agent: { state: { tools: [] } } };
+		await pi.emit("session_start", {}, { session: mainSession, sessionManager: mainMgr });
+		await pi.commands.get("herd").handler("review++", { session: mainSession, sessionManager: mainMgr });
+		herd.bindChildSession(mainMgr, workerMgr, []);
+		herd.setChildMeta(workerMgr, { slug: "w-pp", role: "devops", origin: "async" });
+		await pi.emit("session_start", {}, { session: workerSession, sessionManager: workerMgr, parentSessionManager: mainMgr });
+
+		const yieldTool = pi.tools.get("yield");
+		const callYield = (id, stepVal) =>
+			yieldTool.execute(
+				id,
+				{
+					data: { step: stepVal },
+					hindsight: { op: "INTO", axes: { step: ["s1", "s2", "s3", "s4", "s5"] } },
+					canonicalLinchpinCombination: [`/step/${stepVal}`],
+					linchpinElaboration: `step ${stepVal}`,
+				},
+				null,
+				null,
+				{ session: workerSession, sessionManager: workerMgr },
+			);
+
+		const r1 = await callYield("y1", "s1");
+		expect(r1.details).toEqual({ status: "success", type: ["review-gate"] });
+		expect(r1.content[0].text).toContain("STOP! Review gate engaged.");
+
+		const r2 = await callYield("y2", "s2");
+		expect(r2.details).toEqual({ status: "success", type: ["review-gate"] });
+		expect(r2.content[0].text).toBe(
+			"STOP! Compression gate engaged. Your working process is permanently masked; run a coupling-complexity and deadweight audit. Simplify redundant branches, fragile assumptions, or bloat if any (and re-verify); record ruled-out directions concisely, then call yield again.",
+		);
+
+		// Edit during compressing dirties the round and cycles back to reviewing
+		await pi.emit("tool_call", { toolName: "edit", toolCallId: "e1", args: { path: "a.js", edits: [] } }, { session: workerSession, sessionManager: workerMgr });
+		const r3 = await callYield("y3", "s3");
+		expect(r3.details).toEqual({ status: "success", type: ["review-gate"] });
+		expect(r3.content[0].text).toContain("STOP! Review gate engaged.");
+
+		// Must pass compress-gate again after a clean reviewing round
+		const r4 = await callYield("y4", "s4");
+		expect(r4.details).toEqual({ status: "success", type: ["review-gate"] });
+		expect(r4.content[0].text).toContain("STOP! Compression gate engaged.");
+
+		// Final clean yield exits without review-gate interception
+		const r5 = await callYield("y5", "s5");
+		expect(r5.details?.type).not.toEqual(["review-gate"]);
+		expect(r5.content[0].text).toContain("Yielded:");
 	});
 });

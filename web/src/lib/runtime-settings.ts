@@ -116,7 +116,7 @@ export function afterGlobalSave(project: Draft | undefined, previous: Draft, nex
 }
 
 export function displayValue(key: Field, value: Values[Field]) {
-	if (key === "review") return value === "plus" ? "Review+" : value === "on" ? "Review" : "关闭";
+	if (key === "review") return value === "plusplus" ? "Review++" : value === "plus" ? "Review+" : value === "on" ? "Review" : "关闭";
 	if (key === "model" && value === "last") return "使用上次对话的模型（跨项目）";
 	if (value === null || (key === "model" && value === "omp")) return "使用 OMP 默认模型";
 	if (typeof value === "boolean") return value ? "开启" : "关闭";

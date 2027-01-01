@@ -83,7 +83,7 @@ export type ProjectProps = {
 };
 
 type ProjectPage = keyof typeof sections;
-const review = new Map([["off", "关闭"], ["on", "Review"], ["plus", "Review+"]]);
+const review = new Map([["off", "关闭"], ["on", "Review"], ["plus", "Review+"], ["plusplus", "Review++"]]);
 const retries = new Map(Array.from({ length: 20 }, (_, i) => [String(i + 1), (i + 1) + " 次"]));
 
 export function ProjectSettings({ client, directory, sessionId, models, onClose, connected, page, scope, saving, setSaving }: ProjectProps & {

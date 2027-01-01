@@ -6,7 +6,7 @@ import { agentDirectory, orchestrationDefaults, orchestrationEnabled } from "../
 import { createHostTickets } from "../../src/ui/tickets/host-tickets.mjs";
 import { createScopeStation } from "../../src/host/scope-station.mjs";
 import { projectSettingsTicket } from "../../src/ui/tickets/project-settings.mjs";
-import { afterGlobalSave, edits, parseDraft } from "../../web/src/lib/runtime-settings";
+import { afterGlobalSave, displayValue, edits, parseDraft } from "../../web/src/lib/runtime-settings";
 import { applyNewSessionModel } from "../../web/src/lib/new-session-model";
 
 const roots = [];
@@ -254,6 +254,16 @@ test("Herd defaults initialize the scope, session flags stay local and startup m
 	const station = createScopeStation({ initialMode: orchestrationDefaults(a.cwd, dir) });
 	expect(station.getHerdMode()).toEqual({ review: "plus", vibe: false });
 	expect(orchestrationDefaults(b.cwd, dir).vibe).toBe(true);
+	expect(a.save("global", { review: "plusplus" }).ok).toBe(true);
+	expect(a.read().effective.review).toBe("plusplus");
+	expect(orchestrationDefaults(a.cwd, dir).review).toBe("plusplus");
+	expect(createScopeStation({ initialMode: orchestrationDefaults(a.cwd, dir) }).getHerdMode()).toEqual({ review: "plusplus", vibe: false });
+	expect(a.save("project", { review: "plus" }).settings.effective.review).toBe("plus");
+	expect(b.read().effective.review).toBe("plusplus");
+	expect(a.save("project", { review: null }).settings.effective.review).toBe("plusplus");
+	expect(displayValue("review", "plusplus")).toBe("Review++");
+	expect(displayValue("review", "plus")).toBe("Review+");
+	expect(a.save("project", { review: "review++" }).ok).toBe(false);
 	expect(a.save("project", { review: "bad" }).ok).toBe(false);
 	expect(a.save("project", { plan: true, vibe: true }).ok).toBe(false);
 	const calls = [];

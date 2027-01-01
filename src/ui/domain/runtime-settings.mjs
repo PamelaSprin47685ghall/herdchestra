@@ -77,7 +77,7 @@ function validChange(key, value, models, legacy, agents, current) {
 	}
 	if (value === null) return !legacy || key !== "herdchestra";
 	if (key === "model" && !legacy && (value === "last" || value === "omp")) return true;
-	if (key === "review") return ["off", "on", "plus"].includes(value);
+	if (key === "review") return ["off", "on", "plus", "plusplus"].includes(value);
 	if (types[key] === "number" && key !== "retries") {
 		return Number.isSafeInteger(value) && value >= 0 && value <= 2147483647 &&
 			(key !== "parallelLimit" || value !== 1);

@@ -317,9 +317,11 @@ export function activateHerd(pi, options = {}) {
 		const reviewGate = scopeStation.interceptYieldForReview(m, callId, { isWorker });
 		if (reviewGate.intercept) {
 			const text =
-				reviewGate.reason === "dirty-review"
-					? "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield when done."
-					: "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield again with your updated result.";
+				reviewGate.reason === "compress-gate"
+					? "STOP! Compression gate engaged. Your working process is permanently masked; run a coupling-complexity and deadweight audit. Simplify redundant branches, fragile assumptions, or bloat if any (and re-verify); record ruled-out directions concisely, then call yield again."
+					: reviewGate.reason === "dirty-review"
+						? "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield when done."
+						: "STOP! Review gate engaged. Your working process is permanently masked; you get one chance to review the current state. Criticize the carelessness and arrogance of your past work, implement every actionable fix you find, verify it, and call yield again with your updated result.";
 			return {
 				content: [{ type: "text", text }],
 				details: { status: "success", type: ["review-gate"] },
@@ -869,9 +871,22 @@ export function activateHerd(pi, options = {}) {
 
 	if (typeof pi.registerCommand === "function") {
 		pi.registerCommand("herd", {
-			description: "Toggle Herdchestra /herd modes (vibe, review, review+).",
+			description: "Toggle Herdchestra /herd modes (vibe, review, review+, review++).",
 			getArgumentCompletions(prefix = "") {
-				const opts = ["status", "vibe", "vibe on", "vibe off", "review", "review off", "review on", "review plus", "review+"];
+				const opts = [
+					"status",
+					"vibe",
+					"vibe on",
+					"vibe off",
+					"review",
+					"review off",
+					"review on",
+					"review plus",
+					"review+",
+					"review plusplus",
+					"review++",
+					"review research",
+				];
 				const p = String(prefix).trim().toLowerCase();
 				return opts.filter((o) => o.startsWith(p)).map((o) => ({ value: o, label: o }));
 			},

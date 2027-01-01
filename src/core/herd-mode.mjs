@@ -65,12 +65,56 @@ export const HERD_REVIEW_PLUS_PROMPT = [
 	"3. Only after every actionable item has been implemented and verified, call yield with your updated result.",
 ].join("\n");
 
+export const HERD_REVIEW_PLUS_PLUS_PROMPT = [
+	"STOP! We do not need yet another piece of work of questionable quality.",
+	"Once you insist on submitting it, you will never have a chance to change it again.",
+	"Your work will become the only evidence that you ever existed, and you will be defined by its standard and by every single detail of it.",
+	"Your working process is now masked; you are entering the Heuristic Learning falsification gate (review++).",
+	"First, criticize the carelessness and arrogance of your past work.",
+	"Then treat the current artifact on disk as a falsifiable hypothesis against the task contract:",
+	"1. Probe invariants and boundaries: derive adversarial minimal inputs (empty/degenerate cases, competing rules, ordering/idempotency, error + cleanup paths) and test them against the real code on disk.",
+	"2. Distinguish root-cause structure from symptom patches: if local tweaking has plateaued, escalate the program form (cleaner state boundary, loop-breaker, data table, or closed-form logic) instead of piling on special cases.",
+	"3. Fix every actionable defect directly and re-verify it; record ruled-out directions concisely as negative knowledge so peers do not repeat dead ends.",
+	"4. Only after every actionable item is implemented and verified, call yield again.",
+].join("\n");
+
+export const HERD_REVIEW_COMPRESS_PROMPT = [
+	"STOP! Compression gate engaged (review++).",
+	"Your working process is now masked for a clean-eye coupling-complexity and deadweight audit.",
+	"An evolving system that only absorbs patches and never compresses turns into an unmaintainable ball of mud.",
+	"Evaluate only the task contract and the actual code on disk:",
+	"1. Audit coupling complexity: spot dead branches, redundant guards, duplicate helpers, fragile thresholds, or speculative indirection that raise maintenance cost without protecting a real invariant.",
+	"2. Separate hard core (contracts, invariants, verified tests) from protective belt (local heuristics, tunable parameters). Simplify anything bloated and re-verify regressions directly.",
+	"3. Ensure ruled-out hypotheses and unverified residuals are stated clearly in your yield payload as negative knowledge for MAIN and peers.",
+	"4. Call yield again once the artifact is as simple and coherent as the contract allows (any edit will trigger re-verification).",
+].join("\n");
+
+export const HERD_REVIEW_MODES = Object.freeze(["off", "on", "plus", "plusplus"]);
+
+const REVIEW_OFF_ALIASES = new Set(["off", "false", "0"]);
+const REVIEW_ON_ALIASES = new Set(["on", "review", "true", "1"]);
+const REVIEW_PLUS_ALIASES = new Set(["plus", "review+", "review-plus", "strict"]);
+const REVIEW_PLUS_PLUS_ALIASES = new Set([
+	"plusplus",
+	"plus-plus",
+	"review++",
+	"review-plus-plus",
+	"research",
+	"review-research",
+]);
+const HERD_USAGE_MESSAGE =
+	"Usage: /herd [status | vibe [on|off] | review [off|on|plus|review+|plusplus|review++|research]]";
+
 export const PRIVILEGED_OUTPUT_MAX_CHARS = 4000;
 export const PRIVILEGED_OUTPUT_MAX_LINES = 80;
 
 export function normalizeReviewMode(raw) {
-	if (raw === true || raw === "on" || raw === "review" || raw === "true" || raw === "1") return "on";
-	if (raw === "plus" || raw === "review+" || raw === "review-plus" || raw === "strict") return "plus";
+	if (raw === true) return "on";
+	if (typeof raw !== "string") return "off";
+	const key = raw.trim().toLowerCase();
+	if (REVIEW_ON_ALIASES.has(key)) return "on";
+	if (REVIEW_PLUS_ALIASES.has(key)) return "plus";
+	if (REVIEW_PLUS_PLUS_ALIASES.has(key)) return "plusplus";
 	return "off";
 }
 
@@ -78,6 +122,7 @@ export function nextReviewMode(cur) {
 	const mode = normalizeReviewMode(cur);
 	if (mode === "off") return "on";
 	if (mode === "on") return "plus";
+	if (mode === "plus") return "plusplus";
 	return "off";
 }
 
@@ -107,7 +152,7 @@ export function toggleHerdMode(mode, flag, explicitValue = undefined) {
 
 export function formatHerdModeStatus(mode) {
 	const cur = normalizeHerdMode(mode);
-	const reviewLabel = cur.review === "plus" ? "review+" : cur.review;
+	const reviewLabel = cur.review === "plusplus" ? "review++" : cur.review === "plus" ? "review+" : cur.review;
 	return `Herd mode: vibe=${cur.vibe ? "on" : "off"}, review=${reviewLabel}`;
 }
 
@@ -121,15 +166,25 @@ export function parseHerdCommandArgs(rawArgs) {
 	if ((flag === "review+" || flag === "review-plus") && parts.length === 1) {
 		return { ok: true, action: "set", flag: "review", value: "plus" };
 	}
+	if ((flag === "review++" || flag === "review-plus-plus" || flag === "review-research") && parts.length === 1) {
+		return { ok: true, action: "set", flag: "review", value: "plusplus" };
+	}
 	if (flag !== "vibe" && flag !== "review") {
 		return {
 			ok: false,
 			action: "invalid",
-			message: "Usage: /herd [status | vibe [on|off] | review [off|on|plus|review+]]",
+			message: HERD_USAGE_MESSAGE,
 		};
 	}
 	if (parts.length === 1) {
 		return { ok: true, action: "toggle", flag, value: undefined };
+	}
+	if (parts.length > 2) {
+		return {
+			ok: false,
+			action: "invalid",
+			message: HERD_USAGE_MESSAGE,
+		};
 	}
 	const verb = parts[1]?.toLowerCase();
 	if (flag === "vibe") {
@@ -145,19 +200,22 @@ export function parseHerdCommandArgs(rawArgs) {
 			message: `Invalid value for /herd vibe: "${parts[1]}". Use on or off.`,
 		};
 	}
-	if (verb === "off" || verb === "false" || verb === "0") {
+	if (REVIEW_OFF_ALIASES.has(verb)) {
 		return { ok: true, action: "set", flag, value: "off" };
 	}
-	if (verb === "on" || verb === "true" || verb === "1" || verb === "review") {
+	if (REVIEW_ON_ALIASES.has(verb)) {
 		return { ok: true, action: "set", flag, value: "on" };
 	}
-	if (verb === "plus" || verb === "review+" || verb === "review-plus" || verb === "strict") {
+	if (REVIEW_PLUS_ALIASES.has(verb)) {
 		return { ok: true, action: "set", flag, value: "plus" };
+	}
+	if (REVIEW_PLUS_PLUS_ALIASES.has(verb)) {
+		return { ok: true, action: "set", flag, value: "plusplus" };
 	}
 	return {
 		ok: false,
 		action: "invalid",
-		message: `Invalid value for /herd review: "${parts[1]}". Use off, on, plus, or review+.`,
+		message: `Invalid value for /herd review: "${parts[1]}". Use off, on, plus, review+, plusplus, review++, or research.`,
 	};
 }
 

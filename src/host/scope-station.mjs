@@ -23,6 +23,8 @@ import {
 	HERD_PRIVILEGED_TOOLS,
 	HERD_REVIEW_PROMPT,
 	HERD_REVIEW_PLUS_PROMPT,
+	HERD_REVIEW_PLUS_PLUS_PROMPT,
+	HERD_REVIEW_COMPRESS_PROMPT,
 	isEditSemanticCall,
 	defaultHerdMode,
 	normalizeHerdMode,
@@ -216,7 +218,12 @@ export function createScopeStation({
 		}
 		if (Array.isArray(merged.reviewMasks)) {
 			reviewStateByMgr.set(m, {
-				phase: merged.reviewPhase === "reviewing" ? "reviewing" : merged.reviewMasks.length > 0 ? "done" : "working",
+				phase:
+					merged.reviewPhase === "reviewing" || merged.reviewPhase === "compressing"
+						? merged.reviewPhase
+						: merged.reviewMasks.length > 0
+							? "done"
+							: "working",
 				masks: merged.reviewMasks.map((x) => ({ ...x })),
 				editedSinceYield: merged.editedSinceYield === true,
 			});
@@ -459,12 +466,42 @@ export function createScopeStation({
 		if (role !== "devops") return { intercept: false };
 		const cur = reviewStateByMgr.get(m) ?? { phase: "working", masks: [], editedSinceYield: false };
 		if (cur.phase === "reviewing") {
-			if (reviewMode === "plus" && cur.editedSinceYield) {
+			if ((reviewMode === "plus" || reviewMode === "plusplus") && cur.editedSinceYield) {
 				const mask = {
 					yieldCallId: yieldCallId ?? null,
 					taskCallId: worker ? null : (meta?.taskCallId ?? null),
 					anchorMode: worker ? "async" : "sync",
-					reviewPrompt: HERD_REVIEW_PLUS_PROMPT,
+					reviewPrompt: reviewMode === "plusplus" ? HERD_REVIEW_PLUS_PLUS_PROMPT : HERD_REVIEW_PLUS_PROMPT,
+				};
+				const next = { phase: "reviewing", masks: [...cur.masks, mask], editedSinceYield: false };
+				reviewStateByMgr.set(m, next);
+				if (!worker) persistState(m);
+				return { intercept: true, reason: "dirty-review", mask };
+			}
+			if (reviewMode === "plusplus") {
+				const mask = {
+					yieldCallId: yieldCallId ?? null,
+					taskCallId: worker ? null : (meta?.taskCallId ?? null),
+					anchorMode: worker ? "async" : "sync",
+					reviewPrompt: HERD_REVIEW_COMPRESS_PROMPT,
+				};
+				const next = { phase: "compressing", masks: [...cur.masks, mask], editedSinceYield: false };
+				reviewStateByMgr.set(m, next);
+				if (!worker) persistState(m);
+				return { intercept: true, reason: "compress-gate", mask };
+			}
+			const next = { phase: "done", masks: cur.masks, editedSinceYield: false };
+			reviewStateByMgr.set(m, next);
+			if (!worker) persistState(m);
+			return { intercept: false };
+		}
+		if (cur.phase === "compressing") {
+			if ((reviewMode === "plus" || reviewMode === "plusplus") && cur.editedSinceYield) {
+				const mask = {
+					yieldCallId: yieldCallId ?? null,
+					taskCallId: worker ? null : (meta?.taskCallId ?? null),
+					anchorMode: worker ? "async" : "sync",
+					reviewPrompt: reviewMode === "plusplus" ? HERD_REVIEW_PLUS_PLUS_PROMPT : HERD_REVIEW_PLUS_PROMPT,
 				};
 				const next = { phase: "reviewing", masks: [...cur.masks, mask], editedSinceYield: false };
 				reviewStateByMgr.set(m, next);
@@ -480,7 +517,12 @@ export function createScopeStation({
 			yieldCallId: yieldCallId ?? null,
 			taskCallId: worker ? null : (meta?.taskCallId ?? null),
 			anchorMode: worker ? "async" : "sync",
-			reviewPrompt: reviewMode === "plus" ? HERD_REVIEW_PLUS_PROMPT : HERD_REVIEW_PROMPT,
+			reviewPrompt:
+				reviewMode === "plusplus"
+					? HERD_REVIEW_PLUS_PLUS_PROMPT
+					: reviewMode === "plus"
+						? HERD_REVIEW_PLUS_PROMPT
+						: HERD_REVIEW_PROMPT,
 		};
 		const next = { phase: "reviewing", masks: [...cur.masks, mask], editedSinceYield: false };
 		reviewStateByMgr.set(m, next);
@@ -694,6 +736,10 @@ export function createScopeStation({
 				const existingMeta = syncMetaByMgr.get(m);
 				if (!existingMeta || existingMeta.slug !== classified.sync.slug) {
 					syncMetaByMgr.set(m, { slug: classified.sync.slug, role: classified.sync.role, taskCallId: null });
+					const prevRev = reviewStateByMgr.get(m);
+					if (prevRev) {
+						reviewStateByMgr.set(m, { phase: "working", masks: prevRev.masks, editedSinceYield: false });
+					}
 				}
 				persistState(m);
 			}
