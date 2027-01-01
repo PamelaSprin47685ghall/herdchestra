@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 const key = "herd.omp-ui.sidebar.width";
-const defaultWidth = 256;
+const defaultWidth = 225;
 const minWidth = 208;
 const maxWidth = 480;
 

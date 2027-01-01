@@ -193,11 +193,11 @@ export function BrowserLogin({ checks, children, takePair }: Props) {
 				</>}
 				{error && <p role="alert" className="text-destructive text-sm">{error}</p>}
 				{reconnect ? !busy && (
-					<button className="bg-foreground text-background h-12 w-full rounded-xl" type="button"
+					<button className="bg-primary text-primary-foreground h-12 w-full rounded-xl" type="button"
 						onClick={() => location.reload()}>{localAccess || pinAccess ? "重新进入工作台" : "重新连接"}</button>
 				) : <>
 					<button type="submit" disabled={busy || ((lanAccess || pinAccess) && value.length !== 9)}
-						className="bg-foreground text-background h-12 w-full rounded-xl font-medium disabled:opacity-60">
+						className="bg-primary text-primary-foreground h-12 w-full rounded-xl font-medium disabled:opacity-60">
 						{busy ? "正在验证…" : "进入工作台"}
 					</button>
 				</>}

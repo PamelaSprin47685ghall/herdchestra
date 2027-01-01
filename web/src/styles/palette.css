@@ -1,0 +1,40 @@
+/* Keep the standalone sign-in page and the lazy workbench on the same palette. */
+:root {
+  color-scheme: light;
+  --background: #fff;
+  --foreground: #1c2832;
+  --card: #fff;
+  --primary: #087983;
+  --primary-foreground: #fff;
+  --muted: #f1f4f6;
+  --muted-foreground: #5f6e7b;
+  --accent: #e9eef1;
+  --border: #e2e7ea;
+  --input: #ccd5d9;
+  --ring: #087983;
+  --destructive: #b13836;
+  --sidebar: #f6f8f9;
+  --selection: #e2f2f1;
+  --selection-foreground: #006f78;
+  --panel-shadow: #16263818;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --background: #1b1e21;
+  --foreground: #eef2f4;
+  --card: #21262a;
+  --primary: #75d7d2;
+  --primary-foreground: #10292c;
+  --muted: #262b30;
+  --muted-foreground: #a1aeb9;
+  --accent: #30373d;
+  --border: #363c40;
+  --input: #444d53;
+  --ring: #75d7d2;
+  --destructive: #ff948c;
+  --sidebar: #16191c;
+  --selection: #193b40;
+  --selection-foreground: #75d7d2;
+  --panel-shadow: #0005;
+}
