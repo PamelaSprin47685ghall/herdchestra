@@ -125,7 +125,6 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 			}
 		: undefined;
 	let history = nextHistory ?? (sameSession ? previousHistory : undefined);
-	const hasMore = history?.hasMore === true;
 	let anchor = -1;
 	for (const candidate of tail) {
 		const index = previous.findIndex((message) => message.id === candidate.id);
@@ -136,23 +135,17 @@ export function reduceSnapshot(state: WebState, frame: ServerFrame): WebState {
 	}
 	const tailIds = new Set(tail.map((message) => message.id));
 	let messages = MessageLog.from(tail);
-	if (sameSession && previous.length > 0) {
-		if (anchor >= 0) {
-			if (anchor > 0 && previousHistory) history = previousHistory;
-			const kept = previous
-				.slice(0, anchor)
-				.filter((message) => !tailIds.has(message.id));
-			messages = MessageLog.from([
-				...(isBusy ? kept : kept.map(settleIdleMessage)),
-				...tail,
-			]);
-		} else if (hasMore) {
-			const kept = previous.filter((message) => !tailIds.has(message.id));
-			messages = MessageLog.from([
-				...(isBusy ? kept : kept.map(settleIdleMessage)),
-				...tail,
-			]);
-		}
+	// After a long disconnect the entire recent window may be new. Without
+	// an overlap only the new cursor can recover the intervening messages.
+	if (sameSession && previous.length > 0 && anchor >= 0) {
+		if (anchor > 0 && previousHistory) history = previousHistory;
+		const kept = previous
+			.slice(0, anchor)
+			.filter((message) => !tailIds.has(message.id));
+		messages = MessageLog.from([
+			...(isBusy ? kept : kept.map(settleIdleMessage)),
+			...tail,
+		]);
 	}
 	// Do not pin every historical prefix across successive snapshots. Only
 	// evict rows the current server can page back, never an in-flight tail.

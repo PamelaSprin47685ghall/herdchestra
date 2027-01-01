@@ -229,6 +229,7 @@ export function createManagerStation({
 		}, 15000);
 		say(client.ws, {
 			type: "session.select",
+			requestId,
 			sessionId: agent.session?.id,
 			instanceId: agent.instanceId,
 		});
@@ -761,7 +762,7 @@ export function createManagerStation({
 			client.detached = false;
 			client.preview = snapshot.session;
 			if (previous) say(previous.ws, { type: "manager.client_disconnected", clientId: client.id });
-			say(client.ws, { type: "session.select", sessionId: client.preview.id });
+			say(client.ws, { type: "session.select", requestId, sessionId: client.preview.id });
 			say(client.ws, snapshot);
 			result(client.ws, requestId, true);
 		},

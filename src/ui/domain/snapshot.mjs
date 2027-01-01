@@ -78,6 +78,7 @@ function capBlock(block) {
 		if (capped.truncated) next.truncated = true;
 	}
 	if (Array.isArray(next.result)) next.result = next.result.map(capBlock);
+	if (next.details != null) next.details = capValue(next.details, MAX_TOOL_CHARS);
 	if (typeof next.resultText === "string" && next.resultText.length > MAX_TOOL_CHARS) {
 		next.resultText = cappedText(next.resultText, MAX_TOOL_CHARS).text;
 		next.truncated = true;
@@ -328,17 +329,61 @@ function copyIfArray(value) {
 	return Array.isArray(value) ? [...value] : value;
 }
 
-export function projectSnapshot({ state, total, range, interactions, limit = 80, countEarlierTurns }) {
-	const requested = Number.isInteger(limit) && limit > 0 ? limit : 80;
-	const size = Math.min(requested, total);
-	const rawStart = Math.max(0, total - size);
-	const floor = Math.max(0, rawStart - TURN_ALIGN_LIMIT);
+// Keep a contiguous, pageable suffix. Prefer whole turns, but never let a
+// single long turn pull hundreds of results into the first response.
+const RECENT_ROWS = 24;
+const RECENT_TURNS = 3;
+const RECENT_BYTES = 128 * 1024;
+const wireSizes = new WeakMap();
+
+function recentStart(messages) {
+	let start = messages.length;
+	let boundary;
+	let turns = 0;
+	let bytes = 0;
+	while (start > 0) {
+		const row = messages[start - 1];
+		let size = wireSizes.get(row);
+		if (size === undefined) {
+			size = Buffer.byteLength(JSON.stringify(row));
+			wireSizes.set(row, size);
+		}
+		// Keep at least a prompt/reply or tool call/result pair together.
+		if (bytes + size > RECENT_BYTES && messages.length - start >= 2) break;
+		bytes += size;
+		start--;
+		if (isRealUser(row)) {
+			boundary = start;
+			if (++turns === RECENT_TURNS) break;
+		}
+	}
+	return boundary ?? start;
+}
+
+function recentTools(entries, messages) {
+	const visible = new Set();
+	for (const message of messages) {
+		if (message.toolCallId) visible.add(message.toolCallId);
+		for (const block of message.blocks ?? []) {
+			if (block.type === "toolCall") visible.add(block.id);
+		}
+	}
+	return entries.filter(tool => tool.status === "running" || visible.has(tool.toolCallId));
+}
+
+export function projectSnapshot({ state, total, range, interactions, limit, countEarlierTurns }) {
+	const recent = !Number.isInteger(limit) || limit <= 0;
+	const rawStart = Math.max(0, total - (recent ? RECENT_ROWS : limit));
+	const floor = recent ? rawStart : Math.max(0, rawStart - TURN_ALIGN_LIMIT);
 	const window = range(floor, total);
-	const start = floor + alignToTurnStart(window, rawStart - floor);
-	const messages = window.slice(start - floor).map(capMessage);
+	const rows = recent ? window.map(capMessage) : window;
+	const offset = recent ? recentStart(rows) : alignToTurnStart(window, rawStart - floor);
+	const start = floor + offset;
+	const messages = recent ? rows.slice(offset) : rows.slice(offset).map(capMessage);
 	const earlierTurns =
 		typeof countEarlierTurns === "function" ? countEarlierTurns(start) : undefined;
-	const tools = Object.values(state.toolExecutions).slice(-32).map(capTool);
+	const entries = Object.values(state.toolExecutions).slice(-32);
+	const tools = (recent && start > 0 ? recentTools(entries, messages) : entries).map(capTool);
 	const doc = {
 		seq: state.seq ?? 0,
 		session: { ...state.session },

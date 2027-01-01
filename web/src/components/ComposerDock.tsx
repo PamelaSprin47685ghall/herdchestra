@@ -139,6 +139,7 @@ type ComposerProps = {
 	onShowSteps?: () => void;
 	todoPhases?: WebState["todoPhases"];
 	disabled: boolean;
+	loadingLabel?: string;
 	connected?: boolean;
 	connection?: ConnectionState;
 	hasPendingInteraction?: boolean;
@@ -880,7 +881,7 @@ function composerPropsEqual(a: ComposerProps, b: ComposerProps) {
 		a.working === b.working &&
 		a.progressText === b.progressText && a.progressTarget === b.progressTarget &&
 		a.onShowSteps === b.onShowSteps && a.todoPhases === b.todoPhases &&
-		a.disabled === b.disabled &&
+		a.disabled === b.disabled && a.loadingLabel === b.loadingLabel &&
 		a.connected === b.connected &&
 		a.connection === b.connection &&
 		a.hasPendingInteraction === b.hasPendingInteraction &&
@@ -934,7 +935,7 @@ export const ComposerDock = memo(function ComposerDock(props: ComposerProps) {
 					role="status"
 				>
 					<Loader2Icon className="size-3.5 animate-spin" />
-					正在启动或连接会话…
+					<span className="min-w-0 truncate">{props.loadingLabel ?? "正在启动或连接会话…"}</span>
 				</div>
 			) : effectiveConnection === "offline" ? null : connectionNotice ? (
 				<div

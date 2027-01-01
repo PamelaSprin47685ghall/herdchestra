@@ -6,7 +6,7 @@ import { historyEdge, type HistoryDirection } from "../lib/history-window";
 export function useHistoryEdges(
 	viewportRef: RefObject<HTMLElement | null>, columnRef: RefObject<HTMLElement | null>,
 	before: boolean, after: boolean, paused: boolean, load: (direction: HistoryDirection) => void,
-	evicted?: HistoryDirection,
+	evicted?: HistoryDirection, requireMotion = false,
 ) {
 	const motion = useRef<HistoryDirection | undefined>(undefined);
 	const schedule = useRef<(() => void) | null>(null);
@@ -19,6 +19,8 @@ export function useHistoryEdges(
 			frame = 0;
 			const height = viewport.clientHeight;
 			const top = viewport.scrollTop;
+			// A short first paint is not a request to download more history.
+			if (requireMotion && !motion.current) return;
 			const edge = historyEdge(before, after, height, top, column.offsetHeight - top - height, motion.current, evicted);
 			motion.current = undefined;
 			if (edge) load(edge);
@@ -34,7 +36,7 @@ export function useHistoryEdges(
 			observer.disconnect();
 			cancelAnimationFrame(frame);
 		};
-	}, [viewportRef, columnRef, before, after, paused, load, evicted]);
+	}, [viewportRef, columnRef, before, after, paused, load, evicted, requireMotion]);
 
 	return useCallback((direction: HistoryDirection | undefined) => {
 		if (!direction) return;

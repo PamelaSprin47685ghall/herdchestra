@@ -1,5 +1,29 @@
 import { Server as Engine } from "@socket.io/bun-engine";
 import { Server } from "socket.io";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
+import { encodingQuality } from "./static-assets.mjs";
+
+const compress = promisify(gzip);
+
+async function browserPoll(request, response) {
+	response.headers.append("vary", "Accept-Encoding");
+	const quality = encodingQuality(request.headers.get("accept-encoding") ?? "");
+	if (!(quality.get("gzip") ?? quality.get("*"))) return response;
+	const headers = new Headers(response.headers);
+	const body = await response.bytes();
+	headers.delete("content-length");
+	if (body.length >= 1024) {
+		// Keep compression off the manager event loop. A failed compression
+		// must not lose the already drained Engine.IO packets.
+		const packed = await compress(body, { level: 3 }).catch(() => null);
+		if (packed && packed.length < body.length) {
+			headers.set("content-encoding", "gzip");
+			return new Response(packed, { headers });
+		}
+	}
+	return new Response(body, { headers });
+}
 
 // Bun Engine accepts upgrades and advertises them by default. Reject them before
 // dispatch and constrain the Engine.IO OPEN packet, not just the JS client.
@@ -52,6 +76,9 @@ export function createManagerPolling(handlers) {
 		host.timeout(request, 60);
 		const response = await engine.handleRequest(request, host);
 		response.headers.set("cache-control", "private, no-store");
+		if (sid && kind === "browser" && request.method === "GET" && response.status === 200) {
+			return browserPoll(request, response);
+		}
 		if (sid || !response.ok) return response;
 		const handshake = JSON.parse((await response.text()).slice(1));
 		handshake.upgrades = [];

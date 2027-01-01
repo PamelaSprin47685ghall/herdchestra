@@ -160,3 +160,39 @@ describe("snapshot payload compaction", () => {
 		expect(compacted.toolExecutions.t1.details).toEqual({ exitCode: 0 });
 	});
 });
+
+test("the initial window keeps three real turns and pages to the first row without gaps", () => {
+	const station = createUiBridgeStation({ capabilities: { dispatch() {} } });
+	const branch = Array.from({ length: 600 }, (_, index) => ({
+		type: "message", id: "row" + index,
+		message: { role: index % 3 === 2 ? "assistant" : "user", synthetic: index % 3 === 1, content: "正文" },
+	}));
+	station.onSessionHydrate({ id: "long" }, branch);
+	let { history, messages } = station.snapshot();
+	expect(history).toEqual({ hasMore: true, earlierTurns: 197, oldestId: "row591" });
+	expect(messages).toHaveLength(9);
+	while (history.hasMore) {
+		const page = station.historyPage({ before: history.oldestId, limit: 24, windowMode: "before" });
+		expect(page.ok).toBe(true);
+		messages = [...page.messages, ...messages];
+		history = { ...page.history, oldestId: messages[0].id };
+	}
+	expect(messages.map(row => row.id)).toEqual(branch.map(row => row.id));
+});
+
+test("large turns use a byte budget, drop nested traces and keep only relevant or active tools", () => {
+	const rows = Array.from({ length: 110 }, (_, i) => ({
+		id: "row" + i, role: i === 0 ? "user" : "assistant",
+		blocks: [{ type: "toolCall", id: "call" + i, resultText: "文".repeat(18000), details: { trace: ["trace-data"], innerCalls: [1] } }],
+	}));
+	const state = { widgets: {}, meta: {}, toolExecutions: {
+		old: { toolCallId: "old", status: "completed", result: "stale" },
+		current: { toolCallId: "call109", status: "completed" },
+		active: { toolCallId: "active", status: "running" },
+	} };
+	const snap = projectSnapshot({ state, total: rows.length, range: (a, b) => rows.slice(a, b), countEarlierTurns: () => 1 });
+	expect(snap.history).toEqual({ oldestId: "row108", earlierTurns: 1, hasMore: true });
+	expect(Object.keys(snap.toolExecutions)).toEqual(["call109", "active"]);
+	expect(snap.messages[0].blocks[0].details).toEqual({ innerCalls: [1] });
+	expect(rows[108].blocks[0].details.trace).toEqual(["trace-data"]);
+});

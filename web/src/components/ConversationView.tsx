@@ -371,7 +371,7 @@ function ConversationViewInner({
 	const hasLater = Boolean(reader?.hasLater);
 	const checkEdges = useHistoryEdges(scroll.viewportRef, scroll.columnRef,
 		Boolean(before && hasMoreHistory && (onLoadHistory || onSearchHistory)), hasLater,
-		Boolean(isEmpty || loadingHistory || pendingRequest || missing || folding.drag || retryEdge), loadEdge, reader?.evicted);
+		Boolean(isEmpty || loadingHistory || pendingRequest || missing || folding.drag || retryEdge), loadEdge, reader?.evicted, !reader && !legacy);
 
 	// A token arriving in the live log must not keep aborting a remote
 	// bookmark or comparison. Read the latest log when starting a jump.
@@ -557,6 +557,12 @@ function ConversationViewInner({
 				className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
 			>
 				<div ref={scroll.columnRef} data-slot="conversation-column" className="relative">
+					{!reader && !legacy && before && hasMoreHistory && onSearchHistory && !retryEdge && (
+						<button type="button" className="text-muted-foreground hover:text-foreground mx-auto block px-4 py-2 text-xs"
+							disabled={loadingHistory || Boolean(pendingRequest)} onClick={() => void loadEdge("before")}>
+							{loadingHistory ? "正在加载…" : "加载更早消息"}
+						</button>
+					)}
 					<div
 						ref={scroll.listRef}
 						data-slot="conversation-list"

@@ -418,3 +418,53 @@ test("a missing restore snapshot cannot strand the tab or replay the selection f
 		expect(client.state).toBe("connected");
 	});
 });
+
+test("rapid selections ignore earlier snapshots, drafts and deltas even when returning to the same target", async () => {
+	await withBridge(async (client, [ws]) => {
+		ws.onopen();
+		const seen = [];
+		client.subscribe(frame => { if (frame && !frame.type.startsWith("command.")) seen.push(frame.type); });
+		const select = id => {
+			client.sendCommand("manager.select", { instanceId: id, sessionId: id });
+			return JSON.parse(ws.sent.at(-1)).payload.requestId;
+		};
+		const first = select("A");
+		select("B");
+		const last = select("A");
+		ws.frame({ type: "session.select", requestId: first, sessionId: "A" });
+		ws.frame({ type: "snapshot", session: { id: "A" } });
+		ws.frame({ type: "draft.update", text: "stale" });
+		ws.frame({ type: "transcript.delta" });
+		expect(seen).toEqual([]);
+		ws.frame({ type: "session.select", requestId: last, sessionId: "A" });
+		ws.frame({ type: "snapshot", session: { id: "B" } });
+		ws.frame({ type: "snapshot", session: { id: "A" } });
+		ws.frame({ type: "command.result", requestId: last, ok: true });
+		ws.frame({ type: "draft.update", text: "current" });
+		expect(seen).toEqual(["session.select", "snapshot", "draft.update"]);
+	});
+});
+
+test("failed navigation restores only the confirmed view and cannot replay a late snapshot", async () => {
+	await withBridge(async (client, sockets) => {
+		const [ws] = sockets;
+		ws.onopen();
+		const instances = [{ instanceId: "one", session: { id: "confirmed" } }];
+		ws.frame({ type: "manager.instances", instances });
+		ws.frame({ type: "snapshot", session: { id: "confirmed" } });
+		const ids = [];
+		client.subscribe(frame => { if (frame?.type === "snapshot") ids.push(frame.session.id); });
+		client.sendCommand("manager.preview_session", { sessionId: "next" });
+		const { requestId } = JSON.parse(ws.sent[0]).payload;
+		ws.frame({ type: "command.result", requestId, ok: false, code: "snapshot_timeout" });
+		ws.frame({ type: "snapshot", session: { id: "next" } });
+		expect(ws.closed).toBe(true);
+		const fresh = sockets[1];
+		fresh.onopen();
+		fresh.frame({ type: "manager.instances", instances });
+		expect(JSON.parse(fresh.sent[0]).payload.instanceId).toBe("one");
+		fresh.frame({ type: "snapshot", session: { id: "confirmed" } });
+		expect(ids).toEqual(["confirmed", "confirmed"]);
+		expect(client.state).toBe("connected");
+	});
+});
