@@ -14,13 +14,18 @@ const mime = {
 	".ico": "image/x-icon",
 };
 
-function representation(file, accept) {
+export function encodingQuality(accept) {
 	const quality = new Map();
 	for (const item of accept.toLowerCase().split(",")) {
 		const [name, weight] = item.trim().split(/\s*;\s*q\s*=\s*/);
 		const q = weight === undefined ? 1 : Number(weight);
 		quality.set(name, q >= 0 && q <= 1 ? q : 0);
 	}
+	return quality;
+}
+
+function representation(file, accept) {
+	const quality = encodingQuality(accept);
 	const wildcard = quality.get("*");
 	const identity = quality.get("identity") ?? (wildcard === 0 ? 0 : 1);
 	const variants = [

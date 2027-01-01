@@ -193,3 +193,11 @@ test("directory titles read only prompts and stop when the directory closes", as
 	expect(titles).toEqual([{ id: "q139", title: "问题 139" }, { id: "q140", title: "问题 140" }]);
 	expect(requests).toEqual([["140", "outline", undefined], ["q139", "around", 1], ["q140", "around", 1]]);
 });
+
+test("a reconnect without overlapping rows cannot stitch a gap into the transcript", () => {
+	const frame = id => ({ type: "snapshot", session: { id: "one" }, messages: [{ id, role: "user", text: id }],
+		history: { hasMore: true, oldestId: id, earlierTurns: Number(id) } });
+	const next = reduceWebState(reduceWebState(createInitialWebState(), frame("1")), frame("50"));
+	expect(Array.from(next.messages, m => m.id)).toEqual(["50"]);
+	expect(next.liveSession.history.oldestId).toBe("50");
+});

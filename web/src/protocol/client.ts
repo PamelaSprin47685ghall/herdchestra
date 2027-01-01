@@ -83,6 +83,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
   let latestSnapshot: unknown = null;
   let viewedSession: string | null = null;
   let selectionVersion = 0;
+  let selection: { requestId: string; expected?: string; announced?: string } | undefined;
   // Only the selected preview can start an OMP. All its callers share one launch.
   let preview: { id: string; attempted: boolean; ready?: Promise<unknown> } | undefined;
   let latestVisibility: unknown = null;
@@ -101,6 +102,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
   let historyRequest: { promise: Promise<Record<string, unknown>>; detached: boolean; id: string; resolve: (page: Record<string, unknown>) => void; reject: (error: Error) => void; timer: number } | null = null;
   const cancelHistory = () => { if (historyRequest) { const p = historyRequest; historyRequest = null; clearTimeout(p.timer); p.reject(new Error("历史请求已取消")); } };
   const rejectSubmissions = () => {
+    selection = undefined;
     preview = undefined;
     latestSnapshot = null;
     selectionVersion++;
@@ -195,6 +197,17 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     }
   };
 
+  // A failed selection may leave the server on an intermediate conversation.
+  // Close that transport before accepting any late frames or allowing a retry.
+  const failSelection = (requestId: string, code: unknown) => {
+    clearTimeout(commands.get(requestId));
+    commands.delete(requestId);
+    changeState("reconnecting");
+    emit({ type: "command.result", requestId, ok: false, code });
+    disconnect();
+    connect();
+  };
+
   const connect = () => {
     if (closed || socket) return;
     changeState(attempt > 0 ? "reconnecting" : "connecting");
@@ -272,6 +285,26 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
             return;
           }
         }
+        // Once a newer click is in flight, earlier polls can still deliver a
+        // complete selection and deltas. Keep the confirmed view (including
+        // reconnect and draft ownership) until the matching barrier arrives.
+        if (selection && isRecord(frame)) {
+          if (frame.type === "session.select") {
+            if (frame.requestId && frame.requestId !== selection.requestId) return;
+            if (typeof frame.sessionId !== "string" || (selection.expected && frame.sessionId !== selection.expected)) return;
+            selection.announced = frame.sessionId;
+          } else if (frame.type === "snapshot") {
+            if (!selection.announced || !isRecord(frame.session) || frame.session.id !== selection.announced) return;
+            selection = undefined;
+          } else if (frame.type === "command.result" && frame.requestId === selection.requestId) {
+            if (frame.ok === false || viewedSession) {
+              return failSelection(selection.requestId, frame.code ?? "snapshot_timeout");
+            }
+            selection = undefined;
+          } else if (frame.type !== "command.result" && !String(frame.type).startsWith("manager.")) {
+            return;
+          }
+        }
         if (restoreRequest && isRecord(frame) && frame.type === "command.result" && frame.requestId === restoreRequest) return;
         if (isRecord(frame) && frame.type === "command.result" && typeof frame.requestId === "string") {
           const timer = commands.get(frame.requestId);
@@ -310,6 +343,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
     });
     const lost = () => {
       if (socket !== peer) return;
+      if (!closed) changeState("offline");
       disconnect();
       if (closed) return;
       // Transport failures do not reliably distinguish revocation from network loss.
@@ -444,6 +478,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       }
       if (type === "manager.preview_session" || type === "manager.select" || type === "manager.open_session" || type === "manager.new_session") {
         selectionVersion++;
+        selection = undefined;
         cancelHistory();
       }
       const { requestId, frame } = createCommandRequest(type, payload);
@@ -453,8 +488,12 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
       if (tracked) emit({ type: "command.pending", requestId, command: type });
       if (socket?.connected) {
         try {
+          if (type === "manager.select" || type === "manager.preview_session" || type === "manager.new_session") {
+            selection = { requestId, expected: typeof payload.sessionId === "string" ? payload.sessionId : undefined };
+          }
           if (tracked) {
             const timer = window.setTimeout(() => {
+              if (selection?.requestId === requestId) return failSelection(requestId, "result_unknown");
               commands.delete(requestId);
               emit({ type: "command.result", requestId, ok: false, code: "result_unknown", message: "操作超时，结果未知" });
             }, 30000);
@@ -465,6 +504,7 @@ export function createBridgeClient(legacyToken: string | null, openSocket = io):
         } catch {
           const timer = commands.get(requestId);
           if (timer !== undefined) { clearTimeout(timer); commands.delete(requestId); }
+          if (selection?.requestId === requestId) selection = undefined;
           // A failed send is reported, never replayed after reconnection.
         }
       }

@@ -151,6 +151,7 @@ export default function Workbench({
 	const [instances, setInstances] = useState<ManagerInstance[]>(() =>
 		initialInstances.map(normalizeManagerInstance).filter((item): item is ManagerInstance => item !== null),
 	);
+	const [failedSelection, setFailedSelection] = useState<string | null>(null);
 	const [opening, setOpening] = useState<string | null>(null);
 	const [submitSeq, setSubmitSeq] = useState(0);
 	const openingRef = useRef<{
@@ -335,6 +336,7 @@ export default function Workbench({
 				const matchesCurrent =
 					operation !== null && requestId !== null && operation.requestId === requestId;
 				if (matchesCurrent && operation) {
+					if (serverFrame.ok === false && operation.id) setFailedSelection(operation.id);
 					const current = () => openingRef.current === operation;
 					const finish = () => {
 						if (!current()) return;
@@ -369,7 +371,7 @@ export default function Workbench({
 					}
 				}
 				const staleOpeningFailure = wasOpeningRequest && !matchesCurrent;
-				if (serverFrame.ok === false && !staleOpeningFailure) {
+				if (serverFrame.ok === false && !staleOpeningFailure && !(matchesCurrent && operation?.id)) {
 					const now = Date.now();
 					const recentErrorToast =
 						lastToast.current?.key.startsWith("error:") === true &&
@@ -484,6 +486,7 @@ export default function Workbench({
 	const openSession = useCallback(
 		(id: string) => {
 			cancelSelection();
+			setFailedSelection(null);
 			const marker = sessionList.unread?.get(id);
 			if (id === state.liveSession.session?.id && !opening && !(readOnly && instances.some(item => item.session?.id === id))) {
 				if (marker) void markSession(id, false, marker.revision);
@@ -500,7 +503,7 @@ export default function Workbench({
 				switched: false,
 			};
 			setOpening(id);
-			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId });
+			if (instance) client.sendCommand("manager.select", { instanceId: instance.instanceId, sessionId: id });
 			else client.sendCommand("manager.preview_session", { sessionId: id });
 		},
 		[client, instances, opening, readOnly, state.liveSession.session?.id, sessionList.unread, markSession, cancelSelection],
@@ -509,6 +512,7 @@ export default function Workbench({
 	const newSession = useCallback(
 		(explicitCwd?: string, additionalSelections?: string[]) => {
 			cancelSelection();
+			setFailedSelection(null);
 			if (openingRef.current?.id === "") return;
 			const previousId = state.liveSession.session?.id ?? null;
 			const instance = instances.find((item) => item.session?.id === previousId);
@@ -579,6 +583,7 @@ export default function Workbench({
 			attachments: { name: string; mimeType: string; data: string }[] = [],
 		) => {
 			const clean = text.trim();
+			if (openingRef.current) return Promise.reject(new Error("正在切换对话，消息尚未发出"));
 			if (!clean && !attachments.length) return Promise.reject(new Error("消息为空"));
 			const targetSessionId = state.liveSession.session?.id;
 			return client.submitCommand({ text: clean, mode, attachments, targetSessionId }).then((res) => {
@@ -912,6 +917,9 @@ export default function Workbench({
 	if (connection === "unauthorized") return null;
 
 	const disabled = Boolean(opening);
+	const selectionId = opening ?? failedSelection;
+	const selectionRow = selectionId && sidebarSessions.find(row => row.id === selectionId);
+	const selectionTitle = (selectionRow && selectionRow.title) || "所选对话";
 	const progress = progressSession && progressSession === liveId && connected && !disabled && !activeSubagent ? selectTurnProgress(state) : null;
 	const sidebarState = { ...state, sessions: sidebarSessions };
 	const removedProject = projectTrash.some(group => group.cwd === vacant);
@@ -1047,6 +1055,15 @@ export default function Workbench({
 							/>
 						</Deferred>
 					)}
+					{failedSelection && !opening && (
+						<div role="alert" data-tone="orange"
+							className="clearlooks-bar bot-surface flex items-center gap-3 border-b px-4 py-2 text-xs">
+							<span className="min-w-0 flex-1 truncate">未能打开「{selectionTitle}」</span>
+							<button type="button" disabled={!connected} className="shrink-0 font-medium underline disabled:opacity-50"
+								onClick={() => openSession(failedSelection)}>重试</button>
+							<button type="button" className="shrink-0" onClick={() => setFailedSelection(null)}>关闭</button>
+						</div>
+					)}
 					{connection === "offline" && (
 						<div
 							data-tone="red"
@@ -1113,7 +1130,7 @@ export default function Workbench({
 								items={state.openInteractions}
 								errors={state.interactionErrors}
 								onRespond={respond}
-								connected={connected}
+								connected={connected && !disabled}
 								connection={connection}
 							/>
 						</>
@@ -1150,6 +1167,7 @@ export default function Workbench({
 									: null
 						}
 						disabled={disabled}
+						loadingLabel={opening && selectionRow ? `正在加载「${selectionTitle}」的最近消息…` : undefined}
 						connected={connected}
 						connection={connection}
 						hasPendingInteraction={!activeSubagent && state.openInteractions.length > 0}
